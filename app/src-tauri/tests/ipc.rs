@@ -13,16 +13,23 @@ fn invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: V
         headers: Default::default(),
         invoke_key: INVOKE_KEY.to_string(),
     };
-    get_ipc_response(w, req).map(|b| b.deserialize::<Value>().unwrap()).unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+    get_ipc_response(w, req)
+        .map(|b| b.deserialize::<Value>().unwrap())
+        .unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
 }
 
-type App = (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>);
+type App = (
+    tauri::App<tauri::test::MockRuntime>,
+    tauri::WebviewWindow<tauri::test::MockRuntime>,
+);
 
 fn app(dir: &std::path::Path) -> App {
     let app = waymark_app_lib::builder(mock_builder(), Some(dir.to_path_buf()))
         .build(tauri::generate_context!())
         .unwrap();
-    let w = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let w = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
     (app, w)
 }
 
@@ -31,17 +38,33 @@ fn commands_accept_camel_case_args() {
     let dir = tempfile::tempdir().unwrap();
     let (_app, w) = app(dir.path());
 
-    let nb = invoke(&w, "create_notebook", json!({ "name": "Work", "parent": null }));
+    let nb = invoke(
+        &w,
+        "create_notebook",
+        json!({ "name": "Work", "parent": null }),
+    );
     let m = invoke(&w, "create_note", json!({ "notebookId": nb }));
     let id = m["id"].as_str().unwrap().to_string();
-    invoke(&w, "apply_edit", json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "hello 😀" }] }));
-    invoke(&w, "update_meta", json!({ "id": id, "patch": { "tags": ["rust"], "status": "active", "notebookId": nb } }));
+    invoke(
+        &w,
+        "apply_edit",
+        json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "hello 😀" }] }),
+    );
+    invoke(
+        &w,
+        "update_meta",
+        json!({ "id": id, "patch": { "tags": ["rust"], "status": "active", "notebookId": nb } }),
+    );
     let n = invoke(&w, "note", json!({ "id": id }));
     assert_eq!(n["body"], "hello 😀");
     assert_eq!(n["meta"]["status"], "active");
     let found = invoke(&w, "search", json!({ "query": "hel tag:rust" }));
     assert_eq!(found.as_array().unwrap().len(), 1);
-    let listed = invoke(&w, "list_notes", json!({ "filter": { "notebookId": nb, "trashed": false } }));
+    let listed = invoke(
+        &w,
+        "list_notes",
+        json!({ "filter": { "notebookId": nb, "trashed": false } }),
+    );
     assert_eq!(listed.as_array().unwrap().len(), 1);
 }
 
@@ -49,10 +72,56 @@ fn commands_accept_camel_case_args() {
 fn exit_writes_edits_still_in_memory() {
     let dir = tempfile::tempdir().unwrap();
     let (app, w) = app(dir.path());
-    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
-    invoke(&w, "apply_edit", json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "typed then ⌘Q" }] }));
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    invoke(
+        &w,
+        "apply_edit",
+        json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "typed then ⌘Q" }] }),
+    );
     waymark_app_lib::on_exit(app.handle());
     std::mem::forget(app); // a quit does not run destructors
     let mut v = waymark_core::Vault::open(dir.path()).unwrap();
     assert_eq!(v.note(&id).unwrap().1, "typed then ⌘Q");
+}
+
+fn try_invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: Value) -> Result<Value, String> {
+    let req = InvokeRequest {
+        cmd: cmd.into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: "tauri://localhost".parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Json(args),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_string(),
+    };
+    get_ipc_response(w, req).map(|b| b.deserialize::<Value>().unwrap()).map_err(|e| format!("{e:?}"))
+}
+
+#[test]
+fn two_devices_sync_through_a_shared_folder() {
+    let (da, db, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = shared.path().to_str().unwrap();
+    let (_a, wa) = app(da.path());
+    let (_b, wb) = app(db.path());
+
+    assert_eq!(invoke(&wa, "sync_inspect", json!({ "folder": folder })), json!(false));
+    assert!(try_invoke(&wa, "sync_setup", json!({ "folder": folder, "passphrase": "short" })).is_err(), "8+ chars");
+    let rk = invoke(&wa, "sync_setup", json!({ "folder": folder, "passphrase": "correct horse" }));
+    assert!(rk.as_str().unwrap().contains('-'));
+    let id = invoke(&wa, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    invoke(&wa, "set_title", json!({ "id": id, "title": "From A" }));
+    invoke(&wa, "sync_now", json!({}));
+    assert_eq!(invoke(&wa, "sync_status", json!({}))["folder"], folder);
+
+    assert_eq!(invoke(&wb, "sync_inspect", json!({ "folder": folder })), json!(true));
+    assert!(try_invoke(&wb, "sync_unlock", json!({ "folder": folder, "secret": "wrong pass" })).is_err());
+    invoke(&wb, "sync_unlock", json!({ "folder": folder, "secret": rk }));
+    invoke(&wb, "sync_unlock", json!({ "folder": folder, "secret": "correct horse" })); // passphrase works too
+    assert_eq!(invoke(&wb, "sync_now", json!({}))["received"], 0, "unlocking already synced");
+    let notes = invoke(&wb, "list_notes", json!({ "filter": { "trashed": false } }));
+    assert_eq!(notes[0]["meta"]["title"], "From A");
+    assert_eq!(invoke(&wb, "sync_status", json!({}))["locked"], false);
 }

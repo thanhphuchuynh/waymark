@@ -186,7 +186,7 @@ impl Vault {
             }
         }
 
-        if report.sent == 1 && state.seq % SNAPSHOT_EVERY == 0 {
+        if report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY) {
             self.write_snapshot(folder, key, &me, &state)?;
         }
         self.prune(folder, key, &me)?;

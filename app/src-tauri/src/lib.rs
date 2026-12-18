@@ -1,4 +1,5 @@
 mod commands;
+mod sync;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,8 +16,9 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Saves in-memory edits about twice a second, so a crash loses at most that much typing.
-fn autosave<R: Runtime>(app: AppHandle<R>) {
+/// Saves in-memory edits about twice a second (a crash loses at most that much typing),
+/// and runs sync when it is due.
+fn background<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(500));
@@ -26,6 +28,7 @@ fn autosave<R: Runtime>(app: AppHandle<R>) {
                     let _ = v.flush();
                 }
             }
+            sync::tick(&app);
         }
     });
 }
@@ -35,15 +38,18 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     // Known folder (tests, WAYMARK_DATA_DIR): manage now, so it exists before any window can invoke.
     let known = data_dir.is_some();
     let b = match data_dir {
-        Some(d) => b.manage(Mutex::new(waymark_core::Vault::open(&d).expect("open vault"))),
+        Some(d) => b
+            .manage(Mutex::new(waymark_core::Vault::open(&d).expect("open vault")))
+            .manage(sync::SyncCtl::load(&d, false)),
         None => b,
     };
     let b = b.setup(move |app| {
         if !known {
             let dir = app.path().app_data_dir()?.join("vault");
             app.manage(Mutex::new(waymark_core::Vault::open(&dir)?));
+            app.manage(sync::SyncCtl::load(&dir, true));
         }
-        autosave(app.handle().clone());
+        background(app.handle().clone());
         Ok(())
     });
     b.invoke_handler(tauri::generate_handler![
@@ -64,18 +70,28 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         commands::delete_notebook,
         commands::tags,
         commands::set_tag_color,
+        sync::sync_status,
+        sync::sync_inspect,
+        sync::sync_setup,
+        sync::sync_unlock,
+        sync::sync_now,
+        sync::sync_disconnect,
+        sync::change_passphrase,
     ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WAYMARK_DATA_DIR points the app at another vault folder (testing, or a second library).
-    builder(tauri::Builder::default(), std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from))
-        .build(tauri::generate_context!())
-        .expect("error while building Waymark")
-        .run(|app, e| {
-            if let RunEvent::Exit = e {
-                on_exit(app);
-            }
-        });
+    builder(
+        tauri::Builder::default().plugin(tauri_plugin_dialog::init()),
+        std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from),
+    )
+    .build(tauri::generate_context!())
+    .expect("error while building Waymark")
+    .run(|app, e| {
+        if let RunEvent::Exit = e {
+            on_exit(app);
+        }
+    });
 }

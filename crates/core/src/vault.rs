@@ -119,6 +119,11 @@ impl Vault {
         Ok(())
     }
 
+    /// When any note last changed (ms), for scheduling sync after a pause in editing.
+    pub fn last_update(&self) -> Result<i64> {
+        self.index.last_update()
+    }
+
     pub fn has_unsaved(&self) -> bool {
         !self.dirty.is_empty()
     }

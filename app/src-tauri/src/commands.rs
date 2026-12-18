@@ -2,7 +2,9 @@
 use std::sync::Mutex;
 
 use tauri::State;
-use waymark_core::{MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, TagDef, TextChange, Vault};
+use waymark_core::{
+    MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, TagDef, TextChange, Vault,
+};
 
 pub type VaultState = Mutex<Vault>;
 type Res<T> = Result<T, String>;
@@ -36,13 +38,25 @@ pub fn note(v: State<VaultState>, id: String) -> Res<NoteWithBody> {
     with(&v, |v| {
         let (meta, _) = v.note(&id)?;
         let (body, version) = v.note_with_version(&id)?;
-        Ok(NoteWithBody { meta, body, version })
+        Ok(NoteWithBody {
+            meta,
+            body,
+            version,
+        })
     })
 }
 
 #[tauri::command]
-pub fn apply_edit(v: State<VaultState>, id: String, changes: Vec<TextChange>, base: Option<String>) -> Res<Edited> {
-    with(&v, |v| v.apply_edit_at(&id, &changes, base.as_deref()).map(|(meta, version)| Edited { meta, version }))
+pub fn apply_edit(
+    v: State<VaultState>,
+    id: String,
+    changes: Vec<TextChange>,
+    base: Option<String>,
+) -> Res<Edited> {
+    with(&v, |v| {
+        v.apply_edit_at(&id, &changes, base.as_deref())
+            .map(|(meta, version)| Edited { meta, version })
+    })
 }
 
 #[tauri::command]

@@ -100,6 +100,11 @@ impl Index {
     }
 
     /// Marks a note as about to be rewritten; `upsert` clears it. A mark left after a crash means the row may be stale.
+    /// Newest `updated_at` of any note (0 when empty).
+    pub fn last_update(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT coalesce(max(updated_at), 0) FROM notes", [], |r| r.get(0))?)
+    }
+
     /// Notes (live or trashed) updated at or after `ms`.
     pub fn changed_since(&self, ms: i64) -> Result<Vec<String>> {
         let mut st = self.conn.prepare("SELECT id FROM notes WHERE updated_at >= ?")?;
