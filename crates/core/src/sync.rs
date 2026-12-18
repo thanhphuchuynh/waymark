@@ -58,6 +58,9 @@ pub struct SyncState {
     /// Doc key (`workspace`, `note:<id>`) → version already sent or received, encoded.
     pub exported: BTreeMap<String, Vec<u8>>,
     pub last_round_ms: i64,
+    /// Image blobs already uploaded or downloaded (blob ids).
+    #[serde(default)]
+    pub blobs: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -186,6 +189,8 @@ impl Vault {
             }
         }
 
+        self.sync_images(folder, key, &mut state, &mut report)?;
+
         if report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY) {
             self.write_snapshot(folder, key, &me, &state)?;
         }
@@ -259,6 +264,43 @@ impl Vault {
         for name in folder.list(&format!("devices/{me}")) {
             if name.trim_end_matches(".bin").parse::<u64>().is_ok_and(|seq| seq <= bound) {
                 folder.remove(&format!("devices/{me}/{name}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Uploads new local images, downloads unknown blobs, removes blobs of collected images.
+    fn sync_images(&mut self, folder: &Folder, key: &Key, state: &mut SyncState, report: &mut SyncReport) -> Result<()> {
+        // The blob name hides the image hash: without the key nobody can test for a known picture.
+        let blob_id = |hash: &str| crate::images::sha256_hex(&[&key.0, hash.as_bytes()]);
+        for hash in self.collect_images(now_ms())? {
+            let id = blob_id(&hash);
+            folder.remove(&format!("blobs/{id}.bin"));
+            state.blobs.remove(&id);
+        }
+        for hash in self.image_hashes() {
+            let id = blob_id(&hash);
+            if !state.blobs.contains(&id) {
+                let rel = format!("blobs/{id}.bin");
+                folder.write(&rel, &seal(key, rel.as_bytes(), &self.image(&hash)?.0))?;
+                state.blobs.insert(id);
+            }
+        }
+        for name in folder.list("blobs") {
+            let id = name.trim_end_matches(".bin").to_string();
+            if state.blobs.contains(&id) {
+                continue;
+            }
+            let rel = format!("blobs/{name}");
+            match folder.read(&rel).and_then(|b| open(key, rel.as_bytes(), &b)) {
+                Ok(bytes) => {
+                    let hash = self.add_image(&bytes)?;
+                    if blob_id(&hash) != id {
+                        return Err(Error::Invalid(format!("blob {id} does not match its content")));
+                    }
+                    state.blobs.insert(id);
+                }
+                Err(_) => report.skipped += 1, // still uploading or damaged: retried next round
             }
         }
         Ok(())

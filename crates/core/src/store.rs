@@ -96,6 +96,10 @@ impl Store {
         write_atomic(&self.root.join("sync.json"), &serde_json::to_vec(s).expect("json"))
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn index_path(&self) -> PathBuf {
         self.root.join("index.sqlite")
     }

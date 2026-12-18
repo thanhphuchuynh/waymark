@@ -1,0 +1,105 @@
+use std::path::Path;
+use waymark_core::crypto::{KdfParams, Key, VaultFile};
+use waymark_core::*;
+
+const DAY: i64 = 24 * 3600 * 1000;
+
+fn png(seed: u8) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+    b.extend([seed; 64]);
+    b
+}
+fn key() -> Key {
+    VaultFile::create("pw", KdfParams { m_kib: 64, t: 1, p: 1 }).1
+}
+fn ins(s: &str) -> Vec<TextChange> {
+    vec![TextChange { from: 0, to: 0, insert: s.into() }]
+}
+fn names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+}
+
+#[test]
+fn image_is_stored_once_by_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let a = v.add_image(&png(1)).unwrap();
+    assert_eq!(a.len(), 64);
+    assert_eq!(v.add_image(&png(1)).unwrap(), a);
+    assert_ne!(v.add_image(&png(2)).unwrap(), a);
+    assert_eq!(names(&dir.path().join("images")).len(), 2);
+    let (bytes, mime) = v.image(&a).unwrap();
+    assert_eq!((bytes, mime), (png(1), "image/png"));
+    assert!(v.image("../../etc/passwd").is_err());
+}
+
+#[test]
+fn non_images_and_huge_files_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(v.add_image(b"<svg onload=alert(1)>").is_err());
+    assert!(v.add_image(b"plain text").is_err());
+    let mut huge = png(0);
+    huge.resize(20 * 1024 * 1024 + 1, 0);
+    assert!(v.add_image(&huge).is_err());
+    assert!(v.add_image(b"\xff\xd8\xff\xe0jpeg").is_ok());
+    assert!(names(&dir.path().join("images")).len() == 1);
+}
+
+struct Two { _d: Vec<tempfile::TempDir>, folder: Folder, key: Key, a: Vault, b: Vault }
+fn two() -> Two {
+    let d: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let (a, b) = (Vault::open(d[0].path()).unwrap(), Vault::open(d[1].path()).unwrap());
+    Two { folder: Folder::new(d[2].path()), key: key(), a, b, _d: d }
+}
+
+#[test]
+fn images_reach_the_other_device_without_revealing_their_hash() {
+    let mut t = two();
+    let h = t.a.add_image(&png(7)).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(&format!("![](wm-img://{h})"))).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let blobs = names(&t.folder.root().join("blobs"));
+    assert_eq!(blobs.len(), 1);
+    assert!(!blobs[0].contains(&h));
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.image(&h).unwrap().0, png(7));
+    t.a.add_image(&png(7)).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(names(&t.folder.root().join("blobs")).len(), 1, "uploaded once");
+}
+
+#[test]
+fn damaged_blob_is_skipped_and_retried() {
+    let mut t = two();
+    let h = t.a.add_image(&png(9)).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let blob = t.folder.root().join("blobs").join(&names(&t.folder.root().join("blobs"))[0]);
+    let good = std::fs::read(&blob).unwrap();
+    std::fs::write(&blob, &good[..good.len() / 2]).unwrap(); // still uploading
+    let r = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(r.skipped >= 1);
+    assert!(t.b.image(&h).is_err());
+    std::fs::write(&blob, &good).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.image(&h).unwrap().0, png(9));
+}
+
+#[test]
+fn unreferenced_images_go_after_grace_but_trashed_references_keep_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let kept = v.add_image(&png(1)).unwrap();
+    let in_trash = v.add_image(&png(2)).unwrap();
+    let orphan = v.add_image(&png(3)).unwrap();
+    let a = v.create_note(None).unwrap().id;
+    v.apply_edit(&a, &ins(&format!("![](wm-img://{kept})"))).unwrap();
+    let b = v.create_note(None).unwrap().id;
+    v.apply_edit(&b, &ins(&format!("see ![x](wm-img://{in_trash})"))).unwrap();
+    v.trash_note(&b).unwrap();
+    assert!(v.collect_images(now_ms()).unwrap().is_empty(), "within the grace period nothing goes");
+    assert_eq!(v.collect_images(now_ms() + 31 * DAY).unwrap(), vec![orphan.clone()]);
+    assert!(v.image(&orphan).is_err());
+    assert!(v.image(&kept).is_ok() && v.image(&in_trash).is_ok());
+}

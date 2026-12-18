@@ -1,5 +1,6 @@
 pub mod crypto;
 mod error;
+mod images;
 mod index;
 mod model;
 mod note;
@@ -10,6 +11,7 @@ mod vault;
 mod workspace;
 
 pub use error::{Error, Result};
+pub use images::MAX_IMAGE_BYTES;
 pub use index::Index;
 pub use sync::{Folder, SNAPSHOT_EVERY, SyncReport, SyncState};
 pub use model::*;

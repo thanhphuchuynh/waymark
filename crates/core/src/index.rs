@@ -100,6 +100,13 @@ impl Index {
     }
 
     /// Marks a note as about to be rewritten; `upsert` clears it. A mark left after a crash means the row may be stale.
+    /// Every note's body (live and trashed): used to find which images are still referenced.
+    pub fn bodies(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT body FROM notes_fts")?;
+        let rows = st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// Newest `updated_at` of any note (0 when empty).
     pub fn last_update(&self) -> Result<i64> {
         Ok(self.conn.query_row("SELECT coalesce(max(updated_at), 0) FROM notes", [], |r| r.get(0))?)
