@@ -165,3 +165,21 @@ fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
     call(&mut v, "set_status", json!({ "id": id, "status": "active" })).unwrap();
     assert!(v.note(&id).unwrap().0.agent, "the agent's own changes still mark it");
 }
+
+#[test]
+fn the_agent_endpoint_refuses_huge_lines_and_uses_a_random_token() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let ep = waymark_core::agent::serve(dir.path(), |_, _| Ok("ok".into())).unwrap();
+    assert_eq!(ep.token.len(), 64);
+    assert!(ep.token.chars().all(|c| c.is_ascii_hexdigit()), "hex of 32 random bytes, not UUIDs");
+    let s = std::net::TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
+    let w = s.try_clone().unwrap();
+    std::thread::spawn(move || { let _ = writeln!(&w, "{}", "x".repeat(2 << 20)); });
+    let mut line = String::new();
+    // Refused either with a reply or by closing on the unread rest; never buffered without limit.
+    match BufReader::new(&s).read_line(&mut line) {
+        Ok(_) => assert!(line.contains("too long"), "{line}"),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
+    }
+}
