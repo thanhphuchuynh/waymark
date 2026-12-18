@@ -1,0 +1,126 @@
+//! One-way Markdown export: every live note as `<notebook path>/<title>.md` with YAML frontmatter.
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::{NoteFilter, Notebook, Result, Vault};
+
+const MANIFEST: &str = ".waymark-export.json";
+
+#[derive(Debug, Default, Serialize)]
+pub struct ExportReport {
+    pub written: usize,
+    /// Files from an earlier export whose note is gone or renamed.
+    pub removed: usize,
+}
+
+/// A safe single path component: no separators, no `..`, no Windows-reserved names.
+fn safe_name(s: &str) -> String {
+    let mut n: String = s.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
+    while n.contains("..") {
+        n = n.replace("..", ".");
+    }
+    let n = n.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let mut n: String = n.chars().take(120).collect();
+    if n.is_empty() {
+        n = "Untitled".into();
+    }
+    let stem = n.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        n.push('_');
+    }
+    n
+}
+
+/// `2026-12-18T09:30:00Z` from Unix ms (proleptic Gregorian, UTC).
+fn iso(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, sod) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", sod / 3600, sod % 3600 / 60, sod % 60)
+}
+
+fn folders(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String, String)>) {
+    for b in books {
+        let dir = if prefix.is_empty() { safe_name(&b.name) } else { format!("{prefix}/{}", safe_name(&b.name)) };
+        let label = out.iter().find(|(_, d, _)| *d == prefix).map(|(_, _, l)| format!("{l}/{}", b.name)).unwrap_or_else(|| b.name.clone());
+        out.push((b.id.clone(), dir.clone(), label));
+        folders(&b.children, &dir, out);
+    }
+}
+
+impl Vault {
+    /// Writes every live note under `dest`. Edits made to the files are not read back (one-way).
+    pub fn export_markdown(&mut self, dest: &Path) -> Result<ExportReport> {
+        let mut dirs = vec![];
+        folders(&self.notebooks(), "", &mut dirs);
+        let mut used: HashSet<String> = HashSet::new();
+        let mut written: BTreeSet<String> = BTreeSet::new();
+        let mut notes = self.list_notes(&NoteFilter::default())?;
+        // Oldest first, so of two same-titled notes the older keeps the plain name on every run.
+        notes.sort_by(|a, b| (a.meta.created_at, &a.meta.id).cmp(&(b.meta.created_at, &b.meta.id)));
+        for s in notes {
+            let (meta, body) = self.note(&s.meta.id)?;
+            let (dir, label) = dirs.iter().find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref()).map(|(_, d, l)| (d.clone(), Some(l.clone()))).unwrap_or_default();
+            let base = safe_name(&meta.title);
+            let mut rel = String::new();
+            for n in 1.. {
+                let name = if n == 1 { format!("{base}.md") } else { format!("{base} ({n}).md") };
+                rel = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+                if used.insert(rel.to_lowercase()) {
+                    break;
+                }
+            }
+            // Images: copy next to the export and point the link at the copy.
+            let up = "../".repeat(rel.matches('/').count());
+            let mut text = body.clone();
+            for hash in crate::images::references(&body).map(String::from).collect::<BTreeSet<_>>() {
+                if let Ok((bytes, mime)) = self.image(&hash) {
+                    let file = format!("_images/{hash}.{}", mime.trim_start_matches("image/").replace("jpeg", "jpg"));
+                    fs::create_dir_all(dest.join("_images"))?;
+                    fs::write(dest.join(&file), bytes)?;
+                    written.insert(file.clone());
+                    text = text.replace(&format!("wm-img://{hash}"), &format!("{up}{file}"));
+                }
+            }
+            let q = |s: &str| serde_json::to_string(s).expect("json");
+            let mut fm = format!("---\nid: {}\ntitle: {}\n", meta.id, q(&meta.title));
+            if let Some(l) = label {
+                fm += &format!("notebook: {}\n", q(&l));
+            }
+            fm += &format!("tags: [{}]\n", meta.tags.iter().map(|t| q(t)).collect::<Vec<_>>().join(", "));
+            if let Some(st) = meta.status {
+                fm += &format!("status: {}\n", st.as_str());
+            }
+            fm += &format!("pinned: {}\ncreated: {}\nupdated: {}\n---\n\n", meta.pinned, iso(meta.created_at), iso(meta.updated_at));
+            let nl = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+            let path = dest.join(&rel);
+            fs::create_dir_all(path.parent().expect("inside dest"))?;
+            fs::write(&path, format!("{fm}{text}{nl}"))?;
+            written.insert(rel);
+        }
+        // Remove what an earlier export wrote and this one didn't; never touch other files.
+        let before: Vec<String> = fs::read(dest.join(MANIFEST)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut removed = 0;
+        for old in before.iter().filter(|p| !written.contains(*p) && !p.contains("..")) {
+            if fs::remove_file(dest.join(old)).is_ok() {
+                removed += 1;
+            }
+        }
+        fs::write(dest.join(MANIFEST), serde_json::to_vec_pretty(&written).expect("json"))?;
+        let md = written.iter().filter(|p| p.ends_with(".md")).count();
+        Ok(ExportReport { written: md, removed })
+    }
+}

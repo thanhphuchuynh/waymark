@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod crypto;
 mod error;
+mod export;
 mod images;
 mod index;
 mod model;
@@ -13,6 +14,7 @@ mod vault;
 mod workspace;
 
 pub use error::{Error, Result};
+pub use export::ExportReport;
 pub use images::MAX_IMAGE_BYTES;
 pub use index::Index;
 pub use sync::{Folder, SNAPSHOT_EVERY, SyncReport, SyncState};
