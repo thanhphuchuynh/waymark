@@ -8,7 +8,7 @@ import { render } from 'solid-js/web'
 import App from './App'
 import { installFakeVault } from './test/fakeVault'
 
-installFakeVault()
+const fake = installFakeVault()
 const body = `# Sync protocol
 
 Each device writes **encrypted change files** to shared storage.
@@ -34,9 +34,10 @@ const seed = async () => {
     await invoke('update_meta', { id: m.id, patch })
   }
   await mk('Encryption design', wm, '# Encryption design\n\nArgon2id → master key, XChaCha20-Poly1305 per file.', { status: 'on_hold', tags: ['crypto'] })
-  await mk('MCP tools', wm, '# MCP tools\n\nsearch_notes, read_note, append_to_note.', { status: 'completed', tags: ['agents'] })
+  await mk('MCP tools', wm, '# MCP tools\n\nsearch_notes, read_note, create_note, update_note.', { status: 'completed', tags: ['agents'] })
   await mk('Sync protocol', wm, body, { status: 'active', tags: ['sync', 'design'], pinned: true })
   await mk('Groceries', null, '- oat milk\n- coffee', {})
+  for (const n of fake.notes.values()) if (n.meta.title === 'MCP tools') n.meta = { ...n.meta, agent: true } // as if an agent edited it
   localStorage.setItem('waymark.expanded', JSON.stringify([work, wm]))
 }
 seed().then(() => render(() => <App />, document.getElementById('root') as HTMLElement))
