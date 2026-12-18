@@ -32,6 +32,9 @@ export interface NoteFilter {
   trashed: boolean
 }
 
+export interface SyncStatus { folder: string | null; locked: boolean; lastSync: number | null; error: string | null }
+export interface SyncReport { sent: number; received: number; skipped: number }
+
 export const api = {
   createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
   note: (id: string) => invoke<NoteWithBody>('note', { id }),
@@ -51,4 +54,11 @@ export const api = {
   deleteNotebook: (id: string) => invoke<void>('delete_notebook', { id }),
   tags: () => invoke<TagDef[]>('tags'),
   setTagColor: (name: string, color: string) => invoke<void>('set_tag_color', { name, color }),
+  syncStatus: () => invoke<SyncStatus>('sync_status'),
+  syncInspect: (folder: string) => invoke<boolean>('sync_inspect', { folder }),
+  syncSetup: (folder: string, passphrase: string) => invoke<string>('sync_setup', { folder, passphrase }),
+  syncUnlock: (folder: string, secret: string) => invoke<void>('sync_unlock', { folder, secret }),
+  syncNow: () => invoke<SyncReport>('sync_now'),
+  syncDisconnect: () => invoke<void>('sync_disconnect'),
+  changePassphrase: (old: string, next: string) => invoke<void>('change_passphrase', { old, new: next }),
 }

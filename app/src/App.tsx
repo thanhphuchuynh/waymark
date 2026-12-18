@@ -3,6 +3,8 @@ import { api, type Notebook, type NoteMeta, type NoteSummary } from './api'
 import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel from './components/InfoPanel'
 import Palette from './components/Palette'
+import SyncPanel from './components/SyncPanel'
+import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { saves } from './lib/saves'
 import { groupByNotebook } from './lib/tree'
@@ -36,6 +38,8 @@ export default function App() {
   const [bodies, setBodies] = createSignal<Record<string, string>>({})
   const [cursor, setCursor] = createSignal<Cursor>()
   const [vimMode, setVimMode] = createSignal<string | null>(null)
+  const [syncOpen, setSyncOpen] = createSignal(false)
+  const [sync, { refetch: refetchSync }] = createResource(() => api.syncStatus().catch(() => null))
 
   // ponytail: loads every live note's summary and groups client-side; add a per-notebook query if 10k-note refreshes get slow.
   const [notes, { refetch: refetchNotes, mutate: setNotes }] = createResource(() => api.listNotes({ trashed: false }), { initialValue: [] })
@@ -117,6 +121,24 @@ export default function App() {
   onMount(() => window.addEventListener('keydown', onKey))
   onCleanup(() => window.removeEventListener('keydown', onKey))
   onCleanup(saves.onSaved(onSaved))
+  // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
+  const offSynced = listen('waymark://synced', () => {
+    refreshAll()
+    refetchSync()
+    panes().forEach((p) => p.active && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
+  }).catch(() => () => {})
+  const onFocus = () => { if (sync()?.folder && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
+  window.addEventListener('focus', onFocus)
+  const poll = setInterval(refetchSync, 5000)
+  onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
+  const syncLabel = () => {
+    const s = sync()
+    if (!s?.folder) return { text: 'Local only', color: 'var(--dim)' }
+    if (s.locked) return { text: 'Sync paused: unlock', color: 'var(--accent)' }
+    if (s.error) return { text: 'Sync problem', color: 'var(--coral)' }
+    const name = s.folder.split(/[\\/]/).filter(Boolean).pop()
+    return { text: `Synced · ${name}${s.lastSync ? ` · ${new Date(s.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`, color: 'var(--teal)' }
+  }
   onCleanup(saves.onFailed((id, e) => {
     setError(`Couldn't save “${titleOf(id) || 'Untitled'}”: ${e}. Showing the last saved version; recent typing was not kept.`)
     window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
@@ -138,6 +160,8 @@ export default function App() {
           <RailButton label="Statuses" on={mode() === 'status'} onClick={() => setMode('status')}><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></RailButton>
           <RailButton label="Tags" on={mode() === 'tags'} onClick={() => setMode('tags')}><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></RailButton>
           <RailButton label="Trash" on={mode() === 'trash'} onClick={() => setMode('trash')}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></RailButton>
+          <div style={{ flex: 1 }} />
+          <RailButton label="Sync settings" on={syncOpen()} onClick={() => setSyncOpen(true)}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
         </div>
 
         <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={notes()} trash={trash()} tags={tags()} activeId={activeId()}
@@ -184,7 +208,9 @@ export default function App() {
       </div>
 
       <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
-        <span style={{ display: 'flex', 'align-items': 'center', gap: '6px' }}><span aria-hidden="true" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: 'var(--dim)' }} />Local only</span>
+        <button onClick={() => setSyncOpen(true)} title={sync()?.error ?? undefined} style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': '11px', color: 'var(--muted)' }}>
+          <span aria-hidden="true" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: syncLabel().color }} />{syncLabel().text}
+        </button>
         <span>{notes().length} notes</span>
         <div style={{ flex: 1 }} />
         <Show when={activeId()}>
@@ -196,6 +222,9 @@ export default function App() {
         </button>
       </footer>
 
+      <Show when={syncOpen()}>
+        <SyncPanel onClose={() => { setSyncOpen(false); refetchSync(); refreshAll() }} />
+      </Show>
       <Show when={palette()}>
         <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
           { label: 'New note', run: () => newNote() },
@@ -204,6 +233,7 @@ export default function App() {
           { label: 'Show Statuses', run: () => setMode('status') },
           { label: 'Show Tags', run: () => setMode('tags') },
           { label: 'Show Trash', run: () => setMode('trash') },
+          { label: 'Sync settings', run: () => setSyncOpen(true) },
         ]} />
       </Show>
     </div>

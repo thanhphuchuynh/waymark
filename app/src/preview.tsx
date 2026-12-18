@@ -53,3 +53,4 @@ if (want) {
   }
   tryOpen()
 }
+if (params.has('sync')) setTimeout(() => (document.querySelector('[aria-label="Sync settings"]') as HTMLElement)?.click(), 300)

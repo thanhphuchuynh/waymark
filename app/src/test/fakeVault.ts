@@ -10,6 +10,7 @@ export function installFakeVault() {
   const books: Book[] = []
   const tags: Record<string, string> = {}
   let seq = 0
+  const sync = { pickedFolder: '' as string | null, existing: false, status: { folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
   const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
   const tree = (parent: string | null): Notebook[] =>
@@ -72,8 +73,19 @@ export function installFakeVault() {
       }
       case 'tags': return Object.entries(tags).map(([name, color]) => ({ name, color }))
       case 'set_tag_color': tags[a.name] = a.color; return null
+      case 'plugin:dialog|open': return sync.pickedFolder
+      case 'sync_status': return sync.status
+      case 'sync_inspect': return sync.existing
+      case 'sync_setup': sync.status = { ...sync.status, folder: a.folder, lastSync: Date.now() }; return 'ABCD-EFGH-JKMN-PQRS'
+      case 'sync_unlock':
+        if (a.secret !== 'correct horse') throw 'wrong passphrase or recovery key'
+        sync.status = { ...sync.status, folder: a.folder, locked: false, lastSync: Date.now() }
+        return null
+      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0 }
+      case 'sync_disconnect': sync.status = { folder: null, locked: false, lastSync: null, error: null }; return null
+      case 'change_passphrase': if (a.old !== 'correct horse') throw 'the current passphrase is wrong'; return null
       default: throw new Error(`unmocked command ${cmd}`)
     }
   })
-  return { notes, books }
+  return { notes, books, sync }
 }
