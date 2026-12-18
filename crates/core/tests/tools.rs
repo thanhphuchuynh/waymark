@@ -143,3 +143,25 @@ fn after_an_agent_edit_the_editor_version_stays_current() {
         "the next keystroke must take the fast path, not a fork"
     );
 }
+
+#[test]
+fn a_rejected_create_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(call(&mut v, "create_note", json!({ "notebook": "A/B", "body": "x" })).is_err());
+    assert!(call(&mut v, "create_note", json!({ "title": "t", "notebook": "A/B", "status": "bogus" })).is_err());
+    assert!(v.list_notes(&NoteFilter::default()).unwrap().is_empty());
+    assert!(v.notebooks().is_empty());
+}
+
+#[test]
+fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let out = call(&mut v, "create_note", json!({ "title": "t" })).unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    v.update_meta(&id, &MetaPatch { status: Some(Some(Status::Completed)), ..Default::default() }).unwrap();
+    assert!(!v.note(&id).unwrap().0.agent);
+    call(&mut v, "set_status", json!({ "id": id, "status": "active" })).unwrap();
+    assert!(v.note(&id).unwrap().0.agent, "the agent's own changes still mark it");
+}

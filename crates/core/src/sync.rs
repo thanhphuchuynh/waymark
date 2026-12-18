@@ -71,6 +71,9 @@ pub struct SyncState {
     /// Image blobs already uploaded or downloaded (blob ids).
     #[serde(default)]
     pub blobs: std::collections::BTreeSet<String>,
+    /// Last image clean-up (Unix ms).
+    #[serde(default)]
+    pub last_gc_ms: i64,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -357,7 +360,12 @@ impl Vault {
     ) -> Result<()> {
         // The blob name hides the image hash: without the key nobody can test for a known picture.
         let blob_id = |hash: &str| crate::images::sha256_hex(&[&key.0, hash.as_bytes()]);
-        for hash in self.collect_images(now_ms())? {
+        // Clean-up reads every note body: once a day is plenty for a 30-day grace period.
+        let gc_due = now_ms() - state.last_gc_ms >= 24 * 3600 * 1000;
+        if gc_due {
+            state.last_gc_ms = now_ms();
+        }
+        for hash in if gc_due { self.collect_images(now_ms())? } else { vec![] } {
             let id = blob_id(&hash);
             folder.remove(&format!("blobs/{id}.bin"));
             state.blobs.remove(&id);
@@ -365,8 +373,12 @@ impl Vault {
         let present: std::collections::HashSet<String> = folder.list("blobs").into_iter().collect();
         for hash in self.image_hashes() {
             let id = blob_id(&hash);
-            // Re-upload if another device collected it while this one still has (and may use) it.
-            if !state.blobs.contains(&id) || !present.contains(&format!("{id}.bin")) {
+            if present.contains(&format!("{id}.bin")) {
+                state.blobs.insert(id); // already there (another device pasted the same image)
+                continue;
+            }
+            // Missing: never uploaded, or another device collected it while this one may still use it.
+            {
                 let rel = format!("blobs/{id}.bin");
                 let Ok((bytes, _)) = self.image(&hash) else {
                     report.skipped += 1;
@@ -426,7 +438,8 @@ impl Vault {
                 touched.push(k.clone());
             }
         }
-        for id in self.workspace.purged() {
+        // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
+        for id in if touched.is_empty() { vec![] } else { self.workspace.purged() } {
             if self.store.read_note(&id).is_ok() {
                 self.purge_local(&id)?;
             }

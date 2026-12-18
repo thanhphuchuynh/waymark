@@ -16,6 +16,8 @@ pub struct Vault {
     pub(crate) notes: HashMap<String, NoteDoc>,
     /// Notes edited in memory but not yet written: typing is applied at once and saved by `flush`.
     dirty: HashSet<String>,
+    /// Note files that couldn't be read when the vault was opened (shown to the user).
+    unreadable: Vec<String>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -51,6 +53,7 @@ impl Vault {
             workspace,
             notes: HashMap::new(),
             dirty: HashSet::new(),
+            unreadable: vec![],
         };
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
@@ -65,13 +68,17 @@ impl Vault {
         self.index.clear()?;
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
-            if let Ok(bytes) = self.store.read_note(id)
-                && let Ok(doc) = NoteDoc::from_snapshot(&bytes)
-            {
-                self.index.upsert(&doc.meta(), &doc.body())?;
+            match self.store.read_note(id).and_then(|b| NoteDoc::from_snapshot(&b)) {
+                Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
+                Err(_) => self.unreadable.push(id.clone()),
             }
         }
         Ok(())
+    }
+
+    /// Note files that couldn't be read when the vault was opened.
+    pub fn unreadable(&self) -> &[String] {
+        &self.unreadable
     }
 
     /// Repairs what a crash between a file write and its index update can leave behind.
@@ -86,10 +93,9 @@ impl Vault {
             .iter()
             .filter(|id| !indexed.contains(*id) || dirty.contains(id))
         {
-            if let Ok(bytes) = self.store.read_note(id)
-                && let Ok(doc) = NoteDoc::from_snapshot(&bytes)
-            {
-                self.index.upsert(&doc.meta(), &doc.body())?;
+            match self.store.read_note(id).and_then(|b| NoteDoc::from_snapshot(&b)) {
+                Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
+                Err(_) => self.unreadable.push(id.clone()),
             }
         }
         Ok(())
@@ -240,7 +246,11 @@ impl Vault {
             }
             patch.tags = Some(clean);
         }
-        self.doc(id)?.patch_meta(&patch, now_ms());
+        let doc = self.doc(id)?;
+        doc.patch_meta(&patch, now_ms());
+        if doc.meta().agent {
+            doc.set_agent(false); // the user's own change; agent tools re-mark after this
+        }
         self.save(id)
     }
 

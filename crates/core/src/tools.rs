@@ -152,13 +152,14 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
             ))
         }
         "create_note" => {
+            let title = need(a, "title")?;
             let st = arg(a, "status").map(status).transpose()?.flatten();
             let nb = match arg(a, "notebook") {
                 Some(p) => v.ensure_notebook_path(p)?,
                 None => None,
             };
             let id = v.create_note(nb.as_deref())?.id;
-            v.set_title(&id, need(a, "title")?)?;
+            v.set_title(&id, title)?;
             if let Some(body) = arg(a, "body") {
                 v.apply_edit(
                     &id,
