@@ -47,6 +47,8 @@ impl Vault {
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
             v.rebuild_index(&ids)?;
+        } else {
+            v.reconcile_index(&ids)?;
         }
         Ok(v)
     }
@@ -55,6 +57,24 @@ impl Vault {
         self.index.clear()?;
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
+            if let Ok(bytes) = self.store.read_note(id)
+                && let Ok(doc) = NoteDoc::from_snapshot(&bytes)
+            {
+                self.index.upsert(&doc.meta(), &doc.body())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Repairs what a crash between a file write and its index update can leave behind.
+    fn reconcile_index(&mut self, ids: &[String]) -> Result<()> {
+        let (indexed, dirty) = self.index.ids()?;
+        let on_disk: std::collections::HashSet<&String> = ids.iter().collect();
+        for id in indexed.iter().filter(|id| !on_disk.contains(id)) {
+            self.index.remove(id)?;
+        }
+        let indexed: std::collections::HashSet<String> = indexed.into_iter().collect();
+        for id in ids.iter().filter(|id| !indexed.contains(*id) || dirty.contains(id)) {
             if let Ok(bytes) = self.store.read_note(id)
                 && let Ok(doc) = NoteDoc::from_snapshot(&bytes)
             {
@@ -77,6 +97,7 @@ impl Vault {
     fn save(&mut self, id: &str) -> Result<NoteMeta> {
         let doc = self.notes.get(id).ok_or_else(|| Error::NotFound(format!("note {id}")))?;
         let meta = doc.meta();
+        self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
         self.index.upsert(&meta, &doc.body())?;
         Ok(meta)

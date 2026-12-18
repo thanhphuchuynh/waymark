@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS notes(
   pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL, snippet TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
+CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
@@ -65,7 +66,7 @@ impl Index {
     }
 
     pub fn clear(&self) -> Result<()> {
-        self.conn.execute_batch("DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts;")?;
+        self.conn.execute_batch("DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM dirty;")?;
         Ok(())
     }
 
@@ -90,14 +91,32 @@ impl Index {
             tx.execute("INSERT INTO note_tags(id, tag) VALUES (?, ?)", params![meta.id, t])?;
         }
         tx.execute("INSERT INTO notes_fts(id, title, body) VALUES (?, ?, ?)", params![meta.id, meta.title, body])?;
+        tx.execute("DELETE FROM dirty WHERE id = ?", [&meta.id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Marks a note as about to be rewritten; `upsert` clears it. A mark left after a crash means the row may be stale.
+    pub fn mark_dirty(&self, id: &str) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO dirty(id) VALUES (?)", [id])?;
+        Ok(())
+    }
+
+    /// Ids that need reindexing at startup: marked dirty, or with a row in neither direction.
+    pub fn ids(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let col = |sql: &str| -> Result<Vec<String>> {
+            let mut st = self.conn.prepare(sql)?;
+            let rows = st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+            Ok(rows)
+        };
+        Ok((col("SELECT id FROM notes")?, col("SELECT id FROM dirty")?))
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM notes WHERE id = ?", [id])?;
         self.conn.execute("DELETE FROM note_tags WHERE id = ?", [id])?;
         self.conn.execute("DELETE FROM notes_fts WHERE id = ?", [id])?;
+        self.conn.execute("DELETE FROM dirty WHERE id = ?", [id])?;
         Ok(())
     }
 

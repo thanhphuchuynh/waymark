@@ -108,3 +108,49 @@ fn title_is_searchable() {
     v.set_title(&n.id, "Sync protocol").unwrap();
     assert_eq!(v.search("title:sync").unwrap()[0].meta.title, "Sync protocol");
 }
+
+fn live(v: &Vault) -> Vec<String> {
+    v.list_notes(&NoteFilter::default()).unwrap().into_iter().map(|s| s.meta.id).collect()
+}
+
+#[test]
+fn note_on_disk_but_missing_from_index_reappears() {
+    // Crash after the snapshot was written but before the index row: the note must not vanish.
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        (v.create_note(None).unwrap().id, v.create_note(None).unwrap().id)
+    };
+    Index::open(&dir.path().join("index.sqlite")).unwrap().remove(&b).unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    let mut ids = live(&v);
+    ids.sort();
+    assert_eq!(ids, vec![a, b]);
+}
+
+#[test]
+fn index_row_without_a_file_is_dropped() {
+    // Crash during Empty Trash after the file was deleted: no ghost row that errors when opened.
+    let dir = tempfile::tempdir().unwrap();
+    let id = Vault::open(dir.path()).unwrap().create_note(None).unwrap().id;
+    std::fs::remove_file(dir.path().join("notes").join(format!("{id}.loro"))).unwrap();
+    assert!(live(&Vault::open(dir.path()).unwrap()).is_empty());
+}
+
+#[test]
+fn edit_written_but_not_indexed_is_reindexed() {
+    // Crash between snapshot write and index update leaves the note marked dirty with a stale row.
+    let dir = tempfile::tempdir().unwrap();
+    let meta = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        let m = v.create_note(None).unwrap();
+        v.set_title(&m.id, "fresh title").unwrap()
+    };
+    let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    ix.upsert(&NoteMeta { title: "stale".into(), ..meta.clone() }, "").unwrap();
+    ix.mark_dirty(&meta.id).unwrap();
+    drop(ix);
+    let v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.search("fresh").unwrap().len(), 1);
+    assert!(v.search("stale").unwrap().is_empty());
+}
