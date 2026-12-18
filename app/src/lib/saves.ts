@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import type { ChangeSet } from '@codemirror/state'
 import { api, type NoteMeta } from '../api'
 import { toTextChanges } from './changes'
@@ -64,4 +65,10 @@ export const saves = {
   onFailed(f: (id: string, err: unknown) => void) { failed.add(f); return () => { failed.delete(f) } },
   /** Tests only. */
   reset() { sessions.forEach((s) => clearTimeout(s.timer)); sessions.clear(); saved.clear(); failed.clear() },
+}
+
+/** The Rust side holds the window open on close/quit and asks for this; it exits after a 2 s cap regardless. */
+export async function flushThenExit() {
+  await saves.flushAll()
+  await invoke('exit_app')
 }

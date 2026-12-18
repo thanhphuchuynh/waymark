@@ -20,3 +20,9 @@ test('preview renders GFM task lists and tables', () => {
 test('wiki links become note links', () => {
   expect(renderMarkdown('see [[Sync protocol]]')).toContain('data-wikilink="Sync protocol"')
 })
+
+test('forms cannot navigate the app window away', () => {
+  const html = renderMarkdown('<form action="https://evil.example"><button>Go</button><textarea></textarea><select></select></form>\n\n- [ ] task')
+  expect(html).not.toMatch(/<form|<button|<textarea|<select/)
+  expect(html).toContain('type="checkbox"') // GFM task lists still render
+})

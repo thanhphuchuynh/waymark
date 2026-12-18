@@ -4,7 +4,8 @@ import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel from './components/InfoPanel'
 import Palette from './components/Palette'
 import Sidebar, { type SideMode } from './components/Sidebar'
-import { saves } from './lib/saves'
+import { listen } from '@tauri-apps/api/event'
+import { flushThenExit, saves } from './lib/saves'
 import { groupByNotebook } from './lib/tree'
 
 type PaneId = 'p1' | 'p2'
@@ -117,6 +118,8 @@ export default function App() {
   onMount(() => window.addEventListener('keydown', onKey))
   onCleanup(() => window.removeEventListener('keydown', onKey))
   onCleanup(saves.onSaved(onSaved))
+  const unlisten = listen('waymark://flush', flushThenExit).catch(() => () => {})
+  onCleanup(() => { unlisten.then((f) => f()) })
   onCleanup(saves.onFailed((id, e) => {
     setError(`Couldn't save “${titleOf(id) || 'Untitled'}”: ${e}. Showing the last saved version; recent typing was not kept.`)
     window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))

@@ -20,5 +20,5 @@ const marked = new Marked({ gfm: true }, {
 /** Markdown → sanitized HTML. The webview can call Tauri commands, so nothing executable survives. */
 export function renderMarkdown(src: string): string {
   const html = marked.parse(src, { async: false }) as string
-  return DOMPurify.sanitize(html, { FORBID_TAGS: ['style'] })
+  return DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select'] })
 }
