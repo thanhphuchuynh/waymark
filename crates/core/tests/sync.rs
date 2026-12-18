@@ -1,6 +1,7 @@
 use std::path::Path;
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
 use waymark_core::*;
+use waymark_core::SNAPSHOT_EVERY;
 
 fn key() -> Key {
     VaultFile::create("pw", KdfParams { m_kib: 64, t: 1, p: 1 }).1
@@ -140,4 +141,57 @@ fn folder_holds_no_plaintext() {
         let b = std::fs::read(&f).unwrap();
         assert!(!b.windows(11).any(|w| w == b"PlainTitleM" || w == b"PlainBodyMa"), "{f:?}");
     }
+}
+
+/// `n` rounds on `v`, each with one new note, so each writes a change file.
+fn rounds(v: &mut Vault, f: &Folder, k: &Key, name: &str, n: usize) {
+    for i in 0..n {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, &format!("{name}{i:02}")).unwrap();
+        v.sync(f, k, name).unwrap();
+    }
+}
+fn change_files(f: &Folder) -> usize {
+    walk(&f.root().join("devices")).len()
+}
+fn device_id(data: &Path) -> String {
+    let s: SyncState = serde_json::from_slice(&std::fs::read(data.join("sync.json")).unwrap()).unwrap();
+    s.device_id
+}
+
+#[test]
+fn new_device_bootstraps_from_snapshot_after_prune() {
+    let mut t = two();
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    assert_eq!(change_files(&t.folder), 0, "alone: everything covered by the snapshot is pruned");
+    rounds(&mut t.a, &t.folder, &t.key, "a", 1); // one file after the snapshot
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize + 1);
+}
+
+#[test]
+fn files_not_yet_read_by_an_active_device_are_kept() {
+    let mut t = two();
+    rounds(&mut t.a, &t.folder, &t.key, "a", 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B has read A's file 1
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    let a_files = walk(&t.folder.root().join("devices")).into_iter().filter(|p| !p.starts_with(t.folder.root().join("devices").join(device_id(t._d[1].path())))).count();
+    assert_eq!(a_files, SNAPSHOT_EVERY as usize, "only file 1 (read by B) may go");
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize + 1);
+}
+
+#[test]
+fn inactive_device_does_not_block_pruning_and_catches_up_later() {
+    let mut t = two();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let b = device_id(t._d[1].path());
+    let rel = format!("devices/{b}/state");
+    let old = serde_json::json!({ "name": "B", "last_seen": 0, "read_upto": {} });
+    std::fs::write(t.folder.root().join(&rel), waymark_core::crypto::seal(&t.key, rel.as_bytes(), old.to_string().as_bytes())).unwrap();
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    let a = device_id(t._d[0].path());
+    assert_eq!(walk(&t.folder.root().join("devices").join(&a)).len(), 0, "B unseen for 90+ days doesn't hold files back");
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B returns
+    assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize);
 }

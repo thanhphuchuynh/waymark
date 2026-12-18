@@ -12,6 +12,9 @@ use crate::crypto::{Key, open, seal};
 use crate::{Error, NoteDoc, Result, Vault, new_id, now_ms};
 
 /// The sync target: a folder that some other tool (iCloud Drive, Dropbox, Syncthing…) replicates.
+/// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
+pub const SNAPSHOT_EVERY: u64 = 50;
+
 pub struct Folder(PathBuf);
 
 impl Folder {
@@ -31,6 +34,13 @@ impl Folder {
     }
     fn read(&self, rel: &str) -> Result<Vec<u8>> {
         Ok(fs::read(self.0.join(rel))?)
+    }
+    fn remove(&self, rel: &str) {
+        let _ = fs::remove_file(self.0.join(rel));
+    }
+    fn list(&self, dir: &str) -> Vec<String> {
+        let Ok(rd) = fs::read_dir(self.0.join(dir)) else { return vec![] };
+        rd.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).filter(|n| n.ends_with(".bin")).collect()
     }
     /// Other devices' ids (directory names under `devices/`).
     fn devices(&self) -> Vec<String> {
@@ -148,11 +158,22 @@ impl Vault {
         self.mark_exported(&mut state, entries.iter().map(|(k, _)| k.clone()));
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
+        let mut snapshots_read = false;
         for dev in folder.devices().into_iter().filter(|d| *d != me) {
             let mut next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
             loop {
                 let rel = format!("devices/{dev}/{}", file_name(next));
-                let Ok(sealed) = folder.read(&rel) else { break };
+                let Ok(sealed) = folder.read(&rel) else {
+                    // Missing file: pruned after a snapshot (new or long-absent device) — catch up from snapshots.
+                    if !snapshots_read {
+                        snapshots_read = true;
+                        if self.import_snapshots(folder, key, &me, &mut state)? {
+                            next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
+                            continue;
+                        }
+                    }
+                    break;
+                };
                 let Ok(entries) = open(key, rel.as_bytes(), &sealed).and_then(|p| decode(&p)) else {
                     report.skipped += 1;
                     break;
@@ -165,6 +186,11 @@ impl Vault {
             }
         }
 
+        if report.sent == 1 && state.seq % SNAPSHOT_EVERY == 0 {
+            self.write_snapshot(folder, key, &me, &state)?;
+        }
+        self.prune(folder, key, &me)?;
+
         // 3. Tell other devices how far this one has read (used for pruning).
         let rel = format!("devices/{me}/state");
         let ds = DeviceState { name: device_name.into(), last_seen: now_ms(), read_upto: state.read_upto.clone() };
@@ -172,6 +198,70 @@ impl Vault {
         state.last_round_ms = round_start;
         self.store.write_sync_state(&state)?;
         Ok(report)
+    }
+
+    /// Full state of every doc plus what it covers: lets new devices skip pruned change files.
+    fn write_snapshot(&mut self, folder: &Folder, key: &Key, me: &str, state: &SyncState) -> Result<()> {
+        let mut covered = state.read_upto.clone();
+        covered.insert(me.to_string(), state.seq);
+        let mut entries = vec![("covered".to_string(), serde_json::to_vec(&covered).expect("json"))];
+        entries.push(("workspace".into(), self.workspace.snapshot()));
+        for id in self.store.note_ids()? {
+            if let Ok(doc) = self.doc(&id) {
+                entries.push((format!("note:{id}"), doc.snapshot()));
+            }
+        }
+        let rel = format!("snapshots/{me}-{}", file_name(state.seq));
+        folder.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
+        for old in folder.list("snapshots").into_iter().filter(|n| n.starts_with(me) && format!("snapshots/{n}") != rel) {
+            folder.remove(&format!("snapshots/{old}"));
+        }
+        Ok(())
+    }
+
+    /// Imports every readable snapshot; raises `read_upto` to what they cover. Returns whether any helped.
+    fn import_snapshots(&mut self, folder: &Folder, key: &Key, me: &str, state: &mut SyncState) -> Result<bool> {
+        let mut helped = false;
+        for name in folder.list("snapshots") {
+            let rel = format!("snapshots/{name}");
+            let Ok(entries) = folder.read(&rel).and_then(|b| open(key, rel.as_bytes(), &b)).and_then(|p| decode(&p)) else {
+                continue;
+            };
+            let Some((_, cov)) = entries.iter().find(|(k, _)| k == "covered") else { continue };
+            let covered: BTreeMap<String, u64> = serde_json::from_slice(cov).map_err(|e| Error::Invalid(e.to_string()))?;
+            let touched = self.import_entries(&entries)?;
+            self.mark_exported(state, touched.into_iter());
+            for (dev, seq) in covered.into_iter().filter(|(d, _)| d != me) {
+                let cur = state.read_upto.entry(dev).or_insert(0);
+                if seq > *cur {
+                    *cur = seq;
+                    helped = true;
+                }
+            }
+        }
+        Ok(helped)
+    }
+
+    /// Deletes own change files that the newest own snapshot covers and every active device has read.
+    fn prune(&self, folder: &Folder, key: &Key, me: &str) -> Result<()> {
+        let Some(snap) = folder.list("snapshots").into_iter().filter(|n| n.starts_with(me)).max() else { return Ok(()) };
+        let mut bound: u64 = snap.trim_end_matches(".bin").rsplit('-').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let cutoff = now_ms() - 90 * 24 * 3600 * 1000;
+        for dev in folder.devices().into_iter().filter(|d| d != me) {
+            let rel = format!("devices/{dev}/state");
+            let read = folder.read(&rel).ok().and_then(|b| open(key, rel.as_bytes(), &b).ok());
+            match read.and_then(|p| serde_json::from_slice::<DeviceState>(&p).ok()) {
+                Some(ds) if ds.last_seen < cutoff => {} // inactive: re-bootstraps from the snapshot if it returns
+                Some(ds) => bound = bound.min(ds.read_upto.get(me).copied().unwrap_or(0)),
+                None => bound = 0, // unknown progress: keep everything
+            }
+        }
+        for name in folder.list(&format!("devices/{me}")) {
+            if name.trim_end_matches(".bin").parse::<u64>().is_ok_and(|seq| seq <= bound) {
+                folder.remove(&format!("devices/{me}/{name}"));
+            }
+        }
+        Ok(())
     }
 
     fn mark_exported(&mut self, state: &mut SyncState, keys: impl Iterator<Item = String>) {

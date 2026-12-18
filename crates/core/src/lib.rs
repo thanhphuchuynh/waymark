@@ -11,7 +11,7 @@ mod workspace;
 
 pub use error::{Error, Result};
 pub use index::Index;
-pub use sync::{Folder, SyncReport, SyncState};
+pub use sync::{Folder, SNAPSHOT_EVERY, SyncReport, SyncState};
 pub use model::*;
 pub use note::NoteDoc;
 pub use query::{Query, parse_query};
