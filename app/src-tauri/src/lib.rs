@@ -26,16 +26,29 @@ fn background<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            if let Some(v) = app.try_state::<commands::VaultState>() {
-                let mut v = v.lock().unwrap_or_else(|p| p.into_inner());
-                if v.has_unsaved() {
-                    let _ = v.flush();
-                }
-            }
+            autosave(&app);
             sync::tick(&app);
             export::tick(&app);
         }
     });
+}
+
+/// Last autosave error, shown in the status bar until a save succeeds.
+#[derive(Default)]
+pub struct SaveError(Mutex<Option<String>>);
+
+/// Writes in-memory edits to disk; a failure is kept for the UI instead of being dropped.
+pub fn autosave<R: Runtime>(app: &AppHandle<R>) {
+    let (Some(v), Some(e)) = (app.try_state::<commands::VaultState>(), app.try_state::<SaveError>()) else { return };
+    let mut v = v.lock().unwrap_or_else(|p| p.into_inner());
+    if v.has_unsaved() {
+        *e.0.lock().unwrap_or_else(|p| p.into_inner()) = v.flush().err().map(|e| format!("Couldn't save your notes: {e}"));
+    }
+}
+
+#[tauri::command]
+fn save_status(e: tauri::State<SaveError>) -> Option<String> {
+    e.0.lock().ok().and_then(|g| g.clone())
 }
 
 /// Answers `wm-img://localhost/<hash>`: images stored in the vault, nothing else.
@@ -70,7 +83,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     }) {
         eprintln!("waymark: agent endpoint unavailable: {e}");
     }
-    let b = b.manage(vault).manage(VaultLock(lock)).manage(sync::SyncCtl::load(&dir, keychain)).manage(export::ExportCtl::load(&dir)).setup(move |app| {
+    let b = b.manage(vault).manage(VaultLock(lock)).manage(sync::SyncCtl::load(&dir, keychain)).manage(export::ExportCtl::load(&dir)).manage(SaveError::default()).setup(move |app| {
         let _ = notify.set(app.handle().clone());
         background(app.handle().clone());
         Ok(())
@@ -78,6 +91,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     let b = b.register_uri_scheme_protocol("wm-img", |ctx, req| serve_image(ctx.app_handle(), req.uri().path()));
     b.invoke_handler(tauri::generate_handler![
         commands::add_image,
+        save_status,
         export::export_markdown,
         export::export_status,
         export::export_stop_mirror,

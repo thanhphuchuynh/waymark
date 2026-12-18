@@ -183,3 +183,32 @@ fn export_writes_markdown_and_mirror_follows_edits() {
     waymark_app_lib::export::tick_now(&_app.handle().clone()); // what the background loop does after edits settle
     assert!(out.path().join("Renamed.md").exists() && !out.path().join("Hello.md").exists());
 }
+
+#[test]
+fn setup_refuses_a_folder_with_waymark_data_whose_vault_file_isnt_downloaded() {
+    let (dir, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir_all(shared.path().join("devices/abc")).unwrap();
+    std::fs::write(shared.path().join(".vault.json.icloud"), b"placeholder").unwrap();
+    let (_app, w) = app(dir.path());
+    let r = try_invoke(&w, "sync_setup", json!({ "folder": shared.path(), "passphrase": "long enough" }));
+    assert!(r.unwrap_err().contains("already holds Waymark"));
+    assert!(!shared.path().join("vault.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_autosave_is_reported_not_swallowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    let notes = dir.path().join("notes");
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o500)).unwrap();
+    invoke(&w, "apply_edit", json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "hi" }] }));
+    waymark_app_lib::autosave(&app.handle().clone());
+    let err = invoke(&w, "save_status", json!({}));
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(err.as_str().is_some_and(|e| !e.is_empty()), "{err}");
+    waymark_app_lib::autosave(&app.handle().clone());
+    assert_eq!(invoke(&w, "save_status", json!({})), Value::Null, "cleared once saving works again");
+}

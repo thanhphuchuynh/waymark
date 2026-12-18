@@ -129,7 +129,8 @@ export default function App() {
   }).catch(() => () => {})
   const onFocus = () => { if (sync()?.folder && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
-  const poll = setInterval(refetchSync, 5000)
+  const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
+  const poll = setInterval(() => { refetchSync(); refetchSave() }, 5000)
   onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
   const syncLabel = () => {
     const s = sync()
@@ -152,6 +153,9 @@ export default function App() {
         <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5', display: 'flex', gap: '12px' }}>
           <span style={{ flex: 1 }}>{error()}</span><button onClick={() => setError('')}>Dismiss</button>
         </div>
+      </Show>
+      <Show when={saveError()}>
+        <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5' }}>{saveError()} Waymark keeps your edits in memory and retries; don't quit until this goes away.</div>
       </Show>
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>

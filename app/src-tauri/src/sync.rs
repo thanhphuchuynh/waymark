@@ -148,6 +148,11 @@ pub fn sync_setup<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: St
     if sync_inspect(folder.clone()) {
         return Err("this folder already holds a Waymark vault: unlock it instead".into());
     }
+    // vault.json may be a cloud placeholder (iCloud "Optimize storage") or still downloading.
+    let f = Path::new(&folder);
+    if ["devices", "snapshots", "blobs", ".vault.json.icloud"].iter().any(|n| f.join(n).exists()) {
+        return Err("this folder already holds Waymark data, but its vault.json isn't downloaded yet: wait for your cloud app to finish, then unlock it".into());
+    }
     let (vf, key, recovery) = VaultFile::create(&passphrase, KdfParams::default());
     std::fs::write(vault_json(&folder), serde_json::to_vec_pretty(&vf).expect("json")).map_err(err)?;
     ctl.activate(&folder, key)?;

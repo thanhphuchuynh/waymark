@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
-import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { installFakeVault } from './test/fakeVault'
 
@@ -142,4 +142,15 @@ test('notes an agent changed carry an amber dot until the user edits them', asyn
   const { emit } = await import('@tauri-apps/api/event')
   await emit('waymark://synced') // what the app's agent endpoint sends after a tool call
   expect(await library().findByLabelText('Edited by an agent')).toBeTruthy()
+})
+
+test('a failing background save is shown until saving works again', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vault.sync.saveError = "Couldn't save your notes: disk full"
+  render(() => <App />)
+  expect(await screen.findByText(/disk full/)).toBeTruthy()
+  vault.sync.saveError = null
+  await vi.advanceTimersByTimeAsync(5000)
+  await waitFor(() => expect(screen.queryByText(/disk full/)).toBeNull())
+  vi.useRealTimers()
 })

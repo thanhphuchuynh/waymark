@@ -58,6 +58,7 @@ export const api = {
   setTagColor: (name: string, color: string) => invoke<void>('set_tag_color', { name, color }),
   addImage: (bytes: Uint8Array) => invoke<string>('add_image', bytes),
   syncStatus: () => invoke<SyncStatus>('sync_status'),
+  saveStatus: () => invoke<string | null>('save_status'),
   exportMarkdown: (folder: string, mirror: boolean) => invoke<{ written: number; removed: number }>('export_markdown', { folder, mirror }),
   exportStatus: () => invoke<{ mirror: string | null }>('export_status'),
   exportStopMirror: () => invoke<void>('export_stop_mirror'),
