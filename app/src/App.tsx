@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, For, type JSX, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
 import { api, type Notebook, type NoteMeta, type NoteSummary } from './api'
 import EditorPane, { type Cursor } from './components/EditorPane'
 import InfoPanel from './components/InfoPanel'
@@ -71,6 +71,8 @@ export default function App() {
     updatePane(where, () => ({ id: where, tabs, active }))
   }
   const closeEverywhere = (noteId: string) => panes().forEach((p) => { if (p.tabs.includes(noteId)) closeTab(p.id, noteId) })
+  // Notes that land in Trash (directly or with their notebook) lose their tabs.
+  createEffect(on(trash, (t) => t.forEach((n) => closeEverywhere(n.meta.id)), { defer: true }))
   const split = () => {
     const current = activeId()
     if (!pane('p2')) setPanes((ps) => [...ps, { id: 'p2', tabs: [] }])

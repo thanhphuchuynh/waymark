@@ -1,4 +1,4 @@
-import { createSignal, For, type JSX, Show } from 'solid-js'
+import { createEffect, createSignal, For, type JSX, Show } from 'solid-js'
 import { api, type Notebook, type NoteSummary, type Status, type TagDef } from '../api'
 
 export type SideMode = 'notes' | 'status' | 'tags' | 'trash'
@@ -59,6 +59,18 @@ export default function Sidebar(props: {
     setExpanded(next)
     localStorage.setItem('waymark.expanded', JSON.stringify([...next]))
   }
+  // Reveal the active note: expand its notebook chain (or Unfiled) like an editor's file tree.
+  createEffect(() => {
+    const id = props.activeId
+    const note = id && props.notes.find((n) => n.meta.id === id)
+    if (!note) return
+    const parents = new Map<string, string | null>()
+    const walk = (bs: Notebook[], parent: string | null) => bs.forEach((b) => { parents.set(b.id, parent); walk(b.children, b.id) })
+    walk(props.notebooks, null)
+    let key: string | null = note.meta.notebookId && parents.has(note.meta.notebookId) ? note.meta.notebookId : null
+    if (key === null) { if (!isOpen('unfiled')) toggle('unfiled', true); return }
+    while (key) { if (!isOpen(key)) toggle(key, true); key = parents.get(key) ?? null }
+  })
   const run = (p: Promise<unknown>) => p.then(props.onChanged).catch(props.onChanged)
 
   const onDrop = (e: DragEvent, target: string | null) => {

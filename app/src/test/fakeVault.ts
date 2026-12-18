@@ -1,0 +1,79 @@
+// In-memory stand-in for the Rust Vault, served through Tauri's IPC mock.
+// Mirrors the behaviors the UI relies on; the real Vault is covered by Rust tests.
+import { mockIPC } from '@tauri-apps/api/mocks'
+import type { NoteFilter, NoteMeta, Notebook, TextChange } from '../api'
+
+type Book = { id: string; name: string; parent: string | null }
+
+export function installFakeVault() {
+  const notes = new Map<string, { meta: NoteMeta; body: string }>()
+  const books: Book[] = []
+  const tags: Record<string, string> = {}
+  let seq = 0
+  const now = () => Date.now() + seq
+  const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
+  const tree = (parent: string | null): Notebook[] =>
+    books.filter((b) => b.parent === parent).map((b) => ({ id: b.id, name: b.name, children: tree(b.id) }))
+  const summary = (id: string) => ({ meta: notes.get(id)!.meta, snippet: notes.get(id)!.body.slice(0, 160) })
+  const get = (id: string) => { const n = notes.get(id); if (!n) throw new Error(`not found: note ${id}`); return n }
+  const touch = (id: string) => { get(id).meta = { ...get(id).meta, updatedAt: now() } ; return get(id).meta }
+
+  mockIPC((cmd, a: any) => {
+    seq++
+    switch (cmd) {
+      case 'create_note': {
+        const id = `n${seq}`
+        notes.set(id, { body: '', meta: { id, title: '', notebookId: a.notebookId, tags: [], status: null, pinned: false, trashed: false, createdAt: now(), updatedAt: now() } })
+        return notes.get(id)!.meta
+      }
+      case 'note': return { meta: get(a.id).meta, body: get(a.id).body }
+      case 'apply_edit': {
+        const n = get(a.id)
+        for (const c of [...(a.changes as TextChange[])].reverse()) n.body = n.body.slice(0, c.from) + c.insert + n.body.slice(c.to)
+        return touch(a.id)
+      }
+      case 'set_title': get(a.id).meta = { ...get(a.id).meta, title: a.title }; return touch(a.id)
+      case 'update_meta': {
+        const p = a.patch
+        const m = { ...get(a.id).meta }
+        if ('notebookId' in p) m.notebookId = p.notebookId
+        if ('status' in p) m.status = p.status
+        if ('pinned' in p) m.pinned = p.pinned
+        if (p.tags) { m.tags = [...new Set(p.tags.map((t: string) => t.trim().toLowerCase()).filter(Boolean))] as string[]; m.tags.forEach((t) => (tags[t] ??= '#7AA7FF')) }
+        get(a.id).meta = m
+        return touch(a.id)
+      }
+      case 'trash_note': get(a.id).meta = { ...get(a.id).meta, trashed: true }; return touch(a.id)
+      case 'restore_note': {
+        const m = get(a.id).meta
+        const orphan = m.notebookId && !books.some((b) => b.id === m.notebookId)
+        get(a.id).meta = { ...m, trashed: false, notebookId: orphan ? null : m.notebookId }
+        return touch(a.id)
+      }
+      case 'empty_trash': { const gone = [...notes.values()].filter((n) => n.meta.trashed); gone.forEach((n) => notes.delete(n.meta.id)); return gone.length }
+      case 'list_notes': {
+        const f = a.filter as NoteFilter
+        const inBooks = f.notebookId ? desc(f.notebookId) : null
+        return [...notes.values()].filter((n) => n.meta.trashed === f.trashed && (!inBooks || inBooks.includes(n.meta.notebookId ?? '')) && (!f.tag || n.meta.tags.includes(f.tag)) && (!f.status || n.meta.status === f.status)).map((n) => summary(n.meta.id))
+      }
+      case 'search': {
+        const words = String(a.query).toLowerCase().replace(/["*()^]/g, ' ').split(/\s+/).filter((w) => w && !w.includes(':') && w !== '-')
+        return [...notes.values()].filter((n) => !n.meta.trashed && words.length && words.every((w) => (n.meta.title + ' ' + n.body).toLowerCase().includes(w))).map((n) => summary(n.meta.id))
+      }
+      case 'notebooks': return tree(null)
+      case 'create_notebook': { const id = `b${seq}`; books.push({ id, name: a.name, parent: a.parent }); return id }
+      case 'rename_notebook': books.find((b) => b.id === a.id)!.name = a.name; return null
+      case 'move_notebook': books.find((b) => b.id === a.id)!.parent = a.parent; return null
+      case 'delete_notebook': {
+        const gone = desc(a.id)
+        notes.forEach((n) => { if (gone.includes(n.meta.notebookId ?? '')) n.meta = { ...n.meta, trashed: true } })
+        for (let i = books.length - 1; i >= 0; i--) if (gone.includes(books[i].id)) books.splice(i, 1)
+        return null
+      }
+      case 'tags': return Object.entries(tags).map(([name, color]) => ({ name, color }))
+      case 'set_tag_color': tags[a.name] = a.color; return null
+      default: throw new Error(`unmocked command ${cmd}`)
+    }
+  })
+  return { notes, books }
+}

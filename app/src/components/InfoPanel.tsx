@@ -40,13 +40,13 @@ export default function InfoPanel(props: {
                 <button style={{ 'text-align': 'left', 'padding-left': `${(h.level - 1) * 12}px`, color: h.level === 1 ? 'var(--text)' : 'var(--text-2)' }}
                   onClick={() => window.dispatchEvent(new CustomEvent(GOTO_EVENT, { detail: { id: m().id, line: h.line } }))}>{h.text}</button>
               )}</For>}>
-              <label style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                <span class="label">Status</span>
-                <select class="field" value={m().status ?? ''} onChange={(e) => update({ status: (e.currentTarget.value || null) as Status | null })}>
+              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                <span class="label" aria-hidden="true">Status</span>
+                <select class="field" aria-label="Status" value={m().status ?? ''} onChange={(e) => update({ status: (e.currentTarget.value || null) as Status | null })}>
                   <option value="">No status</option>
                   <For each={STATUS_ROWS}>{(s) => <option value={s.status}>{s.name}</option>}</For>
                 </select>
-              </label>
+              </div>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                 <span class="label">Tags</span>
                 <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px' }}>
@@ -60,13 +60,13 @@ export default function InfoPanel(props: {
                   </label>
                 </div>
               </div>
-              <label style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-                <span class="label">Notebook</span>
-                <select class="field" value={m().notebookId ?? ''} onChange={(e) => update({ notebookId: e.currentTarget.value || null })}>
+              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+                <span class="label" aria-hidden="true">Notebook</span>
+                <select class="field" aria-label="Notebook" value={m().notebookId ?? ''} onChange={(e) => update({ notebookId: e.currentTarget.value || null })}>
                   <option value="">Unfiled</option>
                   <For each={props.books}>{(b) => <option value={b.id}>{b.label}</option>}</For>
                 </select>
-              </label>
+              </div>
               <button class="field" aria-pressed={m().pinned} onClick={() => update({ pinned: !m().pinned })}
                 style={{ 'align-self': 'flex-start', color: m().pinned ? 'var(--accent)' : 'var(--text-2)' }}>{m().pinned ? 'Pinned' : 'Pin to top'}</button>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
