@@ -14,7 +14,7 @@ export interface NoteMeta {
   updatedAt: number
 }
 export interface NoteSummary { meta: NoteMeta; snippet: string }
-export interface NoteWithBody { meta: NoteMeta; body: string }
+export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
 export interface TextChange { from: number; to: number; insert: string }
 export interface MetaPatch {
@@ -35,7 +35,8 @@ export interface NoteFilter {
 export const api = {
   createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
   note: (id: string) => invoke<NoteWithBody>('note', { id }),
-  applyEdit: (id: string, changes: TextChange[]) => invoke<NoteMeta>('apply_edit', { id, changes }),
+  applyEdit: (id: string, changes: TextChange[], base?: string) =>
+    invoke<{ meta: NoteMeta; version: string }>('apply_edit', { id, changes, base: base ?? null }),
   setTitle: (id: string, title: string) => invoke<NoteMeta>('set_title', { id, title }),
   updateMeta: (id: string, patch: MetaPatch) => invoke<NoteMeta>('update_meta', { id, patch }),
   trashNote: (id: string) => invoke<NoteMeta>('trash_note', { id }),

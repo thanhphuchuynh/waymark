@@ -4,7 +4,8 @@ import { toTextChanges } from './changes'
 
 // One save queue per note, shared by every pane showing it, so edits reach the Vault
 // in the order they were typed whichever pane they came from.
-type Session = { pending: ChangeSet | null; title?: string; timer?: number; queue: Promise<void>; gen: number }
+// `version`: the core's version token for the text the editor shows minus `pending`.
+type Session = { pending: ChangeSet | null; title?: string; timer?: number; queue: Promise<void>; gen: number; version?: string }
 
 const sessions = new Map<string, Session>()
 const saved = new Set<(m: NoteMeta) => void>()
@@ -34,6 +35,10 @@ export const saves = {
     s.title = title
     schedule(id, s)
   },
+  /** Called when a pane loads the note: later edits are relative to this version. */
+  setVersion(id: string, version: string) {
+    session(id).version = version
+  },
   /** Unsent edits, relative to the last body sent to the Vault. */
   pending: (id: string) => sessions.get(id)?.pending ?? null,
   flush(id: string): Promise<void> {
@@ -48,7 +53,11 @@ export const saves = {
       if (gen !== s.gen) return // built on a save that failed: its offsets no longer match
       try {
         let m: NoteMeta | undefined
-        if (pending) m = await api.applyEdit(id, toTextChanges(pending))
+        if (pending) {
+          const r = await api.applyEdit(id, toTextChanges(pending), s.version)
+          s.version = r.version
+          m = r.meta
+        }
         if (title !== undefined) m = await api.setTitle(id, title)
         if (m) saved.forEach((f) => f(m!))
       } catch (e) {

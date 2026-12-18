@@ -17,6 +17,13 @@ fn with<T>(v: &State<VaultState>, f: impl FnOnce(&mut Vault) -> waymark_core::Re
 pub struct NoteWithBody {
     meta: NoteMeta,
     body: String,
+    version: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct Edited {
+    meta: NoteMeta,
+    version: String,
 }
 
 #[tauri::command]
@@ -26,12 +33,16 @@ pub fn create_note(v: State<VaultState>, notebook_id: Option<String>) -> Res<Not
 
 #[tauri::command]
 pub fn note(v: State<VaultState>, id: String) -> Res<NoteWithBody> {
-    with(&v, |v| v.note(&id).map(|(meta, body)| NoteWithBody { meta, body }))
+    with(&v, |v| {
+        let (meta, _) = v.note(&id)?;
+        let (body, version) = v.note_with_version(&id)?;
+        Ok(NoteWithBody { meta, body, version })
+    })
 }
 
 #[tauri::command]
-pub fn apply_edit(v: State<VaultState>, id: String, changes: Vec<TextChange>) -> Res<NoteMeta> {
-    with(&v, |v| v.apply_edit(&id, &changes))
+pub fn apply_edit(v: State<VaultState>, id: String, changes: Vec<TextChange>, base: Option<String>) -> Res<Edited> {
+    with(&v, |v| v.apply_edit_at(&id, &changes, base.as_deref()).map(|(meta, version)| Edited { meta, version }))
 }
 
 #[tauri::command]

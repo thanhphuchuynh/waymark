@@ -11,6 +11,8 @@ beforeEach(() => {
   mockIPC((cmd, args: any) => {
     calls.push({ cmd, args })
     if (failNext) { failNext = false; throw new Error('disk full') }
+    const meta = { id: args.id, title: args.title ?? '', notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 0, updatedAt: 1 }
+    if (cmd === 'apply_edit') return { meta, version: `v-after-${calls.length}` }
     return { id: args.id, title: args.title ?? '', notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 0, updatedAt: 1 }
   })
 })
@@ -52,4 +54,13 @@ test('edits reach the core on the next tick, without waiting for a pause in typi
   saves.edit('n1', insert(0, 0, 'x'))
   await new Promise((r) => setTimeout(r, 5))
   expect(calls.map((c) => c.cmd)).toEqual(['apply_edit'])
+})
+
+test('each batch carries the version its offsets refer to', async () => {
+  saves.setVersion('n1', 'v0')
+  saves.edit('n1', insert(0, 0, 'a'))
+  await saves.flush('n1')
+  saves.edit('n1', insert(1, 1, 'b'))
+  await saves.flush('n1')
+  expect(calls.map((c) => c.args.base)).toEqual(['v0', 'v-after-1'])
 })
