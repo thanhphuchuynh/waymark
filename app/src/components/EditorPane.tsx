@@ -2,22 +2,25 @@ import { autocompletion, type CompletionContext } from '@codemirror/autocomplete
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { ChangeSet, Compartment, EditorState } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorState, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
 import { api, type NoteMeta } from '../api'
-import { toTextChanges } from '../lib/changes'
 import { formatChange, type FormatKind } from '../lib/format'
+import { saves } from '../lib/saves'
 import { GOTO_EVENT } from './InfoPanel'
 import Preview from './Preview'
 
 type Mode = 'source' | 'preview'
 export type Cursor = { line: number; col: number }
-/** Fired on window after any save, so another pane showing the same note can refresh. */
-export const SAVED_EVENT = 'waymark:note-saved'
+/** Edits made in one pane, replayed into any other pane showing the same note. */
+const MIRROR_EVENT = 'waymark:mirror'
+/** Ask every pane showing a note to reload it from the Vault (after a failed save). */
+export const RELOAD_EVENT = 'waymark:reload'
+const Mirrored = Annotation.define<boolean>()
 
 const FORMATS: { kind: FormatKind; glyph: string; label: string; weight?: number }[] = [
   { kind: 'h1', glyph: 'H1', label: 'Heading 1', weight: 600 }, { kind: 'h2', glyph: 'H2', label: 'Heading 2', weight: 600 },
@@ -76,29 +79,8 @@ export default function EditorPane(props: {
   // Set only when a note loads, so a late save never overwrites what is being typed.
   const [titleDraft, setTitleDraft] = createSignal('')
 
-  // Edits are composed into one pre-batch ChangeSet and sent at most every 300 ms, in order.
-  let pending: ChangeSet | null = null
-  let pendingId = ''
-  let timer: number | undefined
-  let queue: Promise<unknown> = Promise.resolve()
-
-  const saved = (m: NoteMeta) => {
-    props.onSaved(m)
-    window.dispatchEvent(new CustomEvent(SAVED_EVENT, { detail: { id: m.id, origin: props.paneId } }))
-  }
-
-  const flush = () => {
-    clearTimeout(timer)
-    if (!pending) return queue
-    const changes = toTextChanges(pending)
-    const id = pendingId
-    pending = null
-    queue = queue.then(() => api.applyEdit(id, changes)).then(saved).catch(() => {
-      // Out of sync with the stored note: reload it rather than keep editing a stale copy.
-      if (id === props.noteId) load(id)
-    })
-    return queue
-  }
+  // Saving goes through the shared per-note queue (lib/saves); this pane only feeds it.
+  const flush = () => saves.flush(props.noteId)
 
   const wikiSource = async (ctx: CompletionContext) => {
     const m = ctx.matchBefore(/\[\[[^\]\n]*/)
@@ -136,32 +118,44 @@ export default function EditorPane(props: {
       EditorView.updateListener.of((u) => {
         if (u.selectionSet || u.docChanged) reportCursor(u.state)
         if (!u.docChanged) return
-        pending = pending ? pending.compose(u.changes) : u.changes
-        pendingId = props.noteId
         const body = u.state.doc.toString()
         setText(body)
         props.onBody(body)
-        clearTimeout(timer)
-        timer = window.setTimeout(flush, 300)
+        if (u.transactions.some((t) => t.annotation(Mirrored))) return
+        saves.edit(props.noteId, u.changes)
+        window.dispatchEvent(new CustomEvent(MIRROR_EVENT, { detail: { id: props.noteId, origin: props.paneId, changes: u.changes.toJSON() } }))
       }),
       EditorView.domEventHandlers({ blur: () => { flush() }, focus: () => { props.onFocus() } }),
     ],
   })
 
   const load = async (id: string) => {
+    await saves.flush(id)
     const n = await api.note(id)
     if (id !== props.noteId) return
+    // Edits typed in another pane while this one was loading are not in n.body yet.
+    let body = n.body
+    const p = saves.pending(id)
+    if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
-    setText(n.body)
+    setText(body)
     props.onSaved(n.meta)
-    props.onBody(n.body)
-    view?.setState(makeState(n.body))
+    props.onBody(body)
+    view?.setState(makeState(body))
     attachVim()
   }
 
-  const onExternalSave = (e: Event) => {
-    const { id, origin } = (e as CustomEvent).detail
-    if (id === props.noteId && origin !== props.paneId && !pending) load(id)
+  const onMirror = (e: Event) => {
+    const { id, origin, changes } = (e as CustomEvent).detail
+    if (id !== props.noteId || origin === props.paneId || !view) return
+    const cs = ChangeSet.fromJSON(changes)
+    if (cs.length === view.state.doc.length) view.dispatch({ changes: cs, annotations: Mirrored.of(true) })
+    else load(id) // this copy drifted: resync from the Vault
+  }
+  const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId) }
+  const onTitleMirror = (e: Event) => {
+    const { id, origin, title } = (e as CustomEvent).detail
+    if (id === props.noteId && origin !== props.paneId) setTitleDraft(title)
   }
   const onGoto = (e: Event) => {
     const { id, line } = (e as CustomEvent).detail
@@ -181,14 +175,18 @@ export default function EditorPane(props: {
 
   onMount(() => {
     view = new EditorView({ parent: host, state: makeState('') })
-    window.addEventListener(SAVED_EVENT, onExternalSave)
+    window.addEventListener(MIRROR_EVENT, onMirror)
+    window.addEventListener(RELOAD_EVENT, onReload)
+    window.addEventListener('waymark:title', onTitleMirror)
     window.addEventListener(GOTO_EVENT, onGoto)
     window.addEventListener('waymark:toggle-vim', toggleVim)
   })
-  createEffect(on(() => props.noteId, async (id) => { await flush(); load(id) }))
+  createEffect(on(() => props.noteId, (id) => { load(id) }))
   onCleanup(() => {
     flush()
-    window.removeEventListener(SAVED_EVENT, onExternalSave)
+    window.removeEventListener(MIRROR_EVENT, onMirror)
+    window.removeEventListener(RELOAD_EVENT, onReload)
+    window.removeEventListener('waymark:title', onTitleMirror)
     window.removeEventListener(GOTO_EVENT, onGoto)
     window.removeEventListener('waymark:toggle-vim', toggleVim)
     view?.destroy()
@@ -202,12 +200,10 @@ export default function EditorPane(props: {
     view.focus()
   }
 
-  let titleTimer: number | undefined
   const onTitle = (v: string) => {
     setTitleDraft(v)
-    clearTimeout(titleTimer)
-    const id = props.noteId
-    titleTimer = window.setTimeout(() => api.setTitle(id, v).then(saved), 300)
+    saves.title(props.noteId, v)
+    window.dispatchEvent(new CustomEvent('waymark:title', { detail: { id: props.noteId, origin: props.paneId, title: v } }))
   }
 
   return (

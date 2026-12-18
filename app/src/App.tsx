@@ -1,9 +1,10 @@
 import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
 import { api, type Notebook, type NoteMeta, type NoteSummary } from './api'
-import EditorPane, { type Cursor } from './components/EditorPane'
+import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel from './components/InfoPanel'
 import Palette from './components/Palette'
 import Sidebar, { type SideMode } from './components/Sidebar'
+import { saves } from './lib/saves'
 import { groupByNotebook } from './lib/tree'
 
 type PaneId = 'p1' | 'p2'
@@ -115,6 +116,11 @@ export default function App() {
   }
   onMount(() => window.addEventListener('keydown', onKey))
   onCleanup(() => window.removeEventListener('keydown', onKey))
+  onCleanup(saves.onSaved(onSaved))
+  onCleanup(saves.onFailed((id, e) => {
+    setError(`Couldn't save “${titleOf(id) || 'Untitled'}”: ${e}. Showing the last saved version; recent typing was not kept.`)
+    window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
+  }))
 
   const words = () => { const b = bodies()[activeId() ?? '']?.trim(); return b ? b.split(/\s+/).length : 0 }
 

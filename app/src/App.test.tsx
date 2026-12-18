@@ -88,3 +88,33 @@ test('status set in the info panel shows the note under that status', async () =
   fireEvent.click(activeGroup)
   await library().findByText('Untitled')
 })
+
+test('typing in two panes on the same note keeps both copies and the saved note identical', async () => {
+  const { EditorView } = await import('@codemirror/view')
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  await screen.findByRole('region', { name: 'Right pane' })
+  await new Promise((r) => setTimeout(r, 50))
+  const views = [...document.querySelectorAll('.cm-editor')].map((el) => EditorView.findFromDOM(el as HTMLElement)!)
+  expect(views.length).toBe(2)
+  views[0].dispatch({ changes: { from: 0, insert: 'hello ' } })
+  views[1].dispatch({ changes: { from: views[1].state.doc.length, insert: 'world' } })
+  expect(views[0].state.doc.toString()).toBe('hello world')
+  expect(views[1].state.doc.toString()).toBe('hello world')
+  await waitFor(() => expect([...vault.notes.values()][0].body).toBe('hello world'), { timeout: 2000 })
+})
+
+test('a save that fails is reported, not silently dropped', async () => {
+  const { EditorView } = await import('@codemirror/view')
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  vault.notes.clear() // the Vault now rejects every save of this note
+  view.dispatch({ changes: { from: 0, insert: 'lost?' } })
+  const alert = await screen.findByRole('alert', {}, { timeout: 2000 })
+  expect(alert.textContent).toContain("Couldn't save")
+})
