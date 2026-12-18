@@ -130,3 +130,16 @@ test('pasting an image file inserts a link to the stored image', async () => {
   fireEvent.paste(view.contentDOM, { clipboardData: { files: [file], types: ['Files'], getData: () => '' } })
   await waitFor(() => expect(view.state.doc.toString()).toBe(`![](wm-img://${'a'.repeat(64)})\n`))
 })
+
+test('notes an agent changed carry an amber dot until the user edits them', async () => {
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  const title = await screen.findByPlaceholderText('Untitled')
+  fireEvent.input(title, { target: { value: 'Agent notes' } })
+  await waitFor(() => expect(library().getByText('Agent notes')).toBeTruthy(), { timeout: 2000 })
+  const n = [...vault.notes.values()][0]
+  n.meta = { ...n.meta, agent: true }
+  const { emit } = await import('@tauri-apps/api/event')
+  await emit('waymark://synced') // what the app's agent endpoint sends after a tool call
+  expect(await library().findByLabelText('Edited by an agent')).toBeTruthy()
+})

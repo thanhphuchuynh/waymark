@@ -12,6 +12,8 @@ export interface NoteMeta {
   trashed: boolean
   createdAt: number
   updatedAt: number
+  /** Last changed by an agent through MCP. */
+  agent?: boolean
 }
 export interface NoteSummary { meta: NoteMeta; snippet: string }
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }

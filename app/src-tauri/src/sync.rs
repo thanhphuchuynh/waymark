@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
-use waymark_core::{Folder, SyncReport, Vault, now_ms};
+use waymark_core::{Folder, SyncReport, now_ms};
 
 type Res<T> = Result<T, String>;
 const KEYCHAIN_SERVICE: &str = "app.waymark.desktop";

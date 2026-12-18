@@ -100,6 +100,9 @@ export default function Sidebar(props: {
           onClick={() => props.onOpen(p.n.meta.id)} style={{ 'padding-left': `${8 + p.depth * 14 + 17}px` }}>
           <span aria-hidden="true" style={{ width: '7px', height: '7px', 'border-radius': '50%', 'flex-shrink': 0, border: `1.5px solid ${d()?.color ?? 'var(--dim)'}`, background: d()?.filled ? d()!.color : 'transparent' }} />
           <span style={{ flex: 1, overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', color: p.n.meta.title ? undefined : 'var(--faint)' }}>{p.n.meta.title || 'Untitled'}</span>
+          <Show when={p.n.meta.agent}>
+            <span role="img" aria-label="Edited by an agent" title="Edited by an agent" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: 'var(--accent)', 'flex-shrink': 0 }} />
+          </Show>
           <Show when={p.n.meta.pinned}><span class="label" style={{ color: 'var(--accent)' }}>pin</span></Show>
           <span class="label">{ago(p.n.meta.updatedAt)}</span>
         </button>

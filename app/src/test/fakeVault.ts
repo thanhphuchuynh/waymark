@@ -87,6 +87,6 @@ export function installFakeVault() {
       case 'change_passphrase': if (a.old !== 'correct horse') throw 'the current passphrase is wrong'; return null
       default: throw new Error(`unmocked command ${cmd}`)
     }
-  })
+  }, { shouldMockEvents: true })
   return { notes, books, sync }
 }
