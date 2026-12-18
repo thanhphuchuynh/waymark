@@ -34,7 +34,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_markdown(vault: State<VaultState>, ctl: State<ExportCtl>, folder: PathBuf, mirror: bool) -> Result<ExportReport, String> {
     let r = vault.lock().map_err(err)?.export_markdown(&folder).map_err(err)?;
     *ctl.exported_at.lock().map_err(err)? = now_ms();

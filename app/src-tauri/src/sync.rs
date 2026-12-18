@@ -140,7 +140,7 @@ pub fn sync_inspect(folder: String) -> bool {
 }
 
 /// New sync vault in an empty folder. Returns the recovery key, to show once.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_setup<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: String, passphrase: String) -> Res<String> {
     if passphrase.chars().count() < 8 {
         return Err("use a passphrase of at least 8 characters".into());
@@ -161,7 +161,7 @@ pub fn sync_setup<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: St
 }
 
 /// Joins an existing vault with its passphrase or recovery key.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_unlock<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: String, secret: String) -> Res<()> {
     let vf: VaultFile = serde_json::from_slice(&std::fs::read(vault_json(&folder)).map_err(err)?).map_err(err)?;
     let key = vf.unlock(&secret).or_else(|_| vf.unlock_recovery(&secret)).map_err(|_| "wrong passphrase or recovery key".to_string())?;
@@ -169,7 +169,7 @@ pub fn sync_unlock<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: S
     run(&app).map(|_| ())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_now<R: Runtime>(app: AppHandle<R>) -> Res<SyncReport> {
     run(&app)
 }
@@ -188,7 +188,7 @@ pub fn sync_disconnect(ctl: State<SyncCtl>) -> Res<()> {
 }
 
 /// Re-wraps the master key: nothing is re-encrypted, other devices keep working.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn change_passphrase(ctl: State<SyncCtl>, old: String, new: String) -> Res<()> {
     if new.chars().count() < 8 {
         return Err("use a passphrase of at least 8 characters".into());
