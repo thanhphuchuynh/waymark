@@ -75,6 +75,37 @@ impl NoteDoc {
         self.touch(now);
     }
 
+    /// Version token for the current text (hex-encoded Loro frontiers).
+    pub fn version(&self) -> String {
+        self.doc.oplog_frontiers().encode().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
+    /// other edits were merged since: they are applied on a fork at `base` and merged back.
+    /// Returns the version matching the editor's text afterwards.
+    pub fn apply_changes_at(&mut self, changes: &[TextChange], base: Option<&str>, now: i64) -> Result<String> {
+        let base = match base {
+            None => None,
+            Some(hex) => {
+                let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+                Some(bytes.and_then(|b| loro::Frontiers::decode(&b).ok()).ok_or_else(|| Error::Invalid("bad version".into()))?)
+            }
+        };
+        match base {
+            Some(f) if f != self.doc.oplog_frontiers() => {
+                let mut fork = NoteDoc { doc: self.doc.fork_at(&f).map_err(loro_err)? };
+                fork.apply_changes(changes, now)?;
+                let updates = fork.doc.export(ExportMode::updates(&self.doc.oplog_vv())).map_err(loro_err)?;
+                self.doc.import(&updates).map_err(loro_err)?;
+                Ok(fork.version())
+            }
+            _ => {
+                self.apply_changes(changes, now)?;
+                Ok(self.version())
+            }
+        }
+    }
+
     pub fn apply_changes(&mut self, changes: &[TextChange], now: i64) -> Result<()> {
         let text = self.doc.get_text("body");
         let units: Vec<u16> = text.to_string().encode_utf16().collect();

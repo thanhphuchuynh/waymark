@@ -192,3 +192,22 @@ fn crash_before_flush_leaves_index_matching_disk() {
     assert!(v.search("written").unwrap().is_empty());
     assert_eq!(live(&v), vec![id]);
 }
+
+#[test]
+fn edit_typed_against_an_older_version_lands_where_it_was_typed() {
+    // The editor showed "hello"; meanwhile sync merged "X" at the start. The editor's next
+    // keystrokes use offsets into "hello" and must not be shifted onto the wrong characters.
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let (_, base) = v.apply_edit_at(&id, &ins("hello"), None).unwrap();
+    v.apply_edit(&id, &ins("X")).unwrap(); // stands in for a change imported by sync
+    let at = |i: usize, s: &str| vec![TextChange { from: i, to: i, insert: s.into() }];
+    let (_, v1) = v.apply_edit_at(&id, &at(5, " world"), Some(&base)).unwrap();
+    let (_, _) = v.apply_edit_at(&id, &at(11, "!"), Some(&v1)).unwrap(); // editor text: "hello world"
+    assert_eq!(v.note(&id).unwrap().1, "Xhello world!");
+    let (body, version) = v.note_with_version(&id).unwrap();
+    assert_eq!(body, "Xhello world!");
+    v.apply_edit_at(&id, &at(13, "?"), Some(&version)).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "Xhello world!?");
+}
