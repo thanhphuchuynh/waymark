@@ -35,6 +35,8 @@ struct Config {
 pub struct SyncCtl {
     active: Mutex<Option<Active>>,
     status: Mutex<SyncStatus>,
+    /// Start of the last round, successful or not: a failing round waits like a good one.
+    attempted: Mutex<i64>,
     config_path: PathBuf,
     /// Off for tests and WAYMARK_DATA_DIR libraries: never touch the user's real keychain there.
     use_keychain: bool,
@@ -57,6 +59,7 @@ impl SyncCtl {
         let ctl = SyncCtl {
             active: Mutex::new(None),
             status: Mutex::new(SyncStatus::default()),
+            attempted: Mutex::new(0),
             config_path: data_dir.join("sync-config.json"),
             use_keychain,
         };
@@ -95,6 +98,7 @@ pub fn run<R: Runtime>(app: &AppHandle<R>) -> Res<SyncReport> {
     let active = ctl.active.lock().unwrap();
     let Some(a) = active.as_ref() else { return Err("sync is not set up".into()) };
     let started = now_ms();
+    *ctl.attempted.lock().unwrap() = started;
     let result = app.state::<crate::commands::VaultState>().lock().map_err(err)?.sync(&a.folder, &a.key, &device_name());
     let mut st = ctl.status.lock().unwrap();
     match &result {
@@ -116,7 +120,7 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>) {
     if ctl.active.lock().unwrap().is_none() {
         return;
     }
-    let last = ctl.status.lock().unwrap().last_sync.unwrap_or(0);
+    let last = ctl.status.lock().unwrap().last_sync.unwrap_or(0).max(*ctl.attempted.lock().unwrap());
     let edited = app.state::<crate::commands::VaultState>().lock().ok().and_then(|v| v.last_update().ok()).unwrap_or(0);
     let now = now_ms();
     if now - last >= INTERVAL_MS || (edited > last && now - edited >= AFTER_EDIT_MS) {

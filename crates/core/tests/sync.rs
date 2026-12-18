@@ -195,3 +195,71 @@ fn inactive_device_does_not_block_pruning_and_catches_up_later() {
     t.b.sync(&t.folder, &t.key, "B").unwrap(); // B returns
     assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize);
 }
+
+fn mtimes(dir: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(mtimes(&p));
+        } else if p.file_name().is_some_and(|n| n != "sync.json") {
+            out.push((p.clone(), e.metadata().unwrap().modified().unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn an_idle_round_rewrites_nothing_even_with_snapshots_present() {
+    let mut t = two();
+    let d = tempfile::tempdir().unwrap();
+    let mut b = Vault::open(d.path()).unwrap();
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize + 1);
+    b.sync(&t.folder, &t.key, "B").unwrap();
+    b.sync(&t.folder, &t.key, "B").unwrap();
+    let before = mtimes(d.path());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let r = b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(r.received, 0);
+    let after = mtimes(d.path());
+    let changed: Vec<_> = before.iter().zip(&after).filter(|(x, y)| x != y).map(|(x, _)| &x.0).collect();
+    assert!(changed.is_empty() && before.len() == after.len(), "idle round rewrote {changed:?}");
+}
+
+#[test]
+fn a_round_that_fails_after_sending_never_reuses_its_file_number() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    // Make the end of A's next round fail: its device state path is blocked by a directory.
+    let state = t.folder.root().join("devices").join(device_id(t._d[0].path())).join("state");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    t.a.apply_edit(&id, &ins(0, "x")).unwrap();
+    assert!(t.a.sync(&t.folder, &t.key, "A").is_err());
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B reads A's file with "x"
+    std::fs::remove_dir(&state).unwrap();
+    for c in ["y", "z"] {
+        let at = t.a.note(&id).unwrap().1.len();
+        t.a.apply_edit(&id, &ins(at, c)).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert_eq!(t.b.note(&id).unwrap().1, "xyz");
+}
+
+#[test]
+fn a_bad_blob_is_skipped_and_the_round_still_succeeds() {
+    let mut t = two();
+    let rel = "blobs/0000.bin";
+    std::fs::create_dir_all(t.folder.root().join("blobs")).unwrap();
+    std::fs::write(t.folder.root().join(rel), waymark_core::crypto::seal(&t.key, rel.as_bytes(), b"not an image")).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "still syncs").unwrap();
+    let r = t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(r.skipped, 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["still syncs"]);
+}

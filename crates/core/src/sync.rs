@@ -132,6 +132,7 @@ impl Vault {
         let mut state: SyncState = self.store.read_sync_state()?.unwrap_or_default();
         if state.device_id.is_empty() {
             state.device_id = new_id();
+            self.store.write_sync_state(&state)?; // one identity per vault, even if this round fails
         }
         let me = state.device_id.clone();
         let round_start = now_ms();
@@ -159,6 +160,8 @@ impl Vault {
             report.sent = 1;
         }
         self.mark_exported(&mut state, entries.iter().map(|(k, _)| k.clone()));
+        // Persist at once: a later failure must never make the next round reuse this file number.
+        self.store.write_sync_state(&state)?;
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
         let mut snapshots_read = false;
@@ -167,8 +170,11 @@ impl Vault {
             loop {
                 let rel = format!("devices/{dev}/{}", file_name(next));
                 let Ok(sealed) = folder.read(&rel) else {
-                    // Missing file: pruned after a snapshot (new or long-absent device) — catch up from snapshots.
-                    if !snapshots_read {
+                    // Usually just "nothing new". It means "pruned" only for a device we've never read
+                    // or when later files exist: then catch up from snapshots, once per round.
+                    let pruned = !state.read_upto.contains_key(&dev)
+                        || folder.list(&format!("devices/{dev}")).iter().any(|n| n.trim_end_matches(".bin").parse::<u64>().is_ok_and(|q| q > next));
+                    if pruned && !snapshots_read {
                         snapshots_read = true;
                         if self.import_snapshots(folder, key, &me, &mut state)? {
                             next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
@@ -184,6 +190,7 @@ impl Vault {
                 let touched = self.import_entries(&entries)?;
                 self.mark_exported(&mut state, touched.into_iter());
                 state.read_upto.insert(dev.clone(), next);
+                self.store.write_sync_state(&state)?;
                 report.received += 1;
                 next += 1;
             }
@@ -282,7 +289,11 @@ impl Vault {
             let id = blob_id(&hash);
             if !state.blobs.contains(&id) {
                 let rel = format!("blobs/{id}.bin");
-                folder.write(&rel, &seal(key, rel.as_bytes(), &self.image(&hash)?.0))?;
+                let Ok((bytes, _)) = self.image(&hash) else {
+                    report.skipped += 1;
+                    continue;
+                };
+                folder.write(&rel, &seal(key, rel.as_bytes(), &bytes))?;
                 state.blobs.insert(id);
             }
         }
@@ -293,13 +304,13 @@ impl Vault {
             }
             let rel = format!("blobs/{name}");
             match folder.read(&rel).and_then(|b| open(key, rel.as_bytes(), &b)) {
-                Ok(bytes) => {
-                    let hash = self.add_image(&bytes)?;
-                    if blob_id(&hash) != id {
-                        return Err(Error::Invalid(format!("blob {id} does not match its content")));
+                // A blob that isn't an image or doesn't match its name is skipped, never fatal.
+                Ok(bytes) => match self.add_image(&bytes) {
+                    Ok(hash) if blob_id(&hash) == id => {
+                        state.blobs.insert(id);
                     }
-                    state.blobs.insert(id);
-                }
+                    _ => report.skipped += 1,
+                },
                 Err(_) => report.skipped += 1, // still uploading or damaged: retried next round
             }
         }
@@ -323,9 +334,12 @@ impl Vault {
         let mut touched = vec![];
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
+            let before = self.workspace.doc().oplog_vv();
             self.workspace.doc().import(bytes).map_err(|e| Error::Loro(e.to_string()))?;
-            self.save_workspace()?;
-            touched.push(k.clone());
+            if self.workspace.doc().oplog_vv() != before {
+                self.save_workspace()?;
+                touched.push(k.clone());
+            }
         }
         for id in self.workspace.purged() {
             if self.store.read_note(&id).is_ok() {
@@ -338,7 +352,13 @@ impl Vault {
                 continue;
             }
             match self.doc(id) {
-                Ok(doc) => doc.doc().import(bytes).map(|_| ()).map_err(|e| Error::Loro(e.to_string()))?,
+                Ok(doc) => {
+                    let before = doc.doc().oplog_vv();
+                    doc.doc().import(bytes).map_err(|e| Error::Loro(e.to_string()))?;
+                    if doc.doc().oplog_vv() == before {
+                        continue; // already had all of it (e.g. from a snapshot): nothing to write
+                    }
+                }
                 Err(Error::NotFound(_)) => {
                     let doc = NoteDoc::from_updates(bytes)?;
                     if doc.meta().id != id {
