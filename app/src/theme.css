@@ -1,0 +1,30 @@
+:root {
+  --bg: #111418; --bg-side: #0f1216; --bg-list: #13161b; --bg-editor: #15181d;
+  --bg-raise: #1c2028; --bg-sel: #1f242d; --line: #222731; --line-strong: #2a303b;
+  --text: #e6e8eb; --text-strong: #f1f3f5; --text-2: #c9ced6; --muted: #9aa1ac; --faint: #858d99;
+  --accent: #f2a93b; --teal: #5fc4a6; --blue: #7aa7ff; --coral: #e07a5f;
+  --mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 13px/1.45 Inter, system-ui, sans-serif; overflow: hidden; }
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; padding: 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chip { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #1e232b; color: #aeb4be; }
+.field { height: 28px; padding: 0 8px; border-radius: 6px; background: var(--bg-raise); border: 1px solid var(--line-strong); }
+.seg { display: flex; padding: 3px; gap: 2px; border-radius: 8px; background: var(--bg-side); border: 1px solid var(--line); }
+.seg button { height: 26px; padding: 0 12px; border-radius: 6px; color: var(--muted); font-size: 12px; }
+.seg button[aria-pressed='true'] { background: #232833; color: var(--text); }
+.preview { padding: 24px 32px; overflow: auto; line-height: 1.6; color: var(--text-2); font-size: 14px; }
+.preview h1, .preview h2, .preview h3 { color: var(--text-strong); letter-spacing: -0.01em; }
+.preview h1 { font-size: 26px; margin: 0 0 12px; }
+.preview code { font-family: var(--mono); font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #1e232b; color: var(--teal); }
+.preview pre { background: #0f1216; border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; }
+.preview pre code { padding: 0; background: none; color: var(--text-2); }
+.preview a { color: var(--blue); }
+.preview table { border-collapse: collapse; }
+.preview th, .preview td { border: 1px solid var(--line-strong); padding: 4px 10px; }
+.preview input[type='checkbox'] { accent-color: var(--accent); }
+.preview li:has(> input[type='checkbox']) { list-style: none; margin-left: -20px; }
