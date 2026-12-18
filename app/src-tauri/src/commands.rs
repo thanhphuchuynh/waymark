@@ -6,7 +6,7 @@ use waymark_core::{
     MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, TagDef, TextChange, Vault,
 };
 
-pub type VaultState = Mutex<Vault>;
+pub type VaultState = std::sync::Arc<Mutex<Vault>>;
 type Res<T> = Result<T, String>;
 
 fn with<T>(v: &State<VaultState>, f: impl FnOnce(&mut Vault) -> waymark_core::Result<T>) -> Res<T> {

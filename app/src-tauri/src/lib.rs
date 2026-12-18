@@ -2,14 +2,17 @@ mod commands;
 mod sync;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use tauri::{AppHandle, Builder, Manager, RunEvent, Runtime};
+use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime};
+
+/// Held for the app's lifetime: `waymark-mcp` opens the vault itself only when this is free.
+struct VaultLock(#[allow(dead_code)] std::fs::File);
 
 /// Writes edits still held in memory. Runs at exit: macOS Quit skips every earlier hook.
 pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(v) = app.try_state::<Mutex<waymark_core::Vault>>()
+    if let Some(v) = app.try_state::<commands::VaultState>()
         && let Err(e) = v.lock().unwrap_or_else(|p| p.into_inner()).flush()
     {
         eprintln!("waymark: could not save on exit: {e}");
@@ -22,7 +25,7 @@ fn background<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            if let Some(v) = app.try_state::<Mutex<waymark_core::Vault>>() {
+            if let Some(v) = app.try_state::<commands::VaultState>() {
                 let mut v = v.lock().unwrap_or_else(|p| p.into_inner());
                 if v.has_unsaved() {
                     let _ = v.flush();
@@ -36,7 +39,7 @@ fn background<R: Runtime>(app: AppHandle<R>) {
 /// Answers `wm-img://localhost/<hash>`: images stored in the vault, nothing else.
 pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::Response<Vec<u8>> {
     let hash = path.trim_start_matches('/');
-    let found = app.try_state::<Mutex<waymark_core::Vault>>().and_then(|v| v.lock().ok()?.image(hash).ok());
+    let found = app.try_state::<commands::VaultState>().and_then(|v| v.lock().ok()?.image(hash).ok());
     let b = tauri::http::Response::builder();
     match found {
         Some((bytes, mime)) => b.status(200).header("content-type", mime).header("cache-control", "max-age=31536000, immutable").body(bytes),
@@ -47,20 +50,26 @@ pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::R
 
 /// Registers every command. The vault is opened at `data_dir`, or in the app data folder.
 pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<R> {
-    // Known folder (tests, WAYMARK_DATA_DIR): manage now, so it exists before any window can invoke.
-    let known = data_dir.is_some();
-    let b = match data_dir {
-        Some(d) => b
-            .manage(Mutex::new(waymark_core::Vault::open(&d).expect("open vault")))
-            .manage(sync::SyncCtl::load(&d, false)),
-        None => b,
-    };
-    let b = b.setup(move |app| {
-        if !known {
-            let dir = app.path().app_data_dir()?.join("vault");
-            app.manage(Mutex::new(waymark_core::Vault::open(&dir)?));
-            app.manage(sync::SyncCtl::load(&dir, true));
+    let keychain = data_dir.is_none();
+    let dir = data_dir.unwrap_or_else(waymark_core::agent::default_data_dir);
+    // One writer per vault: a second Waymark (or waymark-mcp mid-call) holding it is waited for briefly.
+    let lock = waymark_core::agent::lock_vault_waiting(&dir, Duration::from_secs(5))
+        .expect("another Waymark window is already using this vault");
+    let vault: commands::VaultState = Arc::new(Mutex::new(waymark_core::Vault::open(&dir).expect("open vault")));
+    let notify: Arc<OnceLock<AppHandle<R>>> = Arc::default();
+    let (v, n) = (vault.clone(), notify.clone());
+    // Agents (waymark-mcp) send tool calls here while the app runs; the UI is told to refresh.
+    if let Err(e) = waymark_core::agent::serve(&dir, move |tool, args| {
+        let out = waymark_core::tools::call(&mut v.lock().unwrap_or_else(|p| p.into_inner()), tool, args);
+        if let Some(app) = n.get() {
+            let _ = app.emit("waymark://synced", ());
         }
+        out
+    }) {
+        eprintln!("waymark: agent endpoint unavailable: {e}");
+    }
+    let b = b.manage(vault).manage(VaultLock(lock)).manage(sync::SyncCtl::load(&dir, keychain)).setup(move |app| {
+        let _ = notify.set(app.handle().clone());
         background(app.handle().clone());
         Ok(())
     });

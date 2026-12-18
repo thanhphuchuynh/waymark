@@ -147,3 +147,23 @@ fn pasted_image_bytes_are_stored_and_served() {
     assert_eq!(ok.body(), &png);
     assert_eq!(waymark_app_lib::serve_image(app.handle(), "/../../secret").status(), 404);
 }
+
+#[test]
+fn agents_reach_the_running_app_and_need_its_token() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let reply = waymark_core::agent::call_app(dir.path(), "create_note", &json!({ "title": "via app" })).expect("app listening");
+    assert!(reply.unwrap().starts_with("Created note"));
+    let notes = invoke(&w, "list_notes", json!({ "filter": { "trashed": false } }));
+    assert_eq!(notes[0]["meta"]["title"], "via app");
+    assert_eq!(notes[0]["meta"]["agent"], true);
+    assert!(waymark_core::agent::lock_vault(dir.path()).is_err(), "the app holds the vault lock");
+
+    let ep: Value = serde_json::from_slice(&std::fs::read(dir.path().join("app-endpoint.json")).unwrap()).unwrap();
+    let s = std::net::TcpStream::connect(("127.0.0.1", ep["port"].as_u64().unwrap() as u16)).unwrap();
+    writeln!(&s, "{}", json!({ "token": "guess", "tool": "list_tags", "args": {} })).unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    assert!(line.contains("bad token"), "{line}");
+}

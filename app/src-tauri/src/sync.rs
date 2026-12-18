@@ -95,7 +95,7 @@ pub fn run<R: Runtime>(app: &AppHandle<R>) -> Res<SyncReport> {
     let active = ctl.active.lock().unwrap();
     let Some(a) = active.as_ref() else { return Err("sync is not set up".into()) };
     let started = now_ms();
-    let result = app.state::<Mutex<Vault>>().lock().map_err(err)?.sync(&a.folder, &a.key, &device_name());
+    let result = app.state::<crate::commands::VaultState>().lock().map_err(err)?.sync(&a.folder, &a.key, &device_name());
     let mut st = ctl.status.lock().unwrap();
     match &result {
         Ok(r) => {
@@ -117,7 +117,7 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     let last = ctl.status.lock().unwrap().last_sync.unwrap_or(0);
-    let edited = app.state::<Mutex<Vault>>().lock().ok().and_then(|v| v.last_update().ok()).unwrap_or(0);
+    let edited = app.state::<crate::commands::VaultState>().lock().ok().and_then(|v| v.last_update().ok()).unwrap_or(0);
     let now = now_ms();
     if now - last >= INTERVAL_MS || (edited > last && now - edited >= AFTER_EDIT_MS) {
         let _ = run(app);
