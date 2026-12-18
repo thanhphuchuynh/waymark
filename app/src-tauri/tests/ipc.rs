@@ -125,3 +125,25 @@ fn two_devices_sync_through_a_shared_folder() {
     assert_eq!(notes[0]["meta"]["title"], "From A");
     assert_eq!(invoke(&wb, "sync_status", json!({}))["locked"], false);
 }
+
+#[test]
+fn pasted_image_bytes_are_stored_and_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 32]].concat();
+    let req = InvokeRequest {
+        cmd: "add_image".into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: "tauri://localhost".parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Raw(png.clone()),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_string(),
+    };
+    let hash: String = get_ipc_response(&w, req).unwrap().deserialize().unwrap();
+    let ok = waymark_app_lib::serve_image(app.handle(), &format!("/{hash}"));
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.headers()["content-type"], "image/png");
+    assert_eq!(ok.body(), &png);
+    assert_eq!(waymark_app_lib::serve_image(app.handle(), "/../../secret").status(), 404);
+}

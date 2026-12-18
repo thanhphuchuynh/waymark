@@ -59,6 +59,15 @@ pub fn apply_edit(
     })
 }
 
+/// Stores a pasted or dropped image, sent as the raw request body. Returns its hash.
+#[tauri::command]
+pub fn add_image(v: State<VaultState>, request: tauri::ipc::Request<'_>) -> Res<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("send the image as raw bytes".into());
+    };
+    with(&v, |v| v.add_image(bytes))
+}
+
 #[tauri::command]
 pub fn set_title(v: State<VaultState>, id: String, title: String) -> Res<NoteMeta> {
     with(&v, |v| v.set_title(&id, &title))

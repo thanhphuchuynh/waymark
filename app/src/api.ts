@@ -54,6 +54,7 @@ export const api = {
   deleteNotebook: (id: string) => invoke<void>('delete_notebook', { id }),
   tags: () => invoke<TagDef[]>('tags'),
   setTagColor: (name: string, color: string) => invoke<void>('set_tag_color', { name, color }),
+  addImage: (bytes: Uint8Array) => invoke<string>('add_image', bytes),
   syncStatus: () => invoke<SyncStatus>('sync_status'),
   syncInspect: (folder: string) => invoke<boolean>('sync_inspect', { folder }),
   syncSetup: (folder: string, passphrase: string) => invoke<string>('sync_setup', { folder, passphrase }),

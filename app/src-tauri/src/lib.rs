@@ -33,6 +33,18 @@ fn background<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
+/// Answers `wm-img://localhost/<hash>`: images stored in the vault, nothing else.
+pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::Response<Vec<u8>> {
+    let hash = path.trim_start_matches('/');
+    let found = app.try_state::<Mutex<waymark_core::Vault>>().and_then(|v| v.lock().ok()?.image(hash).ok());
+    let b = tauri::http::Response::builder();
+    match found {
+        Some((bytes, mime)) => b.status(200).header("content-type", mime).header("cache-control", "max-age=31536000, immutable").body(bytes),
+        None => b.status(404).body(vec![]),
+    }
+    .expect("response")
+}
+
 /// Registers every command. The vault is opened at `data_dir`, or in the app data folder.
 pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<R> {
     // Known folder (tests, WAYMARK_DATA_DIR): manage now, so it exists before any window can invoke.
@@ -52,7 +64,9 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         background(app.handle().clone());
         Ok(())
     });
+    let b = b.register_uri_scheme_protocol("wm-img", |ctx, req| serve_image(ctx.app_handle(), req.uri().path()));
     b.invoke_handler(tauri::generate_handler![
+        commands::add_image,
         commands::create_note,
         commands::note,
         commands::apply_edit,

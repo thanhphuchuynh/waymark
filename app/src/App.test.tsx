@@ -118,3 +118,15 @@ test('a save that fails is reported, not silently dropped', async () => {
   const alert = await screen.findByRole('alert', {}, { timeout: 2000 })
   expect(alert.textContent).toContain("Couldn't save")
 })
+
+test('pasting an image file inserts a link to the stored image', async () => {
+  const { EditorView } = await import('@codemirror/view')
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' })
+  fireEvent.paste(view.contentDOM, { clipboardData: { files: [file], types: ['Files'], getData: () => '' } })
+  await waitFor(() => expect(view.state.doc.toString()).toBe(`![](wm-img://${'a'.repeat(64)})\n`))
+})

@@ -26,3 +26,10 @@ test('forms cannot navigate the app window away', () => {
   expect(html).not.toMatch(/<form|<button|<textarea|<select/)
   expect(html).toContain('type="checkbox"') // GFM task lists still render
 })
+
+test('wm-img links become the app image URL; other schemes stay blocked', () => {
+  const html = renderMarkdown('![shot](wm-img://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) <img src="javascript:alert(1)"> <img src="wm-img://../../etc">')
+  expect(html).toContain('src="wm-img://localhost/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"')
+  expect(html).not.toContain('javascript:')
+  expect(html).not.toContain('etc')
+})

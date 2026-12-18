@@ -198,7 +198,7 @@ export default function App() {
                   onBody={(t) => setBodies((b) => ({ ...b, [noteId]: t }))}
                   onCursor={(c) => { if (focused() === p.id) setCursor(c) }}
                   onVimMode={(m) => { if (focused() === p.id) setVimMode(m) }}
-                  onSplit={p.id === 'p1' ? split : undefined} />
+                  onSplit={p.id === 'p1' ? split : undefined} onError={fail} />
               )}
             </Show>
           </section>

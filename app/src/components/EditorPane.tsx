@@ -69,6 +69,7 @@ export default function EditorPane(props: {
   onVimMode: (mode: string | null) => void
   onWikilink: (title: string) => void
   onSplit?: () => void
+  onError?: (e: unknown) => void
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
@@ -105,6 +106,20 @@ export default function EditorPane(props: {
     props.onCursor({ line: line.number, col: head - line.from + 1 })
   }
 
+  /** Stores pasted/dropped image files in the vault and inserts their links at `pos`. */
+  const insertImages = (v: EditorView, files: FileList | File[] | undefined, pos: number) => {
+    const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
+    if (!images.length) return false
+    Promise.all(images.map(async (f) => api.addImage(new Uint8Array(await f.arrayBuffer()))))
+      .then((hashes) => {
+        const insert = hashes.map((h) => `![](wm-img://${h})\n`).join('')
+        const at = Math.min(pos, v.state.doc.length)
+        v.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } })
+      })
+      .catch((e) => props.onError?.(e))
+    return true
+  }
+
   const makeState = (doc: string) => EditorState.create({
     doc,
     extensions: [
@@ -125,7 +140,12 @@ export default function EditorPane(props: {
         saves.edit(props.noteId, u.changes)
         window.dispatchEvent(new CustomEvent(MIRROR_EVENT, { detail: { id: props.noteId, origin: props.paneId, changes: u.changes.toJSON() } }))
       }),
-      EditorView.domEventHandlers({ blur: () => { flush() }, focus: () => { props.onFocus() } }),
+      EditorView.domEventHandlers({
+        blur: () => { flush() },
+        focus: () => { props.onFocus() },
+        paste: (e, v) => insertImages(v, e.clipboardData?.files, v.state.selection.main.head),
+        drop: (e, v) => insertImages(v, e.dataTransfer?.files, v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head),
+      }),
     ],
   })
 

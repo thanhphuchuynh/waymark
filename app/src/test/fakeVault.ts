@@ -73,6 +73,7 @@ export function installFakeVault() {
       }
       case 'tags': return Object.entries(tags).map(([name, color]) => ({ name, color }))
       case 'set_tag_color': tags[a.name] = a.color; return null
+      case 'add_image': return 'a'.repeat(64)
       case 'plugin:dialog|open': return sync.pickedFolder
       case 'sync_status': return sync.status
       case 'sync_inspect': return sync.existing
