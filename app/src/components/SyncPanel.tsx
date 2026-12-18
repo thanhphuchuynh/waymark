@@ -30,6 +30,15 @@ export default function SyncPanel(props: { onClose: () => void }) {
   const [oldPass, setOldPass] = createSignal('')
   const [newPass, setNewPass] = createSignal('')
   const [note, setNote] = createSignal('')
+  const [exp, { refetch: refetchExport }] = createResource(() => api.exportStatus())
+  const [keepMirrored, setKeepMirrored] = createSignal(false)
+  const exportTo = () => act(async () => {
+    const folder = await open({ directory: true, title: 'Export notes as Markdown files into…' })
+    if (typeof folder !== 'string') return
+    const r = await api.exportMarkdown(folder, keepMirrored())
+    await refetchExport()
+    setNote(`Exported ${r.written} notes${r.removed ? `, removed ${r.removed} stale files` : ''}.`)
+  })
 
   const act = async (f: () => Promise<void>) => {
     setError(''); setNote(''); setBusy(true)
@@ -90,6 +99,21 @@ export default function SyncPanel(props: { onClose: () => void }) {
               </details>
               <Btn danger disabled={busy()} onClick={() => act(async () => { await api.syncDisconnect(); await refetch() })}>Stop syncing on this computer</Btn>
             </Show>
+            <div style={{ 'border-top': '1px solid var(--line)', 'padding-top': '14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
+              <h2 style={{ margin: 0, 'font-size': '15px' }}>Export</h2>
+              <p style={{ margin: 0, color: 'var(--text-2)' }}>Every note as a plain <code>.md</code> file with frontmatter, in notebook folders. One-way: edits to those files don't come back.</p>
+              <Show when={exp()?.mirror} fallback={
+                <>
+                  <label style={{ display: 'flex', gap: '8px', 'align-items': 'center' }}>
+                    <input type="checkbox" checked={keepMirrored()} onChange={(e) => setKeepMirrored(e.currentTarget.checked)} />
+                    Keep this folder updated
+                  </label>
+                  <Btn disabled={busy()} onClick={exportTo}>Export to folder…</Btn>
+                </>}>
+                <span class="label">Mirroring to</span><code style={{ 'word-break': 'break-all' }}>{exp()!.mirror}</code>
+                <Btn disabled={busy()} onClick={() => act(async () => { await api.exportStopMirror(); await refetchExport() })}>Stop mirroring</Btn>
+              </Show>
+            </div>
           </Match>
           <Match when={step().kind === 'setup' && (step() as { folder: string })}>
             {(s) => (

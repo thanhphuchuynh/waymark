@@ -1,4 +1,5 @@
 mod commands;
+pub mod export;
 mod sync;
 
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
         && let Err(e) = v.lock().unwrap_or_else(|p| p.into_inner()).flush()
     {
         eprintln!("waymark: could not save on exit: {e}");
-    }
+    }    export::tick_now(app);
 }
 
 /// Saves in-memory edits about twice a second (a crash loses at most that much typing),
@@ -32,6 +33,7 @@ fn background<R: Runtime>(app: AppHandle<R>) {
                 }
             }
             sync::tick(&app);
+            export::tick(&app);
         }
     });
 }
@@ -68,7 +70,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     }) {
         eprintln!("waymark: agent endpoint unavailable: {e}");
     }
-    let b = b.manage(vault).manage(VaultLock(lock)).manage(sync::SyncCtl::load(&dir, keychain)).setup(move |app| {
+    let b = b.manage(vault).manage(VaultLock(lock)).manage(sync::SyncCtl::load(&dir, keychain)).manage(export::ExportCtl::load(&dir)).setup(move |app| {
         let _ = notify.set(app.handle().clone());
         background(app.handle().clone());
         Ok(())
@@ -76,6 +78,9 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     let b = b.register_uri_scheme_protocol("wm-img", |ctx, req| serve_image(ctx.app_handle(), req.uri().path()));
     b.invoke_handler(tauri::generate_handler![
         commands::add_image,
+        export::export_markdown,
+        export::export_status,
+        export::export_stop_mirror,
         commands::create_note,
         commands::note,
         commands::apply_edit,

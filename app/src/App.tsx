@@ -234,6 +234,7 @@ export default function App() {
           { label: 'Show Tags', run: () => setMode('tags') },
           { label: 'Show Trash', run: () => setMode('trash') },
           { label: 'Sync settings', run: () => setSyncOpen(true) },
+          { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
         ]} />
       </Show>
     </div>

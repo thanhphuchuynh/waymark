@@ -44,3 +44,14 @@ test('a folder that already has a vault asks to unlock it, and a wrong passphras
   await waitFor(() => expect(vault.sync.status.folder).toBe('/shared'))
   expect(await screen.findByText('Sync now')).toBeTruthy()
 })
+
+test('exporting to a folder can keep it mirrored, and the mirror can be stopped', async () => {
+  vault.sync.pickedFolder = '/Users/me/notes-md'
+  render(() => <SyncPanel onClose={() => {}} />)
+  fireEvent.click(screen.getByLabelText('Keep this folder updated'))
+  fireEvent.click(await screen.findByText('Export to folder…'))
+  expect(await screen.findByText(/Exported 3 notes/)).toBeTruthy()
+  expect(await screen.findByText('/Users/me/notes-md')).toBeTruthy()
+  fireEvent.click(screen.getByText('Stop mirroring'))
+  await waitFor(() => expect(screen.queryByText('Stop mirroring')).toBeNull())
+})

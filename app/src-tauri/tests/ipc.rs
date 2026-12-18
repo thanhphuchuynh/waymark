@@ -167,3 +167,19 @@ fn agents_reach_the_running_app_and_need_its_token() {
     BufReader::new(&s).read_line(&mut line).unwrap();
     assert!(line.contains("bad token"), "{line}");
 }
+
+#[test]
+fn export_writes_markdown_and_mirror_follows_edits() {
+    let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_app, w) = app(dir.path());
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    invoke(&w, "set_title", json!({ "id": id, "title": "Hello" }));
+    let r = invoke(&w, "export_markdown", json!({ "folder": out.path(), "mirror": true }));
+    assert_eq!(r["written"], 1);
+    assert!(out.path().join("Hello.md").exists());
+    assert_eq!(invoke(&w, "export_status", json!({}))["mirror"], out.path().to_string_lossy().as_ref());
+
+    invoke(&w, "set_title", json!({ "id": id, "title": "Renamed" }));
+    waymark_app_lib::export::tick_now(&_app.handle().clone()); // what the background loop does after edits settle
+    assert!(out.path().join("Renamed.md").exists() && !out.path().join("Hello.md").exists());
+}
