@@ -1,0 +1,213 @@
+use loro::{ExportMode, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId};
+
+use crate::{Error, Notebook, Result, TagDef};
+
+/// The workspace document: notebook tree (`notebooks`) and tag colors (`tags`).
+pub struct WorkspaceDoc {
+    doc: LoroDoc,
+}
+
+fn loro_err(e: impl std::fmt::Display) -> Error {
+    Error::Loro(e.to_string())
+}
+
+fn parse_id(id: &str) -> Result<TreeID> {
+    TreeID::try_from(id).map_err(|_| Error::NotFound(format!("notebook {id}")))
+}
+
+impl Default for WorkspaceDoc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkspaceDoc {
+    pub fn new() -> WorkspaceDoc {
+        let w = WorkspaceDoc {
+            doc: LoroDoc::new(),
+        };
+        w.tree().enable_fractional_index(0);
+        w
+    }
+
+    pub fn from_snapshot(bytes: &[u8]) -> Result<WorkspaceDoc> {
+        let doc = LoroDoc::from_snapshot(bytes).map_err(loro_err)?;
+        Ok(WorkspaceDoc { doc })
+    }
+
+    pub(crate) fn doc(&self) -> &LoroDoc {
+        &self.doc
+    }
+
+    /// Notes deleted forever (Empty Trash): synced, so no device brings them back.
+    pub fn purge(&mut self, note_id: &str) {
+        self.doc.get_map("purged").insert(note_id, true).unwrap();
+        self.doc.commit();
+    }
+
+    pub fn is_purged(&self, note_id: &str) -> bool {
+        self.doc.get_map("purged").get(note_id).is_some()
+    }
+
+    pub fn purged(&self) -> Vec<String> {
+        self.doc
+            .get_map("purged")
+            .keys()
+            .map(|k| k.to_string())
+            .collect()
+    }
+
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.doc
+            .export(ExportMode::Snapshot)
+            .expect("snapshot export")
+    }
+
+    fn tree(&self) -> LoroTree {
+        self.doc.get_tree("notebooks")
+    }
+
+    fn live(&self, id: &str) -> Result<TreeID> {
+        let t = parse_id(id)?;
+        let tree = self.tree();
+        if !tree.contains(t) || tree.is_node_deleted(&t).unwrap_or(true) {
+            return Err(Error::NotFound(format!("notebook {id}")));
+        }
+        Ok(t)
+    }
+
+    pub fn exists(&self, id: &str) -> bool {
+        self.live(id).is_ok()
+    }
+
+    pub fn name(&self, id: &str) -> Option<String> {
+        let t = self.live(id).ok()?;
+        let meta = self.tree().get_meta(t).ok()?;
+        match meta.get_value() {
+            LoroValue::Map(m) => match m.get("name") {
+                Some(LoroValue::String(s)) => Some(s.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn children_of(&self, parent: TreeParentId) -> Vec<TreeID> {
+        self.tree().children(parent).unwrap_or_default()
+    }
+
+    fn build(&self, id: TreeID) -> Notebook {
+        let sid = id.to_string();
+        Notebook {
+            name: self.name(&sid).unwrap_or_default(),
+            children: self
+                .children_of(TreeParentId::Node(id))
+                .into_iter()
+                .map(|c| self.build(c))
+                .collect(),
+            id: sid,
+        }
+    }
+
+    pub fn notebooks(&self) -> Vec<Notebook> {
+        self.children_of(TreeParentId::Root)
+            .into_iter()
+            .map(|r| self.build(r))
+            .collect()
+    }
+
+    pub fn create_notebook(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
+        let tree = self.tree();
+        let p = match parent {
+            Some(p) => TreeParentId::Node(self.live(p)?),
+            None => TreeParentId::Root,
+        };
+        let n = tree.children_num(p).unwrap_or(0);
+        let id = tree.create_at(p, n).map_err(loro_err)?;
+        tree.get_meta(id)
+            .map_err(loro_err)?
+            .insert("name", name)
+            .map_err(loro_err)?;
+        self.doc.commit();
+        Ok(id.to_string())
+    }
+
+    pub fn rename_notebook(&mut self, id: &str, name: &str) -> Result<()> {
+        let t = self.live(id)?;
+        self.tree()
+            .get_meta(t)
+            .map_err(loro_err)?
+            .insert("name", name)
+            .map_err(loro_err)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    pub fn move_notebook(&mut self, id: &str, new_parent: Option<&str>) -> Result<()> {
+        let t = self.live(id)?;
+        let p = match new_parent {
+            Some(p) => {
+                if self.descendants(id).iter().any(|d| d == p) {
+                    return Err(Error::Invalid("cannot move a notebook into itself".into()));
+                }
+                TreeParentId::Node(self.live(p)?)
+            }
+            None => TreeParentId::Root,
+        };
+        let tree = self.tree();
+        let n = tree.children_num(p).unwrap_or(0);
+        tree.mov_to(t, p, n).map_err(loro_err)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Deletes the notebook and its subtree; returns all deleted ids.
+    pub fn delete_notebook(&mut self, id: &str) -> Result<Vec<String>> {
+        let t = self.live(id)?;
+        let gone = self.descendants(id);
+        self.tree().delete(t).map_err(loro_err)?;
+        self.doc.commit();
+        Ok(gone)
+    }
+
+    /// `id` plus every notebook below it.
+    pub fn descendants(&self, id: &str) -> Vec<String> {
+        let Ok(t) = self.live(id) else { return vec![] };
+        let mut out = vec![];
+        let mut stack = vec![t];
+        while let Some(n) = stack.pop() {
+            out.push(n.to_string());
+            stack.extend(self.children_of(TreeParentId::Node(n)));
+        }
+        out
+    }
+
+    pub fn tags(&self) -> Vec<TagDef> {
+        match self.doc.get_map("tags").get_value() {
+            LoroValue::Map(m) => {
+                let mut v: Vec<TagDef> = m
+                    .iter()
+                    .filter_map(|(k, c)| match c {
+                        LoroValue::String(s) => Some(TagDef {
+                            name: k.to_string(),
+                            color: s.to_string(),
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                v.sort_by(|a, b| a.name.cmp(&b.name));
+                v
+            }
+            _ => vec![],
+        }
+    }
+
+    pub fn has_tag(&self, name: &str) -> bool {
+        self.doc.get_map("tags").get(name).is_some()
+    }
+
+    pub fn set_tag_color(&mut self, name: &str, color: &str) {
+        self.doc.get_map("tags").insert(name, color).unwrap();
+        self.doc.commit();
+    }
+}

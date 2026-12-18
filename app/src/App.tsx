@@ -1,0 +1,246 @@
+import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
+import { api, type Notebook, type NoteMeta, type NoteSummary } from './api'
+import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
+import InfoPanel from './components/InfoPanel'
+import Palette from './components/Palette'
+import SyncPanel from './components/SyncPanel'
+import { listen } from '@tauri-apps/api/event'
+import Sidebar, { type SideMode } from './components/Sidebar'
+import { saves } from './lib/saves'
+import { groupByNotebook } from './lib/tree'
+
+type PaneId = 'p1' | 'p2'
+type Pane = { id: PaneId; tabs: string[]; active?: string }
+
+const flattenBooks = (books: Notebook[], prefix: string[] = [], out: { id: string; label: string; path: string[] }[] = []) => {
+  for (const b of books) {
+    const path = [...prefix, b.name]
+    out.push({ id: b.id, label: path.join(' / '), path })
+    flattenBooks(b.children, path, out)
+  }
+  return out
+}
+
+const RailButton = (p: { label: string; on?: boolean; onClick: () => void; children: JSX.Element }) => (
+  <button aria-label={p.label} title={p.label} aria-pressed={p.on ?? false} onClick={p.onClick}
+    style={{ width: '32px', height: '32px', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'border-radius': '7px', background: p.on ? 'var(--bg-hover)' : 'none', color: p.on ? 'var(--text-strong)' : 'var(--muted)' }}>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">{p.children}</svg>
+  </button>
+)
+
+export default function App() {
+  const [mode, setMode] = createSignal<SideMode>('notes')
+  const [panes, setPanes] = createSignal<Pane[]>([{ id: 'p1', tabs: [] }])
+  const [focused, setFocused] = createSignal<PaneId>('p1')
+  const [palette, setPalette] = createSignal(false)
+  const [error, setError] = createSignal('')
+  const [metas, setMetas] = createSignal<Record<string, NoteMeta>>({})
+  const [bodies, setBodies] = createSignal<Record<string, string>>({})
+  const [cursor, setCursor] = createSignal<Cursor>()
+  const [vimMode, setVimMode] = createSignal<string | null>(null)
+  const [syncOpen, setSyncOpen] = createSignal(false)
+  const [sync, { refetch: refetchSync }] = createResource(() => api.syncStatus().catch(() => null))
+
+  // ponytail: loads every live note's summary and groups client-side; add a per-notebook query if 10k-note refreshes get slow.
+  const [notes, { refetch: refetchNotes, mutate: setNotes }] = createResource(() => api.listNotes({ trashed: false }), { initialValue: [] })
+  const [trash, { refetch: refetchTrash }] = createResource(() => api.listNotes({ trashed: true }), { initialValue: [] })
+  const [notebooks, { refetch: refetchBooks }] = createResource(() => api.notebooks(), { initialValue: [] })
+  const [tags, { refetch: refetchTags }] = createResource(() => api.tags(), { initialValue: [] })
+
+  const byBook = createMemo(() => groupByNotebook(notes(), notebooks()))
+  const books = createMemo(() => flattenBooks(notebooks()))
+  const fail = (e: unknown) => setError(String(e))
+  const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags() }
+
+  const pane = (id: PaneId) => panes().find((p) => p.id === id)
+  const activeId = () => pane(focused())?.active
+  const titleOf = (id: string) => metas()[id]?.title ?? notes().find((n) => n.meta.id === id)?.meta.title ?? ''
+  const pathOf = (id: string) => {
+    const m = metas()[id]
+    const book = books().find((b) => b.id === m?.notebookId)
+    return [...(book?.path ?? ['Unfiled']), titleOf(id) || 'Untitled'].join(' / ')
+  }
+
+  const updatePane = (id: PaneId, f: (p: Pane) => Pane) => setPanes((ps) => ps.map((p) => (p.id === id ? f(p) : p)))
+  const open = (noteId: string, where: PaneId = focused()) => {
+    updatePane(where, (p) => ({ ...p, tabs: p.tabs.includes(noteId) ? p.tabs : [...p.tabs, noteId], active: noteId }))
+    setFocused(where)
+  }
+  const closeTab = (where: PaneId, noteId: string) => {
+    const p = pane(where)
+    if (!p) return
+    const i = p.tabs.indexOf(noteId)
+    const tabs = p.tabs.filter((t) => t !== noteId)
+    const active = p.active === noteId ? tabs[Math.min(i, tabs.length - 1)] : p.active
+    if (where === 'p2' && !tabs.length) { setPanes((ps) => ps.filter((x) => x.id !== 'p2')); setFocused('p1'); return }
+    updatePane(where, () => ({ id: where, tabs, active }))
+  }
+  const closeEverywhere = (noteId: string) => panes().forEach((p) => { if (p.tabs.includes(noteId)) closeTab(p.id, noteId) })
+  // Notes that land in Trash (directly or with their notebook) lose their tabs.
+  createEffect(on(trash, (t) => t.forEach((n) => closeEverywhere(n.meta.id)), { defer: true }))
+  const split = () => {
+    const current = activeId()
+    if (!pane('p2')) setPanes((ps) => [...ps, { id: 'p2', tabs: [] }])
+    if (current) open(current, 'p2')
+    else setFocused('p2')
+  }
+
+  // A body edit only touches its row; anything that moves a note in the tree refreshes the lists.
+  const onSaved = (m: NoteMeta) => {
+    const prev = metas()[m.id] ?? notes().find((n) => n.meta.id === m.id)?.meta
+    setMetas((all) => ({ ...all, [m.id]: m }))
+    const moved = !prev || prev.status !== m.status || prev.pinned !== m.pinned || prev.notebookId !== m.notebookId || prev.tags.join() !== m.tags.join() || prev.trashed !== m.trashed
+    if (moved) { refetchNotes(); refetchTags(); refetchTrash() }
+    else setNotes((list: NoteSummary[]) => list.map((n) => (n.meta.id === m.id ? { ...n, meta: m } : n)))
+  }
+
+  const newNote = async (notebookId?: string | null) => {
+    try {
+      const nb = notebookId !== undefined ? notebookId : (metas()[activeId() ?? '']?.notebookId ?? null)
+      const m = await api.createNote(nb)
+      setMode('notes')
+      refetchNotes()
+      open(m.id)
+    } catch (e) { fail(e) }
+  }
+  const trashNote = (id: string) => api.trashNote(id).then(() => { closeEverywhere(id); refreshAll() }).catch(fail)
+  const openWikilink = async (title: string) => {
+    const hits = await api.search(`title:"${title.replace(/"/g, '')}"`).catch(() => [])
+    const exact = hits.find((h) => h.meta.title.toLowerCase() === title.toLowerCase()) ?? hits[0]
+    if (exact) open(exact.meta.id)
+  }
+
+  const onKey = (e: KeyboardEvent) => {
+    if (!(e.metaKey || e.ctrlKey)) return
+    const k = e.key.toLowerCase()
+    if (k === 'k' || k === 'p') { e.preventDefault(); setPalette((p) => !p) }
+    else if (k === 'n') { e.preventDefault(); newNote() }
+    else if (k === 'w' && activeId()) { e.preventDefault(); closeTab(focused(), activeId()!) }
+    else if (k === '\\') { e.preventDefault(); split() }
+  }
+  onMount(() => window.addEventListener('keydown', onKey))
+  onCleanup(() => window.removeEventListener('keydown', onKey))
+  onCleanup(saves.onSaved(onSaved))
+  // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
+  const offSynced = listen('waymark://synced', () => {
+    refreshAll()
+    refetchSync()
+    panes().forEach((p) => p.active && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
+  }).catch(() => () => {})
+  const onFocus = () => { if (sync()?.folder && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
+  window.addEventListener('focus', onFocus)
+  const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
+  const poll = setInterval(() => { refetchSync(); refetchSave() }, 5000)
+  onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
+  const syncLabel = () => {
+    const s = sync()
+    if (!s?.folder) return { text: 'Local only', color: 'var(--dim)' }
+    if (s.locked) return { text: 'Sync paused: unlock', color: 'var(--accent)' }
+    if (s.error) return { text: 'Sync problem', color: 'var(--coral)' }
+    const name = s.folder.split(/[\\/]/).filter(Boolean).pop()
+    return { text: `Synced · ${name}${s.lastSync ? ` · ${new Date(s.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`, color: 'var(--teal)' }
+  }
+  onCleanup(saves.onFailed((id, e) => {
+    setError(`Couldn't save “${titleOf(id) || 'Untitled'}”: ${e}. Showing the last saved version; recent typing was not kept.`)
+    window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
+  }))
+
+  const words = () => { const b = bodies()[activeId() ?? '']?.trim(); return b ? b.split(/\s+/).length : 0 }
+
+  return (
+    <div style={{ height: '100%', display: 'flex', 'flex-direction': 'column' }}>
+      <Show when={error()}>
+        <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5', display: 'flex', gap: '12px' }}>
+          <span style={{ flex: 1 }}>{error()}</span><button onClick={() => setError('')}>Dismiss</button>
+        </div>
+      </Show>
+      <Show when={saveError()}>
+        <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5' }}>{saveError()} Waymark keeps your edits in memory and retries; don't quit until this goes away.</div>
+      </Show>
+      <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
+        <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>
+          <RailButton label="Notes" on={mode() === 'notes'} onClick={() => setMode('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
+          <RailButton label="Search (⌘K)" onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
+          <RailButton label="Statuses" on={mode() === 'status'} onClick={() => setMode('status')}><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></RailButton>
+          <RailButton label="Tags" on={mode() === 'tags'} onClick={() => setMode('tags')}><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></RailButton>
+          <RailButton label="Trash" on={mode() === 'trash'} onClick={() => setMode('trash')}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></RailButton>
+          <div style={{ flex: 1 }} />
+          <RailButton label="Sync settings" on={syncOpen()} onClick={() => setSyncOpen(true)}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
+        </div>
+
+        <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={notes()} trash={trash()} tags={tags()} activeId={activeId()}
+          onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
+          onTrash={trashNote}
+          onRestore={(id) => api.restoreNote(id).then(refreshAll).catch(fail)}
+          onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
+          onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
+
+        <For each={panes()}>{(p) => (
+          <section aria-label={p.id === 'p1' ? 'Left pane' : 'Right pane'} onMouseDown={() => setFocused(p.id)}
+            style={{ flex: 1, 'min-width': 0, display: 'flex', 'flex-direction': 'column', background: p.id === 'p1' ? 'var(--bg-pane)' : 'var(--bg-pane-2)', 'border-left': p.id === 'p2' ? '1px solid var(--line)' : 'none' }}>
+            <div role="tablist" style={{ height: '38px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '2px', padding: '0 6px', background: 'var(--bg)', 'border-bottom': '1px solid var(--line)', overflow: 'hidden' }}>
+              <For each={p.tabs}>{(id) => {
+                const on = () => p.active === id
+                return (
+                  <div role="tab" aria-selected={on()} style={{ height: '28px', display: 'flex', 'align-items': 'center', gap: '6px', padding: '0 4px 0 10px', 'border-radius': '6px', 'min-width': 0, 'max-width': '200px',
+                    background: on() ? 'var(--bg-sel)' : 'none', color: on() ? 'var(--text-strong)' : 'var(--muted)', 'box-shadow': on() && focused() === p.id ? 'inset 0 -2px 0 var(--accent)' : 'none' }}>
+                    <button onClick={() => open(id, p.id)} style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{titleOf(id) || 'Untitled'}</button>
+                    <button class="icon-btn" style={{ width: '20px', height: '20px' }} aria-label={`Close ${titleOf(id) || 'Untitled'}`} onClick={() => closeTab(p.id, id)}>×</button>
+                  </div>
+                )
+              }}</For>
+              <button class="icon-btn" aria-label="New note" onClick={() => { setFocused(p.id); newNote() }}>+</button>
+            </div>
+            <Show when={p.active} keyed fallback={
+              <div style={{ flex: 1, display: 'flex', 'flex-direction': 'column', gap: '10px', 'align-items': 'center', 'justify-content': 'center', color: 'var(--faint)' }}>
+                <button class="field" onClick={() => { setFocused(p.id); newNote() }}>New note (⌘N)</button>
+                <span class="label">or press ⌘K to open one</span>
+              </div>}>
+              {(noteId) => (
+                <EditorPane noteId={noteId} paneId={p.id} path={pathOf(noteId)} focused={focused() === p.id}
+                  onFocus={() => setFocused(p.id)} onSaved={onSaved} onWikilink={openWikilink}
+                  onBody={(t) => setBodies((b) => ({ ...b, [noteId]: t }))}
+                  onCursor={(c) => { if (focused() === p.id) setCursor(c) }}
+                  onVimMode={(m) => { if (focused() === p.id) setVimMode(m) }}
+                  onSplit={p.id === 'p1' ? split : undefined} onError={fail} />
+              )}
+            </Show>
+          </section>
+        )}</For>
+
+        <InfoPanel meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail} />
+      </div>
+
+      <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
+        <button onClick={() => setSyncOpen(true)} title={sync()?.error ?? undefined} style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': '11px', color: 'var(--muted)' }}>
+          <span aria-hidden="true" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: syncLabel().color }} />{syncLabel().text}
+        </button>
+        <span>{notes().length} notes</span>
+        <div style={{ flex: 1 }} />
+        <Show when={activeId()}>
+          <span>{words()} words</span>
+          <Show when={cursor()}><span>Ln {cursor()!.line}, Col {cursor()!.col}</span></Show>
+        </Show>
+        <button onClick={() => window.dispatchEvent(new Event('waymark:toggle-vim'))} style={{ 'font-size': '11px', color: vimMode() ? 'var(--accent)' : 'var(--muted)' }}>
+          {vimMode() ? `Vim · ${vimMode()}` : 'Vim off'}
+        </button>
+      </footer>
+
+      <Show when={syncOpen()}>
+        <SyncPanel onClose={() => { setSyncOpen(false); refetchSync(); refreshAll() }} />
+      </Show>
+      <Show when={palette()}>
+        <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
+          { label: 'New note', run: () => newNote() },
+          { label: 'Split pane', run: split },
+          { label: 'Toggle Vim', run: () => window.dispatchEvent(new Event('waymark:toggle-vim')) },
+          { label: 'Show Statuses', run: () => setMode('status') },
+          { label: 'Show Tags', run: () => setMode('tags') },
+          { label: 'Show Trash', run: () => setMode('trash') },
+          { label: 'Sync settings', run: () => setSyncOpen(true) },
+          { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
+        ]} />
+      </Show>
+    </div>
+  )
+}

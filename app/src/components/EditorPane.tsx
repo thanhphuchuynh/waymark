@@ -1,0 +1,279 @@
+import { autocompletion, type CompletionContext } from '@codemirror/autocomplete'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { languages } from '@codemirror/language-data'
+import { Annotation, ChangeSet, Compartment, EditorState, Text } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import { tags as t } from '@lezer/highlight'
+import { getCM, vim } from '@replit/codemirror-vim'
+import { basicSetup } from 'codemirror'
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { api, type NoteMeta } from '../api'
+import { formatChange, type FormatKind } from '../lib/format'
+import { saves } from '../lib/saves'
+import { GOTO_EVENT } from './InfoPanel'
+import Preview from './Preview'
+
+type Mode = 'source' | 'preview'
+export type Cursor = { line: number; col: number }
+/** Edits made in one pane, replayed into any other pane showing the same note. */
+const MIRROR_EVENT = 'waymark:mirror'
+/** Ask every pane showing a note to reload it from the Vault (after a failed save). */
+export const RELOAD_EVENT = 'waymark:reload'
+const Mirrored = Annotation.define<boolean>()
+
+const FORMATS: { kind: FormatKind; glyph: string; label: string; weight?: number }[] = [
+  { kind: 'h1', glyph: 'H1', label: 'Heading 1', weight: 600 }, { kind: 'h2', glyph: 'H2', label: 'Heading 2', weight: 600 },
+  { kind: 'h3', glyph: 'H3', label: 'Heading 3', weight: 600 }, { kind: 'bold', glyph: 'B', label: 'Bold', weight: 700 },
+  { kind: 'italic', glyph: 'I', label: 'Italic' }, { kind: 'strike', glyph: 'S', label: 'Strikethrough' },
+  { kind: 'bullet', glyph: '•', label: 'Bullet list' }, { kind: 'numbered', glyph: '1.', label: 'Numbered list' },
+  { kind: 'task', glyph: '☐', label: 'Task list' }, { kind: 'link', glyph: '[[ ]]', label: 'Link a note' },
+  { kind: 'code', glyph: '</>', label: 'Code block' },
+]
+
+const highlight = HighlightStyle.define([
+  { tag: t.heading, color: '#F2A93B', fontWeight: '600' },
+  { tag: [t.monospace], color: '#5FC4A6' },
+  { tag: [t.link, t.url], color: '#7AA7FF' },
+  { tag: [t.processingInstruction, t.meta, t.contentSeparator, t.quote], color: '#7A7E85' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strong, fontWeight: '600' },
+  { tag: t.strikethrough, textDecoration: 'line-through' },
+  { tag: t.keyword, color: '#B79CF2' },
+  { tag: t.string, color: '#5FC4A6' },
+  { tag: t.comment, color: '#7A7E85' },
+])
+
+const theme = EditorView.theme({
+  '&': { height: '100%', backgroundColor: 'var(--bg-pane)', color: 'var(--text-2)', fontSize: '13px' },
+  '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '22px', padding: '4px 0 24px' },
+  '.cm-content': { caretColor: 'var(--accent)' },
+  '.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
+  '.cm-gutters': { backgroundColor: 'var(--bg-pane)', color: 'var(--dim)', border: 'none' },
+  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#26282c66' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': { backgroundColor: '#3a4558 !important' },
+  '.cm-tooltip': { backgroundColor: 'var(--bg-raise)', border: '1px solid var(--line-strong)' },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#3a4558', color: 'var(--text)' },
+  '.cm-fat-cursor': { background: 'var(--accent) !important' },
+}, { dark: true })
+
+export default function EditorPane(props: {
+  noteId: string
+  paneId: string
+  path: string
+  focused: boolean
+  onFocus: () => void
+  onSaved: (meta: NoteMeta) => void
+  onBody: (text: string) => void
+  onCursor: (c: Cursor) => void
+  onVimMode: (mode: string | null) => void
+  onWikilink: (title: string) => void
+  onSplit?: () => void
+  onError?: (e: unknown) => void
+}) {
+  let host!: HTMLDivElement
+  let view: EditorView | undefined
+  const vimSlot = new Compartment()
+  const [text, setText] = createSignal('')
+  const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
+  const [vimOn, setVimOn] = createSignal(localStorage.getItem('waymark.vim') === '1')
+  // Set only when a note loads, so a late save never overwrites what is being typed.
+  const [titleDraft, setTitleDraft] = createSignal('')
+
+  // Saving goes through the shared per-note queue (lib/saves); this pane only feeds it.
+  const flush = () => saves.flush(props.noteId)
+
+  const wikiSource = async (ctx: CompletionContext) => {
+    const m = ctx.matchBefore(/\[\[[^\]\n]*/)
+    if (!m) return null
+    const q = m.text.slice(2).trim().replace(/"/g, '')
+    const hits = q ? await api.search(`title:"${q}"`) : await api.listNotes({ trashed: false })
+    return {
+      from: m.from + 2,
+      options: hits.filter((h) => h.meta.title).slice(0, 20).map((h) => ({ label: h.meta.title, apply: `${h.meta.title}]]` })),
+    }
+  }
+
+  const attachVim = () => {
+    if (!view || !vimOn()) return props.onVimMode(null)
+    props.onVimMode('NORMAL')
+    getCM(view)?.on('vim-mode-change', (e: { mode: string }) => props.onVimMode(e.mode.toUpperCase()))
+  }
+
+  const reportCursor = (s: EditorState) => {
+    const head = s.selection.main.head
+    const line = s.doc.lineAt(head)
+    props.onCursor({ line: line.number, col: head - line.from + 1 })
+  }
+
+  /** Stores pasted/dropped image files in the vault and inserts their links at `pos`. */
+  const insertImages = (v: EditorView, files: FileList | File[] | undefined, pos: number) => {
+    const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
+    if (!images.length) return false
+    Promise.all(images.map(async (f) => api.addImage(new Uint8Array(await f.arrayBuffer()))))
+      .then((hashes) => {
+        const insert = hashes.map((h) => `![](wm-img://${h})\n`).join('')
+        const at = Math.min(pos, v.state.doc.length)
+        v.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } })
+      })
+      .catch((e) => props.onError?.(e))
+    return true
+  }
+
+  const makeState = (doc: string) => EditorState.create({
+    doc,
+    extensions: [
+      vimSlot.of(vimOn() ? vim() : []),
+      basicSetup,
+      markdown({ base: markdownLanguage, codeLanguages: languages }),
+      syntaxHighlighting(highlight),
+      theme,
+      EditorView.lineWrapping,
+      autocompletion({ override: [wikiSource] }),
+      EditorView.updateListener.of((u) => {
+        if (u.selectionSet || u.docChanged) reportCursor(u.state)
+        if (!u.docChanged) return
+        const body = u.state.doc.toString()
+        setText(body)
+        props.onBody(body)
+        if (u.transactions.some((t) => t.annotation(Mirrored))) return
+        saves.edit(props.noteId, u.changes)
+        window.dispatchEvent(new CustomEvent(MIRROR_EVENT, { detail: { id: props.noteId, origin: props.paneId, changes: u.changes.toJSON() } }))
+      }),
+      EditorView.domEventHandlers({
+        blur: () => { flush() },
+        focus: () => { props.onFocus() },
+        paste: (e, v) => insertImages(v, e.clipboardData?.files, v.state.selection.main.head),
+        drop: (e, v) => insertImages(v, e.dataTransfer?.files, v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head),
+      }),
+    ],
+  })
+
+  const load = async (id: string, reload = false) => {
+    await saves.flush(id)
+    const n = await api.note(id)
+    if (id !== props.noteId) return
+    // Edits typed in another pane while this one was loading are not in n.body yet.
+    let body = n.body
+    saves.setVersion(id, n.version)
+    const p = saves.pending(id)
+    if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
+    setTitleDraft(n.meta.title)
+    setText(body)
+    props.onSaved(n.meta)
+    props.onBody(body)
+    if (reload && view) {
+      // Same note, new content from elsewhere: apply just the difference so cursor and undo survive.
+      const old = view.state.doc.toString()
+      if (old === body) return
+      let a = 0
+      while (a < old.length && a < body.length && old[a] === body[a]) a++
+      let b = 0
+      while (b < old.length - a && b < body.length - a && old[old.length - 1 - b] === body[body.length - 1 - b]) b++
+      view.dispatch({ changes: { from: a, to: old.length - b, insert: body.slice(a, body.length - b) }, annotations: Mirrored.of(true) })
+      return
+    }
+    view?.setState(makeState(body))
+    attachVim()
+  }
+
+  const onMirror = (e: Event) => {
+    const { id, origin, changes } = (e as CustomEvent).detail
+    if (id !== props.noteId || origin === props.paneId || !view) return
+    const cs = ChangeSet.fromJSON(changes)
+    if (cs.length === view.state.doc.length) view.dispatch({ changes: cs, annotations: Mirrored.of(true) })
+    else load(id) // this copy drifted: resync from the Vault
+  }
+  const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId, true) }
+  const onTitleMirror = (e: Event) => {
+    const { id, origin, title } = (e as CustomEvent).detail
+    if (id === props.noteId && origin !== props.paneId) setTitleDraft(title)
+  }
+  const onGoto = (e: Event) => {
+    const { id, line } = (e as CustomEvent).detail
+    if (id !== props.noteId || !props.focused || !view) return
+    if (mode() !== 'source') pickMode('source')
+    const pos = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
+    view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
+    view.focus()
+  }
+  const toggleVim = () => {
+    const next = !vimOn()
+    setVimOn(next)
+    localStorage.setItem('waymark.vim', next ? '1' : '0')
+    view?.dispatch({ effects: vimSlot.reconfigure(next ? vim() : []) })
+    attachVim()
+  }
+
+  onMount(() => {
+    view = new EditorView({ parent: host, state: makeState('') })
+    window.addEventListener(MIRROR_EVENT, onMirror)
+    window.addEventListener(RELOAD_EVENT, onReload)
+    window.addEventListener('waymark:title', onTitleMirror)
+    window.addEventListener(GOTO_EVENT, onGoto)
+    window.addEventListener('waymark:toggle-vim', toggleVim)
+  })
+  createEffect(on(() => props.noteId, (id) => { load(id) }))
+  onCleanup(() => {
+    flush()
+    window.removeEventListener(MIRROR_EVENT, onMirror)
+    window.removeEventListener(RELOAD_EVENT, onReload)
+    window.removeEventListener('waymark:title', onTitleMirror)
+    window.removeEventListener(GOTO_EVENT, onGoto)
+    window.removeEventListener('waymark:toggle-vim', toggleVim)
+    view?.destroy()
+  })
+
+  const pickMode = (m: Mode) => { setMode(m); localStorage.setItem(`waymark.mode.${props.paneId}`, m); if (m === 'source') view?.focus() }
+  const applyFormat = (k: FormatKind) => {
+    if (!view) return
+    if (mode() !== 'source') pickMode('source')
+    view.dispatch(formatChange(view.state, k))
+    view.focus()
+  }
+
+  const onTitle = (v: string) => {
+    setTitleDraft(v)
+    saves.title(props.noteId, v)
+    window.dispatchEvent(new CustomEvent('waymark:title', { detail: { id: props.noteId, origin: props.paneId, title: v } }))
+  }
+
+  return (
+    <div onMouseDown={props.onFocus} style={{ flex: 1, 'min-height': 0, display: 'flex', 'flex-direction': 'column' }}>
+      <div style={{ height: '36px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '10px', padding: '0 12px 0 16px', 'border-bottom': '1px solid var(--line)' }}>
+        <span style={{ flex: 1, 'font-family': 'var(--mono)', 'font-size': '12px', color: 'var(--muted)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{props.path}</span>
+        <div role="group" aria-label="View" style={{ display: 'flex', padding: '2px', gap: '2px', 'border-radius': '7px', background: 'var(--bg)', border: '1px solid var(--line)' }}>
+          <button aria-label="Markdown source" aria-pressed={mode() === 'source'} onClick={() => pickMode('source')}
+            style={{ width: '28px', height: '22px', 'border-radius': '5px', 'font-family': 'var(--mono)', 'font-size': '11px', background: mode() === 'source' ? '#2f3136' : 'none', color: mode() === 'source' ? 'var(--text-strong)' : 'var(--muted)' }}>&lt;/&gt;</button>
+          <button aria-label="Preview" aria-pressed={mode() === 'preview'} onClick={() => pickMode('preview')}
+            style={{ width: '28px', height: '22px', 'border-radius': '5px', display: 'flex', 'align-items': 'center', 'justify-content': 'center', background: mode() === 'preview' ? '#2f3136' : 'none', color: mode() === 'preview' ? 'var(--text-strong)' : 'var(--muted)' }}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>
+          </button>
+        </div>
+        <Show when={props.onSplit}>
+          <button class="icon-btn" aria-label="Open in split pane" onClick={() => props.onSplit!()}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16" /></svg>
+          </button>
+        </Show>
+      </div>
+      <Show when={mode() === 'source'}>
+        <div role="toolbar" aria-label="Formatting" style={{ height: '34px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '4px', padding: '0 12px', 'border-bottom': '1px solid var(--line)', 'overflow-x': 'auto' }}>
+          <For each={FORMATS}>{(f) =>
+            <button class="icon-btn" aria-label={f.label} title={f.label} onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat(f.kind)}
+              style={{ width: 'auto', 'min-width': '26px', padding: '0 4px', 'font-size': '12px', 'font-weight': f.weight ?? 400, 'font-style': f.kind === 'italic' ? 'italic' : 'normal' }}>{f.glyph}</button>}</For>
+        </div>
+      </Show>
+      <label style={{ display: 'flex', padding: '14px 22px 4px' }}>
+        <span class="sr-only">Title</span>
+        <input value={titleDraft()} placeholder="Untitled" onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
+          style={{ flex: 1, height: '34px', background: 'none', border: 0, outline: 'none', 'font-size': '20px', 'font-weight': 600, 'letter-spacing': '-0.01em', color: 'var(--text-strong)' }} />
+      </label>
+      <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
+        <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
+        <Show when={mode() === 'preview'}>
+          <Preview source={text()} onWikilink={props.onWikilink} />
+        </Show>
+      </div>
+    </div>
+  )
+}

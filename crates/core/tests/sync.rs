@@ -1,0 +1,365 @@
+use std::path::Path;
+use waymark_core::SNAPSHOT_EVERY;
+use waymark_core::crypto::{KdfParams, Key, VaultFile};
+use waymark_core::*;
+
+fn key() -> Key {
+    VaultFile::create(
+        "pw",
+        KdfParams {
+            m_kib: 64,
+            t: 1,
+            p: 1,
+        },
+    )
+    .1
+}
+fn ins(at: usize, s: &str) -> Vec<TextChange> {
+    vec![TextChange {
+        from: at,
+        to: at,
+        insert: s.into(),
+    }]
+}
+fn titles(v: &Vault) -> Vec<String> {
+    let mut t: Vec<String> = v
+        .list_notes(&NoteFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|s| s.meta.title)
+        .collect();
+    t.sort();
+    t
+}
+fn files(dir: &Path) -> usize {
+    walk(dir).len()
+}
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p))
+        } else if p.extension().is_some_and(|x| x == "bin") {
+            out.push(p)
+        }
+    }
+    out
+}
+
+struct Two {
+    _d: Vec<tempfile::TempDir>,
+    folder: Folder,
+    key: Key,
+    a: Vault,
+    b: Vault,
+}
+fn two() -> Two {
+    let d: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let (a, b) = (
+        Vault::open(d[0].path()).unwrap(),
+        Vault::open(d[1].path()).unwrap(),
+    );
+    Two {
+        folder: Folder::new(d[2].path()),
+        key: key(),
+        a,
+        b,
+        _d: d,
+    }
+}
+
+#[test]
+fn notes_notebooks_and_tags_reach_the_other_device() {
+    let mut t = two();
+    let nb = t.a.create_notebook("Work", None).unwrap();
+    let id = t.a.create_note(Some(&nb)).unwrap().id;
+    t.a.set_title(&id, "Plan").unwrap();
+    t.a.apply_edit(&id, &ins(0, "hello 😀")).unwrap();
+    t.a.update_meta(
+        &id,
+        &MetaPatch {
+            tags: Some(vec!["rust".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sent = t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(sent.sent, 1, "one change file per round");
+    let got = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(got.received >= 1);
+    assert_eq!(t.b.note(&id).unwrap().1, "hello 😀");
+    assert_eq!(t.b.notebooks()[0].name, "Work");
+    assert_eq!(t.b.tags()[0].name, "rust");
+    assert_eq!(t.b.search("hello tag:rust book:work").unwrap().len(), 1);
+}
+
+#[test]
+fn concurrent_edits_to_one_note_merge() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "middle")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.apply_edit(&id, &ins(0, "start ")).unwrap(); // both edit before either syncs again
+    t.b.apply_edit(&id, &ins(6, " end")).unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert_eq!(t.a.note(&id).unwrap().1, "start middle end");
+    assert_eq!(t.b.note(&id).unwrap().1, "start middle end");
+}
+
+#[test]
+fn purged_note_is_not_resurrected() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "doomed").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.set_title(&id, "doomed but edited").unwrap(); // B keeps editing an old copy
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert!(titles(&t.a).is_empty(), "A: {:?}", titles(&t.a));
+    assert!(titles(&t.b).is_empty(), "B: {:?}", titles(&t.b));
+}
+
+#[test]
+fn tampered_change_file_is_skipped_not_fatal() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let f = walk(t.folder.root())[0].clone();
+    let good = std::fs::read(&f).unwrap();
+    let mut bad = good.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    std::fs::write(&f, &bad).unwrap();
+    let r = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!((r.received, r.skipped), (0, 1));
+    assert!(titles(&t.b).is_empty());
+    std::fs::write(&f, &good).unwrap(); // e.g. the cloud client finished uploading
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["x"]);
+}
+
+#[test]
+fn wrong_key_imports_nothing() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "secret").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let r = t.b.sync(&t.folder, &key(), "B").unwrap();
+    assert_eq!(r.received, 0);
+    assert!(titles(&t.b).is_empty());
+}
+
+#[test]
+fn nothing_changed_writes_no_file() {
+    let mut t = two();
+    t.a.create_note(None).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let n = files(t.folder.root());
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+    assert_eq!(files(t.folder.root()), n);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(
+        t.a.sync(&t.folder, &t.key, "A").unwrap().sent,
+        0,
+        "received ops are not re-sent"
+    );
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+}
+
+#[test]
+fn folder_holds_no_plaintext() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "PlainTitleMarker").unwrap();
+    t.a.apply_edit(&id, &ins(0, "PlainBodyMarker")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    for f in walk(t.folder.root()) {
+        let b = std::fs::read(&f).unwrap();
+        assert!(
+            !b.windows(11)
+                .any(|w| w == b"PlainTitleM" || w == b"PlainBodyMa"),
+            "{f:?}"
+        );
+    }
+}
+
+/// `n` rounds on `v`, each with one new note, so each writes a change file.
+fn rounds(v: &mut Vault, f: &Folder, k: &Key, name: &str, n: usize) {
+    for i in 0..n {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, &format!("{name}{i:02}")).unwrap();
+        v.sync(f, k, name).unwrap();
+    }
+}
+fn change_files(f: &Folder) -> usize {
+    walk(&f.root().join("devices")).len()
+}
+fn device_id(data: &Path) -> String {
+    let s: SyncState =
+        serde_json::from_slice(&std::fs::read(data.join("sync.json")).unwrap()).unwrap();
+    s.device_id
+}
+
+#[test]
+fn new_device_bootstraps_from_snapshot_after_prune() {
+    let mut t = two();
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    assert_eq!(
+        change_files(&t.folder),
+        0,
+        "alone: everything covered by the snapshot is pruned"
+    );
+    rounds(&mut t.a, &t.folder, &t.key, "a", 1); // one file after the snapshot
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize + 1);
+}
+
+#[test]
+fn files_not_yet_read_by_an_active_device_are_kept() {
+    let mut t = two();
+    rounds(&mut t.a, &t.folder, &t.key, "a", 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B has read A's file 1
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    let a_files = walk(&t.folder.root().join("devices"))
+        .into_iter()
+        .filter(|p| {
+            !p.starts_with(
+                t.folder
+                    .root()
+                    .join("devices")
+                    .join(device_id(t._d[1].path())),
+            )
+        })
+        .count();
+    assert_eq!(
+        a_files, SNAPSHOT_EVERY as usize,
+        "only file 1 (read by B) may go"
+    );
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize + 1);
+}
+
+#[test]
+fn inactive_device_does_not_block_pruning_and_catches_up_later() {
+    let mut t = two();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let b = device_id(t._d[1].path());
+    let rel = format!("devices/{b}/state");
+    let old = serde_json::json!({ "name": "B", "last_seen": 0, "read_upto": {} });
+    std::fs::write(
+        t.folder.root().join(&rel),
+        waymark_core::crypto::seal(&t.key, rel.as_bytes(), old.to_string().as_bytes()),
+    )
+    .unwrap();
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    let a = device_id(t._d[0].path());
+    assert_eq!(
+        walk(&t.folder.root().join("devices").join(&a)).len(),
+        0,
+        "B unseen for 90+ days doesn't hold files back"
+    );
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B returns
+    assert_eq!(titles(&t.b).len(), SNAPSHOT_EVERY as usize);
+}
+
+fn mtimes(dir: &Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(mtimes(&p));
+        } else if p.file_name().is_some_and(|n| n != "sync.json") {
+            out.push((p.clone(), e.metadata().unwrap().modified().unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn an_idle_round_rewrites_nothing_even_with_snapshots_present() {
+    let mut t = two();
+    let d = tempfile::tempdir().unwrap();
+    let mut b = Vault::open(d.path()).unwrap();
+    rounds(
+        &mut t.a,
+        &t.folder,
+        &t.key,
+        "a",
+        SNAPSHOT_EVERY as usize + 1,
+    );
+    b.sync(&t.folder, &t.key, "B").unwrap();
+    b.sync(&t.folder, &t.key, "B").unwrap();
+    let before = mtimes(d.path());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let r = b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(r.received, 0);
+    let after = mtimes(d.path());
+    let changed: Vec<_> = before
+        .iter()
+        .zip(&after)
+        .filter(|(x, y)| x != y)
+        .map(|(x, _)| &x.0)
+        .collect();
+    assert!(
+        changed.is_empty() && before.len() == after.len(),
+        "idle round rewrote {changed:?}"
+    );
+}
+
+#[test]
+fn a_round_that_fails_after_sending_never_reuses_its_file_number() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    // Make the end of A's next round fail: its device state path is blocked by a directory.
+    let state = t
+        .folder
+        .root()
+        .join("devices")
+        .join(device_id(t._d[0].path()))
+        .join("state");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    t.a.apply_edit(&id, &ins(0, "x")).unwrap();
+    assert!(t.a.sync(&t.folder, &t.key, "A").is_err());
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B reads A's file with "x"
+    std::fs::remove_dir(&state).unwrap();
+    for c in ["y", "z"] {
+        let at = t.a.note(&id).unwrap().1.len();
+        t.a.apply_edit(&id, &ins(at, c)).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert_eq!(t.b.note(&id).unwrap().1, "xyz");
+}
+
+#[test]
+fn a_bad_blob_is_skipped_and_the_round_still_succeeds() {
+    let mut t = two();
+    let rel = "blobs/0000.bin";
+    std::fs::create_dir_all(t.folder.root().join("blobs")).unwrap();
+    std::fs::write(
+        t.folder.root().join(rel),
+        waymark_core::crypto::seal(&t.key, rel.as_bytes(), b"not an image"),
+    )
+    .unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "still syncs").unwrap();
+    let r = t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(r.skipped, 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["still syncs"]);
+}

@@ -1,0 +1,260 @@
+//! The tools an agent gets through MCP. Shared by the `waymark-mcp` binary and the app's agent endpoint.
+use serde_json::{Value, json};
+
+use crate::{Error, MetaPatch, Notebook, Result, Status, TextChange, Vault};
+
+/// MCP `tools/list` entries.
+pub fn definitions() -> Value {
+    let s = |props: Value, req: &[&str]| json!({ "type": "object", "properties": props, "required": req });
+    json!([
+        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, -word.",
+          "inputSchema": s(json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
+        { "name": "read_note", "description": "Read a note as Markdown with its metadata.",
+          "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
+        { "name": "create_note", "description": "Create a note. `notebook` is a path like Work/infra; missing notebooks are created.",
+          "inputSchema": s(json!({ "title": { "type": "string" }, "body": { "type": "string" }, "notebook": { "type": "string" },
+            "tags": { "type": "array", "items": { "type": "string" } }, "status": { "type": "string" } }), &["title"]) },
+        { "name": "update_note", "description": "Change a note. `body` replaces the text (merged by diff with the user's edits); `append` adds a line at the end.",
+          "inputSchema": s(json!({ "id": { "type": "string" }, "title": { "type": "string" }, "body": { "type": "string" }, "append": { "type": "string" },
+            "notebook": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } } }), &["id"]) },
+        { "name": "list_notebooks", "description": "All notebooks as paths.", "inputSchema": s(json!({}), &[]) },
+        { "name": "list_tags", "description": "All tags.", "inputSchema": s(json!({}), &[]) },
+        { "name": "set_status", "description": "Set a note's status: active, on_hold, completed, dropped, or none.",
+          "inputSchema": s(json!({ "id": { "type": "string" }, "status": { "type": "string" } }), &["id", "status"]) },
+    ])
+}
+
+fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+    a.get(k).and_then(Value::as_str)
+}
+fn need<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    arg(a, k).ok_or_else(|| Error::Invalid(format!("missing argument `{k}`")))
+}
+fn tags(a: &Value) -> Option<Vec<String>> {
+    a.get("tags").and_then(Value::as_array).map(|l| {
+        l.iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect()
+    })
+}
+fn status(s: &str) -> Result<Option<Status>> {
+    if s == "none" || s.is_empty() {
+        return Ok(None);
+    }
+    Status::parse(s)
+        .map(Some)
+        .ok_or_else(|| Error::Invalid(format!("unknown status `{s}`")))
+}
+
+fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
+    for b in books {
+        let p = if prefix.is_empty() {
+            b.name.clone()
+        } else {
+            format!("{prefix}/{}", b.name)
+        };
+        out.push((b.id.clone(), p.clone()));
+        paths(&b.children, &p, out);
+    }
+}
+
+impl Vault {
+    /// Notebook id for a path like `Work/infra`, creating missing parts.
+    pub fn ensure_notebook_path(&mut self, path: &str) -> Result<Option<String>> {
+        let mut parent: Option<String> = None;
+        for part in path.split('/').map(str::trim).filter(|p| !p.is_empty()) {
+            let siblings = match &parent {
+                None => self.notebooks(),
+                Some(p) => find(&self.notebooks(), p)
+                    .map(|b| b.children)
+                    .unwrap_or_default(),
+            };
+            parent = Some(
+                match siblings.iter().find(|b| b.name.eq_ignore_ascii_case(part)) {
+                    Some(b) => b.id.clone(),
+                    None => self.create_notebook(part, parent.as_deref())?,
+                },
+            );
+        }
+        Ok(parent)
+    }
+
+    fn notebook_path(&self, id: Option<&str>) -> String {
+        let mut all = vec![];
+        paths(&self.notebooks(), "", &mut all);
+        id.and_then(|id| all.into_iter().find(|(i, _)| i == id))
+            .map(|(_, p)| p)
+            .unwrap_or_else(|| "(unfiled)".into())
+    }
+
+    fn mark_agent(&mut self, id: &str) -> Result<()> {
+        self.doc(id)?.set_agent(true);
+        self.save(id).map(|_| ())
+    }
+}
+
+fn find(books: &[Notebook], id: &str) -> Option<Notebook> {
+    books.iter().find_map(|b| {
+        if b.id == id {
+            Some(b.clone())
+        } else {
+            find(&b.children, id)
+        }
+    })
+}
+
+/// Runs one tool. `Err` becomes an MCP tool error (`isError: true`), never a crashed server.
+pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
+    match name {
+        "search_notes" => {
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+            let hits = v.search(need(a, "query")?)?;
+            if hits.is_empty() {
+                return Ok("No notes match.".into());
+            }
+            Ok(hits
+                .iter()
+                .take(limit)
+                .map(|h| {
+                    let m = &h.meta;
+                    format!(
+                        "- {} (id: {}) [{}]{}{}\n  {}",
+                        if m.title.is_empty() {
+                            "Untitled"
+                        } else {
+                            &m.title
+                        },
+                        m.id,
+                        v.notebook_path(m.notebook_id.as_deref()),
+                        m.status
+                            .map(|s| format!(" status:{}", s.as_str()))
+                            .unwrap_or_default(),
+                        m.tags.iter().map(|t| format!(" #{t}")).collect::<String>(),
+                        h.snippet
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "read_note" => {
+            let id = need(a, "id")?;
+            let (m, body) = v.note(id)?;
+            Ok(format!(
+                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}",
+                m.id,
+                m.title,
+                v.notebook_path(m.notebook_id.as_deref()),
+                m.tags.join(", "),
+                m.status.map(|s| s.as_str()).unwrap_or("none"),
+                m.trashed,
+                body
+            ))
+        }
+        "create_note" => {
+            let st = arg(a, "status").map(status).transpose()?.flatten();
+            let nb = match arg(a, "notebook") {
+                Some(p) => v.ensure_notebook_path(p)?,
+                None => None,
+            };
+            let id = v.create_note(nb.as_deref())?.id;
+            v.set_title(&id, need(a, "title")?)?;
+            if let Some(body) = arg(a, "body") {
+                v.apply_edit(
+                    &id,
+                    &[TextChange {
+                        from: 0,
+                        to: 0,
+                        insert: body.into(),
+                    }],
+                )?;
+            }
+            v.update_meta(
+                &id,
+                &MetaPatch {
+                    tags: tags(a),
+                    status: Some(st),
+                    ..Default::default()
+                },
+            )?;
+            v.mark_agent(&id)?;
+            Ok(format!("Created note {id}"))
+        }
+        "update_note" => {
+            let id = need(a, "id")?.to_string();
+            v.note(&id)?;
+            if let Some(t) = arg(a, "title") {
+                v.set_title(&id, t)?;
+            }
+            if let Some(body) = arg(a, "body") {
+                v.doc(&id)?.set_body(body, crate::now_ms());
+            }
+            if let Some(extra) = arg(a, "append") {
+                let body = v.note(&id)?.1;
+                let at = body.encode_utf16().count();
+                let sep = if body.is_empty() || body.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                v.apply_edit(
+                    &id,
+                    &[TextChange {
+                        from: at,
+                        to: at,
+                        insert: format!("{sep}{extra}"),
+                    }],
+                )?;
+            }
+            let nb = match arg(a, "notebook") {
+                Some(p) => Some(v.ensure_notebook_path(p)?),
+                None => None,
+            };
+            v.update_meta(
+                &id,
+                &MetaPatch {
+                    tags: tags(a),
+                    notebook_id: nb,
+                    ..Default::default()
+                },
+            )?;
+            v.mark_agent(&id)?;
+            Ok(format!("Updated note {id}"))
+        }
+        "set_status" => {
+            let id = need(a, "id")?.to_string();
+            let st = status(need(a, "status")?)?;
+            v.update_meta(
+                &id,
+                &MetaPatch {
+                    status: Some(st),
+                    ..Default::default()
+                },
+            )?;
+            v.mark_agent(&id)?;
+            Ok(format!(
+                "Status of {id} is now {}",
+                st.map(|s| s.as_str()).unwrap_or("none")
+            ))
+        }
+        "list_notebooks" => {
+            let mut all = vec![];
+            paths(&v.notebooks(), "", &mut all);
+            Ok(if all.is_empty() {
+                "No notebooks.".into()
+            } else {
+                all.into_iter()
+                    .map(|(_, p)| p)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        }
+        "list_tags" => Ok(v
+            .tags()
+            .into_iter()
+            .map(|t| format!("#{}", t.name))
+            .collect::<Vec<_>>()
+            .join(" ")),
+        other => Err(Error::Invalid(format!("unknown tool `{other}`"))),
+    }
+}
