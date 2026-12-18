@@ -1,0 +1,90 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::{Error, Result};
+
+/// Snapshot files on disk. Every write is temp file + fsync + rename, so a crash
+/// leaves either the old snapshot or the new one, never a truncated file.
+pub struct Store {
+    root: PathBuf,
+}
+
+fn check_id(id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Error::Invalid(format!("bad note id {id:?}")));
+    }
+    Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+impl Store {
+    pub fn open(root: &Path) -> Result<Store> {
+        fs::create_dir_all(root.join("notes"))?;
+        Ok(Store { root: root.to_path_buf() })
+    }
+
+    fn note_path(&self, id: &str) -> PathBuf {
+        self.root.join("notes").join(format!("{id}.loro"))
+    }
+
+    pub fn write_note(&self, id: &str, snapshot: &[u8]) -> Result<()> {
+        check_id(id)?;
+        write_atomic(&self.note_path(id), snapshot)
+    }
+
+    pub fn read_note(&self, id: &str) -> Result<Vec<u8>> {
+        check_id(id)?;
+        match fs::read(self.note_path(id)) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::NotFound(format!("note {id}"))),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn delete_note(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        match fs::remove_file(self.note_path(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn note_ids(&self) -> Result<Vec<String>> {
+        let mut ids = vec![];
+        for entry in fs::read_dir(self.root.join("notes"))? {
+            let name = entry?.file_name();
+            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".loro")) {
+                ids.push(id.to_string());
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    pub fn write_workspace(&self, snapshot: &[u8]) -> Result<()> {
+        write_atomic(&self.root.join("workspace.loro"), snapshot)
+    }
+
+    pub fn read_workspace(&self) -> Result<Option<Vec<u8>>> {
+        match fs::read(self.root.join("workspace.loro")) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn index_path(&self) -> PathBuf {
+        self.root.join("index.sqlite")
+    }
+}
