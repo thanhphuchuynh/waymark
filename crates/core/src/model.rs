@@ -44,6 +44,9 @@ pub struct NoteMeta {
     pub trashed: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Last changed by an agent through MCP (amber dot in the app); cleared by the user's next edit.
+    #[serde(default)]
+    pub agent: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

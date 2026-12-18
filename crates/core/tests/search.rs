@@ -2,7 +2,7 @@ use waymark_core::*;
 
 fn meta(id: &str, title: &str) -> NoteMeta {
     NoteMeta { id: id.into(), title: title.into(), notebook_id: None, tags: vec![], status: None,
-        pinned: false, trashed: false, created_at: 1, updated_at: 1 }
+        pinned: false, trashed: false, created_at: 1, updated_at: 1, agent: false }
 }
 
 #[test]

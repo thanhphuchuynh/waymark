@@ -66,12 +66,24 @@ impl NoteDoc {
             trashed: matches!(field(&m, "trashed"), Some(LoroValue::Bool(true))),
             created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
+            agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
         }
     }
 
     pub fn set_title(&mut self, title: &str, now: i64) {
         let t = self.doc.get_text("title");
         t.update(title, Default::default()).expect("title update");
+        self.touch(now);
+    }
+
+    pub fn set_agent(&mut self, agent: bool) {
+        self.doc.get_map("meta").insert("agent", agent).unwrap();
+        self.doc.commit();
+    }
+
+    /// Replaces the body by diff, so concurrent edits elsewhere in the text survive.
+    pub fn set_body(&mut self, body: &str, now: i64) {
+        self.doc.get_text("body").update(body, Default::default()).expect("body update");
         self.touch(now);
     }
 

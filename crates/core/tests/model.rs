@@ -8,7 +8,7 @@ fn status_serializes_snake_case() {
 #[test]
 fn meta_serializes_camel_case() {
     let m = NoteMeta { id: "x".into(), title: "t".into(), notebook_id: None, tags: vec![],
-        status: None, pinned: false, trashed: false, created_at: 1, updated_at: 2 };
+        status: None, pinned: false, trashed: false, created_at: 1, updated_at: 2, agent: false };
     let v = serde_json::to_value(&m).unwrap();
     assert!(v.get("notebookId").is_some() && v.get("createdAt").is_some());
 }

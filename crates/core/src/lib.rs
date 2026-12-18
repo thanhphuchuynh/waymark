@@ -7,6 +7,7 @@ mod note;
 mod query;
 mod store;
 mod sync;
+pub mod tools;
 mod vault;
 mod workspace;
 

@@ -168,7 +168,11 @@ impl Vault {
 
     /// Like `apply_edit`, with offsets relative to the text at `base` (see `NoteDoc::apply_changes_at`).
     pub fn apply_edit_at(&mut self, id: &str, changes: &[TextChange], base: Option<&str>) -> Result<(NoteMeta, String)> {
-        let version = self.doc(id)?.apply_changes_at(changes, base, now_ms())?;
+        let doc = self.doc(id)?;
+        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        if doc.meta().agent {
+            doc.set_agent(false);
+        }
         Ok((self.touch(id)?, version))
     }
 
@@ -178,7 +182,11 @@ impl Vault {
     }
 
     pub fn set_title(&mut self, id: &str, title: &str) -> Result<NoteMeta> {
-        self.doc(id)?.set_title(title, now_ms());
+        let doc = self.doc(id)?;
+        doc.set_title(title, now_ms());
+        if doc.meta().agent {
+            doc.set_agent(false);
+        }
         self.touch(id)
     }
 
