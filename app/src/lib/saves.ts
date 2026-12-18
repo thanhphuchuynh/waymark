@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core'
 import type { ChangeSet } from '@codemirror/state'
 import { api, type NoteMeta } from '../api'
 import { toTextChanges } from './changes'
@@ -10,7 +9,9 @@ type Session = { pending: ChangeSet | null; title?: string; timer?: number; queu
 const sessions = new Map<string, Session>()
 const saved = new Set<(m: NoteMeta) => void>()
 const failed = new Set<(id: string, err: unknown) => void>()
-const DELAY = 300
+// The core keeps edits in memory and writes them to disk itself (and at quit), so send at once;
+// the 0 ms tick only merges keystrokes that arrive while a save is in flight.
+const DELAY = 0
 
 const session = (id: string) => {
   let s = sessions.get(id)
@@ -67,8 +68,3 @@ export const saves = {
   reset() { sessions.forEach((s) => clearTimeout(s.timer)); sessions.clear(); saved.clear(); failed.clear() },
 }
 
-/** The Rust side holds the window open on close/quit and asks for this; it exits after a 2 s cap regardless. */
-export async function flushThenExit() {
-  await saves.flushAll()
-  await invoke('exit_app')
-}

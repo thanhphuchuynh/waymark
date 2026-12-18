@@ -21,7 +21,7 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .row { height: 28px; width: 100%; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 6px; text-align: left; color: var(--text-2); }
 .row:hover { background: var(--bg-hover); }
 .row[aria-current='true'] { background: var(--bg-sel); color: var(--text-strong); }
-.row .acts { display: none; gap: 2px; }
+.row-wrap > .acts { display: none; gap: 2px; }
 .row-wrap:hover .acts, .row-wrap:focus-within .acts { display: flex; }
 .preview { padding: 22px 26px; overflow: auto; line-height: 1.6; color: var(--text-2); font-size: 14px; }
 .preview h1, .preview h2, .preview h3 { color: var(--text-strong); letter-spacing: -0.01em; }
@@ -34,3 +34,9 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .preview th, .preview td { border: 1px solid var(--line-strong); padding: 4px 10px; }
 .preview input[type='checkbox'] { accent-color: var(--accent); }
 .preview li:has(> input[type='checkbox']) { list-style: none; margin-left: -20px; }
+.sidebar { width: 260px; }
+.info-panel { width: 232px; }
+@media (max-width: 1180px) {
+  .sidebar { width: 210px; }
+  .info-panel { width: 184px; }
+}

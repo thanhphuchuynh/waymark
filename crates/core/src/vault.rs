@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
@@ -14,6 +14,8 @@ pub struct Vault {
     index: Index,
     workspace: WorkspaceDoc,
     notes: HashMap<String, NoteDoc>,
+    /// Notes edited in memory but not yet written: typing is applied at once and saved by `flush`.
+    dirty: HashSet<String>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -43,7 +45,7 @@ impl Vault {
             None => WorkspaceDoc::new(),
         };
         let index = open_index(&store)?;
-        let mut v = Vault { store, index, workspace, notes: HashMap::new() };
+        let mut v = Vault { store, index, workspace, notes: HashMap::new(), dirty: HashSet::new() };
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
             v.rebuild_index(&ids)?;
@@ -95,11 +97,39 @@ impl Vault {
     /// Writes the note's snapshot and refreshes its index row.
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     fn save(&mut self, id: &str) -> Result<NoteMeta> {
+        self.dirty.remove(id);
         let doc = self.notes.get(id).ok_or_else(|| Error::NotFound(format!("note {id}")))?;
         let meta = doc.meta();
         self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
         self.index.upsert(&meta, &doc.body())?;
+        self.index.clear_dirty(id)?;
+        Ok(meta)
+    }
+
+    /// Writes every note edited since the last flush. Called on a timer and at exit.
+    pub fn flush(&mut self) -> Result<()> {
+        let ids: Vec<String> = self.dirty.iter().cloned().collect();
+        for id in ids {
+            if let Err(e) = self.save(&id) {
+                self.dirty.insert(id);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
+    fn touch(&mut self, id: &str) -> Result<NoteMeta> {
+        self.dirty.insert(id.to_string());
+        let doc = self.doc(id)?;
+        let (meta, body) = (doc.meta(), doc.body());
+        self.index.mark_dirty(id)?;
+        self.index.upsert(&meta, &body)?;
         Ok(meta)
     }
 
@@ -128,12 +158,12 @@ impl Vault {
 
     pub fn apply_edit(&mut self, id: &str, changes: &[TextChange]) -> Result<NoteMeta> {
         self.doc(id)?.apply_changes(changes, now_ms())?;
-        self.save(id)
+        self.touch(id)
     }
 
     pub fn set_title(&mut self, id: &str, title: &str) -> Result<NoteMeta> {
         self.doc(id)?.set_title(title, now_ms());
-        self.save(id)
+        self.touch(id)
     }
 
     pub fn update_meta(&mut self, id: &str, patch: &MetaPatch) -> Result<NoteMeta> {
@@ -250,5 +280,11 @@ impl Vault {
     pub fn set_tag_color(&mut self, name: &str, color: &str) -> Result<()> {
         self.workspace.set_tag_color(&name.trim().to_lowercase(), color);
         self.save_workspace()
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        let _ = self.flush();
     }
 }

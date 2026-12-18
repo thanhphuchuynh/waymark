@@ -28,7 +28,7 @@ export default function InfoPanel(props: {
   )
 
   return (
-    <aside aria-label="Note details" style={{ width: '232px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', background: 'var(--bg)', 'border-left': '1px solid var(--line)', 'min-height': 0 }}>
+    <aside aria-label="Note details" class="info-panel" style={{ 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', background: 'var(--bg)', 'border-left': '1px solid var(--line)', 'min-height': 0 }}>
       <div style={{ height: '38px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '4px', padding: '0 8px', 'border-bottom': '1px solid var(--line)' }}>
         {tabBtn('info', 'Info')}{tabBtn('outline', 'Outline')}
       </div>

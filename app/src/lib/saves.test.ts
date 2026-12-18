@@ -1,7 +1,7 @@
 import { ChangeSet } from '@codemirror/state'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { flushThenExit, saves } from './saves'
+import { saves } from './saves'
 
 let calls: { cmd: string; args: any }[] = []
 let failNext = false
@@ -48,9 +48,8 @@ test('flushAll sends unsaved titles and edits for every note', async () => {
   expect(calls.map((c) => `${c.cmd}:${c.args.id}`).sort()).toEqual(['apply_edit:n1', 'set_title:n2'])
 })
 
-test('before the app quits, unsaved work is sent and only then does it exit', async () => {
-  saves.edit('n1', insert(0, 0, 'last words'))
-  saves.title('n1', 'Final')
-  await flushThenExit()
-  expect(calls.map((c) => c.cmd)).toEqual(['apply_edit', 'set_title', 'exit_app'])
+test('edits reach the core on the next tick, without waiting for a pause in typing', async () => {
+  saves.edit('n1', insert(0, 0, 'x'))
+  await new Promise((r) => setTimeout(r, 5))
+  expect(calls.map((c) => c.cmd)).toEqual(['apply_edit'])
 })

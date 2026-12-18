@@ -154,3 +154,41 @@ fn edit_written_but_not_indexed_is_reindexed() {
     assert_eq!(v.search("fresh").unwrap().len(), 1);
     assert!(v.search("stale").unwrap().is_empty());
 }
+
+#[test]
+fn edits_reach_disk_on_flush_even_without_drop() {
+    // At app exit the vault is flushed explicitly; destructors may never run.
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("typed just before quit")).unwrap();
+    v.set_title(&id, "Last").unwrap();
+    v.flush().unwrap();
+    std::mem::forget(v);
+    let mut v = Vault::open(dir.path()).unwrap();
+    let (meta, body) = v.note(&id).unwrap();
+    assert_eq!((meta.title.as_str(), body.as_str()), ("Last", "typed just before quit"));
+}
+
+#[test]
+fn lists_and_search_see_edits_not_yet_flushed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "Renamed").unwrap();
+    v.apply_edit(&id, &ins("zebra")).unwrap();
+    assert_eq!(v.search("zebra").unwrap().len(), 1);
+    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta.title, "Renamed");
+}
+
+#[test]
+fn crash_before_flush_leaves_index_matching_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("never written")).unwrap();
+    std::mem::forget(v); // crash: no flush, no destructor
+    let v = Vault::open(dir.path()).unwrap();
+    assert!(v.search("written").unwrap().is_empty());
+    assert_eq!(live(&v), vec![id]);
+}

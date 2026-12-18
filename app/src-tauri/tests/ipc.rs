@@ -16,13 +16,20 @@ fn invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: V
     get_ipc_response(w, req).map(|b| b.deserialize::<Value>().unwrap()).unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
 }
 
-#[test]
-fn commands_accept_camel_case_args() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = waymark_app_lib::builder(mock_builder(), Some(dir.path().to_path_buf()))
+type App = (tauri::App<tauri::test::MockRuntime>, tauri::WebviewWindow<tauri::test::MockRuntime>);
+
+fn app(dir: &std::path::Path) -> App {
+    let app = waymark_app_lib::builder(mock_builder(), Some(dir.to_path_buf()))
         .build(tauri::generate_context!())
         .unwrap();
     let w = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    (app, w)
+}
+
+#[test]
+fn commands_accept_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
 
     let nb = invoke(&w, "create_notebook", json!({ "name": "Work", "parent": null }));
     let m = invoke(&w, "create_note", json!({ "notebookId": nb }));
@@ -36,4 +43,16 @@ fn commands_accept_camel_case_args() {
     assert_eq!(found.as_array().unwrap().len(), 1);
     let listed = invoke(&w, "list_notes", json!({ "filter": { "notebookId": nb, "trashed": false } }));
     assert_eq!(listed.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn exit_writes_edits_still_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    invoke(&w, "apply_edit", json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "typed then ⌘Q" }] }));
+    waymark_app_lib::on_exit(app.handle());
+    std::mem::forget(app); // a quit does not run destructors
+    let mut v = waymark_core::Vault::open(dir.path()).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "typed then ⌘Q");
 }

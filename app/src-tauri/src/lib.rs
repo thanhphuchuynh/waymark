@@ -2,48 +2,51 @@ mod commands;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, WindowEvent};
+use tauri::{AppHandle, Builder, Manager, RunEvent, Runtime};
 
-/// Set once the window has sent its unsaved edits (or the wait timed out): exiting is then allowed.
-static FLUSHED: AtomicBool = AtomicBool::new(false);
-static ASKED: AtomicBool = AtomicBool::new(false);
-
-#[tauri::command]
-fn exit_app<R: Runtime>(app: AppHandle<R>) {
-    FLUSHED.store(true, Ordering::SeqCst);
-    app.exit(0);
+/// Writes edits still held in memory. Runs at exit: macOS Quit skips every earlier hook.
+pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(v) = app.try_state::<Mutex<waymark_core::Vault>>()
+        && let Err(e) = v.lock().unwrap_or_else(|p| p.into_inner()).flush()
+    {
+        eprintln!("waymark: could not save on exit: {e}");
+    }
 }
 
-/// Holds close/quit until the editor has flushed its 300 ms edit batch, at most 2 s.
-fn request_flush<R: Runtime>(app: &AppHandle<R>) {
-    if ASKED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = app.emit("waymark://flush", ());
-    let app = app.clone();
+/// Saves in-memory edits about twice a second, so a crash loses at most that much typing.
+fn autosave<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
-        FLUSHED.store(true, Ordering::SeqCst);
-        app.exit(0);
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Some(v) = app.try_state::<Mutex<waymark_core::Vault>>() {
+                let mut v = v.lock().unwrap_or_else(|p| p.into_inner());
+                if v.has_unsaved() {
+                    let _ = v.flush();
+                }
+            }
+        }
     });
 }
 
 /// Registers every command. The vault is opened at `data_dir`, or in the app data folder.
 pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<R> {
+    // Known folder (tests, WAYMARK_DATA_DIR): manage now, so it exists before any window can invoke.
+    let known = data_dir.is_some();
     let b = match data_dir {
-        // Known folder (tests): manage now, so it exists before any window can invoke.
         Some(d) => b.manage(Mutex::new(waymark_core::Vault::open(&d).expect("open vault"))),
-        None => b.setup(|app| {
+        None => b,
+    };
+    let b = b.setup(move |app| {
+        if !known {
             let dir = app.path().app_data_dir()?.join("vault");
             app.manage(Mutex::new(waymark_core::Vault::open(&dir)?));
-            Ok(())
-        }),
-    };
+        }
+        autosave(app.handle().clone());
+        Ok(())
+    });
     b.invoke_handler(tauri::generate_handler![
-        exit_app,
         commands::create_note,
         commands::note,
         commands::apply_edit,
@@ -66,23 +69,13 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    builder(tauri::Builder::default(), None)
-        .on_window_event(|w, e| {
-            if let WindowEvent::CloseRequested { api, .. } = e
-                && !FLUSHED.load(Ordering::SeqCst)
-            {
-                api.prevent_close();
-                request_flush(w.app_handle());
-            }
-        })
+    // WAYMARK_DATA_DIR points the app at another vault folder (testing, or a second library).
+    builder(tauri::Builder::default(), std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from))
         .build(tauri::generate_context!())
         .expect("error while building Waymark")
         .run(|app, e| {
-            if let RunEvent::ExitRequested { api, .. } = e
-                && !FLUSHED.load(Ordering::SeqCst)
-            {
-                api.prevent_exit();
-                request_flush(app);
+            if let RunEvent::Exit = e {
+                on_exit(app);
             }
         });
 }

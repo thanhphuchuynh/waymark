@@ -175,7 +175,7 @@ export default function Sidebar(props: {
   )
 
   return (
-    <nav aria-label="Library" style={{ width: '260px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '12px 8px', background: 'var(--bg)', 'border-right': '1px solid var(--line)', 'min-height': 0 }}>
+    <nav aria-label="Library" class="sidebar" style={{ 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '12px 8px', background: 'var(--bg)', 'border-right': '1px solid var(--line)', 'min-height': 0 }}>
       <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', padding: '0 6px', height: '24px' }}>
         <svg width="18" height="18" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="#F2A93B" /><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418" /><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418" /><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418" /></svg>
         <span style={{ 'font-weight': 600 }}>Waymark</span>

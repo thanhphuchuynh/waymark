@@ -56,6 +56,8 @@ impl Where {
 impl Index {
     pub fn open(path: &Path) -> Result<Index> {
         let conn = Connection::open(path)?;
+        // A cache: WAL without fsync per write keeps per-keystroke updates cheap.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Index { conn })
     }
@@ -72,7 +74,9 @@ impl Index {
 
     pub fn upsert(&self, meta: &NoteMeta, body: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        self.remove(&meta.id)?;
+        for table in ["notes", "note_tags", "notes_fts"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE id = ?"), [&meta.id])?;
+        }
         tx.execute(
             "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -91,7 +95,6 @@ impl Index {
             tx.execute("INSERT INTO note_tags(id, tag) VALUES (?, ?)", params![meta.id, t])?;
         }
         tx.execute("INSERT INTO notes_fts(id, title, body) VALUES (?, ?, ?)", params![meta.id, meta.title, body])?;
-        tx.execute("DELETE FROM dirty WHERE id = ?", [&meta.id])?;
         tx.commit()?;
         Ok(())
     }
@@ -99,6 +102,11 @@ impl Index {
     /// Marks a note as about to be rewritten; `upsert` clears it. A mark left after a crash means the row may be stale.
     pub fn mark_dirty(&self, id: &str) -> Result<()> {
         self.conn.execute("INSERT OR IGNORE INTO dirty(id) VALUES (?)", [id])?;
+        Ok(())
+    }
+
+    pub fn clear_dirty(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM dirty WHERE id = ?", [id])?;
         Ok(())
     }
 
