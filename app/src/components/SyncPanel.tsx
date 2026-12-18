@@ -1,5 +1,5 @@
 import { open } from '@tauri-apps/plugin-dialog'
-import { createResource, createSignal, type JSX, Match, Show, Switch } from 'solid-js'
+import { createResource, createSignal, For, type JSX, Match, Show, Switch } from 'solid-js'
 import { api } from '../api'
 
 type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string }
@@ -31,6 +31,8 @@ export default function SyncPanel(props: { onClose: () => void }) {
   const [newPass, setNewPass] = createSignal('')
   const [note, setNote] = createSignal('')
   const [exp, { refetch: refetchExport }] = createResource(() => api.exportStatus())
+  const [devices, { refetch: refetchDevices }] = createResource(() => status()?.folder && !status()?.locked, () => api.syncDevices().catch(() => []))
+  const ago = (ms: number) => { const d = Math.floor((Date.now() - ms) / 864e5); return !ms ? 'never' : d < 1 ? 'today' : `${d} days ago` }
   const [keepMirrored, setKeepMirrored] = createSignal(false)
   const exportTo = () => act(async () => {
     const folder = await open({ directory: true, title: 'Export notes as Markdown files into…' })
@@ -87,6 +89,17 @@ export default function SyncPanel(props: { onClose: () => void }) {
                 <span class="label" style={{ 'margin-top': '8px' }}>Last synced</span>
                 <span>{status()!.lastSync ? new Date(status()!.lastSync!).toLocaleString() : 'not yet'}</span>
                 <Show when={status()!.error}><span style={{ color: 'var(--coral)' }}>{status()!.error}</span></Show>
+                <span class="label" style={{ 'margin-top': '8px' }}>Devices</span>
+                <For each={devices() ?? []}>{(d) => (
+                  <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
+                    <span style={{ flex: 1 }}>{d.name}{d.thisDevice ? ' (this computer)' : ''} <span style={{ color: 'var(--muted)' }}>· {ago(d.lastSeen)}</span></span>
+                    <Show when={!d.thisDevice}>
+                      <button class="icon-btn" aria-label={`Forget ${d.name}`} title="Remove its files from the sync folder"
+                        onClick={() => window.confirm(`Forget ${d.name}? Its sync files are removed; if it syncs again it starts over from a snapshot.`)
+                          && act(async () => { await api.syncForgetDevice(d.id); await refetchDevices() })}>×</button>
+                    </Show>
+                  </div>
+                )}</For>
               </div>
               <Btn primary disabled={busy()} onClick={() => act(async () => { await api.syncNow(); await refetch() })}>Sync now</Btn>
               <details>

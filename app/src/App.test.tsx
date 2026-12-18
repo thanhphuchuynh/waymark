@@ -176,3 +176,9 @@ test('changes arriving from elsewhere keep the cursor where the user is typing',
   await waitFor(() => expect(view.state.doc.toString()).toBe('>> hello world'))
   expect(view.state.selection.main.head).toBe(8)
 })
+
+test('notes that could not be read are reported when the app opens', async () => {
+  vault.sync.unreadable = ['0198-bad']
+  render(() => <App />)
+  expect(await screen.findByText(/1 note couldn't be read/)).toBeTruthy()
+})

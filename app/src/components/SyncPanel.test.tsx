@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { installFakeVault } from '../test/fakeVault'
 import SyncPanel from './SyncPanel'
 
@@ -54,4 +54,18 @@ test('exporting to a folder can keep it mirrored, and the mirror can be stopped'
   expect(await screen.findByText('/Users/me/notes-md')).toBeTruthy()
   fireEvent.click(screen.getByText('Stop mirroring'))
   await waitFor(() => expect(screen.queryByText('Stop mirroring')).toBeNull())
+})
+
+test('the sync panel lists devices and can forget another one', async () => {
+  vault.sync.status = { folder: '/shared', locked: false, lastSync: 1, error: null }
+  vault.sync.devices = [
+    { id: 'me', name: 'Alices-MacBook', lastSeen: Date.now(), thisDevice: true },
+    { id: 'old', name: 'Old-PC', lastSeen: Date.now() - 200 * 864e5, thisDevice: false },
+  ]
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  render(() => <SyncPanel onClose={() => {}} />)
+  expect(await screen.findByText(/Alices-MacBook/)).toBeTruthy()
+  expect(screen.getByText(/\(this computer\)/)).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('Forget Old-PC'))
+  await waitFor(() => expect(screen.queryByText(/Old-PC/)).toBeNull())
 })

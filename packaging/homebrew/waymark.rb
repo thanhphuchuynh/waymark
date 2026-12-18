@@ -1,8 +1,8 @@
-# Homebrew cask for the waymark-notes/homebrew-tap repo. After a release, set version and sha256
-# (shasum -a 256 Waymark_<version>_universal.dmg) and commit it to the tap.
+# Homebrew cask for the waymark-notes/homebrew-tap repo. Each release attaches a copy of this file
+# with the real version and sha256 filled in (see release.yml): commit that copy to the tap.
 cask "waymark" do
   version "0.1.0"
-  sha256 :no_check
+  sha256 "0000000000000000000000000000000000000000000000000000000000000000" # filled in by release.yml
 
   url "https://github.com/waymark-notes/waymark/releases/download/v#{version}/Waymark_#{version}_universal.dmg"
   name "Waymark"

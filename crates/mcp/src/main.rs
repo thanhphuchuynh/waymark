@@ -43,7 +43,9 @@ fn handle(dir: &std::path::Path, msg: &Value) -> Option<Value> {
     };
     let result = match method {
         "initialize" => json!({
-            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            // Echo a version we speak; otherwise offer our newest and let the client decide.
+            "protocolVersion": msg["params"]["protocolVersion"].as_str()
+                .filter(|v| ["2025-06-18", "2025-03-26", "2024-11-05"].contains(v)).unwrap_or("2025-06-18"),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "waymark", "version": env!("CARGO_PKG_VERSION") },
             "instructions": "Waymark is the user's Markdown notes app. Search before creating; notes you change are marked as edited by an agent.",
@@ -52,6 +54,17 @@ fn handle(dir: &std::path::Path, msg: &Value) -> Option<Value> {
         "tools/list" => json!({ "tools": tools::definitions() }),
         "tools/call" => {
             let p = &msg["params"];
+            let name = p["name"].as_str().unwrap_or("");
+            if !tools::definitions()
+                .as_array()
+                .expect("list")
+                .iter()
+                .any(|t| t["name"] == name)
+            {
+                return Some(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("unknown tool {name}") } }),
+                );
+            }
             let (text, is_error) =
                 match run_tool(dir, p["name"].as_str().unwrap_or(""), &p["arguments"]) {
                     Ok(t) => (t, false),

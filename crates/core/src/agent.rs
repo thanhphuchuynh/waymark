@@ -2,7 +2,7 @@
 //! the app holds `vault.lock` and serves agent tool calls on loopback; when the app
 //! isn't running, `waymark-mcp` takes the lock and opens the vault itself.
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, Result, new_id};
+use crate::{Error, Result};
 
 /// The desktop app's vault folder (Tauri's app data dir for `app.waymark.desktop`, plus `vault`).
 pub fn default_data_dir() -> std::path::PathBuf {
@@ -73,7 +73,11 @@ pub fn serve(
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let ep = Endpoint {
         port: listener.local_addr()?.port(),
-        token: new_id() + &new_id(),
+        token: {
+            let mut b = [0u8; 32];
+            getrandom::fill(&mut b).map_err(|e| Error::Invalid(e.to_string()))?;
+            b.iter().map(|x| format!("{x:02x}")).collect()
+        },
     };
     let path = dir.join(ENDPOINT_FILE);
     let mut opts = OpenOptions::new();
@@ -89,13 +93,26 @@ pub fn serve(
             let (token, handle) = (token.clone(), handle.clone());
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-                let mut reader = BufReader::new(&stream);
+                const MAX_LINE: u64 = 1 << 20;
+                let mut reader = BufReader::new(&stream).take(MAX_LINE + 1);
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {
                     return;
                 }
+                if line.len() as u64 > MAX_LINE {
+                    let _ = writeln!(&stream, "{}", json!({ "err": "request too long" }));
+                    return;
+                }
                 let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                let reply = if req["token"].as_str() != Some(token.as_str()) {
+                let given = req["token"].as_str().unwrap_or("").as_bytes();
+                // Constant-time compare: response timing doesn't reveal how much of a guess was right.
+                let ok = given.len() == token.len()
+                    && given
+                        .iter()
+                        .zip(token.as_bytes())
+                        .fold(0u8, |d, (a, b)| d | (a ^ b))
+                        == 0;
+                let reply = if !ok {
                     json!({ "err": "bad token" })
                 } else {
                     match handle(req["tool"].as_str().unwrap_or(""), &req["args"]) {

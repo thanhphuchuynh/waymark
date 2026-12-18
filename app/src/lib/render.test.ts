@@ -33,3 +33,16 @@ test('wm-img links become the app image URL; other schemes stay blocked', () => 
   expect(html).not.toContain('javascript:')
   expect(html).not.toContain('etc')
 })
+
+test('wm-img text inside code is shown as written', () => {
+  const html = renderMarkdown('`<img src="wm-img://foo">`')
+  expect(html).toContain('src="wm-img://foo"')
+})
+
+test('web images do not load on their own (no tracking pixels); they become links', () => {
+  const doc = new DOMParser().parseFromString(renderMarkdown('![logo](https://example.com/p.png)'), 'text/html')
+  expect(doc.querySelector('img')).toBeNull()
+  const a = doc.querySelector('a')!
+  expect(a.getAttribute('href')).toBe('https://example.com/p.png')
+  expect(a.textContent).toContain('logo')
+})

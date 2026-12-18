@@ -21,6 +21,6 @@ pub use model::*;
 pub use note::NoteDoc;
 pub use query::{Query, parse_query};
 pub use store::Store;
-pub use sync::{Folder, SNAPSHOT_EVERY, SyncReport, SyncState};
+pub use sync::{DeviceInfo, Folder, SNAPSHOT_EVERY, SyncReport, SyncState};
 pub use vault::Vault;
 pub use workspace::WorkspaceDoc;

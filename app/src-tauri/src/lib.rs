@@ -3,7 +3,7 @@ pub mod export;
 mod sync;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime};
@@ -55,6 +55,14 @@ pub fn autosave<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Note files that couldn't be read when the app opened the vault.
+#[tauri::command]
+fn vault_problems(v: tauri::State<commands::VaultState>) -> Vec<String> {
+    v.lock()
+        .map(|v| v.unreadable().to_vec())
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 fn save_status(e: tauri::State<SaveError>) -> Option<String> {
     e.0.lock().ok().and_then(|g| g.clone())
@@ -82,51 +90,51 @@ pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::R
 pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<R> {
     let keychain = data_dir.is_none();
     let dir = data_dir.unwrap_or_else(waymark_core::agent::default_data_dir);
-    // One writer per vault: a second Waymark (or waymark-mcp mid-call) holding it is waited for briefly.
-    let lock = waymark_core::agent::lock_vault_waiting(&dir, Duration::from_secs(5))
-        .expect("another Waymark window is already using this vault");
-    let vault: commands::VaultState = Arc::new(Mutex::new(
-        waymark_core::Vault::open(&dir).expect("open vault"),
-    ));
-    let notify: Arc<OnceLock<AppHandle<R>>> = Arc::default();
-    let (v, n) = (vault.clone(), notify.clone());
-    // Agents (waymark-mcp) send tool calls here while the app runs; the UI is told to refresh.
-    if let Err(e) = waymark_core::agent::serve(&dir, move |tool, args| {
-        let out =
-            waymark_core::tools::call(&mut v.lock().unwrap_or_else(|p| p.into_inner()), tool, args);
-        let reads = ["search_notes", "read_note", "list_notebooks", "list_tags"];
-        if let (Some(app), false) = (n.get(), reads.contains(&tool)) {
-            let _ = app.emit("waymark://synced", ());
-        }
-        out
-    }) {
-        eprintln!("waymark: agent endpoint unavailable: {e}");
-    }
-    // Plugin setup runs during build (before the event loop), so agent calls can notify the UI right away.
+    // Opening the vault happens in plugin setup, during build: after the single-instance plugin
+    // (registered first in `run`) has handed a second launch over to the running window.
     let b = b.plugin(
-        tauri::plugin::Builder::<R>::new("waymark-agent")
+        tauri::plugin::Builder::<R>::new("waymark-vault")
             .setup(move |app, _| {
-                let _ = notify.set(app.clone());
+                // One writer per vault: waymark-mcp holding it mid-call is waited for briefly.
+                let lock = waymark_core::agent::lock_vault_waiting(&dir, Duration::from_secs(5))?;
+                let vault: commands::VaultState =
+                    Arc::new(Mutex::new(waymark_core::Vault::open(&dir)?));
+                let (v, handle) = (vault.clone(), app.clone());
+                // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
+                if let Err(e) = waymark_core::agent::serve(&dir, move |tool, args| {
+                    let out = waymark_core::tools::call(
+                        &mut v.lock().unwrap_or_else(|p| p.into_inner()),
+                        tool,
+                        args,
+                    );
+                    if !["search_notes", "read_note", "list_notebooks", "list_tags"].contains(&tool)
+                    {
+                        let _ = handle.emit("waymark://synced", ());
+                    }
+                    out
+                }) {
+                    eprintln!("waymark: agent endpoint unavailable: {e}");
+                }
+                app.manage(vault);
+                app.manage(VaultLock(lock));
+                app.manage(sync::SyncCtl::load(&dir, keychain));
+                app.manage(export::ExportCtl::load(&dir));
+                app.manage(SaveError::default());
                 Ok(())
             })
             .build(),
     );
-    let b = b
-        .manage(vault)
-        .manage(VaultLock(lock))
-        .manage(sync::SyncCtl::load(&dir, keychain))
-        .manage(export::ExportCtl::load(&dir))
-        .manage(SaveError::default())
-        .setup(move |app| {
-            background(app.handle().clone());
-            Ok(())
-        });
+    let b = b.setup(move |app| {
+        background(app.handle().clone());
+        Ok(())
+    });
     let b = b.register_uri_scheme_protocol("wm-img", |ctx, req| {
         serve_image(ctx.app_handle(), req.uri().path())
     });
     b.invoke_handler(tauri::generate_handler![
         commands::add_image,
         save_status,
+        vault_problems,
         export::export_markdown,
         export::export_status,
         export::export_stop_mirror,
@@ -152,6 +160,8 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         sync::sync_setup,
         sync::sync_unlock,
         sync::sync_now,
+        sync::sync_devices,
+        sync::sync_forget_device,
         sync::sync_disconnect,
         sync::change_passphrase,
     ])
@@ -161,7 +171,15 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
 pub fn run() {
     // WAYMARK_DATA_DIR points the app at another vault folder (testing, or a second library).
     builder(
-        tauri::Builder::default().plugin(tauri_plugin_dialog::init()),
+        tauri::Builder::default()
+            // A second launch focuses the open window instead of fighting over the vault.
+            .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }))
+            .plugin(tauri_plugin_dialog::init()),
         std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from),
     )
     .build(tauri::generate_context!())

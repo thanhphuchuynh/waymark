@@ -182,7 +182,7 @@ export default function EditorPane(props: {
     if (id !== props.noteId || origin === props.paneId || !view) return
     const cs = ChangeSet.fromJSON(changes)
     if (cs.length === view.state.doc.length) view.dispatch({ changes: cs, annotations: Mirrored.of(true) })
-    else load(id) // this copy drifted: resync from the Vault
+    else load(id, true) // this copy drifted: resync from the Vault, keeping cursor and undo
   }
   const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId, true) }
   const onTitleMirror = (e: Event) => {

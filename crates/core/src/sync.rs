@@ -71,6 +71,9 @@ pub struct SyncState {
     /// Image blobs already uploaded or downloaded (blob ids).
     #[serde(default)]
     pub blobs: std::collections::BTreeSet<String>,
+    /// Last image clean-up (Unix ms).
+    #[serde(default)]
+    pub last_gc_ms: i64,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -89,6 +92,59 @@ struct DeviceState {
     name: String,
     last_seen: i64,
     read_upto: BTreeMap<String, u64>,
+}
+
+/// A device that syncs through the folder, for the settings list.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// Unix ms of its last round; 0 if its state file can't be read.
+    pub last_seen: i64,
+    pub this_device: bool,
+}
+
+impl Vault {
+    pub fn sync_devices(&self, folder: &Folder, key: &Key) -> Result<Vec<DeviceInfo>> {
+        let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
+        let mut out: Vec<DeviceInfo> = folder
+            .devices()
+            .into_iter()
+            .map(|id| {
+                let rel = format!("devices/{id}/state");
+                let ds = folder
+                    .read(&rel)
+                    .ok()
+                    .and_then(|b| open(key, rel.as_bytes(), &b).ok())
+                    .and_then(|p| serde_json::from_slice::<DeviceState>(&p).ok());
+                DeviceInfo {
+                    this_device: id == me,
+                    name: ds
+                        .as_ref()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| "Unknown device".into()),
+                    last_seen: ds.map(|d| d.last_seen).unwrap_or(0),
+                    id,
+                }
+            })
+            .collect();
+        out.sort_by_key(|d| std::cmp::Reverse(d.last_seen));
+        Ok(out)
+    }
+
+    /// Removes another device's files from the folder (it re-joins from snapshots if it ever syncs again).
+    pub fn forget_device(&self, folder: &Folder, id: &str) -> Result<()> {
+        let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
+        if id == me || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(Error::Invalid("not a device you can forget".into()));
+        }
+        let dir = folder.root().join("devices").join(id);
+        if dir.is_dir() {
+            fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
 }
 
 fn file_name(seq: u64) -> String {
@@ -357,7 +413,16 @@ impl Vault {
     ) -> Result<()> {
         // The blob name hides the image hash: without the key nobody can test for a known picture.
         let blob_id = |hash: &str| crate::images::sha256_hex(&[&key.0, hash.as_bytes()]);
-        for hash in self.collect_images(now_ms())? {
+        // Clean-up reads every note body: once a day is plenty for a 30-day grace period.
+        let gc_due = now_ms() - state.last_gc_ms >= 24 * 3600 * 1000;
+        if gc_due {
+            state.last_gc_ms = now_ms();
+        }
+        for hash in if gc_due {
+            self.collect_images(now_ms())?
+        } else {
+            vec![]
+        } {
             let id = blob_id(&hash);
             folder.remove(&format!("blobs/{id}.bin"));
             state.blobs.remove(&id);
@@ -365,8 +430,12 @@ impl Vault {
         let present: std::collections::HashSet<String> = folder.list("blobs").into_iter().collect();
         for hash in self.image_hashes() {
             let id = blob_id(&hash);
-            // Re-upload if another device collected it while this one still has (and may use) it.
-            if !state.blobs.contains(&id) || !present.contains(&format!("{id}.bin")) {
+            if present.contains(&format!("{id}.bin")) {
+                state.blobs.insert(id); // already there (another device pasted the same image)
+                continue;
+            }
+            // Missing: never uploaded, or another device collected it while this one may still use it.
+            {
                 let rel = format!("blobs/{id}.bin");
                 let Ok((bytes, _)) = self.image(&hash) else {
                     report.skipped += 1;
@@ -426,7 +495,12 @@ impl Vault {
                 touched.push(k.clone());
             }
         }
-        for id in self.workspace.purged() {
+        // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
+        for id in if touched.is_empty() {
+            vec![]
+        } else {
+            self.workspace.purged()
+        } {
             if self.store.read_note(&id).is_ok() {
                 self.purge_local(&id)?;
             }

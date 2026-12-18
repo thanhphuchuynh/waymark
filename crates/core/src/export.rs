@@ -31,8 +31,16 @@ fn safe_name(s: &str) -> String {
     while n.contains("..") {
         n = n.replace("..", ".");
     }
-    let n = n.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    let mut n: String = n.chars().take(120).collect();
+    let n0 = n.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    // File names are limited in bytes (255 on most systems), not characters.
+    let mut n = String::new();
+    for c in n0.chars() {
+        if n.len() + c.len_utf8() > 200 {
+            break;
+        }
+        n.push(c);
+    }
+    let mut n = n.trim_end().to_string();
     if n.is_empty() {
         n = "Untitled".into();
     }
@@ -71,7 +79,11 @@ fn iso(ms: i64) -> String {
 fn folders(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String, String)>) {
     for b in books {
         let dir = if prefix.is_empty() {
-            safe_name(&b.name)
+            // `_images` at the top holds exported images: a notebook may not take that name.
+            match safe_name(&b.name) {
+                n if n.eq_ignore_ascii_case("_images") => format!("{n}_"),
+                n => n,
+            }
         } else {
             format!("{prefix}/{}", safe_name(&b.name))
         };
@@ -127,86 +139,98 @@ impl Vault {
         let mut notes = self.list_notes(&NoteFilter::default())?;
         // Oldest first, so of two same-titled notes the older keeps the plain name on every run.
         notes.sort_by(|a, b| (a.meta.created_at, &a.meta.id).cmp(&(b.meta.created_at, &b.meta.id)));
-        for s in notes {
-            let (meta, body) = self.note(&s.meta.id)?;
-            let (dir, label) = dirs
-                .iter()
-                .find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref())
-                .map(|(_, d, l)| (d.clone(), Some(l.clone())))
-                .unwrap_or_default();
-            let base = safe_name(&meta.title);
-            let mut rel = String::new();
-            for n in 1.. {
-                let name = if n == 1 {
-                    format!("{base}.md")
-                } else {
-                    format!("{base} ({n}).md")
-                };
-                rel = if dir.is_empty() {
-                    name
-                } else {
-                    format!("{dir}/{name}")
-                };
-                let users_file =
-                    !before.contains(&rel) && dest.join(&rel).symlink_metadata().is_ok();
-                if !users_file && used.insert(rel.to_lowercase()) {
-                    break;
-                }
-            }
-            // Images: copy next to the export and point the link at the copy.
-            let up = "../".repeat(rel.matches('/').count());
-            let mut text = body.clone();
-            for hash in crate::images::references(&body)
-                .map(String::from)
-                .collect::<BTreeSet<_>>()
-            {
-                if let Ok((bytes, mime)) = self.image(&hash) {
-                    let file = format!(
-                        "_images/{hash}.{}",
-                        mime.trim_start_matches("image/").replace("jpeg", "jpg")
-                    );
-                    fs::create_dir_all(dest.join("_images"))?;
-                    if !dest.join(&file).exists() {
-                        fs::write(dest.join(&file), bytes)?; // content-addressed: an existing copy is identical
-                    }
-                    written.insert(file.clone());
-                    text = text.replace(&format!("wm-img://{hash}"), &format!("{up}{file}"));
-                }
-            }
-            let q = |s: &str| serde_json::to_string(s).expect("json");
-            let mut fm = format!("---\nid: {}\ntitle: {}\n", meta.id, q(&meta.title));
-            if let Some(l) = label {
-                fm += &format!("notebook: {}\n", q(&l));
-            }
-            fm += &format!(
-                "tags: [{}]\n",
-                meta.tags
+        let res: Result<()> = (|| {
+            for s in notes {
+                let (meta, body) = self.note(&s.meta.id)?;
+                let (dir, label) = dirs
                     .iter()
-                    .map(|t| q(t))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            if let Some(st) = meta.status {
-                fm += &format!("status: {}\n", st.as_str());
+                    .find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref())
+                    .map(|(_, d, l)| (d.clone(), Some(l.clone())))
+                    .unwrap_or_default();
+                let base = safe_name(&meta.title);
+                let mut rel = String::new();
+                for n in 1.. {
+                    let name = if n == 1 {
+                        format!("{base}.md")
+                    } else {
+                        format!("{base} ({n}).md")
+                    };
+                    rel = if dir.is_empty() {
+                        name
+                    } else {
+                        format!("{dir}/{name}")
+                    };
+                    let users_file =
+                        !before.contains(&rel) && dest.join(&rel).symlink_metadata().is_ok();
+                    if !users_file && used.insert(rel.to_lowercase()) {
+                        break;
+                    }
+                }
+                // Images: copy next to the export and point the link at the copy.
+                let up = "../".repeat(rel.matches('/').count());
+                let mut text = body.clone();
+                for hash in crate::images::references(&body)
+                    .map(String::from)
+                    .collect::<BTreeSet<_>>()
+                {
+                    if let Ok((bytes, mime)) = self.image(&hash) {
+                        let file = format!(
+                            "_images/{hash}.{}",
+                            mime.trim_start_matches("image/").replace("jpeg", "jpg")
+                        );
+                        fs::create_dir_all(dest.join("_images"))?;
+                        if !dest.join(&file).exists() {
+                            fs::write(dest.join(&file), bytes)?; // content-addressed: an existing copy is identical
+                        }
+                        written.insert(file.clone());
+                        text = text.replace(&format!("wm-img://{hash}"), &format!("{up}{file}"));
+                    }
+                }
+                let q = |s: &str| serde_json::to_string(s).expect("json");
+                let mut fm = format!("---\nid: {}\ntitle: {}\n", meta.id, q(&meta.title));
+                if let Some(l) = label {
+                    fm += &format!("notebook: {}\n", q(&l));
+                }
+                fm += &format!(
+                    "tags: [{}]\n",
+                    meta.tags
+                        .iter()
+                        .map(|t| q(t))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if let Some(st) = meta.status {
+                    fm += &format!("status: {}\n", st.as_str());
+                }
+                fm += &format!(
+                    "pinned: {}\ncreated: {}\nupdated: {}\n---\n\n",
+                    meta.pinned,
+                    iso(meta.created_at),
+                    iso(meta.updated_at)
+                );
+                let nl = if text.is_empty() || text.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                let path = dest.join(&rel);
+                fs::create_dir_all(path.parent().expect("inside dest"))?;
+                let content = format!("{fm}{text}{nl}");
+                if fs::read(&path).ok().as_deref() != Some(content.as_bytes()) {
+                    fs::write(&path, content)?;
+                }
+                written.insert(rel);
             }
-            fm += &format!(
-                "pinned: {}\ncreated: {}\nupdated: {}\n---\n\n",
-                meta.pinned,
-                iso(meta.created_at),
-                iso(meta.updated_at)
+            Ok(())
+        })();
+        if let Err(e) = res {
+            // Keep track of every file written so far (and earlier), so a later run can still clean up.
+            let all: BTreeSet<&String> = written.iter().chain(before.iter()).collect();
+            let _ = fs::write(
+                dest.join(MANIFEST),
+                serde_json::to_vec_pretty(&all).expect("json"),
             );
-            let nl = if text.is_empty() || text.ends_with('\n') {
-                ""
-            } else {
-                "\n"
-            };
-            let path = dest.join(&rel);
-            fs::create_dir_all(path.parent().expect("inside dest"))?;
-            let content = format!("{fm}{text}{nl}");
-            if fs::read(&path).ok().as_deref() != Some(content.as_bytes()) {
-                fs::write(&path, content)?;
-            }
-            written.insert(rel);
+            return Err(e);
         }
         // Remove what an earlier export wrote and this one didn't; never touch other files.
         let mut removed = 0;

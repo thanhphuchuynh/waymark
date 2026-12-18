@@ -129,6 +129,7 @@ export default function App() {
   }).catch(() => () => {})
   const onFocus = () => { if (sync()?.folder && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
+  const [unreadable] = createResource(() => api.vaultProblems().catch(() => []))
   const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
   const poll = setInterval(() => { refetchSync(); refetchSave() }, 5000)
   onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
@@ -152,6 +153,11 @@ export default function App() {
       <Show when={error()}>
         <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5', display: 'flex', gap: '12px' }}>
           <span style={{ flex: 1 }}>{error()}</span><button onClick={() => setError('')}>Dismiss</button>
+        </div>
+      </Show>
+      <Show when={unreadable()?.length}>
+        <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5' }}>
+          {unreadable()!.length === 1 ? "1 note couldn't be read" : `${unreadable()!.length} notes couldn't be read`} and is hidden. Its file is still in the vault folder under notes/ ({unreadable()!.slice(0, 3).join(', ')}).
         </div>
       </Show>
       <Show when={saveError()}>
