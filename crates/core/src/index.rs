@@ -100,6 +100,13 @@ impl Index {
     }
 
     /// Marks a note as about to be rewritten; `upsert` clears it. A mark left after a crash means the row may be stale.
+    /// Notes (live or trashed) updated at or after `ms`.
+    pub fn changed_since(&self, ms: i64) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT id FROM notes WHERE updated_at >= ?")?;
+        let rows = st.query_map([ms], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
     pub fn mark_dirty(&self, id: &str) -> Result<()> {
         self.conn.execute("INSERT OR IGNORE INTO dirty(id) VALUES (?)", [id])?;
         Ok(())

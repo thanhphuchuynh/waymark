@@ -31,6 +31,17 @@ impl NoteDoc {
         Ok(NoteDoc { doc })
     }
 
+    /// A note first seen through sync: built from another device's updates.
+    pub fn from_updates(bytes: &[u8]) -> Result<NoteDoc> {
+        let doc = LoroDoc::new();
+        doc.import(bytes).map_err(loro_err)?;
+        Ok(NoteDoc { doc })
+    }
+
+    pub(crate) fn doc(&self) -> &LoroDoc {
+        &self.doc
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         self.doc.export(ExportMode::Snapshot).expect("snapshot export")
     }

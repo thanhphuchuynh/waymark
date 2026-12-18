@@ -1,0 +1,224 @@
+//! Folder sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
+//! and imports everyone else's. Loro merges; files never conflict because each
+//! device writes only its own directory.
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use loro::{ExportMode, LoroDoc, VersionVector};
+use serde::{Deserialize, Serialize};
+
+use crate::crypto::{Key, open, seal};
+use crate::{Error, NoteDoc, Result, Vault, new_id, now_ms};
+
+/// The sync target: a folder that some other tool (iCloud Drive, Dropbox, Syncthing…) replicates.
+pub struct Folder(PathBuf);
+
+impl Folder {
+    pub fn new(root: &Path) -> Folder {
+        Folder(root.to_path_buf())
+    }
+    pub fn root(&self) -> &Path {
+        &self.0
+    }
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        let path = self.0.join(rel);
+        fs::create_dir_all(path.parent().expect("has parent"))?;
+        let tmp = path.with_file_name(format!(".{}.tmp", new_id()));
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>> {
+        Ok(fs::read(self.0.join(rel))?)
+    }
+    /// Other devices' ids (directory names under `devices/`).
+    fn devices(&self) -> Vec<String> {
+        let Ok(rd) = fs::read_dir(self.0.join("devices")) else { return vec![] };
+        rd.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().to_str().map(String::from)).collect()
+    }
+}
+
+/// Local, per-device sync bookkeeping (`sync.json` in the data dir; never synced).
+#[derive(Default, Serialize, Deserialize)]
+pub struct SyncState {
+    pub device_id: String,
+    pub seq: u64,
+    pub read_upto: BTreeMap<String, u64>,
+    /// Doc key (`workspace`, `note:<id>`) → version already sent or received, encoded.
+    pub exported: BTreeMap<String, Vec<u8>>,
+    pub last_round_ms: i64,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    /// Change files written (0 or 1).
+    pub sent: usize,
+    /// Change files imported from other devices.
+    pub received: usize,
+    /// Files that could not be opened this round (still uploading, damaged, or another key).
+    pub skipped: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DeviceState {
+    name: String,
+    last_seen: i64,
+    read_upto: BTreeMap<String, u64>,
+}
+
+fn file_name(seq: u64) -> String {
+    format!("{seq:012}.bin")
+}
+
+/// Change-file body: repeated `[u32 key len][key][u32 len][Loro updates]`.
+fn encode(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = vec![];
+    for (k, v) in entries {
+        for part in [k.as_bytes(), v.as_slice()] {
+            out.extend((part.len() as u32).to_le_bytes());
+            out.extend(part);
+        }
+    }
+    out
+}
+
+fn decode(mut b: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let bad = || Error::Invalid("malformed change file".into());
+    let take = |b: &mut &[u8]| -> Result<Vec<u8>> {
+        let len = u32::from_le_bytes(b.get(..4).ok_or_else(bad)?.try_into().unwrap()) as usize;
+        let v = b.get(4..4 + len).ok_or_else(bad)?.to_vec();
+        *b = &b[4 + len..];
+        Ok(v)
+    };
+    let mut out = vec![];
+    while !b.is_empty() {
+        let k = String::from_utf8(take(&mut b)?).map_err(|_| bad())?;
+        out.push((k, take(&mut b)?));
+    }
+    Ok(out)
+}
+
+fn vv_of(state: &SyncState, key: &str) -> VersionVector {
+    state.exported.get(key).and_then(|b| VersionVector::decode(b).ok()).unwrap_or_default()
+}
+
+/// Updates in `doc` not yet sent; `None` if there are none.
+fn updates_since(doc: &LoroDoc, sent: &VersionVector) -> Option<Vec<u8>> {
+    if sent.includes_vv(&doc.oplog_vv()) {
+        return None;
+    }
+    doc.export(ExportMode::updates(sent)).ok()
+}
+
+impl Vault {
+    /// One sync round against `folder`: send local changes, import other devices' files.
+    pub fn sync(&mut self, folder: &Folder, key: &Key, device_name: &str) -> Result<SyncReport> {
+        self.flush()?;
+        let mut state: SyncState = self.store.read_sync_state()?.unwrap_or_default();
+        if state.device_id.is_empty() {
+            state.device_id = new_id();
+        }
+        let me = state.device_id.clone();
+        let round_start = now_ms();
+        let mut report = SyncReport::default();
+
+        // 1. Send: everything changed since the last round, in one file.
+        let mut entries = vec![];
+        if let Some(u) = updates_since(self.workspace.doc(), &vv_of(&state, "workspace")) {
+            entries.push(("workspace".to_string(), u));
+        }
+        // ponytail: a 1 s margin covers clock steps between rounds; a persisted outbox would be exact.
+        for id in self.index.changed_since(state.last_round_ms - 1000)? {
+            let k = format!("note:{id}");
+            let sent = vv_of(&state, &k);
+            if let Ok(doc) = self.doc(&id)
+                && let Some(u) = updates_since(doc.doc(), &sent)
+            {
+                entries.push((k, u));
+            }
+        }
+        if !entries.is_empty() {
+            let rel = format!("devices/{me}/{}", file_name(state.seq + 1));
+            folder.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
+            state.seq += 1;
+            report.sent = 1;
+        }
+        self.mark_exported(&mut state, entries.iter().map(|(k, _)| k.clone()));
+
+        // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
+        for dev in folder.devices().into_iter().filter(|d| *d != me) {
+            let mut next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
+            loop {
+                let rel = format!("devices/{dev}/{}", file_name(next));
+                let Ok(sealed) = folder.read(&rel) else { break };
+                let Ok(entries) = open(key, rel.as_bytes(), &sealed).and_then(|p| decode(&p)) else {
+                    report.skipped += 1;
+                    break;
+                };
+                let touched = self.import_entries(&entries)?;
+                self.mark_exported(&mut state, touched.into_iter());
+                state.read_upto.insert(dev.clone(), next);
+                report.received += 1;
+                next += 1;
+            }
+        }
+
+        // 3. Tell other devices how far this one has read (used for pruning).
+        let rel = format!("devices/{me}/state");
+        let ds = DeviceState { name: device_name.into(), last_seen: now_ms(), read_upto: state.read_upto.clone() };
+        folder.write(&rel, &seal(key, rel.as_bytes(), &serde_json::to_vec(&ds).expect("json")))?;
+        state.last_round_ms = round_start;
+        self.store.write_sync_state(&state)?;
+        Ok(report)
+    }
+
+    fn mark_exported(&mut self, state: &mut SyncState, keys: impl Iterator<Item = String>) {
+        for k in keys {
+            let vv = match k.strip_prefix("note:") {
+                Some(id) => self.notes.get(id).map(|d| d.doc().oplog_vv()),
+                None => Some(self.workspace.doc().oplog_vv()),
+            };
+            if let Some(vv) = vv {
+                state.exported.insert(k, vv.encode());
+            }
+        }
+    }
+
+    /// Imports one change file. Returns the doc keys it touched.
+    fn import_entries(&mut self, entries: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
+        let mut touched = vec![];
+        // Workspace first: it carries the `purged` list that decides which notes to skip.
+        for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
+            self.workspace.doc().import(bytes).map_err(|e| Error::Loro(e.to_string()))?;
+            self.save_workspace()?;
+            touched.push(k.clone());
+        }
+        for id in self.workspace.purged() {
+            if self.store.read_note(&id).is_ok() {
+                self.purge_local(&id)?;
+            }
+        }
+        for (k, bytes) in entries {
+            let Some(id) = k.strip_prefix("note:") else { continue };
+            if self.workspace.is_purged(id) {
+                continue;
+            }
+            match self.doc(id) {
+                Ok(doc) => doc.doc().import(bytes).map(|_| ()).map_err(|e| Error::Loro(e.to_string()))?,
+                Err(Error::NotFound(_)) => {
+                    let doc = NoteDoc::from_updates(bytes)?;
+                    if doc.meta().id != id {
+                        return Err(Error::Invalid(format!("change file entry {k} holds another note")));
+                    }
+                    self.notes.insert(id.to_string(), doc);
+                }
+                Err(e) => return Err(e),
+            }
+            self.save(id)?;
+            touched.push(k.clone());
+        }
+        Ok(touched)
+    }
+}

@@ -10,10 +10,10 @@ const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79
 
 /// The public API of Waymark's data: used by the desktop app and (later) the MCP server.
 pub struct Vault {
-    store: Store,
-    index: Index,
-    workspace: WorkspaceDoc,
-    notes: HashMap<String, NoteDoc>,
+    pub(crate) store: Store,
+    pub(crate) index: Index,
+    pub(crate) workspace: WorkspaceDoc,
+    pub(crate) notes: HashMap<String, NoteDoc>,
     /// Notes edited in memory but not yet written: typing is applied at once and saved by `flush`.
     dirty: HashSet<String>,
 }
@@ -86,7 +86,7 @@ impl Vault {
         Ok(())
     }
 
-    fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+    pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
         if !self.notes.contains_key(id) {
             let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
             self.notes.insert(id.to_string(), doc);
@@ -96,7 +96,7 @@ impl Vault {
 
     /// Writes the note's snapshot and refreshes its index row.
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
-    fn save(&mut self, id: &str) -> Result<NoteMeta> {
+    pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.remove(id);
         let doc = self.notes.get(id).ok_or_else(|| Error::NotFound(format!("note {id}")))?;
         let meta = doc.meta();
@@ -133,7 +133,7 @@ impl Vault {
         Ok(meta)
     }
 
-    fn save_workspace(&self) -> Result<()> {
+    pub(crate) fn save_workspace(&self) -> Result<()> {
         self.store.write_workspace(&self.workspace.snapshot())
     }
 
@@ -216,11 +216,21 @@ impl Vault {
     pub fn empty_trash(&mut self) -> Result<usize> {
         let trash = self.index.list(&NoteFilter { trashed: true, ..Default::default() }, None)?;
         for s in &trash {
-            self.store.delete_note(&s.meta.id)?;
-            self.index.remove(&s.meta.id)?;
-            self.notes.remove(&s.meta.id);
+            self.workspace.purge(&s.meta.id);
+        }
+        self.save_workspace()?;
+        for s in &trash {
+            self.purge_local(&s.meta.id)?;
         }
         Ok(trash.len())
+    }
+
+    pub(crate) fn purge_local(&mut self, id: &str) -> Result<()> {
+        self.store.delete_note(id)?;
+        self.index.remove(id)?;
+        self.notes.remove(id);
+        self.dirty.remove(id);
+        Ok(())
     }
 
     pub fn list_notes(&self, f: &NoteFilter) -> Result<Vec<NoteSummary>> {

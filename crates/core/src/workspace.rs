@@ -33,6 +33,24 @@ impl WorkspaceDoc {
         Ok(WorkspaceDoc { doc })
     }
 
+    pub(crate) fn doc(&self) -> &LoroDoc {
+        &self.doc
+    }
+
+    /// Notes deleted forever (Empty Trash): synced, so no device brings them back.
+    pub fn purge(&mut self, note_id: &str) {
+        self.doc.get_map("purged").insert(note_id, true).unwrap();
+        self.doc.commit();
+    }
+
+    pub fn is_purged(&self, note_id: &str) -> bool {
+        self.doc.get_map("purged").get(note_id).is_some()
+    }
+
+    pub fn purged(&self) -> Vec<String> {
+        self.doc.get_map("purged").keys().map(|k| k.to_string()).collect()
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         self.doc.export(ExportMode::Snapshot).expect("snapshot export")
     }
