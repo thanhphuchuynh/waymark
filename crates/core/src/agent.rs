@@ -106,7 +106,12 @@ pub fn serve(
                 let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                 let given = req["token"].as_str().unwrap_or("").as_bytes();
                 // Constant-time compare: response timing doesn't reveal how much of a guess was right.
-                let ok = given.len() == token.len() && given.iter().zip(token.as_bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
+                let ok = given.len() == token.len()
+                    && given
+                        .iter()
+                        .zip(token.as_bytes())
+                        .fold(0u8, |d, (a, b)| d | (a ^ b))
+                        == 0;
                 let reply = if !ok {
                     json!({ "err": "bad token" })
                 } else {

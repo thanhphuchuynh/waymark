@@ -184,7 +184,10 @@ fn long_non_latin_titles_fit_in_a_file_name() {
     let id = v.create_note(None).unwrap().id;
     v.set_title(&id, &"笔记".repeat(100)).unwrap();
     v.export_markdown(out.path()).unwrap();
-    let name = files(out.path()).into_iter().find(|f| f.ends_with(".md")).unwrap();
+    let name = files(out.path())
+        .into_iter()
+        .find(|f| f.ends_with(".md"))
+        .unwrap();
     assert!(name.len() <= 240, "{} bytes", name.len());
 }
 
@@ -196,7 +199,11 @@ fn a_notebook_named_images_does_not_mix_with_exported_images() {
     let id = v.create_note(Some(&nb)).unwrap().id;
     v.set_title(&id, "pics").unwrap();
     v.export_markdown(out.path()).unwrap();
-    assert!(files(out.path()).iter().all(|f| !f.starts_with("_images/")), "{:?}", files(out.path()));
+    assert!(
+        files(out.path()).iter().all(|f| !f.starts_with("_images/")),
+        "{:?}",
+        files(out.path())
+    );
 }
 
 #[test]
@@ -210,6 +217,8 @@ fn an_export_that_fails_midway_still_records_what_it_wrote() {
     v.set_title(&b, "second").unwrap();
     std::fs::write(out.path().join("Work"), "a file where the folder should go").unwrap();
     assert!(v.export_markdown(out.path()).is_err());
-    let m: Vec<String> = serde_json::from_slice(&std::fs::read(out.path().join(".waymark-export.json")).unwrap()).unwrap();
+    let m: Vec<String> =
+        serde_json::from_slice(&std::fs::read(out.path().join(".waymark-export.json")).unwrap())
+            .unwrap();
     assert!(m.contains(&"first.md".to_string()), "{m:?}");
 }

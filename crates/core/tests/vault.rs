@@ -289,7 +289,10 @@ fn edit_typed_against_an_older_version_lands_where_it_was_typed() {
 #[test]
 fn notes_that_cannot_be_read_are_reported() {
     let dir = tempfile::tempdir().unwrap();
-    let id = { let mut v = Vault::open(dir.path()).unwrap(); v.create_note(None).unwrap().id };
+    let id = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.create_note(None).unwrap().id
+    };
     std::fs::write(dir.path().join("notes/0198-broken.loro"), b"garbage").unwrap();
     let v = Vault::open(dir.path()).unwrap();
     assert_eq!(v.unreadable(), &["0198-broken".to_string()]);

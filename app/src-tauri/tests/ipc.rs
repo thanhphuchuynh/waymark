@@ -177,10 +177,27 @@ fn two_devices_sync_through_a_shared_folder() {
 
     let devices = invoke(&wb, "sync_devices", json!({}));
     assert_eq!(devices.as_array().unwrap().len(), 2, "{devices}");
-    assert!(devices[0]["name"].as_str().is_some_and(|n| !n.starts_with("Waymark on")), "the computer's own name: {devices}");
-    let other = devices.as_array().unwrap().iter().find(|d| d["thisDevice"] == false).unwrap()["id"].clone();
+    assert!(
+        devices[0]["name"]
+            .as_str()
+            .is_some_and(|n| !n.starts_with("Waymark on")),
+        "the computer's own name: {devices}"
+    );
+    let other = devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["thisDevice"] == false)
+        .unwrap()["id"]
+        .clone();
     invoke(&wb, "sync_forget_device", json!({ "id": other }));
-    assert_eq!(invoke(&wb, "sync_devices", json!({})).as_array().unwrap().len(), 1);
+    assert_eq!(
+        invoke(&wb, "sync_devices", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

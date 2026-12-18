@@ -59,7 +59,9 @@ fn write_vault_json(folder: &str, vf: &VaultFile) -> Res<()> {
 
 /// This computer's name as the OS reports it (e.g. "Alices-MacBook"), for the devices list.
 fn device_name() -> String {
-    std::process::Command::new("hostname").output().ok()
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|h| h.trim().trim_end_matches(".local").to_string())
         .filter(|h| !h.is_empty())
@@ -294,7 +296,11 @@ pub fn sync_devices<R: Runtime>(app: AppHandle<R>) -> Res<Vec<waymark_core::Devi
     let ctl = app.state::<SyncCtl>();
     let active = ctl.active.lock().unwrap();
     let a = active.as_ref().ok_or("sync is not set up")?;
-    app.state::<crate::commands::VaultState>().lock().map_err(err)?.sync_devices(&a.folder, &a.key).map_err(err)
+    app.state::<crate::commands::VaultState>()
+        .lock()
+        .map_err(err)?
+        .sync_devices(&a.folder, &a.key)
+        .map_err(err)
 }
 
 /// Removes another device's files from the sync folder.
@@ -303,5 +309,9 @@ pub fn sync_forget_device<R: Runtime>(app: AppHandle<R>, id: String) -> Res<()> 
     let ctl = app.state::<SyncCtl>();
     let active = ctl.active.lock().unwrap();
     let a = active.as_ref().ok_or("sync is not set up")?;
-    app.state::<crate::commands::VaultState>().lock().map_err(err)?.forget_device(&a.folder, &id).map_err(err)
+    app.state::<crate::commands::VaultState>()
+        .lock()
+        .map_err(err)?
+        .forget_device(&a.folder, &id)
+        .map_err(err)
 }

@@ -68,7 +68,11 @@ impl Vault {
         self.index.clear()?;
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
-            match self.store.read_note(id).and_then(|b| NoteDoc::from_snapshot(&b)) {
+            match self
+                .store
+                .read_note(id)
+                .and_then(|b| NoteDoc::from_snapshot(&b))
+            {
                 Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
                 Err(_) => self.unreadable.push(id.clone()),
             }
@@ -93,7 +97,11 @@ impl Vault {
             .iter()
             .filter(|id| !indexed.contains(*id) || dirty.contains(id))
         {
-            match self.store.read_note(id).and_then(|b| NoteDoc::from_snapshot(&b)) {
+            match self
+                .store
+                .read_note(id)
+                .and_then(|b| NoteDoc::from_snapshot(&b))
+            {
                 Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
                 Err(_) => self.unreadable.push(id.clone()),
             }

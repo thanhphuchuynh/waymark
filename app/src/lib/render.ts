@@ -21,13 +21,27 @@ const marked = new Marked({ gfm: true }, {
 /** Markdown → sanitized HTML. The webview can call Tauri commands, so nothing executable survives. */
 export function renderMarkdown(src: string): string {
   const html = marked.parse(src, { async: false }) as string
-  const clean = DOMPurify.sanitize(html, {
+  const root = DOMPurify.sanitize(html, {
     FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select'],
     // DOMPurify's default list plus wm-img (images stored in the vault).
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|wm-img):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
-  })
-  // Only the exact `wm-img://<sha256>` form is mapped to the app's image URL; anything else is dropped.
-  return clean.replace(/src="wm-img:\/\/([^"]*)"/g, (_, h: string) => (/^[0-9a-f]{64}$/.test(h) ? `src="${imageUrl(h)}"` : 'src=""'))
+    RETURN_DOM: true,
+  }) as HTMLElement
+  // Work on elements, not the HTML string, so text that merely looks like an image tag is left alone.
+  for (const img of [...root.querySelectorAll('img')]) {
+    const src = img.getAttribute('src') ?? ''
+    const vault = /^wm-img:\/\/([0-9a-f]{64})$/.exec(src)
+    if (vault) img.setAttribute('src', imageUrl(vault[1]))
+    else if (/^https?:/i.test(src)) {
+      // A web image would tell its server you opened this note: show a link to it instead.
+      const a = document.createElement('a')
+      a.href = src
+      a.className = 'remote-image'
+      a.textContent = `🖼 ${img.getAttribute('alt') || src}`
+      img.replaceWith(a)
+    } else if (!src.startsWith('data:')) img.setAttribute('src', '')
+  }
+  return root.innerHTML
 }
 
 /** URL the webview loads a vault image from (`wm-img://localhost/…`, or `http://wm-img.localhost/…` on Windows). */

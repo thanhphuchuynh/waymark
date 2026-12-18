@@ -370,12 +370,21 @@ fn devices_are_listed_and_an_old_one_can_be_forgotten() {
     t.a.sync(&t.folder, &t.key, "Alice's MacBook").unwrap();
     t.b.sync(&t.folder, &t.key, "Office PC").unwrap();
     let list = t.a.sync_devices(&t.folder, &t.key).unwrap();
-    let names: Vec<_> = list.iter().map(|d| (d.name.as_str(), d.this_device)).collect();
-    assert!(names.contains(&("Alice's MacBook", true)) && names.contains(&("Office PC", false)), "{names:?}");
+    let names: Vec<_> = list
+        .iter()
+        .map(|d| (d.name.as_str(), d.this_device))
+        .collect();
+    assert!(
+        names.contains(&("Alice's MacBook", true)) && names.contains(&("Office PC", false)),
+        "{names:?}"
+    );
     let office = list.iter().find(|d| !d.this_device).unwrap().id.clone();
     t.a.forget_device(&t.folder, &office).unwrap();
     assert_eq!(t.a.sync_devices(&t.folder, &t.key).unwrap().len(), 1);
     assert!(t.a.forget_device(&t.folder, "../escape").is_err());
     let me = list.iter().find(|d| d.this_device).unwrap().id.clone();
-    assert!(t.a.forget_device(&t.folder, &me).is_err(), "can't forget this device");
+    assert!(
+        t.a.forget_device(&t.folder, &me).is_err(),
+        "can't forget this device"
+    );
 }

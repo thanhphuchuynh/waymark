@@ -148,8 +148,22 @@ fn after_an_agent_edit_the_editor_version_stays_current() {
 fn a_rejected_create_leaves_nothing_behind() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
-    assert!(call(&mut v, "create_note", json!({ "notebook": "A/B", "body": "x" })).is_err());
-    assert!(call(&mut v, "create_note", json!({ "title": "t", "notebook": "A/B", "status": "bogus" })).is_err());
+    assert!(
+        call(
+            &mut v,
+            "create_note",
+            json!({ "notebook": "A/B", "body": "x" })
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut v,
+            "create_note",
+            json!({ "title": "t", "notebook": "A/B", "status": "bogus" })
+        )
+        .is_err()
+    );
     assert!(v.list_notes(&NoteFilter::default()).unwrap().is_empty());
     assert!(v.notebooks().is_empty());
 }
@@ -160,10 +174,25 @@ fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
     let mut v = Vault::open(dir.path()).unwrap();
     let out = call(&mut v, "create_note", json!({ "title": "t" })).unwrap();
     let id = out.trim_start_matches("Created note ").to_string();
-    v.update_meta(&id, &MetaPatch { status: Some(Some(Status::Completed)), ..Default::default() }).unwrap();
+    v.update_meta(
+        &id,
+        &MetaPatch {
+            status: Some(Some(Status::Completed)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(!v.note(&id).unwrap().0.agent);
-    call(&mut v, "set_status", json!({ "id": id, "status": "active" })).unwrap();
-    assert!(v.note(&id).unwrap().0.agent, "the agent's own changes still mark it");
+    call(
+        &mut v,
+        "set_status",
+        json!({ "id": id, "status": "active" }),
+    )
+    .unwrap();
+    assert!(
+        v.note(&id).unwrap().0.agent,
+        "the agent's own changes still mark it"
+    );
 }
 
 #[test]
@@ -172,10 +201,15 @@ fn the_agent_endpoint_refuses_huge_lines_and_uses_a_random_token() {
     let dir = tempfile::tempdir().unwrap();
     let ep = waymark_core::agent::serve(dir.path(), |_, _| Ok("ok".into())).unwrap();
     assert_eq!(ep.token.len(), 64);
-    assert!(ep.token.chars().all(|c| c.is_ascii_hexdigit()), "hex of 32 random bytes, not UUIDs");
+    assert!(
+        ep.token.chars().all(|c| c.is_ascii_hexdigit()),
+        "hex of 32 random bytes, not UUIDs"
+    );
     let s = std::net::TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
     let w = s.try_clone().unwrap();
-    std::thread::spawn(move || { let _ = writeln!(&w, "{}", "x".repeat(2 << 20)); });
+    std::thread::spawn(move || {
+        let _ = writeln!(&w, "{}", "x".repeat(2 << 20));
+    });
     let mut line = String::new();
     // Refused either with a reply or by closing on the unread rest; never buffered without limit.
     match BufReader::new(&s).read_line(&mut line) {

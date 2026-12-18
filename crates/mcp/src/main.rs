@@ -55,8 +55,15 @@ fn handle(dir: &std::path::Path, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let p = &msg["params"];
             let name = p["name"].as_str().unwrap_or("");
-            if !tools::definitions().as_array().expect("list").iter().any(|t| t["name"] == name) {
-                return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("unknown tool {name}") } }));
+            if !tools::definitions()
+                .as_array()
+                .expect("list")
+                .iter()
+                .any(|t| t["name"] == name)
+            {
+                return Some(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("unknown tool {name}") } }),
+                );
             }
             let (text, is_error) =
                 match run_tool(dir, p["name"].as_str().unwrap_or(""), &p["arguments"]) {

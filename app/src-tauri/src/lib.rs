@@ -58,7 +58,9 @@ pub fn autosave<R: Runtime>(app: &AppHandle<R>) {
 /// Note files that couldn't be read when the app opened the vault.
 #[tauri::command]
 fn vault_problems(v: tauri::State<commands::VaultState>) -> Vec<String> {
-    v.lock().map(|v| v.unreadable().to_vec()).unwrap_or_default()
+    v.lock()
+        .map(|v| v.unreadable().to_vec())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -95,12 +97,18 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
             .setup(move |app, _| {
                 // One writer per vault: waymark-mcp holding it mid-call is waited for briefly.
                 let lock = waymark_core::agent::lock_vault_waiting(&dir, Duration::from_secs(5))?;
-                let vault: commands::VaultState = Arc::new(Mutex::new(waymark_core::Vault::open(&dir)?));
+                let vault: commands::VaultState =
+                    Arc::new(Mutex::new(waymark_core::Vault::open(&dir)?));
                 let (v, handle) = (vault.clone(), app.clone());
                 // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
                 if let Err(e) = waymark_core::agent::serve(&dir, move |tool, args| {
-                    let out = waymark_core::tools::call(&mut v.lock().unwrap_or_else(|p| p.into_inner()), tool, args);
-                    if !["search_notes", "read_note", "list_notebooks", "list_tags"].contains(&tool) {
+                    let out = waymark_core::tools::call(
+                        &mut v.lock().unwrap_or_else(|p| p.into_inner()),
+                        tool,
+                        args,
+                    );
+                    if !["search_notes", "read_note", "list_notebooks", "list_tags"].contains(&tool)
+                    {
                         let _ = handle.emit("waymark://synced", ());
                     }
                     out

@@ -108,13 +108,27 @@ pub struct DeviceInfo {
 impl Vault {
     pub fn sync_devices(&self, folder: &Folder, key: &Key) -> Result<Vec<DeviceInfo>> {
         let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
-        let mut out: Vec<DeviceInfo> = folder.devices().into_iter().map(|id| {
-            let rel = format!("devices/{id}/state");
-            let ds = folder.read(&rel).ok().and_then(|b| open(key, rel.as_bytes(), &b).ok())
-                .and_then(|p| serde_json::from_slice::<DeviceState>(&p).ok());
-            DeviceInfo { this_device: id == me, name: ds.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "Unknown device".into()),
-                last_seen: ds.map(|d| d.last_seen).unwrap_or(0), id }
-        }).collect();
+        let mut out: Vec<DeviceInfo> = folder
+            .devices()
+            .into_iter()
+            .map(|id| {
+                let rel = format!("devices/{id}/state");
+                let ds = folder
+                    .read(&rel)
+                    .ok()
+                    .and_then(|b| open(key, rel.as_bytes(), &b).ok())
+                    .and_then(|p| serde_json::from_slice::<DeviceState>(&p).ok());
+                DeviceInfo {
+                    this_device: id == me,
+                    name: ds
+                        .as_ref()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| "Unknown device".into()),
+                    last_seen: ds.map(|d| d.last_seen).unwrap_or(0),
+                    id,
+                }
+            })
+            .collect();
         out.sort_by_key(|d| std::cmp::Reverse(d.last_seen));
         Ok(out)
     }
@@ -404,7 +418,11 @@ impl Vault {
         if gc_due {
             state.last_gc_ms = now_ms();
         }
-        for hash in if gc_due { self.collect_images(now_ms())? } else { vec![] } {
+        for hash in if gc_due {
+            self.collect_images(now_ms())?
+        } else {
+            vec![]
+        } {
             let id = blob_id(&hash);
             folder.remove(&format!("blobs/{id}.bin"));
             state.blobs.remove(&id);
@@ -478,7 +496,11 @@ impl Vault {
             }
         }
         // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
-        for id in if touched.is_empty() { vec![] } else { self.workspace.purged() } {
+        for id in if touched.is_empty() {
+            vec![]
+        } else {
+            self.workspace.purged()
+        } {
             if self.store.read_note(&id).is_ok() {
                 self.purge_local(&id)?;
             }

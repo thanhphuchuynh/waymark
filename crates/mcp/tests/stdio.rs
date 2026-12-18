@@ -111,10 +111,16 @@ fn stale_app_endpoint_falls_back_to_the_vault() {
 #[test]
 fn unknown_tools_and_protocol_versions_follow_the_spec() {
     let dir = tempfile::tempdir().unwrap();
-    let out = session(dir.path(), &[
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "1999-01-01", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } } }),
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "nope", "arguments": {} } }),
-    ]);
-    assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18", "unknown versions get the server's own");
+    let out = session(
+        dir.path(),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "1999-01-01", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "nope", "arguments": {} } }),
+        ],
+    );
+    assert_eq!(
+        out[0]["result"]["protocolVersion"], "2025-06-18",
+        "unknown versions get the server's own"
+    );
     assert_eq!(out[1]["error"]["code"], -32602);
 }

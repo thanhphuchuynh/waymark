@@ -204,15 +204,27 @@ fn grace_period_counts_from_when_an_image_stopped_being_used() {
 #[test]
 fn the_same_image_pasted_on_two_devices_is_uploaded_once() {
     let d: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let (mut a, mut b) = (Vault::open(d[0].path()).unwrap(), Vault::open(d[1].path()).unwrap());
+    let (mut a, mut b) = (
+        Vault::open(d[0].path()).unwrap(),
+        Vault::open(d[1].path()).unwrap(),
+    );
     let f = Folder::new(d[2].path());
     a.add_image(&png(9)).unwrap();
     b.add_image(&png(9)).unwrap();
     let k = key();
     a.sync(&f, &k, "A").unwrap();
-    let blob = std::fs::read_dir(d[2].path().join("blobs")).unwrap().next().unwrap().unwrap().path();
+    let blob = std::fs::read_dir(d[2].path().join("blobs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     let t = std::fs::metadata(&blob).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     b.sync(&f, &k, "B").unwrap();
-    assert_eq!(std::fs::metadata(&blob).unwrap().modified().unwrap(), t, "B rewrote a blob that was already there");
+    assert_eq!(
+        std::fs::metadata(&blob).unwrap().modified().unwrap(),
+        t,
+        "B rewrote a blob that was already there"
+    );
 }
