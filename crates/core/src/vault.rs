@@ -1,0 +1,233 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::{
+    Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Result, Store, TagDef,
+    TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+};
+
+const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
+
+/// The public API of Waymark's data: used by the desktop app and (later) the MCP server.
+pub struct Vault {
+    store: Store,
+    index: Index,
+    workspace: WorkspaceDoc,
+    notes: HashMap<String, NoteDoc>,
+}
+
+fn open_index(store: &Store) -> Result<Index> {
+    let path = store.index_path();
+    match Index::open(&path) {
+        Ok(ix) => Ok(ix),
+        Err(_) => {
+            // The index is only a cache: throw away an unreadable one.
+            let _ = std::fs::remove_file(&path);
+            Index::open(&path)
+        }
+    }
+}
+
+fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
+    for b in books {
+        out.push(b);
+        flatten(&b.children, out);
+    }
+}
+
+impl Vault {
+    pub fn open(root: &Path) -> Result<Vault> {
+        let store = Store::open(root)?;
+        let workspace = match store.read_workspace()? {
+            Some(b) => WorkspaceDoc::from_snapshot(&b)?,
+            None => WorkspaceDoc::new(),
+        };
+        let index = open_index(&store)?;
+        let mut v = Vault { store, index, workspace, notes: HashMap::new() };
+        let ids = v.store.note_ids()?;
+        if v.index.is_empty()? && !ids.is_empty() {
+            v.rebuild_index(&ids)?;
+        }
+        Ok(v)
+    }
+
+    fn rebuild_index(&mut self, ids: &[String]) -> Result<()> {
+        self.index.clear()?;
+        for id in ids {
+            // A note that can't be read is skipped, not fatal: the rest stay usable.
+            if let Ok(bytes) = self.store.read_note(id)
+                && let Ok(doc) = NoteDoc::from_snapshot(&bytes)
+            {
+                self.index.upsert(&doc.meta(), &doc.body())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        if !self.notes.contains_key(id) {
+            let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
+            self.notes.insert(id.to_string(), doc);
+        }
+        Ok(self.notes.get_mut(id).expect("just inserted"))
+    }
+
+    /// Writes the note's snapshot and refreshes its index row.
+    // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
+    fn save(&mut self, id: &str) -> Result<NoteMeta> {
+        let doc = self.notes.get(id).ok_or_else(|| Error::NotFound(format!("note {id}")))?;
+        let meta = doc.meta();
+        self.store.write_note(id, &doc.snapshot())?;
+        self.index.upsert(&meta, &doc.body())?;
+        Ok(meta)
+    }
+
+    fn save_workspace(&self) -> Result<()> {
+        self.store.write_workspace(&self.workspace.snapshot())
+    }
+
+    fn check_notebook(&self, id: Option<&str>) -> Result<()> {
+        match id {
+            Some(nb) if !self.workspace.exists(nb) => Err(Error::Invalid(format!("unknown notebook {nb}"))),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn create_note(&mut self, notebook_id: Option<&str>) -> Result<NoteMeta> {
+        self.check_notebook(notebook_id)?;
+        let id = new_id();
+        self.notes.insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
+        self.save(&id)
+    }
+
+    pub fn note(&mut self, id: &str) -> Result<(NoteMeta, String)> {
+        let doc = self.doc(id)?;
+        Ok((doc.meta(), doc.body()))
+    }
+
+    pub fn apply_edit(&mut self, id: &str, changes: &[TextChange]) -> Result<NoteMeta> {
+        self.doc(id)?.apply_changes(changes, now_ms())?;
+        self.save(id)
+    }
+
+    pub fn set_title(&mut self, id: &str, title: &str) -> Result<NoteMeta> {
+        self.doc(id)?.set_title(title, now_ms());
+        self.save(id)
+    }
+
+    pub fn update_meta(&mut self, id: &str, patch: &MetaPatch) -> Result<NoteMeta> {
+        if let Some(nb) = &patch.notebook_id {
+            self.check_notebook(nb.as_deref())?;
+        }
+        let mut patch = patch.clone();
+        if let Some(tags) = &patch.tags {
+            let mut clean: Vec<String> = vec![];
+            for t in tags {
+                let t = t.trim().to_lowercase();
+                if !t.is_empty() && !clean.contains(&t) {
+                    clean.push(t);
+                }
+            }
+            let mut new_tag = false;
+            for t in &clean {
+                if !self.workspace.has_tag(t) {
+                    let color = TAG_COLORS[self.workspace.tags().len() % TAG_COLORS.len()];
+                    self.workspace.set_tag_color(t, color);
+                    new_tag = true;
+                }
+            }
+            if new_tag {
+                self.save_workspace()?;
+            }
+            patch.tags = Some(clean);
+        }
+        self.doc(id)?.patch_meta(&patch, now_ms());
+        self.save(id)
+    }
+
+    pub fn trash_note(&mut self, id: &str) -> Result<NoteMeta> {
+        self.doc(id)?.set_trashed(true, now_ms());
+        self.save(id)
+    }
+
+    /// Restores from Trash; a note whose notebook is gone comes back with no notebook.
+    pub fn restore_note(&mut self, id: &str) -> Result<NoteMeta> {
+        let orphan = matches!(self.doc(id)?.meta().notebook_id, Some(nb) if !self.workspace.exists(&nb));
+        let now = now_ms();
+        let doc = self.doc(id)?;
+        if orphan {
+            doc.patch_meta(&MetaPatch { notebook_id: Some(None), ..Default::default() }, now);
+        }
+        doc.set_trashed(false, now);
+        self.save(id)
+    }
+
+    pub fn empty_trash(&mut self) -> Result<usize> {
+        let trash = self.index.list(&NoteFilter { trashed: true, ..Default::default() }, None)?;
+        for s in &trash {
+            self.store.delete_note(&s.meta.id)?;
+            self.index.remove(&s.meta.id)?;
+            self.notes.remove(&s.meta.id);
+        }
+        Ok(trash.len())
+    }
+
+    pub fn list_notes(&self, f: &NoteFilter) -> Result<Vec<NoteSummary>> {
+        let books = f.notebook_id.as_deref().map(|nb| self.workspace.descendants(nb));
+        self.index.list(f, books.as_deref())
+    }
+
+    pub fn search(&self, q: &str) -> Result<Vec<NoteSummary>> {
+        let q = parse_query(q);
+        let books = q.book.as_ref().map(|name| {
+            let tree = self.workspace.notebooks();
+            let mut all = vec![];
+            flatten(&tree, &mut all);
+            all.iter()
+                .filter(|b| b.name.to_lowercase() == *name)
+                .flat_map(|b| self.workspace.descendants(&b.id))
+                .collect::<Vec<_>>()
+        });
+        self.index.search(&q, books.as_deref())
+    }
+
+    pub fn notebooks(&self) -> Vec<Notebook> {
+        self.workspace.notebooks()
+    }
+
+    pub fn create_notebook(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
+        let id = self.workspace.create_notebook(name, parent)?;
+        self.save_workspace()?;
+        Ok(id)
+    }
+
+    pub fn rename_notebook(&mut self, id: &str, name: &str) -> Result<()> {
+        self.workspace.rename_notebook(id, name)?;
+        self.save_workspace()
+    }
+
+    pub fn move_notebook(&mut self, id: &str, new_parent: Option<&str>) -> Result<()> {
+        self.workspace.move_notebook(id, new_parent)?;
+        self.save_workspace()
+    }
+
+    /// Deletes the notebook and its sub-notebooks; every note in them moves to Trash.
+    pub fn delete_notebook(&mut self, id: &str) -> Result<()> {
+        let gone = self.workspace.descendants(id);
+        let affected = self.index.list(&NoteFilter::default(), Some(&gone))?;
+        for s in affected {
+            self.trash_note(&s.meta.id)?;
+        }
+        self.workspace.delete_notebook(id)?;
+        self.save_workspace()
+    }
+
+    pub fn tags(&self) -> Vec<TagDef> {
+        self.workspace.tags()
+    }
+
+    pub fn set_tag_color(&mut self, name: &str, color: &str) -> Result<()> {
+        self.workspace.set_tag_color(&name.trim().to_lowercase(), color);
+        self.save_workspace()
+    }
+}
