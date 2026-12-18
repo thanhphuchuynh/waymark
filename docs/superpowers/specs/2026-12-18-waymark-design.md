@@ -190,7 +190,7 @@ Cargo workspace:
   has one, or write a thin one) so local edits produce CRDT ops directly.
 - Preview: rendered Markdown (GFM, code highlighting); editor / preview /
   side-by-side modes. Mermaid and KaTeX are nice-to-haves.
-- Layout: sidebar (notebooks tree, tags, statuses) · note list · editor.
+- Layout: see Visual direction (v2: rail · tree · tabbed split panes · info panel).
 - Cmd/Ctrl+K palette: jump to notes, notebooks, tags, commands.
 - Frontend framework: SolidJS (small, fast in webviews) — builder may swap for
   Svelte.
@@ -201,10 +201,15 @@ Mockup: https://claude.ai/artifact/QZThPjza898MaK3phnrQCj
 
 - Dark graphite UI (#111418 ground) with one amber accent (#F2A93B);
   Inter for UI, JetBrains Mono for the editor.
-- Three panes: sidebar (notebooks, statuses, tags, sync + MCP status at the
-  bottom) · note list (snippet, status, tags, amber dot = edited by an agent)
-  · editor (Edit / Split / Preview, status picker, ⌘K search in title bar,
-  Vim mode in status bar).
+- **Layout v2 (user decision, Orca-inspired, replaces the three-pane layout):**
+  icon rail (Notes, Search, Statuses, Tags, Trash, Settings) · sidebar tree
+  (notebooks with their notes nested inside; status dot, amber dot = edited
+  by an agent, relative time) · one or two editor panes, each with its own
+  tabs, path breadcrumb, source/preview toggle, split button and formatting
+  toolbar · right panel (Info: status, pin, tags, notebook, dates; Outline) ·
+  status bar (sync state, word count, cursor, Vim mode). Neutral dark greys
+  (#1b1c1f / #212226), amber only for status, active tab and logo.
+  Mockup board "Main window v2".
 - **App icon: "Stacked stones"** (user decision): amber rounded square with
   three dark stacked stones, narrowing upward. Must stay legible at 16 px.
 
