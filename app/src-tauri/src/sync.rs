@@ -50,8 +50,20 @@ fn vault_json(folder: &str) -> PathBuf {
     Path::new(folder).join("vault.json")
 }
 
+/// Temp file + rename: a cloud client never uploads a half-written vault.json.
+fn write_vault_json(folder: &str, vf: &VaultFile) -> Res<()> {
+    let tmp = Path::new(folder).join(".vault.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(vf).expect("json")).map_err(err)?;
+    std::fs::rename(&tmp, vault_json(folder)).map_err(err)
+}
+
+/// This computer's name as the OS reports it (e.g. "Alices-MacBook"), for the devices list.
 fn device_name() -> String {
-    format!("Waymark on {}", std::env::consts::OS)
+    std::process::Command::new("hostname").output().ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|h| h.trim().trim_end_matches(".local").to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| format!("Waymark on {}", std::env::consts::OS))
 }
 
 impl SyncCtl {
@@ -211,11 +223,7 @@ pub fn sync_setup<R: Runtime>(
         return Err("this folder already holds Waymark data, but its vault.json isn't downloaded yet: wait for your cloud app to finish, then unlock it".into());
     }
     let (vf, key, recovery) = VaultFile::create(&passphrase, KdfParams::default());
-    std::fs::write(
-        vault_json(&folder),
-        serde_json::to_vec_pretty(&vf).expect("json"),
-    )
-    .map_err(err)?;
+    write_vault_json(&folder, &vf)?;
     ctl.activate(&folder, key)?;
     run(&app)?;
     Ok(recovery)
@@ -277,5 +285,23 @@ pub fn change_passphrase(ctl: State<SyncCtl>, old: String, new: String) -> Res<(
         .unlock(&old)
         .map_err(|_| "the current passphrase is wrong".to_string())?;
     vf.rewrap(&master, &new);
-    std::fs::write(&path, serde_json::to_vec_pretty(&vf).expect("json")).map_err(err)
+    write_vault_json(&folder, &vf)
+}
+
+/// Devices syncing through the folder, newest first.
+#[tauri::command(async)]
+pub fn sync_devices<R: Runtime>(app: AppHandle<R>) -> Res<Vec<waymark_core::DeviceInfo>> {
+    let ctl = app.state::<SyncCtl>();
+    let active = ctl.active.lock().unwrap();
+    let a = active.as_ref().ok_or("sync is not set up")?;
+    app.state::<crate::commands::VaultState>().lock().map_err(err)?.sync_devices(&a.folder, &a.key).map_err(err)
+}
+
+/// Removes another device's files from the sync folder.
+#[tauri::command(async)]
+pub fn sync_forget_device<R: Runtime>(app: AppHandle<R>, id: String) -> Res<()> {
+    let ctl = app.state::<SyncCtl>();
+    let active = ctl.active.lock().unwrap();
+    let a = active.as_ref().ok_or("sync is not set up")?;
+    app.state::<crate::commands::VaultState>().lock().map_err(err)?.forget_device(&a.folder, &id).map_err(err)
 }

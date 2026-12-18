@@ -174,6 +174,13 @@ fn two_devices_sync_through_a_shared_folder() {
     let notes = invoke(&wb, "list_notes", json!({ "filter": { "trashed": false } }));
     assert_eq!(notes[0]["meta"]["title"], "From A");
     assert_eq!(invoke(&wb, "sync_status", json!({}))["locked"], false);
+
+    let devices = invoke(&wb, "sync_devices", json!({}));
+    assert_eq!(devices.as_array().unwrap().len(), 2, "{devices}");
+    assert!(devices[0]["name"].as_str().is_some_and(|n| !n.starts_with("Waymark on")), "the computer's own name: {devices}");
+    let other = devices.as_array().unwrap().iter().find(|d| d["thisDevice"] == false).unwrap()["id"].clone();
+    invoke(&wb, "sync_forget_device", json!({ "id": other }));
+    assert_eq!(invoke(&wb, "sync_devices", json!({})).as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -337,4 +344,13 @@ fn only_agent_writes_tell_the_ui_to_refresh() {
     call("create_note", json!({ "title": "t" }));
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unreadable_notes_are_reported_to_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("notes")).unwrap();
+    std::fs::write(dir.path().join("notes/0198-bad.loro"), b"garbage").unwrap();
+    let (_app, w) = app(dir.path());
+    assert_eq!(invoke(&w, "vault_problems", json!({})), json!(["0198-bad"]));
 }

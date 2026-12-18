@@ -94,6 +94,45 @@ struct DeviceState {
     read_upto: BTreeMap<String, u64>,
 }
 
+/// A device that syncs through the folder, for the settings list.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// Unix ms of its last round; 0 if its state file can't be read.
+    pub last_seen: i64,
+    pub this_device: bool,
+}
+
+impl Vault {
+    pub fn sync_devices(&self, folder: &Folder, key: &Key) -> Result<Vec<DeviceInfo>> {
+        let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
+        let mut out: Vec<DeviceInfo> = folder.devices().into_iter().map(|id| {
+            let rel = format!("devices/{id}/state");
+            let ds = folder.read(&rel).ok().and_then(|b| open(key, rel.as_bytes(), &b).ok())
+                .and_then(|p| serde_json::from_slice::<DeviceState>(&p).ok());
+            DeviceInfo { this_device: id == me, name: ds.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "Unknown device".into()),
+                last_seen: ds.map(|d| d.last_seen).unwrap_or(0), id }
+        }).collect();
+        out.sort_by_key(|d| std::cmp::Reverse(d.last_seen));
+        Ok(out)
+    }
+
+    /// Removes another device's files from the folder (it re-joins from snapshots if it ever syncs again).
+    pub fn forget_device(&self, folder: &Folder, id: &str) -> Result<()> {
+        let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
+        if id == me || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(Error::Invalid("not a device you can forget".into()));
+        }
+        let dir = folder.root().join("devices").join(id);
+        if dir.is_dir() {
+            fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+}
+
 fn file_name(seq: u64) -> String {
     format!("{seq:012}.bin")
 }

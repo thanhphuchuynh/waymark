@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, Result, new_id};
+use crate::{Error, Result};
 
 /// The desktop app's vault folder (Tauri's app data dir for `app.waymark.desktop`, plus `vault`).
 pub fn default_data_dir() -> std::path::PathBuf {
