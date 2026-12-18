@@ -63,31 +63,56 @@ impl SyncCtl {
             config_path: data_dir.join("sync-config.json"),
             use_keychain,
         };
-        if let Some(cfg) = std::fs::read(&ctl.config_path).ok().and_then(|b| serde_json::from_slice::<Config>(&b).ok()) {
+        if let Some(cfg) = std::fs::read(&ctl.config_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Config>(&b).ok())
+        {
             let key = use_keychain
-                .then(|| keyring::Entry::new(KEYCHAIN_SERVICE, &cfg.folder).ok()?.get_secret().ok())
+                .then(|| {
+                    keyring::Entry::new(KEYCHAIN_SERVICE, &cfg.folder)
+                        .ok()?
+                        .get_secret()
+                        .ok()
+                })
                 .flatten()
                 .and_then(|b| <[u8; 32]>::try_from(b).ok());
             let mut st = ctl.status.lock().unwrap();
             st.folder = Some(cfg.folder.clone());
             st.locked = key.is_none();
             if let Some(k) = key {
-                *ctl.active.lock().unwrap() = Some(Active { folder: Folder::new(Path::new(&cfg.folder)), key: Key(k) });
+                *ctl.active.lock().unwrap() = Some(Active {
+                    folder: Folder::new(Path::new(&cfg.folder)),
+                    key: Key(k),
+                });
             }
         }
         ctl
     }
 
     fn activate(&self, folder: &str, key: Key) -> Res<()> {
-        std::fs::write(&self.config_path, serde_json::to_vec(&Config { folder: folder.into() }).expect("json")).map_err(err)?;
+        std::fs::write(
+            &self.config_path,
+            serde_json::to_vec(&Config {
+                folder: folder.into(),
+            })
+            .expect("json"),
+        )
+        .map_err(err)?;
         if self.use_keychain
-            && let Err(e) = keyring::Entry::new(KEYCHAIN_SERVICE, folder).and_then(|en| en.set_secret(&key.0))
+            && let Err(e) =
+                keyring::Entry::new(KEYCHAIN_SERVICE, folder).and_then(|en| en.set_secret(&key.0))
         {
             // Still works this session; the passphrase will be asked for again next launch.
             eprintln!("waymark: keychain unavailable: {e}");
         }
-        *self.active.lock().unwrap() = Some(Active { folder: Folder::new(Path::new(folder)), key });
-        *self.status.lock().unwrap() = SyncStatus { folder: Some(folder.into()), ..Default::default() };
+        *self.active.lock().unwrap() = Some(Active {
+            folder: Folder::new(Path::new(folder)),
+            key,
+        });
+        *self.status.lock().unwrap() = SyncStatus {
+            folder: Some(folder.into()),
+            ..Default::default()
+        };
         Ok(())
     }
 }
@@ -96,15 +121,26 @@ impl SyncCtl {
 pub fn run<R: Runtime>(app: &AppHandle<R>) -> Res<SyncReport> {
     let ctl = app.state::<SyncCtl>();
     let active = ctl.active.lock().unwrap();
-    let Some(a) = active.as_ref() else { return Err("sync is not set up".into()) };
+    let Some(a) = active.as_ref() else {
+        return Err("sync is not set up".into());
+    };
     let started = now_ms();
     *ctl.attempted.lock().unwrap() = started;
-    let result = app.state::<crate::commands::VaultState>().lock().map_err(err)?.sync(&a.folder, &a.key, &device_name());
+    let result = app
+        .state::<crate::commands::VaultState>()
+        .lock()
+        .map_err(err)?
+        .sync(&a.folder, &a.key, &device_name());
     let mut st = ctl.status.lock().unwrap();
     match &result {
         Ok(r) => {
             st.last_sync = Some(started);
-            st.error = (r.skipped > 0).then(|| format!("{} file(s) in the sync folder could not be read yet", r.skipped));
+            st.error = (r.skipped > 0).then(|| {
+                format!(
+                    "{} file(s) in the sync folder could not be read yet",
+                    r.skipped
+                )
+            });
             if r.received > 0 {
                 let _ = app.emit("waymark://synced", ());
             }
@@ -116,12 +152,25 @@ pub fn run<R: Runtime>(app: &AppHandle<R>) -> Res<SyncReport> {
 
 /// Called every ~second by the background thread: sync 5 s after an edit pause, and every 30 s.
 pub fn tick<R: Runtime>(app: &AppHandle<R>) {
-    let Some(ctl) = app.try_state::<SyncCtl>() else { return };
+    let Some(ctl) = app.try_state::<SyncCtl>() else {
+        return;
+    };
     if ctl.active.lock().unwrap().is_none() {
         return;
     }
-    let last = ctl.status.lock().unwrap().last_sync.unwrap_or(0).max(*ctl.attempted.lock().unwrap());
-    let edited = app.state::<crate::commands::VaultState>().lock().ok().and_then(|v| v.last_update().ok()).unwrap_or(0);
+    let last = ctl
+        .status
+        .lock()
+        .unwrap()
+        .last_sync
+        .unwrap_or(0)
+        .max(*ctl.attempted.lock().unwrap());
+    let edited = app
+        .state::<crate::commands::VaultState>()
+        .lock()
+        .ok()
+        .and_then(|v| v.last_update().ok())
+        .unwrap_or(0);
     let now = now_ms();
     if now - last >= INTERVAL_MS || (edited > last && now - edited >= AFTER_EDIT_MS) {
         let _ = run(app);
@@ -141,7 +190,12 @@ pub fn sync_inspect(folder: String) -> bool {
 
 /// New sync vault in an empty folder. Returns the recovery key, to show once.
 #[tauri::command(async)]
-pub fn sync_setup<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: String, passphrase: String) -> Res<String> {
+pub fn sync_setup<R: Runtime>(
+    app: AppHandle<R>,
+    ctl: State<SyncCtl>,
+    folder: String,
+    passphrase: String,
+) -> Res<String> {
     if passphrase.chars().count() < 8 {
         return Err("use a passphrase of at least 8 characters".into());
     }
@@ -150,11 +204,18 @@ pub fn sync_setup<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: St
     }
     // vault.json may be a cloud placeholder (iCloud "Optimize storage") or still downloading.
     let f = Path::new(&folder);
-    if ["devices", "snapshots", "blobs", ".vault.json.icloud"].iter().any(|n| f.join(n).exists()) {
+    if ["devices", "snapshots", "blobs", ".vault.json.icloud"]
+        .iter()
+        .any(|n| f.join(n).exists())
+    {
         return Err("this folder already holds Waymark data, but its vault.json isn't downloaded yet: wait for your cloud app to finish, then unlock it".into());
     }
     let (vf, key, recovery) = VaultFile::create(&passphrase, KdfParams::default());
-    std::fs::write(vault_json(&folder), serde_json::to_vec_pretty(&vf).expect("json")).map_err(err)?;
+    std::fs::write(
+        vault_json(&folder),
+        serde_json::to_vec_pretty(&vf).expect("json"),
+    )
+    .map_err(err)?;
     ctl.activate(&folder, key)?;
     run(&app)?;
     Ok(recovery)
@@ -162,9 +223,18 @@ pub fn sync_setup<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: St
 
 /// Joins an existing vault with its passphrase or recovery key.
 #[tauri::command(async)]
-pub fn sync_unlock<R: Runtime>(app: AppHandle<R>, ctl: State<SyncCtl>, folder: String, secret: String) -> Res<()> {
-    let vf: VaultFile = serde_json::from_slice(&std::fs::read(vault_json(&folder)).map_err(err)?).map_err(err)?;
-    let key = vf.unlock(&secret).or_else(|_| vf.unlock_recovery(&secret)).map_err(|_| "wrong passphrase or recovery key".to_string())?;
+pub fn sync_unlock<R: Runtime>(
+    app: AppHandle<R>,
+    ctl: State<SyncCtl>,
+    folder: String,
+    secret: String,
+) -> Res<()> {
+    let vf: VaultFile =
+        serde_json::from_slice(&std::fs::read(vault_json(&folder)).map_err(err)?).map_err(err)?;
+    let key = vf
+        .unlock(&secret)
+        .or_else(|_| vf.unlock_recovery(&secret))
+        .map_err(|_| "wrong passphrase or recovery key".to_string())?;
     ctl.activate(&folder, key)?;
     run(&app).map(|_| ())
 }
@@ -193,10 +263,19 @@ pub fn change_passphrase(ctl: State<SyncCtl>, old: String, new: String) -> Res<(
     if new.chars().count() < 8 {
         return Err("use a passphrase of at least 8 characters".into());
     }
-    let folder = ctl.status.lock().unwrap().folder.clone().ok_or("sync is not set up")?;
+    let folder = ctl
+        .status
+        .lock()
+        .unwrap()
+        .folder
+        .clone()
+        .ok_or("sync is not set up")?;
     let path = vault_json(&folder);
-    let mut vf: VaultFile = serde_json::from_slice(&std::fs::read(&path).map_err(err)?).map_err(err)?;
-    let master = vf.unlock(&old).map_err(|_| "the current passphrase is wrong".to_string())?;
+    let mut vf: VaultFile =
+        serde_json::from_slice(&std::fs::read(&path).map_err(err)?).map_err(err)?;
+    let master = vf
+        .unlock(&old)
+        .map_err(|_| "the current passphrase is wrong".to_string())?;
     vf.rewrap(&master, &new);
     std::fs::write(&path, serde_json::to_vec_pretty(&vf).expect("json")).map_err(err)
 }

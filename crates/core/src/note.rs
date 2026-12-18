@@ -13,7 +13,9 @@ fn loro_err(e: impl std::fmt::Display) -> Error {
 
 impl NoteDoc {
     pub fn new(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
-        let n = NoteDoc { doc: LoroDoc::new() };
+        let n = NoteDoc {
+            doc: LoroDoc::new(),
+        };
         let meta = n.doc.get_map("meta");
         meta.insert("id", id).unwrap();
         meta.insert("notebook_id", opt_str(notebook_id)).unwrap();
@@ -43,7 +45,9 @@ impl NoteDoc {
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
-        self.doc.export(ExportMode::Snapshot).expect("snapshot export")
+        self.doc
+            .export(ExportMode::Snapshot)
+            .expect("snapshot export")
     }
 
     pub fn body(&self) -> String {
@@ -61,7 +65,9 @@ impl NoteDoc {
             title: self.doc.get_text("title").to_string(),
             notebook_id: field(&m, "notebook_id").and_then(as_str),
             tags,
-            status: field(&m, "status").and_then(as_str).and_then(|s| Status::parse(&s)),
+            status: field(&m, "status")
+                .and_then(as_str)
+                .and_then(|s| Status::parse(&s)),
             pinned: matches!(field(&m, "pinned"), Some(LoroValue::Bool(true))),
             trashed: matches!(field(&m, "trashed"), Some(LoroValue::Bool(true))),
             created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
@@ -83,31 +89,59 @@ impl NoteDoc {
 
     /// Replaces the body by diff, so concurrent edits elsewhere in the text survive.
     pub fn set_body(&mut self, body: &str, now: i64) {
-        self.doc.get_text("body").update(body, Default::default()).expect("body update");
+        self.doc
+            .get_text("body")
+            .update(body, Default::default())
+            .expect("body update");
         self.touch(now);
     }
 
     /// Version token for the current text (hex-encoded Loro frontiers).
     pub fn version(&self) -> String {
-        self.doc.oplog_frontiers().encode().iter().map(|b| format!("{b:02x}")).collect()
+        self.doc
+            .oplog_frontiers()
+            .encode()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
     /// other edits were merged since: they are applied on a fork at `base` and merged back.
     /// Returns the version matching the editor's text afterwards.
-    pub fn apply_changes_at(&mut self, changes: &[TextChange], base: Option<&str>, now: i64) -> Result<String> {
+    pub fn apply_changes_at(
+        &mut self,
+        changes: &[TextChange],
+        base: Option<&str>,
+        now: i64,
+    ) -> Result<String> {
         let base = match base {
             None => None,
             Some(hex) => {
-                let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
-                Some(bytes.and_then(|b| loro::Frontiers::decode(&b).ok()).ok_or_else(|| Error::Invalid("bad version".into()))?)
+                let bytes: Option<Vec<u8>> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| {
+                        hex.get(i..i + 2)
+                            .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    })
+                    .collect();
+                Some(
+                    bytes
+                        .and_then(|b| loro::Frontiers::decode(&b).ok())
+                        .ok_or_else(|| Error::Invalid("bad version".into()))?,
+                )
             }
         };
         match base {
             Some(f) if f != self.doc.oplog_frontiers() => {
-                let mut fork = NoteDoc { doc: self.doc.fork_at(&f).map_err(loro_err)? };
+                let mut fork = NoteDoc {
+                    doc: self.doc.fork_at(&f).map_err(loro_err)?,
+                };
                 fork.apply_changes(changes, now)?;
-                let updates = fork.doc.export(ExportMode::updates(&self.doc.oplog_vv())).map_err(loro_err)?;
+                let updates = fork
+                    .doc
+                    .export(ExportMode::updates(&self.doc.oplog_vv()))
+                    .map_err(loro_err)?;
                 self.doc.import(&updates).map_err(loro_err)?;
                 Ok(fork.version())
             }
@@ -125,7 +159,10 @@ impl NoteDoc {
         let mut prev_end = 0;
         for c in changes {
             if c.from > c.to || c.to > units.len() || c.from < prev_end {
-                return Err(Error::Invalid(format!("bad change range {}..{}", c.from, c.to)));
+                return Err(Error::Invalid(format!(
+                    "bad change range {}..{}",
+                    c.from, c.to
+                )));
             }
             if !on_boundary(c.from) || !on_boundary(c.to) {
                 return Err(Error::Invalid("change splits a surrogate pair".into()));
@@ -151,7 +188,9 @@ impl NoteDoc {
             meta.insert("notebook_id", opt_str(nb.as_deref())).unwrap();
         }
         if let Some(st) = &patch.status {
-            let v = st.map(|s| LoroValue::from(s.as_str())).unwrap_or(LoroValue::Null);
+            let v = st
+                .map(|s| LoroValue::from(s.as_str()))
+                .unwrap_or(LoroValue::Null);
             meta.insert("status", v).unwrap();
         }
         if let Some(p) = patch.pinned {

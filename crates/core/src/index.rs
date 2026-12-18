@@ -26,7 +26,12 @@ fn quote(s: &str) -> String {
 }
 
 fn snippet(body: &str) -> String {
-    body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect()
+    body.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect()
 }
 
 /// Builds `WHERE` conditions + params shared by search and list.
@@ -37,10 +42,14 @@ struct Where {
 
 impl Where {
     fn new(trashed: bool) -> Where {
-        Where { conds: vec!["n.trashed = ?".into()], params: vec![Value::Integer(trashed as i64)] }
+        Where {
+            conds: vec!["n.trashed = ?".into()],
+            params: vec![Value::Integer(trashed as i64)],
+        }
     }
     fn tag(&mut self, tag: &str) {
-        self.conds.push("EXISTS (SELECT 1 FROM note_tags t WHERE t.id = n.id AND t.tag = ?)".into());
+        self.conds
+            .push("EXISTS (SELECT 1 FROM note_tags t WHERE t.id = n.id AND t.tag = ?)".into());
         self.params.push(Value::Text(tag.to_string()));
     }
     fn books(&mut self, ids: &[String]) {
@@ -48,8 +57,12 @@ impl Where {
             self.conds.push("0".into());
             return;
         }
-        self.conds.push(format!("n.notebook_id IN ({})", vec!["?"; ids.len()].join(",")));
-        self.params.extend(ids.iter().map(|i| Value::Text(i.clone())));
+        self.conds.push(format!(
+            "n.notebook_id IN ({})",
+            vec!["?"; ids.len()].join(",")
+        ));
+        self.params
+            .extend(ids.iter().map(|i| Value::Text(i.clone())));
     }
 }
 
@@ -63,12 +76,16 @@ impl Index {
     }
 
     pub fn is_empty(&self) -> Result<bool> {
-        let n: i64 = self.conn.query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+        let n: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
         Ok(n == 0)
     }
 
     pub fn clear(&self) -> Result<()> {
-        self.conn.execute_batch("DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM dirty;")?;
+        self.conn.execute_batch(
+            "DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM dirty;",
+        )?;
         Ok(())
     }
 
@@ -92,9 +109,15 @@ impl Index {
             ],
         )?;
         for t in &meta.tags {
-            tx.execute("INSERT INTO note_tags(id, tag) VALUES (?, ?)", params![meta.id, t])?;
+            tx.execute(
+                "INSERT INTO note_tags(id, tag) VALUES (?, ?)",
+                params![meta.id, t],
+            )?;
         }
-        tx.execute("INSERT INTO notes_fts(id, title, body) VALUES (?, ?, ?)", params![meta.id, meta.title, body])?;
+        tx.execute(
+            "INSERT INTO notes_fts(id, title, body) VALUES (?, ?, ?)",
+            params![meta.id, meta.title, body],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -103,24 +126,35 @@ impl Index {
     /// Every note's body (live and trashed): used to find which images are still referenced.
     pub fn bodies(&self) -> Result<Vec<String>> {
         let mut st = self.conn.prepare("SELECT body FROM notes_fts")?;
-        let rows = st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        let rows = st
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
 
     /// Newest `updated_at` of any note (0 when empty).
     pub fn last_update(&self) -> Result<i64> {
-        Ok(self.conn.query_row("SELECT coalesce(max(updated_at), 0) FROM notes", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT coalesce(max(updated_at), 0) FROM notes", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// Notes (live or trashed) updated at or after `ms`.
     pub fn changed_since(&self, ms: i64) -> Result<Vec<String>> {
-        let mut st = self.conn.prepare("SELECT id FROM notes WHERE updated_at >= ?")?;
-        let rows = st.query_map([ms], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        let mut st = self
+            .conn
+            .prepare("SELECT id FROM notes WHERE updated_at >= ?")?;
+        let rows = st
+            .query_map([ms], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
 
     pub fn mark_dirty(&self, id: &str) -> Result<()> {
-        self.conn.execute("INSERT OR IGNORE INTO dirty(id) VALUES (?)", [id])?;
+        self.conn
+            .execute("INSERT OR IGNORE INTO dirty(id) VALUES (?)", [id])?;
         Ok(())
     }
 
@@ -133,7 +167,9 @@ impl Index {
     pub fn ids(&self) -> Result<(Vec<String>, Vec<String>)> {
         let col = |sql: &str| -> Result<Vec<String>> {
             let mut st = self.conn.prepare(sql)?;
-            let rows = st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+            let rows = st
+                .query_map([], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
             Ok(rows)
         };
         Ok((col("SELECT id FROM notes")?, col("SELECT id FROM dirty")?))
@@ -141,8 +177,10 @@ impl Index {
 
     pub fn remove(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM notes WHERE id = ?", [id])?;
-        self.conn.execute("DELETE FROM note_tags WHERE id = ?", [id])?;
-        self.conn.execute("DELETE FROM notes_fts WHERE id = ?", [id])?;
+        self.conn
+            .execute("DELETE FROM note_tags WHERE id = ?", [id])?;
+        self.conn
+            .execute("DELETE FROM notes_fts WHERE id = ?", [id])?;
         self.conn.execute("DELETE FROM dirty WHERE id = ?", [id])?;
         Ok(())
     }
@@ -173,13 +211,19 @@ impl Index {
         // Plain terms match as prefixes so results appear while typing.
         let mut positive: Vec<String> = q.terms.iter().map(|t| format!("{}*", quote(t))).collect();
         positive.extend(q.phrases.iter().map(|p| quote(p)));
-        positive.extend(q.title_terms.iter().map(|t| format!("title : {}*", quote(t))));
+        positive.extend(
+            q.title_terms
+                .iter()
+                .map(|t| format!("title : {}*", quote(t))),
+        );
         if !positive.is_empty() {
-            w.conds.push("n.id IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?)".into());
+            w.conds
+                .push("n.id IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?)".into());
             w.params.push(Value::Text(positive.join(" AND ")));
         }
         for x in &q.excluded {
-            w.conds.push("n.id NOT IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?)".into());
+            w.conds
+                .push("n.id NOT IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?)".into());
             w.params.push(Value::Text(quote(x)));
         }
         for t in &q.tags {

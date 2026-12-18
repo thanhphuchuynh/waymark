@@ -18,7 +18,16 @@ pub struct ExportReport {
 
 /// A safe single path component: no separators, no `..`, no Windows-reserved names.
 fn safe_name(s: &str) -> String {
-    let mut n: String = s.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
+    let mut n: String = s
+        .chars()
+        .map(|c| {
+            if "/\\:*?\"<>|".contains(c) || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
     while n.contains("..") {
         n = n.replace("..", ".");
     }
@@ -29,7 +38,9 @@ fn safe_name(s: &str) -> String {
     }
     let stem = n.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
     if reserved {
         n.push('_');
     }
@@ -49,13 +60,26 @@ fn iso(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", sod / 3600, sod % 3600 / 60, sod % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        sod / 3600,
+        sod % 3600 / 60,
+        sod % 60
+    )
 }
 
 fn folders(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String, String)>) {
     for b in books {
-        let dir = if prefix.is_empty() { safe_name(&b.name) } else { format!("{prefix}/{}", safe_name(&b.name)) };
-        let label = out.iter().find(|(_, d, _)| *d == prefix).map(|(_, _, l)| format!("{l}/{}", b.name)).unwrap_or_else(|| b.name.clone());
+        let dir = if prefix.is_empty() {
+            safe_name(&b.name)
+        } else {
+            format!("{prefix}/{}", safe_name(&b.name))
+        };
+        let label = out
+            .iter()
+            .find(|(_, d, _)| *d == prefix)
+            .map(|(_, _, l)| format!("{l}/{}", b.name))
+            .unwrap_or_else(|| b.name.clone());
         out.push((b.id.clone(), dir.clone(), label));
         folders(&b.children, &dir, out);
     }
@@ -66,13 +90,18 @@ fn folders(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String, Stri
 fn ours(dest: &Path, rel: &str) -> bool {
     use std::path::Component;
     let p = Path::new(rel);
-    if !p.components().all(|c| matches!(c, Component::Normal(_))) || !(rel.ends_with(".md") || rel.starts_with("_images/")) {
+    if !p.components().all(|c| matches!(c, Component::Normal(_)))
+        || !(rel.ends_with(".md") || rel.starts_with("_images/"))
+    {
         return false;
     }
     let mut at = dest.to_path_buf();
     for c in p.components() {
         at.push(c);
-        if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        if at
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
             return false;
         }
     }
@@ -86,9 +115,13 @@ impl Vault {
         folders(&self.notebooks(), "", &mut dirs);
         // What an earlier export wrote: only these may be replaced or removed. Anything else in
         // the folder is the user's. Entries that could point outside `dest` are ignored.
-        let before: BTreeSet<String> = fs::read(dest.join(MANIFEST)).ok()
-            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()).unwrap_or_default()
-            .into_iter().filter(|p| ours(dest, p)).collect();
+        let before: BTreeSet<String> = fs::read(dest.join(MANIFEST))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| ours(dest, p))
+            .collect();
         let mut used: HashSet<String> = HashSet::new();
         let mut written: BTreeSet<String> = BTreeSet::new();
         let mut notes = self.list_notes(&NoteFilter::default())?;
@@ -96,13 +129,26 @@ impl Vault {
         notes.sort_by(|a, b| (a.meta.created_at, &a.meta.id).cmp(&(b.meta.created_at, &b.meta.id)));
         for s in notes {
             let (meta, body) = self.note(&s.meta.id)?;
-            let (dir, label) = dirs.iter().find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref()).map(|(_, d, l)| (d.clone(), Some(l.clone()))).unwrap_or_default();
+            let (dir, label) = dirs
+                .iter()
+                .find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref())
+                .map(|(_, d, l)| (d.clone(), Some(l.clone())))
+                .unwrap_or_default();
             let base = safe_name(&meta.title);
             let mut rel = String::new();
             for n in 1.. {
-                let name = if n == 1 { format!("{base}.md") } else { format!("{base} ({n}).md") };
-                rel = if dir.is_empty() { name } else { format!("{dir}/{name}") };
-                let users_file = !before.contains(&rel) && dest.join(&rel).symlink_metadata().is_ok();
+                let name = if n == 1 {
+                    format!("{base}.md")
+                } else {
+                    format!("{base} ({n}).md")
+                };
+                rel = if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
+                };
+                let users_file =
+                    !before.contains(&rel) && dest.join(&rel).symlink_metadata().is_ok();
                 if !users_file && used.insert(rel.to_lowercase()) {
                     break;
                 }
@@ -110,9 +156,15 @@ impl Vault {
             // Images: copy next to the export and point the link at the copy.
             let up = "../".repeat(rel.matches('/').count());
             let mut text = body.clone();
-            for hash in crate::images::references(&body).map(String::from).collect::<BTreeSet<_>>() {
+            for hash in crate::images::references(&body)
+                .map(String::from)
+                .collect::<BTreeSet<_>>()
+            {
                 if let Ok((bytes, mime)) = self.image(&hash) {
-                    let file = format!("_images/{hash}.{}", mime.trim_start_matches("image/").replace("jpeg", "jpg"));
+                    let file = format!(
+                        "_images/{hash}.{}",
+                        mime.trim_start_matches("image/").replace("jpeg", "jpg")
+                    );
                     fs::create_dir_all(dest.join("_images"))?;
                     if !dest.join(&file).exists() {
                         fs::write(dest.join(&file), bytes)?; // content-addressed: an existing copy is identical
@@ -126,12 +178,28 @@ impl Vault {
             if let Some(l) = label {
                 fm += &format!("notebook: {}\n", q(&l));
             }
-            fm += &format!("tags: [{}]\n", meta.tags.iter().map(|t| q(t)).collect::<Vec<_>>().join(", "));
+            fm += &format!(
+                "tags: [{}]\n",
+                meta.tags
+                    .iter()
+                    .map(|t| q(t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             if let Some(st) = meta.status {
                 fm += &format!("status: {}\n", st.as_str());
             }
-            fm += &format!("pinned: {}\ncreated: {}\nupdated: {}\n---\n\n", meta.pinned, iso(meta.created_at), iso(meta.updated_at));
-            let nl = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+            fm += &format!(
+                "pinned: {}\ncreated: {}\nupdated: {}\n---\n\n",
+                meta.pinned,
+                iso(meta.created_at),
+                iso(meta.updated_at)
+            );
+            let nl = if text.is_empty() || text.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
             let path = dest.join(&rel);
             fs::create_dir_all(path.parent().expect("inside dest"))?;
             let content = format!("{fm}{text}{nl}");
@@ -147,8 +215,14 @@ impl Vault {
                 removed += 1;
             }
         }
-        fs::write(dest.join(MANIFEST), serde_json::to_vec_pretty(&written).expect("json"))?;
+        fs::write(
+            dest.join(MANIFEST),
+            serde_json::to_vec_pretty(&written).expect("json"),
+        )?;
         let md = written.iter().filter(|p| p.ends_with(".md")).count();
-        Ok(ExportReport { written: md, removed })
+        Ok(ExportReport {
+            written: md,
+            removed,
+        })
     }
 }

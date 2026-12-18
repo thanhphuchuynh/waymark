@@ -23,7 +23,9 @@ impl Default for WorkspaceDoc {
 
 impl WorkspaceDoc {
     pub fn new() -> WorkspaceDoc {
-        let w = WorkspaceDoc { doc: LoroDoc::new() };
+        let w = WorkspaceDoc {
+            doc: LoroDoc::new(),
+        };
         w.tree().enable_fractional_index(0);
         w
     }
@@ -48,11 +50,17 @@ impl WorkspaceDoc {
     }
 
     pub fn purged(&self) -> Vec<String> {
-        self.doc.get_map("purged").keys().map(|k| k.to_string()).collect()
+        self.doc
+            .get_map("purged")
+            .keys()
+            .map(|k| k.to_string())
+            .collect()
     }
 
     pub fn snapshot(&self) -> Vec<u8> {
-        self.doc.export(ExportMode::Snapshot).expect("snapshot export")
+        self.doc
+            .export(ExportMode::Snapshot)
+            .expect("snapshot export")
     }
 
     fn tree(&self) -> LoroTree {
@@ -92,13 +100,20 @@ impl WorkspaceDoc {
         let sid = id.to_string();
         Notebook {
             name: self.name(&sid).unwrap_or_default(),
-            children: self.children_of(TreeParentId::Node(id)).into_iter().map(|c| self.build(c)).collect(),
+            children: self
+                .children_of(TreeParentId::Node(id))
+                .into_iter()
+                .map(|c| self.build(c))
+                .collect(),
             id: sid,
         }
     }
 
     pub fn notebooks(&self) -> Vec<Notebook> {
-        self.children_of(TreeParentId::Root).into_iter().map(|r| self.build(r)).collect()
+        self.children_of(TreeParentId::Root)
+            .into_iter()
+            .map(|r| self.build(r))
+            .collect()
     }
 
     pub fn create_notebook(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
@@ -109,14 +124,21 @@ impl WorkspaceDoc {
         };
         let n = tree.children_num(p).unwrap_or(0);
         let id = tree.create_at(p, n).map_err(loro_err)?;
-        tree.get_meta(id).map_err(loro_err)?.insert("name", name).map_err(loro_err)?;
+        tree.get_meta(id)
+            .map_err(loro_err)?
+            .insert("name", name)
+            .map_err(loro_err)?;
         self.doc.commit();
         Ok(id.to_string())
     }
 
     pub fn rename_notebook(&mut self, id: &str, name: &str) -> Result<()> {
         let t = self.live(id)?;
-        self.tree().get_meta(t).map_err(loro_err)?.insert("name", name).map_err(loro_err)?;
+        self.tree()
+            .get_meta(t)
+            .map_err(loro_err)?
+            .insert("name", name)
+            .map_err(loro_err)?;
         self.doc.commit();
         Ok(())
     }
@@ -166,7 +188,10 @@ impl WorkspaceDoc {
                 let mut v: Vec<TagDef> = m
                     .iter()
                     .filter_map(|(k, c)| match c {
-                        LoroValue::String(s) => Some(TagDef { name: k.to_string(), color: s.to_string() }),
+                        LoroValue::String(s) => Some(TagDef {
+                            name: k.to_string(),
+                            color: s.to_string(),
+                        }),
                         _ => None,
                     })
                     .collect();

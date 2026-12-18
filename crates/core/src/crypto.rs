@@ -17,7 +17,11 @@ pub struct KdfParams {
 
 impl Default for KdfParams {
     fn default() -> Self {
-        KdfParams { m_kib: 65536, t: 3, p: 1 }
+        KdfParams {
+            m_kib: 65536,
+            t: 3,
+            p: 1,
+        }
     }
 }
 
@@ -65,7 +69,11 @@ fn recovery_encode(bytes: &[u8; 20]) -> String {
             chars.push(CROCKFORD[((bits >> n) & 31) as usize] as char);
         }
     }
-    chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+    chars
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn recovery_decode(s: &str) -> Option<[u8; 20]> {
@@ -90,7 +98,15 @@ fn recovery_decode(s: &str) -> Option<[u8; 20]> {
 
 fn recovery_key(bytes: &[u8; 20]) -> Key {
     // The recovery key has 160 bits of entropy: a fast hash suffices, no password stretching.
-    derive(&recovery_encode(bytes), b"waymark-recovery", KdfParams { m_kib: 64, t: 1, p: 1 })
+    derive(
+        &recovery_encode(bytes),
+        b"waymark-recovery",
+        KdfParams {
+            m_kib: 64,
+            t: 1,
+            p: 1,
+        },
+    )
 }
 
 impl VaultFile {
@@ -101,26 +117,45 @@ impl VaultFile {
         let salt = random::<16>().to_vec();
         let by_passphrase = seal(&derive(pass, &salt, kdf), WRAP_AAD, &master.0);
         let by_recovery = seal(&recovery_key(&rk), WRAP_AAD, &master.0);
-        (VaultFile { version: 1, kdf, salt, by_passphrase, by_recovery }, master, recovery_encode(&rk))
+        (
+            VaultFile {
+                version: 1,
+                kdf,
+                salt,
+                by_passphrase,
+                by_recovery,
+            },
+            master,
+            recovery_encode(&rk),
+        )
     }
 
     fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Result<Key> {
-        let m = open(k, WRAP_AAD, wrapped).map_err(|_| Error::Locked("wrong passphrase or recovery key".into()))?;
-        Ok(Key(m.try_into().map_err(|_| Error::Locked("bad master key".into()))?))
+        let m = open(k, WRAP_AAD, wrapped)
+            .map_err(|_| Error::Locked("wrong passphrase or recovery key".into()))?;
+        Ok(Key(m
+            .try_into()
+            .map_err(|_| Error::Locked("bad master key".into()))?))
     }
 
     pub fn unlock(&self, pass: &str) -> Result<Key> {
         // vault.json sits in a shared folder: never let its settings panic or exhaust memory.
         let k = self.kdf;
-        let sane = (1..=10).contains(&k.t) && (1..=8).contains(&k.p) && (8 * k.p..=1 << 20).contains(&k.m_kib) && self.salt.len() >= 16;
+        let sane = (1..=10).contains(&k.t)
+            && (1..=8).contains(&k.p)
+            && (8 * k.p..=1 << 20).contains(&k.m_kib)
+            && self.salt.len() >= 16;
         if !sane {
-            return Err(Error::Locked("vault.json has invalid key settings (damaged or tampered)".into()));
+            return Err(Error::Locked(
+                "vault.json has invalid key settings (damaged or tampered)".into(),
+            ));
         }
         self.unwrap_with(&derive(pass, &self.salt, self.kdf), &self.by_passphrase)
     }
 
     pub fn unlock_recovery(&self, rk: &str) -> Result<Key> {
-        let bytes = recovery_decode(rk).ok_or_else(|| Error::Locked("that is not a recovery key".into()))?;
+        let bytes = recovery_decode(rk)
+            .ok_or_else(|| Error::Locked("that is not a recovery key".into()))?;
         self.unwrap_with(&recovery_key(&bytes), &self.by_recovery)
     }
 
@@ -135,7 +170,9 @@ impl VaultFile {
 pub fn seal(key: &Key, aad: &[u8], plain: &[u8]) -> Vec<u8> {
     let nonce: [u8; 24] = random();
     let cipher = XChaCha20Poly1305::new(&key.0.into());
-    let ct = cipher.encrypt(&XNonce::from(nonce), Payload { msg: plain, aad }).expect("encrypt");
+    let ct = cipher
+        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad })
+        .expect("encrypt");
     [nonce.as_slice(), &ct].concat()
 }
 
@@ -159,7 +196,11 @@ mod hex {
         let s = String::deserialize(d)?;
         (0..s.len())
             .step_by(2)
-            .map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or_else(|| D::Error::custom("bad hex")))
+            .map(|i| {
+                s.get(i..i + 2)
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    .ok_or_else(|| D::Error::custom("bad hex"))
+            })
             .collect()
     }
 }

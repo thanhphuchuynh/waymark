@@ -16,7 +16,10 @@ fn session(data: &std::path::Path, requests: &[Value]) -> Vec<Value> {
         writeln!(stdin, "{r}").unwrap();
     }
     drop(stdin); // EOF ends the session
-    let out = BufReader::new(child.stdout.take().unwrap()).lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
+    let out = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
+        .collect();
     assert!(child.wait().unwrap().success());
     out
 }
@@ -29,16 +32,23 @@ fn text(r: &Value) -> &str {
 fn agent_session_over_stdio() {
     let dir = tempfile::tempdir().unwrap();
     let call = |id: i64, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
-    let out = session(dir.path(), &[
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }),
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-        call(3, "create_note", json!({ "title": "From the agent", "body": "remember to rotate keys", "tags": ["ops"] })),
-        call(4, "search_notes", json!({ "query": "rotate" })),
-        call(5, "read_note", json!({ "id": "missing" })),
-        json!({ "jsonrpc": "2.0", "id": 6, "method": "no/such" }),
-        json!("not even an object"),
-    ]);
+    let out = session(
+        dir.path(),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            call(
+                3,
+                "create_note",
+                json!({ "title": "From the agent", "body": "remember to rotate keys", "tags": ["ops"] }),
+            ),
+            call(4, "search_notes", json!({ "query": "rotate" })),
+            call(5, "read_note", json!({ "id": "missing" })),
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "no/such" }),
+            json!("not even an object"),
+        ],
+    );
     assert_eq!(out.len(), 7, "the notification gets no reply: {out:#?}");
     assert_eq!(out[0]["id"], 1);
     assert_eq!(out[0]["result"]["serverInfo"]["name"], "waymark");
@@ -51,14 +61,23 @@ fn agent_session_over_stdio() {
     assert_eq!(out[6]["error"]["code"], -32600);
 
     let v = waymark_core::Vault::open(dir.path()).unwrap();
-    assert_eq!(v.search("rotate").unwrap().len(), 1, "written to the vault on disk");
+    assert_eq!(
+        v.search("rotate").unwrap().len(),
+        1,
+        "written to the vault on disk"
+    );
 }
 
 #[test]
 fn a_locked_vault_is_waited_for_then_reported() {
     let dir = tempfile::tempdir().unwrap();
     let _held = waymark_core::agent::lock_vault(dir.path()).unwrap(); // e.g. the app is starting up
-    let out = session(dir.path(), &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_tags", "arguments": {} } })]);
+    let out = session(
+        dir.path(),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_tags", "arguments": {} } }),
+        ],
+    );
     assert_eq!(out[0]["result"]["isError"], true);
     assert!(text(&out[0]).contains("in use"), "{}", text(&out[0]));
 }
@@ -66,8 +85,25 @@ fn a_locked_vault_is_waited_for_then_reported() {
 #[test]
 fn stale_app_endpoint_falls_back_to_the_vault() {
     let dir = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // closed again at once
-    std::fs::write(dir.path().join("app-endpoint.json"), json!({ "port": port, "token": "t" }).to_string()).unwrap();
-    let out = session(dir.path(), &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "create_note", "arguments": { "title": "offline" } } })]);
-    assert!(text(&out[0]).starts_with("Created note"), "{}", text(&out[0]));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port(); // closed again at once
+    std::fs::write(
+        dir.path().join("app-endpoint.json"),
+        json!({ "port": port, "token": "t" }).to_string(),
+    )
+    .unwrap();
+    let out = session(
+        dir.path(),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "create_note", "arguments": { "title": "offline" } } }),
+        ],
+    );
+    assert!(
+        text(&out[0]).starts_with("Created note"),
+        "{}",
+        text(&out[0])
+    );
 }

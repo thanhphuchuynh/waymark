@@ -9,10 +9,16 @@ use waymark_core::{Vault, agent, tools};
 
 fn data_dir() -> PathBuf {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(d) = args.iter().position(|a| a == "--data-dir").and_then(|i| args.get(i + 1)) {
+    if let Some(d) = args
+        .iter()
+        .position(|a| a == "--data-dir")
+        .and_then(|i| args.get(i + 1))
+    {
         return PathBuf::from(d);
     }
-    std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from).unwrap_or_else(agent::default_data_dir)
+    std::env::var_os("WAYMARK_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(agent::default_data_dir)
 }
 
 fn run_tool(dir: &std::path::Path, name: &str, args: &Value) -> Result<String, String> {
@@ -20,7 +26,8 @@ fn run_tool(dir: &std::path::Path, name: &str, args: &Value) -> Result<String, S
         return reply;
     }
     // No app listening: open the vault ourselves, holding the lock for this one call.
-    let _lock = agent::lock_vault_waiting(dir, Duration::from_secs(3)).map_err(|e| format!("{e} (try again in a moment)"))?;
+    let _lock = agent::lock_vault_waiting(dir, Duration::from_secs(3))
+        .map_err(|e| format!("{e} (try again in a moment)"))?;
     let mut v = Vault::open(dir).map_err(|e| e.to_string())?;
     let out = tools::call(&mut v, name, args).map_err(|e| e.to_string());
     v.flush().map_err(|e| e.to_string())?;
@@ -30,7 +37,9 @@ fn run_tool(dir: &std::path::Path, name: &str, args: &Value) -> Result<String, S
 fn handle(dir: &std::path::Path, msg: &Value) -> Option<Value> {
     let id = msg.get("id").cloned();
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
-        return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32600, "message": "invalid request" } }));
+        return Some(
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32600, "message": "invalid request" } }),
+        );
     };
     let result = match method {
         "initialize" => json!({
@@ -43,14 +52,19 @@ fn handle(dir: &std::path::Path, msg: &Value) -> Option<Value> {
         "tools/list" => json!({ "tools": tools::definitions() }),
         "tools/call" => {
             let p = &msg["params"];
-            let (text, is_error) = match run_tool(dir, p["name"].as_str().unwrap_or(""), &p["arguments"]) {
-                Ok(t) => (t, false),
-                Err(e) => (e, true),
-            };
+            let (text, is_error) =
+                match run_tool(dir, p["name"].as_str().unwrap_or(""), &p["arguments"]) {
+                    Ok(t) => (t, false),
+                    Err(e) => (e, true),
+                };
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
         _ if id.is_none() => return None, // notifications need no reply
-        _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("unknown method {method}") } })),
+        _ => {
+            return Some(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("unknown method {method}") } }),
+            );
+        }
     };
     id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
@@ -66,8 +80,12 @@ fn main() {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(msg) if msg.is_object() => handle(&dir, &msg),
-            Ok(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "invalid request" } })),
-            Err(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "parse error" } })),
+            Ok(_) => Some(
+                json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "invalid request" } }),
+            ),
+            Err(_) => Some(
+                json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "parse error" } }),
+            ),
         };
         if let Some(r) = reply {
             let _ = writeln!(out, "{r}");

@@ -1,7 +1,11 @@
 use waymark_core::*;
 
 fn ins(s: &str) -> Vec<TextChange> {
-    vec![TextChange { from: 0, to: 0, insert: s.into() }]
+    vec![TextChange {
+        from: 0,
+        to: 0,
+        insert: s.into(),
+    }]
 }
 
 #[test]
@@ -51,7 +55,12 @@ fn deleting_notebook_trashes_notes_in_subtree() {
     let sub = v.create_notebook("waymark", Some(&work)).unwrap();
     let n = v.create_note(Some(&sub)).unwrap();
     v.delete_notebook(&work).unwrap();
-    let trash = v.list_notes(&NoteFilter { trashed: true, ..Default::default() }).unwrap();
+    let trash = v
+        .list_notes(&NoteFilter {
+            trashed: true,
+            ..Default::default()
+        })
+        .unwrap();
     assert_eq!(trash[0].meta.id, n.id);
     v.restore_note(&n.id).unwrap();
     assert_eq!(v.note(&n.id).unwrap().0.notebook_id, None);
@@ -67,7 +76,15 @@ fn book_qualifier_includes_sub_notebooks() {
     v.apply_edit(&n.id, &ins("loro")).unwrap();
     assert_eq!(v.search("loro book:work").unwrap().len(), 1);
     assert_eq!(v.search("loro book:personal").unwrap().len(), 0);
-    assert_eq!(v.list_notes(&NoteFilter { notebook_id: Some(work), ..Default::default() }).unwrap().len(), 1);
+    assert_eq!(
+        v.list_notes(&NoteFilter {
+            notebook_id: Some(work),
+            ..Default::default()
+        })
+        .unwrap()
+        .len(),
+        1
+    );
 }
 
 #[test]
@@ -75,7 +92,15 @@ fn tags_are_normalized() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     let n = v.create_note(None).unwrap();
-    let m = v.update_meta(&n.id, &MetaPatch { tags: Some(vec![" Rust".into(), "rust".into()]), ..Default::default() }).unwrap();
+    let m = v
+        .update_meta(
+            &n.id,
+            &MetaPatch {
+                tags: Some(vec![" Rust".into(), "rust".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     assert_eq!(m.tags, vec!["rust"]);
     assert!(v.tags().iter().any(|t| t.name == "rust"));
 }
@@ -85,7 +110,13 @@ fn unknown_notebook_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     let n = v.create_note(None).unwrap();
-    let r = v.update_meta(&n.id, &MetaPatch { notebook_id: Some(Some("0@1".into())), ..Default::default() });
+    let r = v.update_meta(
+        &n.id,
+        &MetaPatch {
+            notebook_id: Some(Some("0@1".into())),
+            ..Default::default()
+        },
+    );
     assert!(matches!(r, Err(Error::Invalid(_))));
 }
 
@@ -97,7 +128,14 @@ fn empty_trash_deletes_for_good() {
     v.trash_note(&n.id).unwrap();
     assert_eq!(v.empty_trash().unwrap(), 1);
     assert!(v.note(&n.id).is_err());
-    assert!(v.list_notes(&NoteFilter { trashed: true, ..Default::default() }).unwrap().is_empty());
+    assert!(
+        v.list_notes(&NoteFilter {
+            trashed: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
 }
 
 #[test]
@@ -106,11 +144,18 @@ fn title_is_searchable() {
     let mut v = Vault::open(dir.path()).unwrap();
     let n = v.create_note(None).unwrap();
     v.set_title(&n.id, "Sync protocol").unwrap();
-    assert_eq!(v.search("title:sync").unwrap()[0].meta.title, "Sync protocol");
+    assert_eq!(
+        v.search("title:sync").unwrap()[0].meta.title,
+        "Sync protocol"
+    );
 }
 
 fn live(v: &Vault) -> Vec<String> {
-    v.list_notes(&NoteFilter::default()).unwrap().into_iter().map(|s| s.meta.id).collect()
+    v.list_notes(&NoteFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|s| s.meta.id)
+        .collect()
 }
 
 #[test]
@@ -119,9 +164,15 @@ fn note_on_disk_but_missing_from_index_reappears() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = {
         let mut v = Vault::open(dir.path()).unwrap();
-        (v.create_note(None).unwrap().id, v.create_note(None).unwrap().id)
+        (
+            v.create_note(None).unwrap().id,
+            v.create_note(None).unwrap().id,
+        )
     };
-    Index::open(&dir.path().join("index.sqlite")).unwrap().remove(&b).unwrap();
+    Index::open(&dir.path().join("index.sqlite"))
+        .unwrap()
+        .remove(&b)
+        .unwrap();
     let v = Vault::open(dir.path()).unwrap();
     let mut ids = live(&v);
     ids.sort();
@@ -132,7 +183,11 @@ fn note_on_disk_but_missing_from_index_reappears() {
 fn index_row_without_a_file_is_dropped() {
     // Crash during Empty Trash after the file was deleted: no ghost row that errors when opened.
     let dir = tempfile::tempdir().unwrap();
-    let id = Vault::open(dir.path()).unwrap().create_note(None).unwrap().id;
+    let id = Vault::open(dir.path())
+        .unwrap()
+        .create_note(None)
+        .unwrap()
+        .id;
     std::fs::remove_file(dir.path().join("notes").join(format!("{id}.loro"))).unwrap();
     assert!(live(&Vault::open(dir.path()).unwrap()).is_empty());
 }
@@ -147,7 +202,14 @@ fn edit_written_but_not_indexed_is_reindexed() {
         v.set_title(&m.id, "fresh title").unwrap()
     };
     let ix = Index::open(&dir.path().join("index.sqlite")).unwrap();
-    ix.upsert(&NoteMeta { title: "stale".into(), ..meta.clone() }, "").unwrap();
+    ix.upsert(
+        &NoteMeta {
+            title: "stale".into(),
+            ..meta.clone()
+        },
+        "",
+    )
+    .unwrap();
     ix.mark_dirty(&meta.id).unwrap();
     drop(ix);
     let v = Vault::open(dir.path()).unwrap();
@@ -167,7 +229,10 @@ fn edits_reach_disk_on_flush_even_without_drop() {
     std::mem::forget(v);
     let mut v = Vault::open(dir.path()).unwrap();
     let (meta, body) = v.note(&id).unwrap();
-    assert_eq!((meta.title.as_str(), body.as_str()), ("Last", "typed just before quit"));
+    assert_eq!(
+        (meta.title.as_str(), body.as_str()),
+        ("Last", "typed just before quit")
+    );
 }
 
 #[test]
@@ -178,7 +243,10 @@ fn lists_and_search_see_edits_not_yet_flushed() {
     v.set_title(&id, "Renamed").unwrap();
     v.apply_edit(&id, &ins("zebra")).unwrap();
     assert_eq!(v.search("zebra").unwrap().len(), 1);
-    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta.title, "Renamed");
+    assert_eq!(
+        v.list_notes(&NoteFilter::default()).unwrap()[0].meta.title,
+        "Renamed"
+    );
 }
 
 #[test]
@@ -202,7 +270,13 @@ fn edit_typed_against_an_older_version_lands_where_it_was_typed() {
     let id = v.create_note(None).unwrap().id;
     let (_, base) = v.apply_edit_at(&id, &ins("hello"), None).unwrap();
     v.apply_edit(&id, &ins("X")).unwrap(); // stands in for a change imported by sync
-    let at = |i: usize, s: &str| vec![TextChange { from: i, to: i, insert: s.into() }];
+    let at = |i: usize, s: &str| {
+        vec![TextChange {
+            from: i,
+            to: i,
+            insert: s.into(),
+        }]
+    };
     let (_, v1) = v.apply_edit_at(&id, &at(5, " world"), Some(&base)).unwrap();
     let (_, _) = v.apply_edit_at(&id, &at(11, "!"), Some(&v1)).unwrap(); // editor text: "hello world"
     assert_eq!(v.note(&id).unwrap().1, "Xhello world!");

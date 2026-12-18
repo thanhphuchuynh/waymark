@@ -149,7 +149,7 @@ export default function EditorPane(props: {
     ],
   })
 
-  const load = async (id: string) => {
+  const load = async (id: string, reload = false) => {
     await saves.flush(id)
     const n = await api.note(id)
     if (id !== props.noteId) return
@@ -162,6 +162,17 @@ export default function EditorPane(props: {
     setText(body)
     props.onSaved(n.meta)
     props.onBody(body)
+    if (reload && view) {
+      // Same note, new content from elsewhere: apply just the difference so cursor and undo survive.
+      const old = view.state.doc.toString()
+      if (old === body) return
+      let a = 0
+      while (a < old.length && a < body.length && old[a] === body[a]) a++
+      let b = 0
+      while (b < old.length - a && b < body.length - a && old[old.length - 1 - b] === body[body.length - 1 - b]) b++
+      view.dispatch({ changes: { from: a, to: old.length - b, insert: body.slice(a, body.length - b) }, annotations: Mirrored.of(true) })
+      return
+    }
     view?.setState(makeState(body))
     attachVim()
   }
@@ -173,7 +184,7 @@ export default function EditorPane(props: {
     if (cs.length === view.state.doc.length) view.dispatch({ changes: cs, annotations: Mirrored.of(true) })
     else load(id) // this copy drifted: resync from the Vault
   }
-  const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId) }
+  const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId, true) }
   const onTitleMirror = (e: Event) => {
     const { id, origin, title } = (e as CustomEvent).detail
     if (id === props.noteId && origin !== props.paneId) setTitleDraft(title)

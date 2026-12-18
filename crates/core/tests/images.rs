@@ -10,13 +10,31 @@ fn png(seed: u8) -> Vec<u8> {
     b
 }
 fn key() -> Key {
-    VaultFile::create("pw", KdfParams { m_kib: 64, t: 1, p: 1 }).1
+    VaultFile::create(
+        "pw",
+        KdfParams {
+            m_kib: 64,
+            t: 1,
+            p: 1,
+        },
+    )
+    .1
 }
 fn ins(s: &str) -> Vec<TextChange> {
-    vec![TextChange { from: 0, to: 0, insert: s.into() }]
+    vec![TextChange {
+        from: 0,
+        to: 0,
+        insert: s.into(),
+    }]
 }
 fn names(dir: &Path) -> Vec<String> {
-    std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -46,11 +64,26 @@ fn non_images_and_huge_files_are_rejected() {
     assert!(names(&dir.path().join("images")).len() == 1);
 }
 
-struct Two { _d: Vec<tempfile::TempDir>, folder: Folder, key: Key, a: Vault, b: Vault }
+struct Two {
+    _d: Vec<tempfile::TempDir>,
+    folder: Folder,
+    key: Key,
+    a: Vault,
+    b: Vault,
+}
 fn two() -> Two {
     let d: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let (a, b) = (Vault::open(d[0].path()).unwrap(), Vault::open(d[1].path()).unwrap());
-    Two { folder: Folder::new(d[2].path()), key: key(), a, b, _d: d }
+    let (a, b) = (
+        Vault::open(d[0].path()).unwrap(),
+        Vault::open(d[1].path()).unwrap(),
+    );
+    Two {
+        folder: Folder::new(d[2].path()),
+        key: key(),
+        a,
+        b,
+        _d: d,
+    }
 }
 
 #[test]
@@ -58,7 +91,8 @@ fn images_reach_the_other_device_without_revealing_their_hash() {
     let mut t = two();
     let h = t.a.add_image(&png(7)).unwrap();
     let id = t.a.create_note(None).unwrap().id;
-    t.a.apply_edit(&id, &ins(&format!("![](wm-img://{h})"))).unwrap();
+    t.a.apply_edit(&id, &ins(&format!("![](wm-img://{h})")))
+        .unwrap();
     t.a.sync(&t.folder, &t.key, "A").unwrap();
     let blobs = names(&t.folder.root().join("blobs"));
     assert_eq!(blobs.len(), 1);
@@ -67,7 +101,11 @@ fn images_reach_the_other_device_without_revealing_their_hash() {
     assert_eq!(t.b.image(&h).unwrap().0, png(7));
     t.a.add_image(&png(7)).unwrap();
     t.a.sync(&t.folder, &t.key, "A").unwrap();
-    assert_eq!(names(&t.folder.root().join("blobs")).len(), 1, "uploaded once");
+    assert_eq!(
+        names(&t.folder.root().join("blobs")).len(),
+        1,
+        "uploaded once"
+    );
 }
 
 #[test]
@@ -75,7 +113,11 @@ fn damaged_blob_is_skipped_and_retried() {
     let mut t = two();
     let h = t.a.add_image(&png(9)).unwrap();
     t.a.sync(&t.folder, &t.key, "A").unwrap();
-    let blob = t.folder.root().join("blobs").join(&names(&t.folder.root().join("blobs"))[0]);
+    let blob = t
+        .folder
+        .root()
+        .join("blobs")
+        .join(&names(&t.folder.root().join("blobs"))[0]);
     let good = std::fs::read(&blob).unwrap();
     std::fs::write(&blob, &good[..good.len() / 2]).unwrap(); // still uploading
     let r = t.b.sync(&t.folder, &t.key, "B").unwrap();
@@ -94,12 +136,20 @@ fn unreferenced_images_go_after_grace_but_trashed_references_keep_them() {
     let in_trash = v.add_image(&png(2)).unwrap();
     let orphan = v.add_image(&png(3)).unwrap();
     let a = v.create_note(None).unwrap().id;
-    v.apply_edit(&a, &ins(&format!("![](wm-img://{kept})"))).unwrap();
+    v.apply_edit(&a, &ins(&format!("![](wm-img://{kept})")))
+        .unwrap();
     let b = v.create_note(None).unwrap().id;
-    v.apply_edit(&b, &ins(&format!("see ![x](wm-img://{in_trash})"))).unwrap();
+    v.apply_edit(&b, &ins(&format!("see ![x](wm-img://{in_trash})")))
+        .unwrap();
     v.trash_note(&b).unwrap();
-    assert!(v.collect_images(now_ms()).unwrap().is_empty(), "within the grace period nothing goes");
-    assert_eq!(v.collect_images(now_ms() + 31 * DAY).unwrap(), vec![orphan.clone()]);
+    assert!(
+        v.collect_images(now_ms()).unwrap().is_empty(),
+        "within the grace period nothing goes"
+    );
+    assert_eq!(
+        v.collect_images(now_ms() + 31 * DAY).unwrap(),
+        vec![orphan.clone()]
+    );
     assert!(v.image(&orphan).is_err());
     assert!(v.image(&kept).is_ok() && v.image(&in_trash).is_ok());
 }
@@ -108,18 +158,45 @@ fn unreferenced_images_go_after_grace_but_trashed_references_keep_them() {
 fn grace_period_counts_from_when_an_image_stopped_being_used() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
-    let h = v.add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[7; 16]].concat()).unwrap();
+    let h = v
+        .add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[7; 16]].concat())
+        .unwrap();
     let id = v.create_note(None).unwrap().id;
     let link = format!("![](wm-img://{h})");
-    v.apply_edit(&id, &[TextChange { from: 0, to: 0, insert: link.clone() }]).unwrap();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: link.clone(),
+        }],
+    )
+    .unwrap();
     let day = 24 * 3600 * 1000;
     let t0 = now_ms();
     // Pasted 40 days ago and in use the whole time:
-    let f = std::fs::File::options().write(true).open(dir.path().join(format!("images/{h}.png"))).unwrap();
-    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis((t0 - 40 * day) as u64)).unwrap();
+    let f = std::fs::File::options()
+        .write(true)
+        .open(dir.path().join(format!("images/{h}.png")))
+        .unwrap();
+    f.set_modified(
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis((t0 - 40 * day) as u64),
+    )
+    .unwrap();
     assert!(v.collect_images(t0).unwrap().is_empty());
     // The user cuts the paragraph (to paste it back later):
-    v.apply_edit(&id, &[TextChange { from: 0, to: link.encode_utf16().count(), insert: String::new() }]).unwrap();
-    assert!(v.collect_images(t0 + 1000).unwrap().is_empty(), "just stopped being used: keep for 30 days");
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: link.encode_utf16().count(),
+            insert: String::new(),
+        }],
+    )
+    .unwrap();
+    assert!(
+        v.collect_images(t0 + 1000).unwrap().is_empty(),
+        "just stopped being used: keep for 30 days"
+    );
     assert_eq!(v.collect_images(t0 + 31 * day).unwrap(), vec![h]);
 }

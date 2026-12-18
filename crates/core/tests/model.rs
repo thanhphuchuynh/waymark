@@ -2,13 +2,26 @@ use waymark_core::*;
 
 #[test]
 fn status_serializes_snake_case() {
-    assert_eq!(serde_json::to_string(&Status::OnHold).unwrap(), "\"on_hold\"");
+    assert_eq!(
+        serde_json::to_string(&Status::OnHold).unwrap(),
+        "\"on_hold\""
+    );
 }
 
 #[test]
 fn meta_serializes_camel_case() {
-    let m = NoteMeta { id: "x".into(), title: "t".into(), notebook_id: None, tags: vec![],
-        status: None, pinned: false, trashed: false, created_at: 1, updated_at: 2, agent: false };
+    let m = NoteMeta {
+        id: "x".into(),
+        title: "t".into(),
+        notebook_id: None,
+        tags: vec![],
+        status: None,
+        pinned: false,
+        trashed: false,
+        created_at: 1,
+        updated_at: 2,
+        agent: false,
+    };
     let v = serde_json::to_value(&m).unwrap();
     assert!(v.get("notebookId").is_some() && v.get("createdAt").is_some());
 }

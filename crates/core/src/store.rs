@@ -31,7 +31,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 impl Store {
     pub fn open(root: &Path) -> Result<Store> {
         fs::create_dir_all(root.join("notes"))?;
-        Ok(Store { root: root.to_path_buf() })
+        Ok(Store {
+            root: root.to_path_buf(),
+        })
     }
 
     fn note_path(&self, id: &str) -> PathBuf {
@@ -47,7 +49,9 @@ impl Store {
         check_id(id)?;
         match fs::read(self.note_path(id)) {
             Ok(b) => Ok(b),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::NotFound(format!("note {id}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(Error::NotFound(format!("note {id}")))
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -86,14 +90,20 @@ impl Store {
 
     pub fn read_sync_state(&self) -> Result<Option<crate::SyncState>> {
         match fs::read(self.root.join("sync.json")) {
-            Ok(b) => Ok(Some(serde_json::from_slice(&b).map_err(|e| Error::Invalid(format!("sync.json: {e}")))?)),
+            Ok(b) => Ok(Some(
+                serde_json::from_slice(&b)
+                    .map_err(|e| Error::Invalid(format!("sync.json: {e}")))?,
+            )),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
     pub fn write_sync_state(&self, s: &crate::SyncState) -> Result<()> {
-        write_atomic(&self.root.join("sync.json"), &serde_json::to_vec(s).expect("json"))
+        write_atomic(
+            &self.root.join("sync.json"),
+            &serde_json::to_vec(s).expect("json"),
+        )
     }
 
     pub fn root(&self) -> &Path {

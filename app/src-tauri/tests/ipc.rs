@@ -87,7 +87,11 @@ fn exit_writes_edits_still_in_memory() {
     assert_eq!(v.note(&id).unwrap().1, "typed then ⌘Q");
 }
 
-fn try_invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: Value) -> Result<Value, String> {
+fn try_invoke(
+    w: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, String> {
     let req = InvokeRequest {
         cmd: cmd.into(),
         callback: tauri::ipc::CallbackFn(0),
@@ -97,30 +101,76 @@ fn try_invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, arg
         headers: Default::default(),
         invoke_key: INVOKE_KEY.to_string(),
     };
-    get_ipc_response(w, req).map(|b| b.deserialize::<Value>().unwrap()).map_err(|e| format!("{e:?}"))
+    get_ipc_response(w, req)
+        .map(|b| b.deserialize::<Value>().unwrap())
+        .map_err(|e| format!("{e:?}"))
 }
 
 #[test]
 fn two_devices_sync_through_a_shared_folder() {
-    let (da, db, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (da, db, shared) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
     let folder = shared.path().to_str().unwrap();
     let (_a, wa) = app(da.path());
     let (_b, wb) = app(db.path());
 
-    assert_eq!(invoke(&wa, "sync_inspect", json!({ "folder": folder })), json!(false));
-    assert!(try_invoke(&wa, "sync_setup", json!({ "folder": folder, "passphrase": "short" })).is_err(), "8+ chars");
-    let rk = invoke(&wa, "sync_setup", json!({ "folder": folder, "passphrase": "correct horse" }));
+    assert_eq!(
+        invoke(&wa, "sync_inspect", json!({ "folder": folder })),
+        json!(false)
+    );
+    assert!(
+        try_invoke(
+            &wa,
+            "sync_setup",
+            json!({ "folder": folder, "passphrase": "short" })
+        )
+        .is_err(),
+        "8+ chars"
+    );
+    let rk = invoke(
+        &wa,
+        "sync_setup",
+        json!({ "folder": folder, "passphrase": "correct horse" }),
+    );
     assert!(rk.as_str().unwrap().contains('-'));
-    let id = invoke(&wa, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    let id = invoke(&wa, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     invoke(&wa, "set_title", json!({ "id": id, "title": "From A" }));
     invoke(&wa, "sync_now", json!({}));
     assert_eq!(invoke(&wa, "sync_status", json!({}))["folder"], folder);
 
-    assert_eq!(invoke(&wb, "sync_inspect", json!({ "folder": folder })), json!(true));
-    assert!(try_invoke(&wb, "sync_unlock", json!({ "folder": folder, "secret": "wrong pass" })).is_err());
-    invoke(&wb, "sync_unlock", json!({ "folder": folder, "secret": rk }));
-    invoke(&wb, "sync_unlock", json!({ "folder": folder, "secret": "correct horse" })); // passphrase works too
-    assert_eq!(invoke(&wb, "sync_now", json!({}))["received"], 0, "unlocking already synced");
+    assert_eq!(
+        invoke(&wb, "sync_inspect", json!({ "folder": folder })),
+        json!(true)
+    );
+    assert!(
+        try_invoke(
+            &wb,
+            "sync_unlock",
+            json!({ "folder": folder, "secret": "wrong pass" })
+        )
+        .is_err()
+    );
+    invoke(
+        &wb,
+        "sync_unlock",
+        json!({ "folder": folder, "secret": rk }),
+    );
+    invoke(
+        &wb,
+        "sync_unlock",
+        json!({ "folder": folder, "secret": "correct horse" }),
+    ); // passphrase works too
+    assert_eq!(
+        invoke(&wb, "sync_now", json!({}))["received"],
+        0,
+        "unlocking already synced"
+    );
     let notes = invoke(&wb, "list_notes", json!({ "filter": { "trashed": false } }));
     assert_eq!(notes[0]["meta"]["title"], "From A");
     assert_eq!(invoke(&wb, "sync_status", json!({}))["locked"], false);
@@ -145,7 +195,10 @@ fn pasted_image_bytes_are_stored_and_served() {
     assert_eq!(ok.status(), 200);
     assert_eq!(ok.headers()["content-type"], "image/png");
     assert_eq!(ok.body(), &png);
-    assert_eq!(waymark_app_lib::serve_image(app.handle(), "/../../secret").status(), 404);
+    assert_eq!(
+        waymark_app_lib::serve_image(app.handle(), "/../../secret").status(),
+        404
+    );
 }
 
 #[test]
@@ -153,16 +206,29 @@ fn agents_reach_the_running_app_and_need_its_token() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
     let (_app, w) = app(dir.path());
-    let reply = waymark_core::agent::call_app(dir.path(), "create_note", &json!({ "title": "via app" })).expect("app listening");
+    let reply =
+        waymark_core::agent::call_app(dir.path(), "create_note", &json!({ "title": "via app" }))
+            .expect("app listening");
     assert!(reply.unwrap().starts_with("Created note"));
     let notes = invoke(&w, "list_notes", json!({ "filter": { "trashed": false } }));
     assert_eq!(notes[0]["meta"]["title"], "via app");
     assert_eq!(notes[0]["meta"]["agent"], true);
-    assert!(waymark_core::agent::lock_vault(dir.path()).is_err(), "the app holds the vault lock");
+    assert!(
+        waymark_core::agent::lock_vault(dir.path()).is_err(),
+        "the app holds the vault lock"
+    );
 
-    let ep: Value = serde_json::from_slice(&std::fs::read(dir.path().join("app-endpoint.json")).unwrap()).unwrap();
-    let s = std::net::TcpStream::connect(("127.0.0.1", ep["port"].as_u64().unwrap() as u16)).unwrap();
-    writeln!(&s, "{}", json!({ "token": "guess", "tool": "list_tags", "args": {} })).unwrap();
+    let ep: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("app-endpoint.json")).unwrap())
+            .unwrap();
+    let s =
+        std::net::TcpStream::connect(("127.0.0.1", ep["port"].as_u64().unwrap() as u16)).unwrap();
+    writeln!(
+        &s,
+        "{}",
+        json!({ "token": "guess", "tool": "list_tags", "args": {} })
+    )
+    .unwrap();
     let mut line = String::new();
     BufReader::new(&s).read_line(&mut line).unwrap();
     assert!(line.contains("bad token"), "{line}");
@@ -172,12 +238,22 @@ fn agents_reach_the_running_app_and_need_its_token() {
 fn export_writes_markdown_and_mirror_follows_edits() {
     let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (_app, w) = app(dir.path());
-    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     invoke(&w, "set_title", json!({ "id": id, "title": "Hello" }));
-    let r = invoke(&w, "export_markdown", json!({ "folder": out.path(), "mirror": true }));
+    let r = invoke(
+        &w,
+        "export_markdown",
+        json!({ "folder": out.path(), "mirror": true }),
+    );
     assert_eq!(r["written"], 1);
     assert!(out.path().join("Hello.md").exists());
-    assert_eq!(invoke(&w, "export_status", json!({}))["mirror"], out.path().to_string_lossy().as_ref());
+    assert_eq!(
+        invoke(&w, "export_status", json!({}))["mirror"],
+        out.path().to_string_lossy().as_ref()
+    );
 
     invoke(&w, "set_title", json!({ "id": id, "title": "Renamed" }));
     waymark_app_lib::export::tick_now(&_app.handle().clone()); // what the background loop does after edits settle
@@ -190,7 +266,11 @@ fn setup_refuses_a_folder_with_waymark_data_whose_vault_file_isnt_downloaded() {
     std::fs::create_dir_all(shared.path().join("devices/abc")).unwrap();
     std::fs::write(shared.path().join(".vault.json.icloud"), b"placeholder").unwrap();
     let (_app, w) = app(dir.path());
-    let r = try_invoke(&w, "sync_setup", json!({ "folder": shared.path(), "passphrase": "long enough" }));
+    let r = try_invoke(
+        &w,
+        "sync_setup",
+        json!({ "folder": shared.path(), "passphrase": "long enough" }),
+    );
     assert!(r.unwrap_err().contains("already holds Waymark"));
     assert!(!shared.path().join("vault.json").exists());
 }
@@ -201,14 +281,60 @@ fn a_failing_autosave_is_reported_not_swallowed() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (app, w) = app(dir.path());
-    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"].as_str().unwrap().to_string();
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let notes = dir.path().join("notes");
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o500)).unwrap();
-    invoke(&w, "apply_edit", json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "hi" }] }));
+    invoke(
+        &w,
+        "apply_edit",
+        json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "hi" }] }),
+    );
     waymark_app_lib::autosave(&app.handle().clone());
     let err = invoke(&w, "save_status", json!({}));
     std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(err.as_str().is_some_and(|e| !e.is_empty()), "{err}");
     waymark_app_lib::autosave(&app.handle().clone());
-    assert_eq!(invoke(&w, "save_status", json!({})), Value::Null, "cleared once saving works again");
+    assert_eq!(
+        invoke(&w, "save_status", json!({})),
+        Value::Null,
+        "cleared once saving works again"
+    );
+}
+
+#[test]
+fn only_agent_writes_tell_the_ui_to_refresh() {
+    use tauri::Listener;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _w) = app(dir.path());
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = n.clone();
+    app.listen_any("waymark://synced", move |_| {
+        c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    tauri::Emitter::emit(&app, "waymark://synced", ()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(
+        n.swap(0, std::sync::atomic::Ordering::SeqCst),
+        1,
+        "listener works"
+    );
+    let call = |tool: &str, args: Value| {
+        waymark_core::agent::call_app(dir.path(), tool, &args)
+            .unwrap()
+            .unwrap()
+    };
+    call("search_notes", json!({ "query": "x" }));
+    call("list_tags", json!({}));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        n.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "reads change nothing"
+    );
+    call("create_note", json!({ "title": "t" }));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

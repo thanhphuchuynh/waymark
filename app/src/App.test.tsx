@@ -154,3 +154,25 @@ test('a failing background save is shown until saving works again', async () => 
   await waitFor(() => expect(screen.queryByText(/disk full/)).toBeNull())
   vi.useRealTimers()
 })
+
+test('changes arriving from elsewhere keep the cursor where the user is typing', async () => {
+  const { EditorView } = await import('@codemirror/view')
+  const { emit } = await import('@tauri-apps/api/event')
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  view.dispatch({ changes: { from: 0, insert: 'hello world' }, selection: { anchor: 5 } })
+  const n = [...vault.notes.values()][0]
+  await waitFor(() => expect(n.body).toBe('hello world'), { timeout: 2000 })
+
+  await emit('waymark://synced') // e.g. an agent only searched: nothing changed
+  await new Promise((r) => setTimeout(r, 100))
+  expect(view.state.selection.main.head).toBe(5)
+
+  n.body = '>> hello world' // another device prepended text
+  await emit('waymark://synced')
+  await waitFor(() => expect(view.state.doc.toString()).toBe('>> hello world'))
+  expect(view.state.selection.main.head).toBe(8)
+})

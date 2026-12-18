@@ -10,25 +10,54 @@ fn agent_can_create_find_read_and_update_notes() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     let out = call(&mut v, "create_note", json!({ "title": "Deploy steps", "body": "1. build", "notebook": "Work/infra", "tags": ["ops"], "status": "active" })).unwrap();
-    let id = out.split_whitespace().find(|w| w.len() > 30).unwrap().trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-').to_string();
+    let id = out
+        .split_whitespace()
+        .find(|w| w.len() > 30)
+        .unwrap()
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .to_string();
     assert_eq!(v.notebooks()[0].name, "Work");
     assert_eq!(v.notebooks()[0].children[0].name, "infra");
 
     let found = call(&mut v, "search_notes", json!({ "query": "build tag:ops" })).unwrap();
-    assert!(found.contains("Deploy steps") && found.contains(&id), "{found}");
+    assert!(
+        found.contains("Deploy steps") && found.contains(&id),
+        "{found}"
+    );
 
-    call(&mut v, "update_note", json!({ "id": id, "append": "2. ship" })).unwrap();
-    call(&mut v, "set_status", json!({ "id": id, "status": "completed" })).unwrap();
+    call(
+        &mut v,
+        "update_note",
+        json!({ "id": id, "append": "2. ship" }),
+    )
+    .unwrap();
+    call(
+        &mut v,
+        "set_status",
+        json!({ "id": id, "status": "completed" }),
+    )
+    .unwrap();
     let read = call(&mut v, "read_note", json!({ "id": id })).unwrap();
     assert!(read.contains("1. build\n2. ship"), "{read}");
-    assert!(read.contains("status: completed") && read.contains("notebook: Work/infra"), "{read}");
+    assert!(
+        read.contains("status: completed") && read.contains("notebook: Work/infra"),
+        "{read}"
+    );
     assert!(v.note(&id).unwrap().0.agent, "agent edits are marked");
 
     v.set_title(&id, "Deploy steps (reviewed)").unwrap(); // the user edits it in the app
     assert!(!v.note(&id).unwrap().0.agent, "a user edit clears the mark");
 
-    assert!(call(&mut v, "list_notebooks", json!({})).unwrap().contains("Work/infra"));
-    assert!(call(&mut v, "list_tags", json!({})).unwrap().contains("ops"));
+    assert!(
+        call(&mut v, "list_notebooks", json!({}))
+            .unwrap()
+            .contains("Work/infra")
+    );
+    assert!(
+        call(&mut v, "list_tags", json!({}))
+            .unwrap()
+            .contains("ops")
+    );
 }
 
 #[test]
@@ -36,11 +65,33 @@ fn replacing_a_body_merges_by_diff() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     let id = v.create_note(None).unwrap().id;
-    v.apply_edit(&id, &[TextChange { from: 0, to: 0, insert: "alpha beta gamma".into() }]).unwrap();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "alpha beta gamma".into(),
+        }],
+    )
+    .unwrap();
     let (_, base) = v.note_with_version(&id).unwrap();
-    call(&mut v, "update_note", json!({ "id": id, "body": "alpha BETA gamma" })).unwrap();
+    call(
+        &mut v,
+        "update_note",
+        json!({ "id": id, "body": "alpha BETA gamma" }),
+    )
+    .unwrap();
     // The user's editor still shows the old text and types at its end:
-    v.apply_edit_at(&id, &[TextChange { from: 16, to: 16, insert: "!".into() }], Some(&base)).unwrap();
+    v.apply_edit_at(
+        &id,
+        &[TextChange {
+            from: 16,
+            to: 16,
+            insert: "!".into(),
+        }],
+        Some(&base),
+    )
+    .unwrap();
     assert_eq!(v.note(&id).unwrap().1, "alpha BETA gamma!");
 }
 
@@ -50,7 +101,14 @@ fn bad_arguments_are_errors_not_panics() {
     let mut v = Vault::open(dir.path()).unwrap();
     assert!(call(&mut v, "read_note", json!({ "id": "nope" })).is_err());
     assert!(call(&mut v, "read_note", json!({})).is_err());
-    assert!(call(&mut v, "set_status", json!({ "id": "x", "status": "done-ish" })).is_err());
+    assert!(
+        call(
+            &mut v,
+            "set_status",
+            json!({ "id": "x", "status": "done-ish" })
+        )
+        .is_err()
+    );
     assert!(call(&mut v, "no_such_tool", json!({})).is_err());
     assert!(call(&mut v, "search_notes", json!({ "query": "\"unclosed" })).is_ok());
     assert_eq!(tools::definitions().as_array().unwrap().len(), 7);
@@ -60,9 +118,28 @@ fn bad_arguments_are_errors_not_panics() {
 fn after_an_agent_edit_the_editor_version_stays_current() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
-    let out = call(&mut v, "create_note", json!({ "title": "t", "body": "abc" })).unwrap();
+    let out = call(
+        &mut v,
+        "create_note",
+        json!({ "title": "t", "body": "abc" }),
+    )
+    .unwrap();
     let id = out.trim_start_matches("Created note ").to_string();
     let (_, base) = v.note_with_version(&id).unwrap();
-    let (_, v1) = v.apply_edit_at(&id, &[TextChange { from: 3, to: 3, insert: "d".into() }], Some(&base)).unwrap();
-    assert_eq!(v.note_with_version(&id).unwrap().1, v1, "the next keystroke must take the fast path, not a fork");
+    let (_, v1) = v
+        .apply_edit_at(
+            &id,
+            &[TextChange {
+                from: 3,
+                to: 3,
+                insert: "d".into(),
+            }],
+            Some(&base),
+        )
+        .unwrap();
+    assert_eq!(
+        v.note_with_version(&id).unwrap().1,
+        v1,
+        "the next keystroke must take the fast path, not a fork"
+    );
 }

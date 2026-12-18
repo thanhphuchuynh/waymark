@@ -54,13 +54,20 @@ pub fn parse_query(input: &str) -> Query {
             i += 1;
             let p = read_quoted(&chars, &mut i).trim().to_string();
             if !p.is_empty() {
-                if neg { q.excluded.push(p) } else { q.phrases.push(p) }
+                if neg {
+                    q.excluded.push(p)
+                } else {
+                    q.phrases.push(p)
+                }
             }
             continue;
         }
         let word = read_word(&chars, &mut i);
         let (key, val) = match word.split_once(':') {
-            Some((k, v)) if ["book", "tag", "status", "title"].contains(&k.to_ascii_lowercase().as_str()) => {
+            Some((k, v))
+                if ["book", "tag", "status", "title"]
+                    .contains(&k.to_ascii_lowercase().as_str()) =>
+            {
                 (Some(k.to_ascii_lowercase()), v.trim().to_string())
             }
             _ => (None, word.trim().to_string()),

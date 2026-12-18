@@ -31,18 +31,29 @@ fn need<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
     arg(a, k).ok_or_else(|| Error::Invalid(format!("missing argument `{k}`")))
 }
 fn tags(a: &Value) -> Option<Vec<String>> {
-    a.get("tags").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect())
+    a.get("tags").and_then(Value::as_array).map(|l| {
+        l.iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect()
+    })
 }
 fn status(s: &str) -> Result<Option<Status>> {
     if s == "none" || s.is_empty() {
         return Ok(None);
     }
-    Status::parse(s).map(Some).ok_or_else(|| Error::Invalid(format!("unknown status `{s}`")))
+    Status::parse(s)
+        .map(Some)
+        .ok_or_else(|| Error::Invalid(format!("unknown status `{s}`")))
 }
 
 fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
     for b in books {
-        let p = if prefix.is_empty() { b.name.clone() } else { format!("{prefix}/{}", b.name) };
+        let p = if prefix.is_empty() {
+            b.name.clone()
+        } else {
+            format!("{prefix}/{}", b.name)
+        };
         out.push((b.id.clone(), p.clone()));
         paths(&b.children, &p, out);
     }
@@ -55,12 +66,16 @@ impl Vault {
         for part in path.split('/').map(str::trim).filter(|p| !p.is_empty()) {
             let siblings = match &parent {
                 None => self.notebooks(),
-                Some(p) => find(&self.notebooks(), p).map(|b| b.children).unwrap_or_default(),
+                Some(p) => find(&self.notebooks(), p)
+                    .map(|b| b.children)
+                    .unwrap_or_default(),
             };
-            parent = Some(match siblings.iter().find(|b| b.name.eq_ignore_ascii_case(part)) {
-                Some(b) => b.id.clone(),
-                None => self.create_notebook(part, parent.as_deref())?,
-            });
+            parent = Some(
+                match siblings.iter().find(|b| b.name.eq_ignore_ascii_case(part)) {
+                    Some(b) => b.id.clone(),
+                    None => self.create_notebook(part, parent.as_deref())?,
+                },
+            );
         }
         Ok(parent)
     }
@@ -68,7 +83,9 @@ impl Vault {
     fn notebook_path(&self, id: Option<&str>) -> String {
         let mut all = vec![];
         paths(&self.notebooks(), "", &mut all);
-        id.and_then(|id| all.into_iter().find(|(i, _)| i == id)).map(|(_, p)| p).unwrap_or_else(|| "(unfiled)".into())
+        id.and_then(|id| all.into_iter().find(|(i, _)| i == id))
+            .map(|(_, p)| p)
+            .unwrap_or_else(|| "(unfiled)".into())
     }
 
     fn mark_agent(&mut self, id: &str) -> Result<()> {
@@ -78,7 +95,13 @@ impl Vault {
 }
 
 fn find(books: &[Notebook], id: &str) -> Option<Notebook> {
-    books.iter().find_map(|b| if b.id == id { Some(b.clone()) } else { find(&b.children, id) })
+    books.iter().find_map(|b| {
+        if b.id == id {
+            Some(b.clone())
+        } else {
+            find(&b.children, id)
+        }
+    })
 }
 
 /// Runs one tool. `Err` becomes an MCP tool error (`isError: true`), never a crashed server.
@@ -90,30 +113,70 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
             if hits.is_empty() {
                 return Ok("No notes match.".into());
             }
-            Ok(hits.iter().take(limit).map(|h| {
-                let m = &h.meta;
-                format!("- {} (id: {}) [{}]{}{}\n  {}", if m.title.is_empty() { "Untitled" } else { &m.title }, m.id,
-                    v.notebook_path(m.notebook_id.as_deref()),
-                    m.status.map(|s| format!(" status:{}", s.as_str())).unwrap_or_default(),
-                    m.tags.iter().map(|t| format!(" #{t}")).collect::<String>(), h.snippet)
-            }).collect::<Vec<_>>().join("\n"))
+            Ok(hits
+                .iter()
+                .take(limit)
+                .map(|h| {
+                    let m = &h.meta;
+                    format!(
+                        "- {} (id: {}) [{}]{}{}\n  {}",
+                        if m.title.is_empty() {
+                            "Untitled"
+                        } else {
+                            &m.title
+                        },
+                        m.id,
+                        v.notebook_path(m.notebook_id.as_deref()),
+                        m.status
+                            .map(|s| format!(" status:{}", s.as_str()))
+                            .unwrap_or_default(),
+                        m.tags.iter().map(|t| format!(" #{t}")).collect::<String>(),
+                        h.snippet
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
         }
         "read_note" => {
             let id = need(a, "id")?;
             let (m, body) = v.note(id)?;
-            Ok(format!("---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}",
-                m.id, m.title, v.notebook_path(m.notebook_id.as_deref()), m.tags.join(", "),
-                m.status.map(|s| s.as_str()).unwrap_or("none"), m.trashed, body))
+            Ok(format!(
+                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}",
+                m.id,
+                m.title,
+                v.notebook_path(m.notebook_id.as_deref()),
+                m.tags.join(", "),
+                m.status.map(|s| s.as_str()).unwrap_or("none"),
+                m.trashed,
+                body
+            ))
         }
         "create_note" => {
             let st = arg(a, "status").map(status).transpose()?.flatten();
-            let nb = match arg(a, "notebook") { Some(p) => v.ensure_notebook_path(p)?, None => None };
+            let nb = match arg(a, "notebook") {
+                Some(p) => v.ensure_notebook_path(p)?,
+                None => None,
+            };
             let id = v.create_note(nb.as_deref())?.id;
             v.set_title(&id, need(a, "title")?)?;
             if let Some(body) = arg(a, "body") {
-                v.apply_edit(&id, &[TextChange { from: 0, to: 0, insert: body.into() }])?;
+                v.apply_edit(
+                    &id,
+                    &[TextChange {
+                        from: 0,
+                        to: 0,
+                        insert: body.into(),
+                    }],
+                )?;
             }
-            v.update_meta(&id, &MetaPatch { tags: tags(a), status: Some(st), ..Default::default() })?;
+            v.update_meta(
+                &id,
+                &MetaPatch {
+                    tags: tags(a),
+                    status: Some(st),
+                    ..Default::default()
+                },
+            )?;
             v.mark_agent(&id)?;
             Ok(format!("Created note {id}"))
         }
@@ -129,27 +192,69 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
             if let Some(extra) = arg(a, "append") {
                 let body = v.note(&id)?.1;
                 let at = body.encode_utf16().count();
-                let sep = if body.is_empty() || body.ends_with('\n') { "" } else { "\n" };
-                v.apply_edit(&id, &[TextChange { from: at, to: at, insert: format!("{sep}{extra}") }])?;
+                let sep = if body.is_empty() || body.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                v.apply_edit(
+                    &id,
+                    &[TextChange {
+                        from: at,
+                        to: at,
+                        insert: format!("{sep}{extra}"),
+                    }],
+                )?;
             }
-            let nb = match arg(a, "notebook") { Some(p) => Some(v.ensure_notebook_path(p)?), None => None };
-            v.update_meta(&id, &MetaPatch { tags: tags(a), notebook_id: nb, ..Default::default() })?;
+            let nb = match arg(a, "notebook") {
+                Some(p) => Some(v.ensure_notebook_path(p)?),
+                None => None,
+            };
+            v.update_meta(
+                &id,
+                &MetaPatch {
+                    tags: tags(a),
+                    notebook_id: nb,
+                    ..Default::default()
+                },
+            )?;
             v.mark_agent(&id)?;
             Ok(format!("Updated note {id}"))
         }
         "set_status" => {
             let id = need(a, "id")?.to_string();
             let st = status(need(a, "status")?)?;
-            v.update_meta(&id, &MetaPatch { status: Some(st), ..Default::default() })?;
+            v.update_meta(
+                &id,
+                &MetaPatch {
+                    status: Some(st),
+                    ..Default::default()
+                },
+            )?;
             v.mark_agent(&id)?;
-            Ok(format!("Status of {id} is now {}", st.map(|s| s.as_str()).unwrap_or("none")))
+            Ok(format!(
+                "Status of {id} is now {}",
+                st.map(|s| s.as_str()).unwrap_or("none")
+            ))
         }
         "list_notebooks" => {
             let mut all = vec![];
             paths(&v.notebooks(), "", &mut all);
-            Ok(if all.is_empty() { "No notebooks.".into() } else { all.into_iter().map(|(_, p)| p).collect::<Vec<_>>().join("\n") })
+            Ok(if all.is_empty() {
+                "No notebooks.".into()
+            } else {
+                all.into_iter()
+                    .map(|(_, p)| p)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
         }
-        "list_tags" => Ok(v.tags().into_iter().map(|t| format!("#{}", t.name)).collect::<Vec<_>>().join(" ")),
+        "list_tags" => Ok(v
+            .tags()
+            .into_iter()
+            .map(|t| format!("#{}", t.name))
+            .collect::<Vec<_>>()
+            .join(" ")),
         other => Err(Error::Invalid(format!("unknown tool `{other}`"))),
     }
 }

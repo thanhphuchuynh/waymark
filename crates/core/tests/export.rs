@@ -2,14 +2,27 @@ use std::path::Path;
 use waymark_core::*;
 
 fn ins(s: &str) -> Vec<TextChange> {
-    vec![TextChange { from: 0, to: 0, insert: s.into() }]
+    vec![TextChange {
+        from: 0,
+        to: 0,
+        insert: s.into(),
+    }]
 }
 fn files(dir: &Path) -> Vec<String> {
     let mut out = vec![];
     fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
         for e in std::fs::read_dir(d).unwrap().flatten() {
             let p = e.path();
-            if p.is_dir() { walk(base, &p, out) } else { out.push(p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/")) }
+            if p.is_dir() {
+                walk(base, &p, out)
+            } else {
+                out.push(
+                    p.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                )
+            }
         }
     }
     walk(dir, dir, &mut out);
@@ -26,7 +39,15 @@ fn notes_become_markdown_files_with_frontmatter_in_notebook_folders() {
     let id = v.create_note(Some(&infra)).unwrap().id;
     v.set_title(&id, "Deploy: steps / v2").unwrap();
     v.apply_edit(&id, &ins("1. build")).unwrap();
-    v.update_meta(&id, &MetaPatch { tags: Some(vec!["ops".into()]), status: Some(Some(Status::Active)), ..Default::default() }).unwrap();
+    v.update_meta(
+        &id,
+        &MetaPatch {
+            tags: Some(vec!["ops".into()]),
+            status: Some(Some(Status::Active)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let dup = v.create_note(Some(&infra)).unwrap().id;
     v.set_title(&dup, "Deploy: steps / v2").unwrap();
     let unfiled = v.create_note(None).unwrap().id; // untitled, no notebook
@@ -40,28 +61,51 @@ fn notes_become_markdown_files_with_frontmatter_in_notebook_folders() {
     let r = v.export_markdown(out.path()).unwrap();
     assert_eq!(r.written, 4);
     let f = files(out.path());
-    assert!(f.contains(&"Work/infra/Deploy- steps - v2.md".to_string()), "{f:?}");
-    assert!(f.contains(&"Work/infra/Deploy- steps - v2 (2).md".to_string()), "{f:?}");
+    assert!(
+        f.contains(&"Work/infra/Deploy- steps - v2.md".to_string()),
+        "{f:?}"
+    );
+    assert!(
+        f.contains(&"Work/infra/Deploy- steps - v2 (2).md".to_string()),
+        "{f:?}"
+    );
     assert!(f.contains(&"Untitled.md".to_string()), "{f:?}");
-    assert!(f.iter().any(|p| p.ends_with("escape.md") && !p.contains("..")), "{f:?}");
+    assert!(
+        f.iter()
+            .any(|p| p.ends_with("escape.md") && !p.contains("..")),
+        "{f:?}"
+    );
     assert!(!f.iter().any(|p| p.contains("trashed")), "{f:?}");
-    let text = std::fs::read_to_string(out.path().join("Work/infra/Deploy- steps - v2.md")).unwrap();
-    assert!(text.starts_with(&format!("---\nid: {id}\ntitle: \"Deploy: steps / v2\"\n")), "{text}");
-    assert!(text.contains("tags: [\"ops\"]\nstatus: active\n") && text.ends_with("---\n\n1. build\n"), "{text}");
+    let text =
+        std::fs::read_to_string(out.path().join("Work/infra/Deploy- steps - v2.md")).unwrap();
+    assert!(
+        text.starts_with(&format!("---\nid: {id}\ntitle: \"Deploy: steps / v2\"\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains("tags: [\"ops\"]\nstatus: active\n") && text.ends_with("---\n\n1. build\n"),
+        "{text}"
+    );
 }
 
 #[test]
 fn images_are_copied_and_links_rewritten_relative_to_the_file() {
     let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut v = Vault::open(data.path()).unwrap();
-    let h = v.add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[1; 16]].concat()).unwrap();
+    let h = v
+        .add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[1; 16]].concat())
+        .unwrap();
     let nb = v.create_notebook("Work", None).unwrap();
     let id = v.create_note(Some(&nb)).unwrap().id;
     v.set_title(&id, "shot").unwrap();
-    v.apply_edit(&id, &ins(&format!("see ![x](wm-img://{h})"))).unwrap();
+    v.apply_edit(&id, &ins(&format!("see ![x](wm-img://{h})")))
+        .unwrap();
     v.export_markdown(out.path()).unwrap();
     let text = std::fs::read_to_string(out.path().join("Work/shot.md")).unwrap();
-    assert!(text.contains(&format!("![x](../_images/{h}.png)")), "{text}");
+    assert!(
+        text.contains(&format!("![x](../_images/{h}.png)")),
+        "{text}"
+    );
     assert!(out.path().join(format!("_images/{h}.png")).exists());
 }
 
@@ -77,22 +121,39 @@ fn reexport_removes_only_files_it_wrote_before() {
     let r = v.export_markdown(out.path()).unwrap();
     assert_eq!(r.removed, 1);
     let f = files(out.path());
-    assert!(f.contains(&"new name.md".to_string()) && !f.contains(&"old name.md".to_string()), "{f:?}");
+    assert!(
+        f.contains(&"new name.md".to_string()) && !f.contains(&"old name.md".to_string()),
+        "{f:?}"
+    );
     assert!(f.contains(&"my own notes.md".to_string()), "{f:?}");
 }
 
 #[test]
 fn a_tampered_manifest_cannot_delete_outside_the_export() {
-    let (data, out, victim) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (data, out, victim) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
     let precious = victim.path().join("precious.txt");
     std::fs::write(&precious, "keep").unwrap();
     std::fs::write(out.path().join("notes.txt"), "mine").unwrap();
     let manifest = serde_json::json!([precious.to_string_lossy(), "notes.txt", "sub/../../x.md"]);
-    std::fs::write(out.path().join(".waymark-export.json"), manifest.to_string()).unwrap();
+    std::fs::write(
+        out.path().join(".waymark-export.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
     let mut v = Vault::open(data.path()).unwrap();
     v.export_markdown(out.path()).unwrap();
-    assert!(precious.exists(), "absolute path in the manifest was deleted");
-    assert!(out.path().join("notes.txt").exists(), "only .md files and _images/ are ever removed");
+    assert!(
+        precious.exists(),
+        "absolute path in the manifest was deleted"
+    );
+    assert!(
+        out.path().join("notes.txt").exists(),
+        "only .md files and _images/ are ever removed"
+    );
 }
 
 #[test]
@@ -103,9 +164,15 @@ fn the_first_export_never_overwrites_the_users_own_files() {
     let id = v.create_note(None).unwrap().id;
     v.set_title(&id, "README").unwrap();
     v.export_markdown(out.path()).unwrap();
-    assert_eq!(std::fs::read_to_string(out.path().join("README.md")).unwrap(), "my readme");
+    assert_eq!(
+        std::fs::read_to_string(out.path().join("README.md")).unwrap(),
+        "my readme"
+    );
     assert!(out.path().join("README (2).md").exists());
     v.export_markdown(out.path()).unwrap(); // stable on re-export
-    assert_eq!(std::fs::read_to_string(out.path().join("README.md")).unwrap(), "my readme");
+    assert_eq!(
+        std::fs::read_to_string(out.path().join("README.md")).unwrap(),
+        "my readme"
+    );
     assert!(!out.path().join("README (3).md").exists());
 }

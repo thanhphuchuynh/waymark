@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Result, Store, TagDef,
-    TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+    Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Result, Store,
+    TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -45,7 +45,13 @@ impl Vault {
             None => WorkspaceDoc::new(),
         };
         let index = open_index(&store)?;
-        let mut v = Vault { store, index, workspace, notes: HashMap::new(), dirty: HashSet::new() };
+        let mut v = Vault {
+            store,
+            index,
+            workspace,
+            notes: HashMap::new(),
+            dirty: HashSet::new(),
+        };
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
             v.rebuild_index(&ids)?;
@@ -76,7 +82,10 @@ impl Vault {
             self.index.remove(id)?;
         }
         let indexed: std::collections::HashSet<String> = indexed.into_iter().collect();
-        for id in ids.iter().filter(|id| !indexed.contains(*id) || dirty.contains(id)) {
+        for id in ids
+            .iter()
+            .filter(|id| !indexed.contains(*id) || dirty.contains(id))
+        {
             if let Ok(bytes) = self.store.read_note(id)
                 && let Ok(doc) = NoteDoc::from_snapshot(&bytes)
             {
@@ -98,7 +107,10 @@ impl Vault {
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.remove(id);
-        let doc = self.notes.get(id).ok_or_else(|| Error::NotFound(format!("note {id}")))?;
+        let doc = self
+            .notes
+            .get(id)
+            .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
         let meta = doc.meta();
         self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
@@ -144,7 +156,9 @@ impl Vault {
 
     fn check_notebook(&self, id: Option<&str>) -> Result<()> {
         match id {
-            Some(nb) if !self.workspace.exists(nb) => Err(Error::Invalid(format!("unknown notebook {nb}"))),
+            Some(nb) if !self.workspace.exists(nb) => {
+                Err(Error::Invalid(format!("unknown notebook {nb}")))
+            }
             _ => Ok(()),
         }
     }
@@ -152,7 +166,8 @@ impl Vault {
     pub fn create_note(&mut self, notebook_id: Option<&str>) -> Result<NoteMeta> {
         self.check_notebook(notebook_id)?;
         let id = new_id();
-        self.notes.insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
+        self.notes
+            .insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
         self.save(&id)
     }
 
@@ -167,7 +182,12 @@ impl Vault {
     }
 
     /// Like `apply_edit`, with offsets relative to the text at `base` (see `NoteDoc::apply_changes_at`).
-    pub fn apply_edit_at(&mut self, id: &str, changes: &[TextChange], base: Option<&str>) -> Result<(NoteMeta, String)> {
+    pub fn apply_edit_at(
+        &mut self,
+        id: &str,
+        changes: &[TextChange],
+        base: Option<&str>,
+    ) -> Result<(NoteMeta, String)> {
         let doc = self.doc(id)?;
         let mut version = doc.apply_changes_at(changes, base, now_ms())?;
         if doc.meta().agent {
@@ -231,18 +251,31 @@ impl Vault {
 
     /// Restores from Trash; a note whose notebook is gone comes back with no notebook.
     pub fn restore_note(&mut self, id: &str) -> Result<NoteMeta> {
-        let orphan = matches!(self.doc(id)?.meta().notebook_id, Some(nb) if !self.workspace.exists(&nb));
+        let orphan =
+            matches!(self.doc(id)?.meta().notebook_id, Some(nb) if !self.workspace.exists(&nb));
         let now = now_ms();
         let doc = self.doc(id)?;
         if orphan {
-            doc.patch_meta(&MetaPatch { notebook_id: Some(None), ..Default::default() }, now);
+            doc.patch_meta(
+                &MetaPatch {
+                    notebook_id: Some(None),
+                    ..Default::default()
+                },
+                now,
+            );
         }
         doc.set_trashed(false, now);
         self.save(id)
     }
 
     pub fn empty_trash(&mut self) -> Result<usize> {
-        let trash = self.index.list(&NoteFilter { trashed: true, ..Default::default() }, None)?;
+        let trash = self.index.list(
+            &NoteFilter {
+                trashed: true,
+                ..Default::default()
+            },
+            None,
+        )?;
         for s in &trash {
             self.workspace.purge(&s.meta.id);
         }
@@ -262,7 +295,10 @@ impl Vault {
     }
 
     pub fn list_notes(&self, f: &NoteFilter) -> Result<Vec<NoteSummary>> {
-        let books = f.notebook_id.as_deref().map(|nb| self.workspace.descendants(nb));
+        let books = f
+            .notebook_id
+            .as_deref()
+            .map(|nb| self.workspace.descendants(nb));
         self.index.list(f, books.as_deref())
     }
 
@@ -316,7 +352,8 @@ impl Vault {
     }
 
     pub fn set_tag_color(&mut self, name: &str, color: &str) -> Result<()> {
-        self.workspace.set_tag_color(&name.trim().to_lowercase(), color);
+        self.workspace
+            .set_tag_color(&name.trim().to_lowercase(), color);
         self.save_workspace()
     }
 }
