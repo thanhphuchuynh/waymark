@@ -103,3 +103,23 @@ fn unreferenced_images_go_after_grace_but_trashed_references_keep_them() {
     assert!(v.image(&orphan).is_err());
     assert!(v.image(&kept).is_ok() && v.image(&in_trash).is_ok());
 }
+
+#[test]
+fn grace_period_counts_from_when_an_image_stopped_being_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let h = v.add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[7; 16]].concat()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let link = format!("![](wm-img://{h})");
+    v.apply_edit(&id, &[TextChange { from: 0, to: 0, insert: link.clone() }]).unwrap();
+    let day = 24 * 3600 * 1000;
+    let t0 = now_ms();
+    // Pasted 40 days ago and in use the whole time:
+    let f = std::fs::File::options().write(true).open(dir.path().join(format!("images/{h}.png"))).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis((t0 - 40 * day) as u64)).unwrap();
+    assert!(v.collect_images(t0).unwrap().is_empty());
+    // The user cuts the paragraph (to paste it back later):
+    v.apply_edit(&id, &[TextChange { from: 0, to: link.encode_utf16().count(), insert: String::new() }]).unwrap();
+    assert!(v.collect_images(t0 + 1000).unwrap().is_empty(), "just stopped being used: keep for 30 days");
+    assert_eq!(v.collect_images(t0 + 31 * day).unwrap(), vec![h]);
+}

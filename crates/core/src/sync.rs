@@ -285,9 +285,11 @@ impl Vault {
             folder.remove(&format!("blobs/{id}.bin"));
             state.blobs.remove(&id);
         }
+        let present: std::collections::HashSet<String> = folder.list("blobs").into_iter().collect();
         for hash in self.image_hashes() {
             let id = blob_id(&hash);
-            if !state.blobs.contains(&id) {
+            // Re-upload if another device collected it while this one still has (and may use) it.
+            if !state.blobs.contains(&id) || !present.contains(&format!("{id}.bin")) {
                 let rel = format!("blobs/{id}.bin");
                 let Ok((bytes, _)) = self.image(&hash) else {
                     report.skipped += 1;

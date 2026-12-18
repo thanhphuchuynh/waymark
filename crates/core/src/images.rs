@@ -86,7 +86,7 @@ impl Vault {
             .collect()
     }
 
-    /// Deletes images no note (trashed ones included) references, once older than 30 days.
+    /// Deletes images no note (trashed ones included) has referenced for 30 days.
     pub fn collect_images(&mut self, now_ms: i64) -> Result<Vec<String>> {
         let used: std::collections::HashSet<String> =
             self.index.bodies()?.iter().flat_map(|b| references(b).map(String::from).collect::<Vec<_>>()).collect();
@@ -96,8 +96,14 @@ impl Vault {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let Some(hash) = name.strip_suffix(&format!(".{ext}")) else { continue };
-                let age = e.metadata()?.modified()?.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_millis() as i64;
-                if is_hash(hash) && !used.contains(hash) && now_ms - age > GRACE_MS {
+                let seen = e.metadata()?.modified()?.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_millis() as i64;
+                if used.contains(hash) {
+                    // The file's mtime records "last seen in use", so the grace period starts when it stops being used.
+                    if now_ms - seen > 24 * 3600 * 1000 {
+                        let t = UNIX_EPOCH + Duration::from_millis(now_ms.max(0) as u64);
+                        let _ = fs::File::options().write(true).open(e.path()).and_then(|f| f.set_modified(t));
+                    }
+                } else if is_hash(hash) && now_ms - seen > GRACE_MS {
                     fs::remove_file(e.path())?;
                     gone.push(hash.to_string());
                 }
