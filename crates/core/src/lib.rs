@@ -1,3 +1,4 @@
+pub mod crypto;
 mod error;
 mod index;
 mod model;
