@@ -1,0 +1,53 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export type Status = 'active' | 'on_hold' | 'completed' | 'dropped'
+
+export interface NoteMeta {
+  id: string
+  title: string
+  notebookId: string | null
+  tags: string[]
+  status: Status | null
+  pinned: boolean
+  trashed: boolean
+  createdAt: number
+  updatedAt: number
+}
+export interface NoteSummary { meta: NoteMeta; snippet: string }
+export interface NoteWithBody { meta: NoteMeta; body: string }
+/** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
+export interface TextChange { from: number; to: number; insert: string }
+export interface MetaPatch {
+  notebookId?: string | null
+  tags?: string[]
+  status?: Status | null
+  pinned?: boolean
+}
+export interface Notebook { id: string; name: string; children: Notebook[] }
+export interface TagDef { name: string; color: string }
+export interface NoteFilter {
+  notebookId?: string | null
+  tag?: string | null
+  status?: Status | null
+  trashed: boolean
+}
+
+export const api = {
+  createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
+  note: (id: string) => invoke<NoteWithBody>('note', { id }),
+  applyEdit: (id: string, changes: TextChange[]) => invoke<NoteMeta>('apply_edit', { id, changes }),
+  setTitle: (id: string, title: string) => invoke<NoteMeta>('set_title', { id, title }),
+  updateMeta: (id: string, patch: MetaPatch) => invoke<NoteMeta>('update_meta', { id, patch }),
+  trashNote: (id: string) => invoke<NoteMeta>('trash_note', { id }),
+  restoreNote: (id: string) => invoke<NoteMeta>('restore_note', { id }),
+  emptyTrash: () => invoke<number>('empty_trash'),
+  listNotes: (filter: NoteFilter) => invoke<NoteSummary[]>('list_notes', { filter }),
+  search: (query: string) => invoke<NoteSummary[]>('search', { query }),
+  notebooks: () => invoke<Notebook[]>('notebooks'),
+  createNotebook: (name: string, parent?: string | null) => invoke<string>('create_notebook', { name, parent: parent ?? null }),
+  renameNotebook: (id: string, name: string) => invoke<void>('rename_notebook', { id, name }),
+  moveNotebook: (id: string, parent: string | null) => invoke<void>('move_notebook', { id, parent }),
+  deleteNotebook: (id: string) => invoke<void>('delete_notebook', { id }),
+  tags: () => invoke<TagDef[]>('tags'),
+  setTagColor: (name: string, color: string) => invoke<void>('set_tag_color', { name, color }),
+}
