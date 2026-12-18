@@ -55,3 +55,14 @@ fn bad_arguments_are_errors_not_panics() {
     assert!(call(&mut v, "search_notes", json!({ "query": "\"unclosed" })).is_ok());
     assert_eq!(tools::definitions().as_array().unwrap().len(), 7);
 }
+
+#[test]
+fn after_an_agent_edit_the_editor_version_stays_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let out = call(&mut v, "create_note", json!({ "title": "t", "body": "abc" })).unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    let (_, base) = v.note_with_version(&id).unwrap();
+    let (_, v1) = v.apply_edit_at(&id, &[TextChange { from: 3, to: 3, insert: "d".into() }], Some(&base)).unwrap();
+    assert_eq!(v.note_with_version(&id).unwrap().1, v1, "the next keystroke must take the fast path, not a fork");
+}

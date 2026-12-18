@@ -80,3 +80,32 @@ fn reexport_removes_only_files_it_wrote_before() {
     assert!(f.contains(&"new name.md".to_string()) && !f.contains(&"old name.md".to_string()), "{f:?}");
     assert!(f.contains(&"my own notes.md".to_string()), "{f:?}");
 }
+
+#[test]
+fn a_tampered_manifest_cannot_delete_outside_the_export() {
+    let (data, out, victim) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let precious = victim.path().join("precious.txt");
+    std::fs::write(&precious, "keep").unwrap();
+    std::fs::write(out.path().join("notes.txt"), "mine").unwrap();
+    let manifest = serde_json::json!([precious.to_string_lossy(), "notes.txt", "sub/../../x.md"]);
+    std::fs::write(out.path().join(".waymark-export.json"), manifest.to_string()).unwrap();
+    let mut v = Vault::open(data.path()).unwrap();
+    v.export_markdown(out.path()).unwrap();
+    assert!(precious.exists(), "absolute path in the manifest was deleted");
+    assert!(out.path().join("notes.txt").exists(), "only .md files and _images/ are ever removed");
+}
+
+#[test]
+fn the_first_export_never_overwrites_the_users_own_files() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(out.path().join("README.md"), "my readme").unwrap();
+    let mut v = Vault::open(data.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "README").unwrap();
+    v.export_markdown(out.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(out.path().join("README.md")).unwrap(), "my readme");
+    assert!(out.path().join("README (2).md").exists());
+    v.export_markdown(out.path()).unwrap(); // stable on re-export
+    assert_eq!(std::fs::read_to_string(out.path().join("README.md")).unwrap(), "my readme");
+    assert!(!out.path().join("README (3).md").exists());
+}

@@ -169,9 +169,13 @@ impl Vault {
     /// Like `apply_edit`, with offsets relative to the text at `base` (see `NoteDoc::apply_changes_at`).
     pub fn apply_edit_at(&mut self, id: &str, changes: &[TextChange], base: Option<&str>) -> Result<(NoteMeta, String)> {
         let doc = self.doc(id)?;
-        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        let mut version = doc.apply_changes_at(changes, base, now_ms())?;
         if doc.meta().agent {
+            let current = version == doc.version();
             doc.set_agent(false);
+            if current {
+                version = doc.version(); // the flag is meta, not text: the editor's text is still current
+            }
         }
         Ok((self.touch(id)?, version))
     }

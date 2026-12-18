@@ -61,11 +61,34 @@ fn folders(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String, Stri
     }
 }
 
+/// A manifest entry Waymark could have written: a relative `.md` or `_images/` path made only of
+/// plain components, not passing through a symlink.
+fn ours(dest: &Path, rel: &str) -> bool {
+    use std::path::Component;
+    let p = Path::new(rel);
+    if !p.components().all(|c| matches!(c, Component::Normal(_))) || !(rel.ends_with(".md") || rel.starts_with("_images/")) {
+        return false;
+    }
+    let mut at = dest.to_path_buf();
+    for c in p.components() {
+        at.push(c);
+        if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            return false;
+        }
+    }
+    true
+}
+
 impl Vault {
     /// Writes every live note under `dest`. Edits made to the files are not read back (one-way).
     pub fn export_markdown(&mut self, dest: &Path) -> Result<ExportReport> {
         let mut dirs = vec![];
         folders(&self.notebooks(), "", &mut dirs);
+        // What an earlier export wrote: only these may be replaced or removed. Anything else in
+        // the folder is the user's. Entries that could point outside `dest` are ignored.
+        let before: BTreeSet<String> = fs::read(dest.join(MANIFEST)).ok()
+            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()).unwrap_or_default()
+            .into_iter().filter(|p| ours(dest, p)).collect();
         let mut used: HashSet<String> = HashSet::new();
         let mut written: BTreeSet<String> = BTreeSet::new();
         let mut notes = self.list_notes(&NoteFilter::default())?;
@@ -79,7 +102,8 @@ impl Vault {
             for n in 1.. {
                 let name = if n == 1 { format!("{base}.md") } else { format!("{base} ({n}).md") };
                 rel = if dir.is_empty() { name } else { format!("{dir}/{name}") };
-                if used.insert(rel.to_lowercase()) {
+                let users_file = !before.contains(&rel) && dest.join(&rel).symlink_metadata().is_ok();
+                if !users_file && used.insert(rel.to_lowercase()) {
                     break;
                 }
             }
@@ -90,7 +114,9 @@ impl Vault {
                 if let Ok((bytes, mime)) = self.image(&hash) {
                     let file = format!("_images/{hash}.{}", mime.trim_start_matches("image/").replace("jpeg", "jpg"));
                     fs::create_dir_all(dest.join("_images"))?;
-                    fs::write(dest.join(&file), bytes)?;
+                    if !dest.join(&file).exists() {
+                        fs::write(dest.join(&file), bytes)?; // content-addressed: an existing copy is identical
+                    }
                     written.insert(file.clone());
                     text = text.replace(&format!("wm-img://{hash}"), &format!("{up}{file}"));
                 }
@@ -108,13 +134,15 @@ impl Vault {
             let nl = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
             let path = dest.join(&rel);
             fs::create_dir_all(path.parent().expect("inside dest"))?;
-            fs::write(&path, format!("{fm}{text}{nl}"))?;
+            let content = format!("{fm}{text}{nl}");
+            if fs::read(&path).ok().as_deref() != Some(content.as_bytes()) {
+                fs::write(&path, content)?;
+            }
             written.insert(rel);
         }
         // Remove what an earlier export wrote and this one didn't; never touch other files.
-        let before: Vec<String> = fs::read(dest.join(MANIFEST)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut removed = 0;
-        for old in before.iter().filter(|p| !written.contains(*p) && !p.contains("..")) {
+        for old in before.iter().filter(|p| !written.contains(*p)) {
             if fs::remove_file(dest.join(old)).is_ok() {
                 removed += 1;
             }

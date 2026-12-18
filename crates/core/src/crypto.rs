@@ -110,6 +110,12 @@ impl VaultFile {
     }
 
     pub fn unlock(&self, pass: &str) -> Result<Key> {
+        // vault.json sits in a shared folder: never let its settings panic or exhaust memory.
+        let k = self.kdf;
+        let sane = (1..=10).contains(&k.t) && (1..=8).contains(&k.p) && (8 * k.p..=1 << 20).contains(&k.m_kib) && self.salt.len() >= 16;
+        if !sane {
+            return Err(Error::Locked("vault.json has invalid key settings (damaged or tampered)".into()));
+        }
         self.unwrap_with(&derive(pass, &self.salt, self.kdf), &self.by_passphrase)
     }
 

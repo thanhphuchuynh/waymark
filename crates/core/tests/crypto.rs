@@ -54,3 +54,13 @@ fn recovery_key_is_human_typable() {
     assert!(groups.iter().all(|g| g.len() == 4), "{rk}");
     assert!(rk.chars().all(|c| c == '-' || "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)), "{rk}");
 }
+
+#[test]
+fn tampered_kdf_settings_are_an_error_not_a_crash() {
+    for (m, t, p, salt) in [(64, 1, 0, 16), (1, 1, 1, 16), (64, 1, 1, 3), (u32::MAX, 1, 1, 16), (64, 1_000_000, 1, 16)] {
+        let (mut vf, _, _) = VaultFile::create("pw", FAST);
+        vf.kdf = KdfParams { m_kib: m, t, p };
+        vf.salt.truncate(salt);
+        assert!(vf.unlock("pw").is_err(), "m={m} t={t} p={p} salt={salt}");
+    }
+}
