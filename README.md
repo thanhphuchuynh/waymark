@@ -55,6 +55,14 @@ cd app && pnpm test                         # UI tests
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
 
+### Building the Mac app's core
+
+The native Mac app (in progress, `apple/`) reaches the Rust core through UniFFI.
+`apple/scripts/build-core.sh` builds `crates/ffi` into `apple/build/WaymarkCore.xcframework`
+and generates the Swift bindings; then `swift test --package-path apple/WaymarkKit` runs the
+Swift tests. Add `--universal` for an Intel + Apple Silicon build (needs
+`rustup target add x86_64-apple-darwin`).
+
 ## License
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
