@@ -1,16 +1,6 @@
 import Foundation
 import Observation
 
-// The generated records are plain values; the bridge copies them across threads.
-extension NoteMeta: @unchecked Sendable {}
-extension NoteSummary: @unchecked Sendable {}
-extension NoteWithVersion: @unchecked Sendable {}
-extension Notebook: @unchecked Sendable {}
-extension TagDef: @unchecked Sendable {}
-extension SyncState: @unchecked Sendable {}
-extension NoteStatus: @unchecked Sendable {}
-extension NoteFilter: @unchecked Sendable {}
-
 /// The app's one open vault: what the sidebar and every window show.
 @Observable @MainActor
 public final class Library {
