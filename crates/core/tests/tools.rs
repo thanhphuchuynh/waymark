@@ -5,6 +5,68 @@ fn call(v: &mut Vault, name: &str, args: serde_json::Value) -> Result<String> {
     tools::call(v, name, &args)
 }
 
+fn vault() -> (tempfile::TempDir, Vault) {
+    let d = tempfile::tempdir().unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    (d, v)
+}
+
+fn create(v: &mut Vault, title: &str, body: &str) -> String {
+    call(v, "create_note", json!({ "title": title, "body": body }))
+        .unwrap()
+        .trim_start_matches("Created note ")
+        .to_string()
+}
+
+#[test]
+fn an_agent_edit_records_who_and_both_versions() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "one\ntwo\n");
+    let before = v.note_with_version(&id).unwrap().1;
+    tools::call_as(&mut v, "Claude Code", "update_note", &json!({ "id": id, "body": "one\nTWO\n" })).unwrap();
+    let edits = v.agent_edits(&id).unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].agent, "An agent");
+    assert_eq!(edits[1].agent, "Claude Code");
+    assert_eq!(edits[1].before, before);
+    // `after` is the text version right after the change; adding the record itself moves the
+    // note's version on once more (meta, not text).
+    assert_ne!(edits[1].after, edits[1].before);
+}
+
+#[test]
+fn typing_does_not_accept_an_agent_edit_but_keep_does() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "a\n");
+    v.apply_edit(&id, &[TextChange { from: 0, to: 0, insert: "x".into() }]).unwrap();
+    assert!(v.note(&id).unwrap().0.agent);
+    assert_eq!(v.agent_edits(&id).unwrap().len(), 1);
+    assert!(!v.keep_agent_edits(&id).unwrap().agent);
+    assert!(!v.note(&id).unwrap().0.agent);
+    assert!(v.agent_edits(&id).unwrap().is_empty());
+}
+
+#[test]
+fn only_the_last_twenty_agent_edits_are_kept() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Log", "");
+    for i in 0..25 {
+        call(&mut v, "update_note", json!({ "id": id, "append": format!("l{i}") })).unwrap();
+    }
+    assert_eq!(v.agent_edits(&id).unwrap().len(), 20);
+}
+
+#[test]
+fn reading_and_searching_record_nothing() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "a");
+    v.keep_agent_edits(&id).unwrap();
+    call(&mut v, "read_note", json!({ "id": id })).unwrap();
+    call(&mut v, "search_notes", json!({ "query": "plan" })).unwrap();
+    assert!(v.agent_edits(&id).unwrap().is_empty());
+    assert!(!v.note(&id).unwrap().0.agent);
+}
+
 #[test]
 fn agent_can_create_find_read_and_update_notes() {
     let dir = tempfile::tempdir().unwrap();
@@ -46,7 +108,7 @@ fn agent_can_create_find_read_and_update_notes() {
     assert!(v.note(&id).unwrap().0.agent, "agent edits are marked");
 
     v.set_title(&id, "Deploy steps (reviewed)").unwrap(); // the user edits it in the app
-    assert!(!v.note(&id).unwrap().0.agent, "a user edit clears the mark");
+    assert!(v.note(&id).unwrap().0.agent, "a user edit does not accept the agent's change");
 
     assert!(
         call(&mut v, "list_notebooks", json!({}))
@@ -169,7 +231,7 @@ fn a_rejected_create_leaves_nothing_behind() {
 }
 
 #[test]
-fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
+fn the_users_own_tag_or_status_change_keeps_the_agent_mark() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     let out = call(&mut v, "create_note", json!({ "title": "t" })).unwrap();
@@ -182,7 +244,8 @@ fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
         },
     )
     .unwrap();
-    assert!(!v.note(&id).unwrap().0.agent);
+    assert!(v.note(&id).unwrap().0.agent);
+    v.keep_agent_edits(&id).unwrap();
     call(
         &mut v,
         "set_status",

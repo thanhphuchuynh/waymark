@@ -44,7 +44,7 @@ pub struct NoteMeta {
     pub trashed: bool,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Last changed by an agent through MCP (amber dot in the app); cleared by the user's next edit.
+    /// Has an agent edit the user hasn't reviewed (Keep / Undo agent edit) yet.
     #[serde(default)]
     pub agent: bool,
 }
@@ -112,3 +112,17 @@ pub fn now_ms() -> i64 {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
+
+/// One change an agent made to a note. Versions are `NoteDoc::version` strings; `before` is
+/// empty when the agent created the note.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEdit {
+    pub agent: String,
+    pub at: i64,
+    pub before: String,
+    pub after: String,
+}
+
+/// Agent edit records kept per note.
+pub const AGENT_EDITS_KEPT: usize = 20;

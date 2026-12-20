@@ -1,6 +1,6 @@
-use loro::{ExportMode, LoroDoc, LoroValue};
+use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 
-use crate::{Error, MetaPatch, NoteMeta, Result, Status, TextChange};
+use crate::{AGENT_EDITS_KEPT, AgentEdit, Error, MetaPatch, NoteMeta, Result, Status, TextChange};
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
 pub struct NoteDoc {
@@ -80,6 +80,57 @@ impl NoteDoc {
         let t = self.doc.get_text("title");
         t.update(title, Default::default()).expect("title update");
         self.touch(now);
+    }
+
+    /// Records an agent's change and marks the note. `after` is the version right after the
+    /// agent's change (before this record was added).
+    pub fn push_agent_edit(&mut self, e: &AgentEdit) {
+        let list = self.doc.get_list("agent_edits");
+        let m = list.push_container(LoroMap::new()).expect("record");
+        m.insert("agent", e.agent.as_str()).unwrap();
+        m.insert("at", e.at).unwrap();
+        m.insert("before", e.before.as_str()).unwrap();
+        m.insert("after", e.after.as_str()).unwrap();
+        m.insert("reviewed", false).unwrap();
+        if list.len() > AGENT_EDITS_KEPT {
+            list.delete(0, list.len() - AGENT_EDITS_KEPT).unwrap();
+        }
+        self.doc.get_map("meta").insert("agent", true).unwrap();
+        self.doc.commit();
+    }
+
+    fn agent_records(&self) -> Vec<LoroMap> {
+        let list = self.doc.get_list("agent_edits");
+        (0..list.len())
+            .filter_map(|i| match list.get(i) {
+                Some(ValueOrContainer::Container(Container::Map(m))) => Some(m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Unreviewed agent edits, oldest first.
+    pub fn agent_edits(&self) -> Vec<AgentEdit> {
+        self.agent_records()
+            .iter()
+            .map(|m| m.get_deep_value())
+            .filter(|v| !matches!(field(v, "reviewed"), Some(LoroValue::Bool(true))))
+            .map(|v| AgentEdit {
+                agent: field(&v, "agent").and_then(as_str).unwrap_or_default(),
+                at: field(&v, "at").and_then(as_i64).unwrap_or(0),
+                before: field(&v, "before").and_then(as_str).unwrap_or_default(),
+                after: field(&v, "after").and_then(as_str).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// The user reviewed the agent's changes (Keep, or after Undo): clears the mark.
+    pub fn review_agent_edits(&mut self) {
+        for m in self.agent_records() {
+            m.insert("reviewed", true).unwrap();
+        }
+        self.doc.get_map("meta").insert("agent", false).unwrap();
+        self.doc.commit();
     }
 
     pub fn set_agent(&mut self, agent: bool) {

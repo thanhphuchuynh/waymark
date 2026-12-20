@@ -388,3 +388,14 @@ fn devices_are_listed_and_an_old_one_can_be_forgotten() {
         "can't forget this device"
     );
 }
+
+#[test]
+fn agent_records_travel_with_sync() {
+    let mut t = two();
+    let out = tools::call_as(&mut t.a, "Claude Code", "create_note", &serde_json::json!({ "title": "From A" })).unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).unwrap().0.agent);
+    assert_eq!(t.b.agent_edits(&id).unwrap().last().unwrap().agent, "Claude Code");
+}

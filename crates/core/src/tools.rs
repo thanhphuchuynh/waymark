@@ -1,7 +1,7 @@
 //! The tools an agent gets through MCP. Shared by the `waymark-mcp` binary and the app's agent endpoint.
 use serde_json::{Value, json};
 
-use crate::{Error, MetaPatch, Notebook, Result, Status, TextChange, Vault};
+use crate::{AgentEdit, Error, MetaPatch, Notebook, Result, Status, TextChange, Vault};
 
 /// MCP `tools/list` entries.
 pub fn definitions() -> Value {
@@ -88,8 +88,18 @@ impl Vault {
             .unwrap_or_else(|| "(unfiled)".into())
     }
 
-    fn mark_agent(&mut self, id: &str) -> Result<()> {
-        self.doc(id)?.set_agent(true);
+    fn mark_agent(&mut self, id: &str, agent: &str, before: &str) -> Result<()> {
+        let doc = self.doc(id)?;
+        let after = doc.version();
+        if after == before {
+            return Ok(()); // nothing changed (e.g. the same status again): nothing to review
+        }
+        doc.push_agent_edit(&AgentEdit {
+            agent: agent.chars().take(60).collect(),
+            at: crate::now_ms(),
+            before: before.into(),
+            after,
+        });
         self.save(id).map(|_| ())
     }
 }
@@ -105,7 +115,25 @@ fn find(books: &[Notebook], id: &str) -> Option<Notebook> {
 }
 
 /// Runs one tool. `Err` becomes an MCP tool error (`isError: true`), never a crashed server.
+/// The name used when an agent doesn't say who it is.
+pub const UNKNOWN_AGENT: &str = "An agent";
+
+/// Runs a tool for an unnamed agent.
 pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
+    call_as(v, UNKNOWN_AGENT, name, a)
+}
+
+/// Runs a tool; changes it makes are recorded as `agent`'s.
+pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<String> {
+    let agent = match agent.trim() {
+        "" => UNKNOWN_AGENT,
+        n => n,
+    };
+    // Version before the change, for Show changes / Undo; read before anything is touched.
+    let before = match name {
+        "update_note" | "set_status" => arg(a, "id").and_then(|id| v.note_with_version(id).ok()).map(|x| x.1),
+        _ => None,
+    };
     match name {
         "search_notes" => {
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
@@ -178,7 +206,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     ..Default::default()
                 },
             )?;
-            v.mark_agent(&id)?;
+            v.mark_agent(&id, agent, "")?;
             Ok(format!("Created note {id}"))
         }
         "update_note" => {
@@ -219,7 +247,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     ..Default::default()
                 },
             )?;
-            v.mark_agent(&id)?;
+            v.mark_agent(&id, agent, before.as_deref().unwrap_or(""))?;
             Ok(format!("Updated note {id}"))
         }
         "set_status" => {
@@ -232,7 +260,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     ..Default::default()
                 },
             )?;
-            v.mark_agent(&id)?;
+            v.mark_agent(&id, agent, before.as_deref().unwrap_or(""))?;
             Ok(format!(
                 "Status of {id} is now {}",
                 st.map(|s| s.as_str()).unwrap_or("none")
