@@ -54,6 +54,9 @@ public final class Library {
         await open(dataDir: dir, keychain: keychain)
     }
 
+    /// Whether the sync key is remembered in the Keychain (only for the shared notes folder).
+    public var usesKeychain: Bool { location?.1 ?? false }
+
     public func markStarted() {
         defaults.set(true, forKey: "didStart")
         if phase == .firstLaunch { phase = .ready }
