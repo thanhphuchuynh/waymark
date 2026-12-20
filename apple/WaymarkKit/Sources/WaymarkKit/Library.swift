@@ -1,0 +1,142 @@
+import Foundation
+import Observation
+
+// The generated records are plain values; the bridge copies them across threads.
+extension NoteMeta: @unchecked Sendable {}
+extension NoteSummary: @unchecked Sendable {}
+extension NoteWithVersion: @unchecked Sendable {}
+extension Notebook: @unchecked Sendable {}
+extension TagDef: @unchecked Sendable {}
+extension SyncState: @unchecked Sendable {}
+extension NoteStatus: @unchecked Sendable {}
+extension NoteFilter: @unchecked Sendable {}
+
+/// The app's one open vault: what the sidebar and every window show.
+@Observable @MainActor
+public final class Library {
+    public enum Phase: Equatable { case opening, firstLaunch, ready, vaultInUse, failed(String) }
+
+    public private(set) var phase: Phase = .opening
+    public private(set) var notebooks: [Notebook] = []
+    public private(set) var tags: [TagDef] = []
+    /// Every note, trashed ones included.
+    public private(set) var allNotes: [NoteSummary] = []
+    public private(set) var sync: SyncState?
+    public private(set) var syncing = false
+    public private(set) var unreadable: [String] = []
+    public private(set) var saveError: String?
+    public private(set) var lastError: String?
+
+    @ObservationIgnored public let listener: SessionListener
+    @ObservationIgnored private let relay: Relay
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var store: VaultStore?
+    @ObservationIgnored private var location: (URL, Bool)?
+    // ponytail: closed windows leave a dead (weak) entry here; harmless until windows number in the thousands.
+    @ObservationIgnored private var externalHandlers: [(String) -> Void] = []
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        relay = Relay()
+        listener = relay
+        relay.library = self
+    }
+
+    public func open(dataDir: URL, keychain: Bool) async {
+        location = (dataDir, keychain)
+        phase = .opening
+        let listener = self.listener
+        do {
+            // Opening can wait up to 5 s for the vault lock: never on the main thread.
+            store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, listener: listener) }.value
+            await refresh()
+            let empty = allNotes.isEmpty && notebooks.isEmpty
+            phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
+        } catch WaymarkError.VaultInUse {
+            phase = .vaultInUse
+        } catch {
+            phase = .failed(String(describing: error))
+        }
+    }
+
+    public func retryOpen() async {
+        guard let (dir, keychain) = location else { return }
+        await open(dataDir: dir, keychain: keychain)
+    }
+
+    public func markStarted() {
+        defaults.set(true, forKey: "didStart")
+        if phase == .firstLaunch { phase = .ready }
+    }
+
+    public func run<T: Sendable>(_ body: @Sendable (Session) throws -> T) async throws -> T {
+        guard let store else { throw WaymarkError.Invalid(message: "The vault isn't open.") }
+        return try await store.run(body)
+    }
+
+    public func refresh() async {
+        let all = NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: false)
+        let trashed = NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: true)
+        do {
+            let r = try await run { s in
+                (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
+                 s.syncStatus(), s.unreadable(), s.saveError())
+            }
+            (notebooks, tags, allNotes, sync, unreadable, saveError) = r
+        } catch {
+            lastError = String(describing: error)
+        }
+    }
+
+    public func count(_ item: SidebarItem) -> Int {
+        let ids: Set<String> = if case .notebook(let id) = item { descendantIds(of: id, in: notebooks) } else { [] }
+        return allNotes.filter { matches($0.meta, item, descendants: ids) }.count
+    }
+
+    /// Runs `body` on the vault, reports a failure, then refreshes.
+    func act(_ body: @Sendable (Session) throws -> Void) async {
+        do { try await run(body) } catch { lastError = String(describing: error) }
+        await refresh()
+    }
+
+    public func createNotebook(name: String, parent: String?) async {
+        await act { _ = try $0.createNotebook(name: name, parent: parent) }
+    }
+    public func renameNotebook(id: String, name: String) async { await act { try $0.renameNotebook(id: id, name: name) } }
+    public func moveNotebook(id: String, parent: String?) async { await act { try $0.moveNotebook(id: id, newParent: parent) } }
+    /// Its notes, and those of the notebooks inside it, go to Trash.
+    public func deleteNotebook(id: String) async { await act { try $0.deleteNotebook(id: id) } }
+    public func emptyTrash() async { await act { _ = try $0.emptyTrash() } }
+
+    public func syncNow() async {
+        syncing = true
+        await act { _ = try $0.syncNow() }
+        syncing = false
+    }
+
+    /// Flushes unsaved text. Call on quit.
+    public func shutdown() { store?.shutdown() }
+
+    func onExternalChange(_ handler: @escaping (String) -> Void) { externalHandlers.append(handler) }
+
+    fileprivate func changed(id: String?, source: ChangeSource) async {
+        await refresh()
+        if let id, source != .local { externalHandlers.forEach { $0(id) } }
+    }
+
+    fileprivate func statusChanged(_ s: SyncState) { sync = s }
+}
+
+/// Core callbacks arrive on Rust threads; hop to the main actor.
+private final class Relay: SessionListener, @unchecked Sendable {
+    weak var library: Library?
+    func noteChanged(id: String, source: ChangeSource) {
+        Task { @MainActor [weak library] in await library?.changed(id: id, source: source) }
+    }
+    func notesChanged() {
+        Task { @MainActor [weak library] in await library?.changed(id: nil, source: .sync) }
+    }
+    func syncStatusChanged(status: SyncState) {
+        Task { @MainActor [weak library] in library?.statusChanged(status) }
+    }
+}

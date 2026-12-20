@@ -15,3 +15,8 @@ public actor VaultStore {
         try body(session)
     }
 }
+
+extension VaultStore {
+    /// Flushes unsaved text; safe to call from `applicationWillTerminate`.
+    public nonisolated func shutdown() { session.shutdown() }
+}
