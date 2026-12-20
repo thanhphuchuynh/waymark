@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Result, Store,
-    TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+    AgentEdit, Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook,
+    Result, Store, TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];

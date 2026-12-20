@@ -23,7 +23,13 @@ fn an_agent_edit_records_who_and_both_versions() {
     let (_d, mut v) = vault();
     let id = create(&mut v, "Plan", "one\ntwo\n");
     let before = v.note_with_version(&id).unwrap().1;
-    tools::call_as(&mut v, "Claude Code", "update_note", &json!({ "id": id, "body": "one\nTWO\n" })).unwrap();
+    tools::call_as(
+        &mut v,
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "one\nTWO\n" }),
+    )
+    .unwrap();
     let edits = v.agent_edits(&id).unwrap();
     assert_eq!(edits.len(), 2);
     assert_eq!(edits[0].agent, "An agent");
@@ -38,7 +44,15 @@ fn an_agent_edit_records_who_and_both_versions() {
 fn typing_does_not_accept_an_agent_edit_but_keep_does() {
     let (_d, mut v) = vault();
     let id = create(&mut v, "Plan", "a\n");
-    v.apply_edit(&id, &[TextChange { from: 0, to: 0, insert: "x".into() }]).unwrap();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "x".into(),
+        }],
+    )
+    .unwrap();
     assert!(v.note(&id).unwrap().0.agent);
     assert_eq!(v.agent_edits(&id).unwrap().len(), 1);
     assert!(!v.keep_agent_edits(&id).unwrap().agent);
@@ -51,7 +65,12 @@ fn only_the_last_twenty_agent_edits_are_kept() {
     let (_d, mut v) = vault();
     let id = create(&mut v, "Log", "");
     for i in 0..25 {
-        call(&mut v, "update_note", json!({ "id": id, "append": format!("l{i}") })).unwrap();
+        call(
+            &mut v,
+            "update_note",
+            json!({ "id": id, "append": format!("l{i}") }),
+        )
+        .unwrap();
     }
     assert_eq!(v.agent_edits(&id).unwrap().len(), 20);
 }
@@ -108,7 +127,10 @@ fn agent_can_create_find_read_and_update_notes() {
     assert!(v.note(&id).unwrap().0.agent, "agent edits are marked");
 
     v.set_title(&id, "Deploy steps (reviewed)").unwrap(); // the user edits it in the app
-    assert!(v.note(&id).unwrap().0.agent, "a user edit does not accept the agent's change");
+    assert!(
+        v.note(&id).unwrap().0.agent,
+        "a user edit does not accept the agent's change"
+    );
 
     assert!(
         call(&mut v, "list_notebooks", json!({}))

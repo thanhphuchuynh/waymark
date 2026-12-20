@@ -131,7 +131,9 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
     };
     // Version before the change, for Show changes / Undo; read before anything is touched.
     let before = match name {
-        "update_note" | "set_status" => arg(a, "id").and_then(|id| v.note_with_version(id).ok()).map(|x| x.1),
+        "update_note" | "set_status" => arg(a, "id")
+            .and_then(|id| v.note_with_version(id).ok())
+            .map(|x| x.1),
         _ => None,
     };
     match name {

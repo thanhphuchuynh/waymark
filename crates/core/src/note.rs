@@ -166,23 +166,7 @@ impl NoteDoc {
         base: Option<&str>,
         now: i64,
     ) -> Result<String> {
-        let base = match base {
-            None => None,
-            Some(hex) => {
-                let bytes: Option<Vec<u8>> = (0..hex.len())
-                    .step_by(2)
-                    .map(|i| {
-                        hex.get(i..i + 2)
-                            .and_then(|h| u8::from_str_radix(h, 16).ok())
-                    })
-                    .collect();
-                Some(
-                    bytes
-                        .and_then(|b| loro::Frontiers::decode(&b).ok())
-                        .ok_or_else(|| Error::Invalid("bad version".into()))?,
-                )
-            }
-        };
+        let base = base.map(parse_version).transpose()?;
         match base {
             Some(f) if f != self.doc.oplog_frontiers() => {
                 let mut fork = NoteDoc {
@@ -201,6 +185,36 @@ impl NoteDoc {
                 Ok(self.version())
             }
         }
+    }
+
+    /// The body as it was at `version` ("" = before the note existed).
+    pub fn body_at(&self, version: &str) -> Result<String> {
+        if version.is_empty() {
+            return Ok(String::new());
+        }
+        let fork = self
+            .doc
+            .fork_at(&parse_version(version)?)
+            .map_err(loro_err)?;
+        Ok(fork.get_text("body").to_string())
+    }
+
+    /// Sets the body to `body` as an edit made at `version`, then merges it in: changes made
+    /// after `version` elsewhere in the text survive.
+    pub fn set_body_at(&mut self, version: &str, body: &str, now: i64) -> Result<()> {
+        let mut fork = NoteDoc {
+            doc: self
+                .doc
+                .fork_at(&parse_version(version)?)
+                .map_err(loro_err)?,
+        };
+        fork.set_body(body, now);
+        let updates = fork
+            .doc
+            .export(ExportMode::updates(&self.doc.oplog_vv()))
+            .map_err(loro_err)?;
+        self.doc.import(&updates).map_err(loro_err)?;
+        Ok(())
     }
 
     pub fn apply_changes(&mut self, changes: &[TextChange], now: i64) -> Result<()> {
@@ -270,6 +284,19 @@ impl NoteDoc {
 
 fn opt_str(s: Option<&str>) -> LoroValue {
     s.map(LoroValue::from).unwrap_or(LoroValue::Null)
+}
+
+fn parse_version(hex: &str) -> Result<loro::Frontiers> {
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect();
+    bytes
+        .and_then(|b| loro::Frontiers::decode(&b).ok())
+        .ok_or_else(|| Error::Invalid("bad version".into()))
 }
 
 fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
