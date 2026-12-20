@@ -22,7 +22,7 @@ struct WaymarkApp: App {
     @AppStorage("accent") private var accent = Accent.amber.rawValue
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             RootView()
                 .tint(Accent(rawValue: accent)?.color ?? Accent.amber.color)
                 .frame(minWidth: 820, minHeight: 480)
