@@ -29,8 +29,9 @@ struct WaymarkCommands: Commands {
             Button(note?.pinned == true ? "Unpin" : "Pin") { Task { await browser?.setPinned(!(note?.pinned ?? false)) } }
                 .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(note == nil)
             Divider()
+            // No ⌘⌫ here: in the editor it deletes to the start of the line. The note list handles it.
             Button("Move to Trash") { Task { await browser?.trash() } }
-                .keyboardShortcut(.delete).disabled(note == nil || note?.trashed == true)
+                .disabled(note == nil || note?.trashed == true)
         }
         SidebarCommands()
         CommandGroup(after: .sidebar) {

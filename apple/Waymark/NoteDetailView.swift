@@ -11,15 +11,13 @@ struct NoteDetailView: View {
         if let note = browser.openNote {
             VStack(alignment: .leading, spacing: 0) {
                 TitleField(note: note, browser: browser)
+                    .id(note.meta.id)
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
-                PlainEditor(text: note.body, reloadToken: browser.reloadToken, fontSize: fontSize,
-                            lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck) { text in
-                    let id = note.meta.id
-                    Task { await browser.edit(text: text, in: id) }
-                }
-                .id(note.meta.id)
+                PlainEditor(noteId: note.meta.id, initialText: note.body, reload: browser.pendingReload, fontSize: fontSize,
+                            lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck, browser: browser)
+                    .id(note.meta.id)
             }
             .toolbar { NoteToolbar(note: note.meta, browser: browser) }
             .navigationTitle("")
@@ -37,7 +35,8 @@ enum LineWidth: String, CaseIterable, Identifiable {
     var points: CGFloat? { switch self { case .narrow: 560; case .wide: 640; case .full: nil } }
 }
 
-/// The note's title: saved when you press Return or leave the field.
+/// The note's title, saved as you type (queued with the body, so quitting keeps it).
+/// One per note (`.id`), so a draft can't land in another note.
 struct TitleField: View {
     let note: NoteWithVersion
     let browser: Browser
@@ -49,15 +48,13 @@ struct TitleField: View {
             .font(.system(size: 26, weight: .bold))
             .textFieldStyle(.plain)
             .focused($focused)
-            .onSubmit(save)
-            .onChange(of: focused) { _, f in if !f { save() } }
             .onAppear { title = note.meta.title }
+            .onChange(of: title) { _, t in
+                let clean = t.replacingOccurrences(of: "\n", with: " ")
+                if clean != t { title = clean; return }
+                if focused, clean != note.meta.title { browser.queueTitle(clean, for: note.meta.id) }
+            }
             .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
-    }
-
-    private func save() {
-        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t != note.meta.title { Task { await browser.setTitle(t) } }
     }
 }
 

@@ -84,7 +84,7 @@ struct NoResultsView: View {
         StateMessage(symbol: "magnifyingglass", title: "No notes in \(name) match “\(browser.query)”",
                      message: "Narrow with tag:rust · status:active · book:Work") {
             if !browser.searchAll && browser.selection != .allNotes {
-                Button("Search all notebooks") { browser.searchAll = true }
+                Button("Search all notebooks") { Task { await browser.searchEverywhere() } }
             }
         }
     }

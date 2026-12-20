@@ -22,8 +22,7 @@ public final class Library {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var store: VaultStore?
     @ObservationIgnored private var location: (URL, Bool)?
-    // ponytail: closed windows leave a dead (weak) entry here; harmless until windows number in the thousands.
-    @ObservationIgnored private var externalHandlers: [(String) -> Void] = []
+    @ObservationIgnored private var browsers: [WeakBrowser] = []
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -112,11 +111,28 @@ public final class Library {
     /// Flushes unsaved text. Call on quit.
     public func shutdown() { store?.shutdown() }
 
-    func onExternalChange(_ handler: @escaping (String) -> Void) { externalHandlers.append(handler) }
+    func register(_ b: Browser) {
+        browsers.removeAll { $0.browser == nil }
+        browsers.append(WeakBrowser(browser: b))
+    }
+
+    /// A window saved text: the other windows showing that note offer a reload.
+    func noteEdited(_ id: String, by editor: Browser) {
+        for w in browsers where w.browser !== editor {
+            Task { await w.browser?.externalChange(id) }
+        }
+    }
+
+    func report(_ error: Error) { lastError = String(describing: error) }
+
+    /// Waits until every window's queued typing and title changes are saved (for quitting).
+    public func drain() async {
+        for w in browsers { await w.browser?.flush() }
+    }
 
     fileprivate func changed(id: String?, source: ChangeSource) async {
         await refresh()
-        if let id, source != .local { externalHandlers.forEach { $0(id) } }
+        for w in browsers { await w.browser?.externalChange(id) }
     }
 
     fileprivate func statusChanged(_ s: SyncState) { sync = s }
@@ -134,4 +150,9 @@ private final class Relay: SessionListener, @unchecked Sendable {
     func syncStatusChanged(status: SyncState) {
         Task { @MainActor [weak library] in library?.statusChanged(status) }
     }
+}
+
+private final class WeakBrowser {
+    weak var browser: Browser?
+    init(browser: Browser) { self.browser = browser }
 }

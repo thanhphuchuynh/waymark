@@ -11,8 +11,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await library.open(dataDir: dir, keychain: keychain) }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        library.shutdown()
+    /// Saves queued typing and titles in every window first, then the core's buffers.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        var replied = false
+        let finish = {
+            guard !replied else { return }
+            replied = true
+            library.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task { @MainActor in
+            await library.drain()
+            finish()
+        }
+        // A stuck sync folder mustn't keep Waymark from quitting.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish() }
+        return .terminateLater
     }
 }
 

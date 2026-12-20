@@ -55,7 +55,7 @@ func body(_ lib: Library, _ id: String) async throws -> String {
     await b.select(.notebook(work))
     await b.setQuery("sync")
     #expect(b.visibleNotes.map(\.meta.title) == ["sync plan"])
-    b.searchAll = true
+    await b.searchEverywhere()
     #expect(Set(b.visibleNotes.map(\.meta.title)) == ["sync plan", "sync notes"])
 }
 

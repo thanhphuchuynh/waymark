@@ -1,14 +1,16 @@
 import AppKit
 import SwiftUI
+import WaymarkKit
 
 /// A plain-text editor over NSTextView. Mac Plan 3 replaces it with the styled editor.
 struct PlainEditor: NSViewRepresentable {
-    let text: String
-    let reloadToken: Int
+    let noteId: String
+    let initialText: String
+    let reload: Browser.Reload?
     let fontSize: Double
     let lineWidth: CGFloat?
     let spellcheck: Bool
-    let onChange: (String) -> Void
+    let browser: Browser
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -20,10 +22,8 @@ struct PlainEditor: NSViewRepresentable {
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
-        tv.textContainerInset = NSSize(width: 24, height: 8)
-        tv.string = text
+        tv.string = initialText
         tv.delegate = context.coordinator
-        context.coordinator.token = reloadToken
         apply(tv, scroll)
         return scroll
     }
@@ -31,33 +31,45 @@ struct PlainEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let tv = scroll.documentView as! NSTextView
         context.coordinator.parent = self
-        if context.coordinator.token != reloadToken, tv.string != text {
-            // The note changed elsewhere (an agent, sync): show it, keeping the cursor near where it was.
-            let sel = tv.selectedRange()
-            tv.string = text
-            let len = (text as NSString).length
-            tv.setSelectedRange(NSRange(location: min(sel.location, len), length: 0))
-        }
-        context.coordinator.token = reloadToken
         apply(tv, scroll)
+        if let r = reload, r.id == noteId, context.coordinator.handled != r {
+            context.coordinator.handled = r
+            // Outside the view update: taking the reload changes the browser's state.
+            DispatchQueue.main.async { context.coordinator.take(r, in: tv) }
+        }
     }
 
     private func apply(_ tv: NSTextView, _ scroll: NSScrollView) {
-        tv.font = .systemFont(ofSize: fontSize)
-        tv.isContinuousSpellCheckingEnabled = spellcheck
+        if tv.font?.pointSize != CGFloat(fontSize) { tv.font = .systemFont(ofSize: fontSize) }
+        if tv.isContinuousSpellCheckingEnabled != spellcheck { tv.isContinuousSpellCheckingEnabled = spellcheck }
         // Centre a column of at most `lineWidth` points.
-        let width = scroll.contentSize.width
-        let side = lineWidth.map { max(24, (width - $0) / 2) } ?? 24
+        let side = lineWidth.map { max(24, (scroll.contentSize.width - $0) / 2) } ?? 24
         if tv.textContainerInset.width != side { tv.textContainerInset = NSSize(width: side, height: 8) }
     }
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PlainEditor
-        var token = 0
+        var handled: Browser.Reload?
         init(_ p: PlainEditor) { parent = p }
+
         func textDidChange(_ n: Notification) {
-            guard let tv = n.object as? NSTextView else { return }
-            parent.onChange(tv.string)
+            guard let tv = n.object as? NSTextView, !tv.hasMarkedText() else { return }
+            parent.browser.type(text: tv.string, in: parent.noteId)
+        }
+
+        /// Shows text changed elsewhere, as one undoable replacement that keeps the cursor —
+        /// unless something was typed since the reload was offered.
+        func take(_ r: Browser.Reload, in tv: NSTextView) {
+            guard tv.string == r.from, parent.browser.acceptReload(r) else {
+                parent.browser.declineReload(r)
+                return
+            }
+            guard let e = singleEdit(from: r.from, to: r.text) else { return }
+            let range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
+            if tv.shouldChangeText(in: range, replacementString: e.insert) {
+                tv.textStorage?.replaceCharacters(in: range, with: e.insert)
+                tv.didChangeText()  // sends the same text back: no edit
+            }
         }
     }
 }

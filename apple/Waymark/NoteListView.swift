@@ -26,6 +26,9 @@ struct NoteListView: View {
                 else { NoResultsView(name: name, browser: browser) }
             }
         }
+        .onDeleteCommand {
+            if browser.openNote?.meta.trashed == false { Task { await browser.trash() } }
+        }
         .navigationTitle(name)
         .navigationSubtitle(notes.count == 1 ? "1 note" : "\(notes.count) notes")
         .searchable(text: $search, placement: .toolbar, prompt: "Search \(name)")
