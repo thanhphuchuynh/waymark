@@ -109,8 +109,13 @@ project, SwiftPM alone cannot build them.
   `--data-dir` launch argument override it, and turn the Keychain off, exactly as Tauri does.
 - Same lock: only one of the two apps (or `waymark-mcp`) writes at a time. If the Tauri app
   has the vault, the Mac app shows "Waymark is open in another app" with Retry.
-- Same sync key storage: Keychain service name stays the one SyncCtl uses today, so a vault
-  unlocked in one app is unlocked in the other.
+- Sync key storage: each app keeps its own Keychain item (Keychain items belong to the app
+  that made them, and the Tauri app is unsigned). Switching apps asks for the passphrase or
+  recovery key once, then remembers it. My call; sharing one item would need both apps
+  signed by the same team.
+- The main app is **not sandboxed** (Developer ID, not App Store). It needs direct access to
+  the vault folder, the lock `waymark-mcp` also uses, and a loopback port for the agent
+  endpoint. Only the Share extension is sandboxed. My call.
 - Settings are per app, per Mac: the Mac app uses `UserDefaults` (native, per computer). My
   call; the Tauri `settings.json` plan is unaffected.
 
@@ -123,6 +128,11 @@ Today the core only records `agent: bool` on a note. v1 needs:
 - **What:** before applying an agent's change, the core stores an **agent edit record** for
   the note in the note's Loro doc: `{agent, at, before: version, after: version}`. Records
   sync with the note. Keep the last 20 per note.
+- **Where:** in `waymark-core`'s tool layer, so the record is written the same way whether
+  the app serves the call or `waymark-mcp` opened the vault itself (app not running).
+- **Sync format:** this adds a container to the note doc. Older clients load and ignore it,
+  so it does not count as a sync format change (that rule means the file layout and
+  encryption). My call.
 - **Show changes:** a line diff between `before` and the current text, limited to lines the
   agent touched (lines changed between `before` and `after`).
 - **Undo agent edit:** if nobody edited the note since `after`, revert to `before`. If there
@@ -132,6 +142,10 @@ Today the core only records `agent: bool` on a note. v1 needs:
   them by hand." Undo itself is a normal local edit (so ⌘Z redoes it).
 - **Keep:** clears the agent marker for that record (the existing `agent` flag becomes
   "has an unreviewed agent record").
+- **When the marker clears:** only on Keep or Undo agent edit, no longer on the user's next
+  keystroke. Typing in the note must not silently accept an agent's change. Line tints are
+  dropped for lines the user has rewritten since. The Tauri app's amber dot follows the same
+  flag; its tests change to match. My call.
 - The Tauri app gets the same data for free; its UI can show it later (not in this scope).
 
 ### 5. App structure (Swift)
@@ -265,7 +279,8 @@ Spotlight (§10), Export (folder, keep up to date).
   Groups need a signed app with an Apple Team ID.
 - The release is a DMG plus a Homebrew cask. The bundle id is `app.waymark.mac`.
   The Tauri app keeps shipping for Windows and Linux. Its macOS build stays buildable for
-  contributors but is not released. My call.
+  contributors but is not released. My call. Changing `release.yml`, the Homebrew cask and
+  the updater feed to match is part of this work.
 
 ## Constraints
 
