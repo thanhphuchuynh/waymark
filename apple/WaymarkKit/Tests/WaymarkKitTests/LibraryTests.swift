@@ -93,3 +93,12 @@ func body(_ lib: Library, _ id: String) async throws -> String {
     #expect(lib.count(.trash) == 3)
     #expect(lib.count(.allNotes) == 0)
 }
+
+@MainActor @Test func firstLaunchEndsWhenNotesArrive() async throws {
+    let lib = await openLibrary()
+    #expect(lib.phase == .firstLaunch)
+    _ = try await lib.run { try $0.createNote(notebookId: nil) }  // as an agent or sync would
+    lib.listener.notesChanged()
+    for _ in 0..<50 where lib.phase != .ready { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(lib.phase == .ready)
+}

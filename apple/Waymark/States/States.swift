@@ -68,8 +68,9 @@ struct EmptyNotebookView: View {
         if browser.selection == .trash {
             StateMessage(symbol: "trash", title: "Trash is empty", message: "Notes you delete wait here until you empty it.") {}
         } else {
+            let filing = [SidebarItem.allNotes, .inbox].contains(browser.selection) || { if case .notebook = browser.selection { true } else { false } }()
             StateMessage(symbol: "doc.text", title: "No notes in \(name)",
-                         message: "Or drop .md files here. In a note, type [[ to link another note.") {
+                         message: filing ? "Or drop .md files here. In a note, type [[ to link another note." : "") {
                 Button("New note ⌘N") { Task { await browser.createNote() } }
             }
         }

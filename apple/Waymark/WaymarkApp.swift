@@ -27,6 +27,8 @@ struct WaymarkApp: App {
                 .tint(Accent(rawValue: accent)?.color ?? Accent.amber.color)
                 .frame(minWidth: 820, minHeight: 480)
         }
+        .defaultSize(width: 1180, height: 760)
+        .windowResizability(.contentMinSize)
         .commands { WaymarkCommands() }
 
         Settings {

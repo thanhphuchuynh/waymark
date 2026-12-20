@@ -76,6 +76,8 @@ public final class Library {
                  s.syncStatus(), s.unreadable(), s.saveError())
             }
             (notebooks, tags, allNotes, sync, unreadable, saveError) = r
+            // Notes arrived (an agent, sync): the welcome screen has done its job.
+            if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
         } catch {
             lastError = String(describing: error)
         }

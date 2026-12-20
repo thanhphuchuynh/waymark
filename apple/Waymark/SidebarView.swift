@@ -18,7 +18,7 @@ struct SidebarView: View {
             }
             Section {
                 OutlineGroup(library.notebooks, children: \.childList) { book in
-                    Label(book.name, systemImage: "folder")
+                    Label { Text(book.name) } icon: { Image(systemName: "folder").foregroundStyle(.secondary) }
                         .badge(library.count(.notebook(book.id)))
                         .tag(SidebarItem.notebook(book.id))
                         .contextMenu {
@@ -45,7 +45,7 @@ struct SidebarView: View {
             if !library.tags.isEmpty {
                 Section("Tags") {
                     ForEach(library.tags, id: \.name) { t in
-                        Label("#\(t.name)", systemImage: "number").badge(library.count(.tag(t.name))).tag(SidebarItem.tag(t.name))
+                        Label { Text("#\(t.name)") } icon: { Image(systemName: "number").foregroundStyle(.secondary) }.badge(library.count(.tag(t.name))).tag(SidebarItem.tag(t.name))
                     }
                 }
             }
@@ -73,7 +73,7 @@ struct SidebarView: View {
     }
 
     private func row(_ item: SidebarItem, _ title: String, _ icon: String) -> some View {
-        Label(title, systemImage: icon).badge(library.count(item)).tag(item)
+        Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(.secondary) }.badge(library.count(item)).tag(item)
     }
 
     private func commit() {
