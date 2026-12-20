@@ -40,7 +40,7 @@ jobs:
       - run: cargo test --workspace
 
   mac-core:
-    # The Swift bridge to the Rust core (apple/WaymarkKit).
+    # The Swift bridge to the Rust core (apple/WaymarkKit) and the Mac app.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,3 +48,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: apple/scripts/build-core.sh
       - run: swift test --package-path apple/WaymarkKit
+      - run: brew install xcodegen
+      - run: xcodegen --spec apple/project.yml
+      - run: xcodebuild -project apple/Waymark.xcodeproj -scheme Waymark -derivedDataPath apple/build/dd build

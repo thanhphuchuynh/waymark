@@ -1,0 +1,253 @@
+import Foundation
+import Observation
+
+/// One window's view of the library: what's selected, searched and open.
+@Observable @MainActor
+public final class Browser {
+    /// New text for the open note, offered to the editor. The editor takes it only if it still
+    /// shows `from` (nothing typed since); otherwise it declines and the offer comes again later.
+    public struct Reload: Equatable, Sendable {
+        public let id: String
+        public let from: String
+        public let text: String
+        let version: String
+    }
+
+    public let library: Library
+    public var selection: SidebarItem = .allNotes
+    public private(set) var query = ""
+    public var searchAll = false
+    public var sort: NoteSort {
+        didSet { defaults.set(sort.rawValue, forKey: "sort") }
+    }
+    public private(set) var selectedNoteId: String?
+    public private(set) var openNote: NoteWithVersion?
+    public private(set) var pendingReload: Reload?
+    private var searchResults: [NoteSummary] = []
+
+    @ObservationIgnored private let defaults: UserDefaults
+    /// Per note: the text the core has from this window, and its version.
+    @ObservationIgnored private var sent: [String: String] = [:]
+    @ObservationIgnored private var versions: [String: String] = [:]
+    /// Notes changed elsewhere while this window was typing in them: offer a reload after the next save.
+    @ObservationIgnored private var stale: Set<String> = []
+    @ObservationIgnored private var lastTyped = Date.distantPast
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var listRefresh: Task<Void, Never>?
+
+    public init(library: Library, defaults: UserDefaults = .standard) {
+        self.library = library
+        self.defaults = defaults
+        sort = NoteSort(rawValue: defaults.string(forKey: "sort") ?? "") ?? .edited
+        library.register(self)
+    }
+
+    public var visibleNotes: [NoteSummary] {
+        let ids: Set<String> = if case .notebook(let id) = selection { descendantIds(of: id, in: library.notebooks) } else { [] }
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            return sorted(library.allNotes.filter { matches($0.meta, selection, descendants: ids) }, by: sort)
+        }
+        // Search results keep their ranking.
+        return searchResults.filter { searchAll ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
+    }
+
+    public func select(_ item: SidebarItem) async {
+        selection = item
+    }
+
+    public func setQuery(_ q: String) async {
+        query = q
+        searchTask?.cancel()
+        let task = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            // Scope in the core too: its results are capped, so filtering afterwards could miss matches.
+            let scoped = searchAll ? q : q + scope()
+            let found = (try? await library.run { try $0.search(query: scoped) }) ?? []
+            if !Task.isCancelled { searchResults = found }
+        }
+        searchTask = task
+        await task.value
+    }
+
+    /// "Search all notebooks": widen the current search.
+    public func searchEverywhere() async {
+        searchAll = true
+        await setQuery(query)
+    }
+
+    private func scope() -> String {
+        switch selection {
+        case .notebook(let id): notebookName(id).map { " book:\"\($0)\"" } ?? ""
+        case .tag(let t): " tag:\"\(t)\""
+        case .status(let s): " status:" + (s == .onHold ? "on_hold" : "\(s)")
+        default: ""
+        }
+    }
+
+    private func notebookName(_ id: String) -> String? {
+        func find(_ list: [Notebook]) -> String? {
+            for b in list { if b.id == id { return b.name }; if let n = find(b.children) { return n } }
+            return nil
+        }
+        return find(library.notebooks)
+    }
+
+    public func selectNote(_ id: String?) async {
+        await flush()
+        selectedNoteId = id
+        pendingReload = nil
+        guard let id else { openNote = nil; return }
+        guard let n = try? await library.run({ try $0.note(id: id) }) else { openNote = nil; return }
+        guard id == selectedNoteId else { return }
+        openNote = n
+        sent[id] = n.body
+        versions[id] = n.version
+        stale.remove(id)
+    }
+
+    /// A new note in the selected notebook (or unfiled), selected.
+    public func createNote() async {
+        await flush()
+        let book: String? = if case .notebook(let id) = selection { id } else { nil }
+        guard let m = try? await library.run({ try $0.createNote(notebookId: book) }) else { return }
+        library.markStarted()
+        await library.refresh()
+        if !matches(m, selection, descendants: book.map { descendantIds(of: $0, in: library.notebooks) } ?? []) {
+            selection = .allNotes
+        }
+        await selectNote(m.id)
+    }
+
+    // MARK: Saving
+
+    /// Queues `op` after everything already queued in this window.
+    @discardableResult
+    private func enqueue(_ op: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = queue
+        let task = Task { @MainActor in
+            await previous?.value
+            await op()
+        }
+        queue = task
+        return task
+    }
+
+    /// The editor's whole text after a change to note `id`. Queues the save synchronously, so a
+    /// keystroke is never behind a note switch or a quit.
+    public func type(text: String, in id: String) {
+        lastTyped = .now
+        enqueue { await self.send(id: id, text: text) }
+    }
+
+    /// `type`, then waits for the save. `noteId` defaults to the selected note.
+    public func edit(text: String, in noteId: String? = nil) async {
+        guard let id = noteId ?? selectedNoteId else { return }
+        type(text: text, in: id)
+        await flush()
+    }
+
+    /// Waits until everything queued in this window is saved.
+    public func flush() async { await queue?.value }
+
+    private func send(id: String, text: String) async {
+        guard let e = singleEdit(from: sent[id] ?? "", to: text) else { return }
+        let base = versions[id]
+        do {
+            versions[id] = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            sent[id] = text
+            library.noteEdited(id, by: self)
+            if id == selectedNoteId { scheduleListRefresh() }
+        } catch {
+            // Not saved: the editor still has the text, and the next save sends it again.
+            library.report(error)
+            stale.insert(id)
+            return
+        }
+        if stale.contains(id) { Task { await self.offerReload(id) } }
+    }
+
+    private func scheduleListRefresh() {
+        listRefresh?.cancel()
+        listRefresh = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { await library.refresh() }
+        }
+    }
+
+    // MARK: Changes from elsewhere (agents, sync, other windows)
+
+    func externalChange(_ id: String?) async {
+        guard let open = selectedNoteId, id == nil || id == open else { return }
+        if Date.now.timeIntervalSince(lastTyped) < 0.3 { stale.insert(open); return }
+        await offerReload(open)
+    }
+
+    private func offerReload(_ id: String) async {
+        guard id == selectedNoteId, let from = sent[id] else { return }
+        guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
+        openNote?.meta = n.meta
+        // A save landed meanwhile: its text is newer than this read. Try again after it.
+        guard sent[id] == from else { stale.insert(id); return }
+        stale.remove(id)
+        if n.body == from {
+            versions[id] = n.version
+        } else {
+            pendingReload = Reload(id: id, from: from, text: n.body, version: n.version)
+        }
+    }
+
+    /// The editor showed `r.from` and now shows `r.text`. False if the offer is out of date.
+    @discardableResult
+    public func acceptReload(_ r: Reload) -> Bool {
+        guard pendingReload == r, sent[r.id] == r.from else { declineReload(r); return false }
+        pendingReload = nil
+        sent[r.id] = r.text
+        versions[r.id] = r.version
+        if openNote?.meta.id == r.id { openNote?.body = r.text; openNote?.version = r.version }
+        return true
+    }
+
+    /// The editor had unsent typing: keep it; the reload is offered again after the next save.
+    public func declineReload(_ r: Reload) {
+        if pendingReload == r { pendingReload = nil }
+        stale.insert(r.id)
+    }
+
+    // MARK: Note details
+
+    private func update(_ id: String?, _ body: @escaping @Sendable (Session, String) throws -> NoteMeta) async {
+        guard let id = id ?? selectedNoteId else { return }
+        await enqueue {
+            do {
+                let m = try await self.library.run { try body($0, id) }
+                if self.openNote?.meta.id == id { self.openNote?.meta = m }
+            } catch { self.library.report(error) }
+            self.scheduleListRefresh()
+        }.value
+    }
+
+    /// Queues a title change for note `id` without waiting (the title field calls this as you type).
+    public func queueTitle(_ t: String, for id: String) {
+        enqueue {
+            do {
+                let m = try await self.library.run { try $0.setTitle(id: id, title: t) }
+                if self.openNote?.meta.id == id { self.openNote?.meta = m }
+            } catch { self.library.report(error) }
+            self.scheduleListRefresh()
+        }
+    }
+
+    public func setTitle(_ t: String, for id: String? = nil) async { await update(id) { try $0.setTitle(id: $1, title: t) } }
+    public func setStatus(_ s: NoteStatus?) async { await update(nil) { try $0.setStatus(id: $1, status: s) }; await library.refresh() }
+    public func setTags(_ t: [String]) async { await update(nil) { try $0.setTags(id: $1, tags: t) }; await library.refresh() }
+    public func setPinned(_ p: Bool) async { await update(nil) { try $0.setPinned(id: $1, pinned: p) }; await library.refresh() }
+    public func move(toNotebook book: String?) async { await update(nil) { try $0.setNotebook(id: $1, notebookId: book) }; await library.refresh() }
+    public func trash() async {
+        await update(nil) { try $0.trashNote(id: $1) }
+        await library.refresh()
+        await selectNote(nil)
+    }
+    public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+}

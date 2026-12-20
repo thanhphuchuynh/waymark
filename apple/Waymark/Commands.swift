@@ -1,0 +1,66 @@
+import AppKit
+import SwiftUI
+import WaymarkKit
+
+struct WaymarkCommands: Commands {
+    @FocusedValue(\.browser) private var browser
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage("settingsTab") private var settingsTab = SettingsTab.general.rawValue
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Note") { Task { await browser?.createNote() } }
+                .keyboardShortcut("n").disabled(browser == nil)
+            Button("New Tab") { newTab() }.keyboardShortcut("t")
+            Button("New Window") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .importExport) {
+            Button("Export as Markdown…") { settings(.export) }
+        }
+        CommandMenu("Note") {
+            let note = browser?.openNote?.meta
+            Menu("Status") {
+                Button("None") { Task { await browser?.setStatus(nil) } }
+                ForEach(NoteStatus.allCases) { s in Button(s.label) { Task { await browser?.setStatus(s) } } }
+            }
+            .disabled(note == nil)
+            if let browser { MoveMenu(browser: browser).disabled(note == nil) }
+            Button(note?.pinned == true ? "Unpin" : "Pin") { Task { await browser?.setPinned(!(note?.pinned ?? false)) } }
+                .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(note == nil)
+            Divider()
+            // No ⌘⌫ here: in the editor it deletes to the start of the line. The note list handles it.
+            Button("Move to Trash") { Task { await browser?.trash() } }
+                .disabled(note == nil || note?.trashed == true)
+        }
+        SidebarCommands()
+        CommandGroup(after: .sidebar) {
+            if let browser {
+                Picker("Sort By", selection: Binding(get: { browser.sort }, set: { browser.sort = $0 })) {
+                    Text("Date Edited").tag(NoteSort.edited)
+                    Text("Date Created").tag(NoteSort.created)
+                    Text("Title").tag(NoteSort.title)
+                }
+            }
+        }
+        CommandGroup(replacing: .help) {
+            Button("Connect an Agent…") { settings(.agents) }
+        }
+    }
+
+    private func settings(_ tab: SettingsTab) {
+        settingsTab = tab.rawValue
+        openSettings()
+    }
+
+    /// Opens a window and tabs it onto the current one.
+    private func newTab() {
+        let current = NSApp.keyWindow
+        openWindow(id: "main")
+        DispatchQueue.main.async {
+            guard let current, let new = NSApp.keyWindow, new !== current else { return }
+            current.addTabbedWindow(new, ordered: .above)
+            new.makeKeyAndOrderFront(nil)
+        }
+    }
+}

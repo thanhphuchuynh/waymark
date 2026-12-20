@@ -1,0 +1,48 @@
+import Foundation
+
+public enum SidebarItem: Hashable, Sendable {
+    case allNotes, inbox, agents, notebook(String), status(NoteStatus), tag(String), trash
+}
+
+/// `id` and every notebook nested under it.
+public func descendantIds(of id: String, in books: [Notebook]) -> Set<String> {
+    func find(_ list: [Notebook]) -> Notebook? {
+        for b in list { if b.id == id { return b }; if let f = find(b.children) { return f } }
+        return nil
+    }
+    func all(_ b: Notebook) -> [String] { [b.id] + b.children.flatMap(all) }
+    return Set(find(books).map(all) ?? [id])
+}
+
+public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>) -> Bool {
+    if case .trash = item { return m.trashed }
+    if m.trashed { return false }
+    switch item {
+    case .allNotes: return true
+    case .inbox: return m.notebookId == nil
+    case .agents: return m.agent
+    case .notebook: return m.notebookId.map(descendants.contains) ?? false
+    case .status(let s): return m.status == s
+    case .tag(let t): return m.tags.contains(t)
+    case .trash: return true
+    }
+}
+
+public enum NoteSort: String, CaseIterable, Sendable { case edited, created, title }
+
+public func sorted(_ notes: [NoteSummary], by sort: NoteSort) -> [NoteSummary] {
+    notes.sorted { a, b in
+        if a.meta.pinned != b.meta.pinned { return a.meta.pinned }
+        switch sort {
+        case .edited: return a.meta.updatedAt > b.meta.updatedAt
+        case .created: return a.meta.createdAt > b.meta.createdAt
+        case .title: return a.meta.title.localizedCaseInsensitiveCompare(b.meta.title) == .orderedAscending
+        }
+    }
+}
+
+/// Untrashed notes in notebook `id` and its children.
+public func noteCount(in id: String, books: [Notebook], notes: [NoteSummary]) -> Int {
+    let ids = descendantIds(of: id, in: books)
+    return notes.filter { matches($0.meta, .notebook(id), descendants: ids) }.count
+}

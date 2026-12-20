@@ -63,6 +63,16 @@ and generates the Swift bindings; then `swift test --package-path apple/WaymarkK
 Swift tests. Add `--universal` for an Intel + Apple Silicon build (needs
 `rustup target add x86_64-apple-darwin`).
 
+To build and run the Mac app itself (needs Xcode and `brew install xcodegen`):
+
+```sh
+xcodegen --spec apple/project.yml
+xcodebuild -project apple/Waymark.xcodeproj -scheme Waymark -derivedDataPath apple/build/dd build
+open apple/build/dd/Build/Products/Debug/Waymark.app --args --data-dir /tmp/waymark-try
+```
+
+Leave out `--args --data-dir …` to open the same notes as the Tauri app (only one of the two can have them open at a time).
+
 ## License
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

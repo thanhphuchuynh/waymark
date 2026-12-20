@@ -1,0 +1,138 @@
+import SwiftUI
+import WaymarkKit
+
+struct SidebarView: View {
+    @Bindable var browser: Browser
+    @State private var naming: NotebookPrompt?
+    @State private var deleting: Notebook?
+
+    var body: some View {
+        List(selection: Binding(get: { browser.selection }, set: { item in
+            if let item { Task { await browser.select(item) } }
+        })) {
+            Section("Library") {
+                row(.allNotes, "All Notes", "tray.full")
+                row(.inbox, "Inbox", "tray")
+                Label { Text("Edited by agents") } icon: { Image(systemName: "sparkle").foregroundStyle(Accent.current) }
+                    .badge(library.count(.agents)).tag(SidebarItem.agents)
+            }
+            Section {
+                OutlineGroup(library.notebooks, children: \.childList) { book in
+                    Label { Text(book.name) } icon: { Image(systemName: "folder").foregroundStyle(.secondary) }
+                        .badge(library.count(.notebook(book.id)))
+                        .tag(SidebarItem.notebook(book.id))
+                        .contextMenu {
+                            Button("New Notebook Inside…") { naming = NotebookPrompt(parent: book.id) }
+                            Button("Rename…") { naming = NotebookPrompt(renaming: book) }
+                            Divider()
+                            Button("Delete…", role: .destructive) { deleting = book }
+                        }
+                }
+            } header: {
+                HStack {
+                    Text("Notebooks")
+                    Spacer()
+                    Button { naming = NotebookPrompt(parent: nil) } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless).help("New notebook")
+                }
+            }
+            Section("Statuses") {
+                ForEach(NoteStatus.allCases) { s in
+                    Label { Text(s.label) } icon: { Image(systemName: s.icon).foregroundStyle(s.color) }
+                        .badge(library.count(.status(s))).tag(SidebarItem.status(s))
+                }
+            }
+            if !library.tags.isEmpty {
+                Section("Tags") {
+                    ForEach(library.tags, id: \.name) { t in
+                        Label { Text("#\(t.name)") } icon: { Image(systemName: "number").foregroundStyle(.secondary) }.badge(library.count(.tag(t.name))).tag(SidebarItem.tag(t.name))
+                    }
+                }
+            }
+            Section {
+                row(.trash, "Trash", "trash")
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) { SyncStatusView().padding(10) }
+        .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: Binding(get: { naming?.name ?? "" }, set: { naming?.name = $0 }))
+            Button(naming?.renaming == nil ? "Create" : "Rename") { commit() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(deleting.map { "Delete “\($0.name)”?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete", role: .destructive) {
+                if let b = deleting { Task { await library.deleteNotebook(id: b.id); await browser.select(.allNotes) } }
+            }
+        } message: {
+            if let b = deleting {
+                let n = noteCount(in: b.id, books: library.notebooks, notes: library.allNotes)
+                Text(n == 1 ? "Its 1 note moves to Trash." : "Its \(n) notes move to Trash, including those in notebooks inside it.")
+            }
+        }
+    }
+
+    private func row(_ item: SidebarItem, _ title: String, _ icon: String) -> some View {
+        Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(.secondary) }.badge(library.count(item)).tag(item)
+    }
+
+    private func commit() {
+        guard let p = naming else { return }
+        let name = p.name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        Task {
+            if let b = p.renaming { await library.renameNotebook(id: b.id, name: name) }
+            else { await library.createNotebook(name: name, parent: p.parent) }
+        }
+    }
+}
+
+struct NotebookPrompt {
+    var parent: String?
+    var renaming: Notebook?
+    var name = ""
+    init(parent: String?) { self.parent = parent }
+    init(renaming: Notebook) { self.renaming = renaming; name = renaming.name }
+    var title: String { renaming == nil ? "New Notebook" : "Rename Notebook" }
+}
+
+/// The sync line at the bottom of the sidebar.
+struct SyncStatusView: View {
+    @Environment(\.openSettings) private var openSettings
+    @State private var unlocking = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let folderExists = library.sync?.folder.map { FileManager.default.fileExists(atPath: $0) } ?? true
+            let line = syncLine(library.sync, folderExists: folderExists, syncing: library.syncing, now: context.date)
+            HStack(alignment: .top, spacing: 8) {
+                Circle().fill(color(line.tone)).frame(width: 7, height: 7).padding(.top, 5)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(line.title).font(.caption.weight(.medium))
+                    Text(line.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    if let action = line.action { actionButton(action) }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .sheet(isPresented: $unlocking) { UnlockView(folder: library.sync?.folder ?? "") }
+    }
+
+    @ViewBuilder private func actionButton(_ a: SyncLine.Action) -> some View {
+        switch a {
+        case .setUp: Button("Set up sync…") { openSettings() }.buttonStyle(.link).font(.caption2)
+        case .unlock: Button("Unlock…") { unlocking = true }.buttonStyle(.link).font(.caption2)
+        case .locate, .details: Button(a == .locate ? "Locate…" : "Details…") { openSettings() }.buttonStyle(.link).font(.caption2)
+        }
+    }
+
+    private func color(_ t: SyncLine.Tone) -> Color {
+        switch t {
+        case .ok: Color(hex: 0x34a77d)
+        case .busy: Color(light: 0x2f7fd0, dark: 0x5aa9f0)
+        case .warning: .orange
+        case .error: .red
+        case .off: .secondary
+        }
+    }
+}
