@@ -43,5 +43,6 @@ cp "$GEN"/*.h "$OUT/headers/"
 cp "$GEN/waymark_core_ffiFFI.modulemap" "$OUT/headers/module.modulemap"
 xcodebuild -create-xcframework -library "$OUT/lib/libwaymark_ffi.a" -headers "$OUT/headers" \
   -output "$OUT/WaymarkCore.xcframework" >/dev/null
-cp "$GEN/waymark_core_ffi.swift" "$SRC/waymark_core_ffi.swift"
+# Copy only when it changed, so Xcode doesn't rebuild WaymarkKit on every app build.
+cmp -s "$GEN/waymark_core_ffi.swift" "$SRC/waymark_core_ffi.swift" || cp "$GEN/waymark_core_ffi.swift" "$SRC/waymark_core_ffi.swift"
 echo "build-core: $OUT/WaymarkCore.xcframework ($TARGETS)"

@@ -80,9 +80,11 @@ public final class Browser {
         await selectNote(m.id)
     }
 
-    /// The editor's whole text after a change. Edits are sent in order, one at a time.
-    public func edit(text: String) async {
-        guard let id = selectedNoteId else { return }
+    /// The editor's whole text after a change to note `id` (default: the selected one). Pass
+    /// the id the editor shows, so a keystroke racing a note switch lands in the right note.
+    /// Edits are sent in order, one at a time.
+    public func edit(text: String, in noteId: String? = nil) async {
+        guard let id = noteId ?? selectedNoteId else { return }
         lastTyped = .now
         let previous = queue
         let task = Task { @MainActor in

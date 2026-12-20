@@ -1,0 +1,166 @@
+import SwiftUI
+import WaymarkKit
+
+struct NoteDetailView: View {
+    @Bindable var browser: Browser
+    @AppStorage("editorFontSize") private var fontSize = 15.0
+    @AppStorage("lineWidth") private var lineWidth = LineWidth.wide.rawValue
+    @AppStorage("spellcheck") private var spellcheck = true
+
+    var body: some View {
+        if let note = browser.openNote {
+            VStack(alignment: .leading, spacing: 0) {
+                TitleField(note: note, browser: browser)
+                    .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
+                    .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
+                    .frame(maxWidth: .infinity)
+                PlainEditor(text: note.body, reloadToken: browser.reloadToken, fontSize: fontSize,
+                            lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck) { text in
+                    let id = note.meta.id
+                    Task { await browser.edit(text: text, in: id) }
+                }
+                .id(note.meta.id)
+            }
+            .toolbar { NoteToolbar(note: note.meta, browser: browser) }
+            .navigationTitle("")
+        } else {
+            Text("No note selected").font(.title3).foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+enum LineWidth: String, CaseIterable, Identifiable {
+    case narrow, wide, full
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+    var points: CGFloat? { switch self { case .narrow: 560; case .wide: 640; case .full: nil } }
+}
+
+/// The note's title: saved when you press Return or leave the field.
+struct TitleField: View {
+    let note: NoteWithVersion
+    let browser: Browser
+    @State private var title = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Untitled", text: $title, axis: .vertical)
+            .font(.system(size: 26, weight: .bold))
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .onSubmit(save)
+            .onChange(of: focused) { _, f in if !f { save() } }
+            .onAppear { title = note.meta.title }
+            .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
+    }
+
+    private func save() {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t != note.meta.title { Task { await browser.setTitle(t) } }
+    }
+}
+
+struct NoteToolbar: ToolbarContent {
+    let note: NoteMeta
+    let browser: Browser
+    @State private var tagsOpen = false
+    @State private var infoOpen = false
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Menu {
+                Picker("Status", selection: Binding(get: { note.status }, set: { s in Task { await browser.setStatus(s) } })) {
+                    Text("None").tag(NoteStatus?.none)
+                    ForEach(NoteStatus.allCases) { s in Label(s.label, systemImage: s.icon).tag(NoteStatus?.some(s)) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label { Text(note.status?.label ?? "No status") } icon: {
+                    Image(systemName: note.status?.icon ?? "circle").foregroundStyle(note.status?.color ?? .secondary)
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .help("Status")
+
+            Button { tagsOpen = true } label: {
+                Label(note.tags.isEmpty ? "Tags" : note.tags.map { "#\($0)" }.joined(separator: " "), systemImage: "number")
+                    .labelStyle(.titleAndIcon)
+            }
+            .help("Tags")
+            .popover(isPresented: $tagsOpen) { TagEditor(tags: note.tags) { t in Task { await browser.setTags(t) } } }
+
+            Button { infoOpen = true } label: { Label("Note info", systemImage: "info.circle") }
+                .help("Note info")
+                .popover(isPresented: $infoOpen) { NoteInfo(note: note) }
+
+            if let body = browser.openNote?.body {
+                ShareLink(item: body, subject: Text(note.title), preview: SharePreview(note.title.isEmpty ? "Untitled" : note.title))
+                    .help("Share")
+            }
+
+            Menu {
+                Button(note.pinned ? "Unpin" : "Pin") { Task { await browser.setPinned(!note.pinned) } }
+                MoveMenu(browser: browser)
+                Divider()
+                if note.trashed { Button("Restore") { Task { await browser.restore() } } }
+                else { Button("Move to Trash") { Task { await browser.trash() } } }
+            } label: { Label("More", systemImage: "ellipsis.circle") }
+            .help("More")
+        }
+    }
+}
+
+struct MoveMenu: View {
+    let browser: Browser
+    var body: some View {
+        Menu("Move to Notebook") {
+            Button("Inbox") { Task { await browser.move(toNotebook: nil) } }
+            Divider()
+            ForEach(flatNotebooks(library.notebooks), id: \.0.id) { book, depth in
+                Button(String(repeating: "   ", count: depth) + book.name) { Task { await browser.move(toNotebook: book.id) } }
+            }
+        }
+    }
+}
+
+struct TagEditor: View {
+    @State var tags: [String]
+    let save: ([String]) -> Void
+    @State private var new = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(tags, id: \.self) { t in
+                HStack {
+                    Text("#\(t)")
+                    Spacer()
+                    Button { tags.removeAll { $0 == t }; save(tags) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).help("Remove #\(t)")
+                }
+            }
+            TextField("Add tag", text: $new)
+                .onSubmit {
+                    let t = new.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                    if !t.isEmpty, !tags.contains(t) { tags.append(t); save(tags) }
+                    new = ""
+                }
+        }
+        .padding(12).frame(width: 220)
+    }
+}
+
+struct NoteInfo: View {
+    let note: NoteMeta
+    var body: some View {
+        Grid(alignment: .leading, verticalSpacing: 6) {
+            GridRow { Text("Created").foregroundStyle(.secondary); Text(date(note.createdAt)) }
+            GridRow { Text("Edited").foregroundStyle(.secondary); Text(date(note.updatedAt)) }
+            GridRow { Text("Notebook").foregroundStyle(.secondary); Text(notebookName(note.notebookId, in: library.notebooks) ?? "Inbox") }
+        }
+        .padding(12)
+    }
+    private func date(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+    }
+}
