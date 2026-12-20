@@ -1,0 +1,189 @@
+//! What both Waymark apps run around the vault: the vault lock, the agent endpoint, autosave,
+//! and sync and export scheduling. The Tauri app and the Mac app (through `waymark-ffi`) share it.
+mod export;
+mod sync;
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use waymark_core::{Error, Vault};
+
+pub use sync::SyncStatus;
+
+pub struct Options {
+    /// Keychain service for the sync key; `None` never touches the keychain (tests, WAYMARK_DATA_DIR).
+    pub keychain_service: Option<String>,
+    /// How long to wait for `waymark-mcp` to finish a call that holds the vault lock.
+    pub lock_wait: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Local,
+    Sync,
+    Agent,
+}
+
+/// Told about changes the UI didn't make itself. Called with no lock held.
+pub trait Listener: Send + Sync {
+    fn note_changed(&self, id: &str, source: Source);
+    fn notes_changed(&self);
+    fn sync_status_changed(&self, status: &SyncStatus);
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// Another Waymark app (or `waymark-mcp` mid-call) holds the vault.
+    VaultInUse,
+    Other(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::VaultInUse => f.write_str("Waymark is open in another app"),
+            OpenError::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+const READ_ONLY_TOOLS: [&str; 4] = ["search_notes", "read_note", "list_notebooks", "list_tags"];
+
+pub struct Runtime {
+    vault: Arc<Mutex<Vault>>,
+    listener: Arc<dyn Listener>,
+    sync: sync::SyncCtl,
+    export: export::ExportCtl,
+    save_error: Mutex<Option<String>>,
+    started: AtomicBool,
+    _lock: File,
+}
+
+impl Runtime {
+    /// Takes the vault lock (waiting up to `lock_wait`), opens the vault and starts the agent
+    /// endpoint. Call `start` to run autosave, sync and export in the background.
+    pub fn open(
+        dir: &Path,
+        opts: Options,
+        listener: Arc<dyn Listener>,
+    ) -> Result<Runtime, OpenError> {
+        let lock = match waymark_core::agent::lock_vault_waiting(dir, opts.lock_wait) {
+            Ok(f) => f,
+            Err(Error::Locked(_)) => return Err(OpenError::VaultInUse),
+            Err(e) => return Err(OpenError::Other(e.to_string())),
+        };
+        let vault = Arc::new(Mutex::new(
+            Vault::open(dir).map_err(|e| OpenError::Other(e.to_string()))?,
+        ));
+        let (v, l) = (vault.clone(), listener.clone());
+        // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
+        if let Err(e) = waymark_core::agent::serve(dir, move |agent, tool, args| {
+            let out = waymark_core::tools::call_as(
+                &mut v.lock().unwrap_or_else(|p| p.into_inner()),
+                agent,
+                tool,
+                args,
+            );
+            if !READ_ONLY_TOOLS.contains(&tool) {
+                let id = args["id"].as_str().map(String::from).or_else(|| {
+                    out.as_ref()
+                        .ok()
+                        .and_then(|s| s.strip_prefix("Created note "))
+                        .map(String::from)
+                });
+                match id {
+                    Some(id) => l.note_changed(&id, Source::Agent),
+                    None => l.notes_changed(),
+                }
+            }
+            out
+        }) {
+            eprintln!("waymark: agent endpoint unavailable: {e}");
+        }
+        Ok(Runtime {
+            sync: sync::SyncCtl::load(dir, opts.keychain_service),
+            export: export::ExportCtl::load(dir),
+            vault,
+            listener,
+            save_error: Mutex::new(None),
+            started: AtomicBool::new(false),
+            _lock: lock,
+        })
+    }
+
+    pub fn vault(&self) -> Arc<Mutex<Vault>> {
+        self.vault.clone()
+    }
+
+    fn lock_vault(&self) -> std::sync::MutexGuard<'_, Vault> {
+        self.vault.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Every 500 ms: save in-memory edits (a crash loses at most that much typing), run sync
+    /// when due, refresh the export mirror when edits settled. Runs until the process ends.
+    pub fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let rt = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let Some(rt) = rt.upgrade() else { return };
+                rt.autosave();
+                rt.sync_tick();
+                rt.export_tick(false);
+            }
+        });
+    }
+
+    /// Writes edits still held in memory and refreshes the export mirror. Call on quit.
+    pub fn shutdown(&self) {
+        if let Err(e) = self.lock_vault().flush() {
+            eprintln!("waymark: could not save on exit: {e}");
+        }
+        self.export_tick(true);
+    }
+
+    /// Writes in-memory edits to disk; a failure is kept for `save_error` instead of being dropped.
+    pub fn autosave(&self) {
+        let mut v = self.lock_vault();
+        if v.has_unsaved() {
+            *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = v
+                .flush()
+                .err()
+                .map(|e| format!("Couldn't save your notes: {e}"));
+        }
+    }
+
+    /// Last autosave error, until a save succeeds.
+    pub fn save_error(&self) -> Option<String> {
+        self.save_error.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Re-export the mirror now (`now`) or only when edits happened and have settled.
+    pub fn export_tick(&self, now: bool) {
+        self.export.tick(&mut self.lock_vault(), now);
+    }
+
+    pub fn export_markdown(
+        &self,
+        folder: &Path,
+        mirror: bool,
+    ) -> Result<waymark_core::ExportReport, String> {
+        self.export.export(&mut self.lock_vault(), folder, mirror)
+    }
+
+    pub fn export_status(&self) -> Option<PathBuf> {
+        self.export.mirror()
+    }
+
+    pub fn export_stop_mirror(&self) -> Result<(), String> {
+        self.export.stop()
+    }
+}
