@@ -124,3 +124,20 @@ fn unknown_tools_and_protocol_versions_follow_the_spec() {
     );
     assert_eq!(out[1]["error"]["code"], -32602);
 }
+
+#[test]
+fn edits_are_recorded_under_the_clients_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = session(
+        dir.path(),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "  Claude Code ", "version": "1" } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "create_note", "arguments": { "title": "named" } } }),
+        ],
+    );
+    let id = text(&out[1])
+        .trim_start_matches("Created note ")
+        .to_string();
+    let mut v = waymark_core::Vault::open(dir.path()).unwrap();
+    assert_eq!(v.agent_edits(&id).unwrap()[0].agent, "Claude Code");
+}

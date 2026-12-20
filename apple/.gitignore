@@ -1,0 +1,4 @@
+build/
+.build/
+WaymarkKit/Sources/WaymarkKit/waymark_core_ffi.swift
+*.xcodeproj/xcuserdata/

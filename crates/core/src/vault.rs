@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Result, Store,
-    TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+    AgentEdit, Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook,
+    Result, Store, TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -203,15 +203,19 @@ impl Vault {
         base: Option<&str>,
     ) -> Result<(NoteMeta, String)> {
         let doc = self.doc(id)?;
-        let mut version = doc.apply_changes_at(changes, base, now_ms())?;
-        if doc.meta().agent {
-            let current = version == doc.version();
-            doc.set_agent(false);
-            if current {
-                version = doc.version(); // the flag is meta, not text: the editor's text is still current
-            }
-        }
+        let version = doc.apply_changes_at(changes, base, now_ms())?;
         Ok((self.touch(id)?, version))
+    }
+
+    /// Agent changes the user hasn't reviewed yet, oldest first.
+    pub fn agent_edits(&mut self, id: &str) -> Result<Vec<AgentEdit>> {
+        Ok(self.doc(id)?.agent_edits())
+    }
+
+    /// Keep: accepts every unreviewed agent change to the note.
+    pub fn keep_agent_edits(&mut self, id: &str) -> Result<NoteMeta> {
+        self.doc(id)?.review_agent_edits();
+        self.save(id)
     }
 
     pub fn note_with_version(&mut self, id: &str) -> Result<(String, String)> {
@@ -222,9 +226,6 @@ impl Vault {
     pub fn set_title(&mut self, id: &str, title: &str) -> Result<NoteMeta> {
         let doc = self.doc(id)?;
         doc.set_title(title, now_ms());
-        if doc.meta().agent {
-            doc.set_agent(false);
-        }
         self.touch(id)
     }
 
@@ -256,9 +257,6 @@ impl Vault {
         }
         let doc = self.doc(id)?;
         doc.patch_meta(&patch, now_ms());
-        if doc.meta().agent {
-            doc.set_agent(false); // the user's own change; agent tools re-mark after this
-        }
         self.save(id)
     }
 

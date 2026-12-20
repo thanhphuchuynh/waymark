@@ -1,0 +1,28 @@
+[package]
+name = "waymark-ffi"
+version = "0.1.0"
+description = "UniFFI surface over waymark-core and waymark-runtime, for the Swift Mac app"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib", "lib"]
+name = "waymark_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+waymark-core = { path = "../core" }
+waymark-runtime = { path = "../runtime" }
+uniffi = "0.33"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"

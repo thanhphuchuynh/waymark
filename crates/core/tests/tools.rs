@@ -5,6 +5,87 @@ fn call(v: &mut Vault, name: &str, args: serde_json::Value) -> Result<String> {
     tools::call(v, name, &args)
 }
 
+fn vault() -> (tempfile::TempDir, Vault) {
+    let d = tempfile::tempdir().unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    (d, v)
+}
+
+fn create(v: &mut Vault, title: &str, body: &str) -> String {
+    call(v, "create_note", json!({ "title": title, "body": body }))
+        .unwrap()
+        .trim_start_matches("Created note ")
+        .to_string()
+}
+
+#[test]
+fn an_agent_edit_records_who_and_both_versions() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "one\ntwo\n");
+    let before = v.note_with_version(&id).unwrap().1;
+    tools::call_as(
+        &mut v,
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "one\nTWO\n" }),
+    )
+    .unwrap();
+    let edits = v.agent_edits(&id).unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].agent, "An agent");
+    assert_eq!(edits[1].agent, "Claude Code");
+    assert_eq!(edits[1].before, before);
+    // `after` is the text version right after the change; adding the record itself moves the
+    // note's version on once more (meta, not text).
+    assert_ne!(edits[1].after, edits[1].before);
+}
+
+#[test]
+fn typing_does_not_accept_an_agent_edit_but_keep_does() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "a\n");
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "x".into(),
+        }],
+    )
+    .unwrap();
+    assert!(v.note(&id).unwrap().0.agent);
+    assert_eq!(v.agent_edits(&id).unwrap().len(), 1);
+    assert!(!v.keep_agent_edits(&id).unwrap().agent);
+    assert!(!v.note(&id).unwrap().0.agent);
+    assert!(v.agent_edits(&id).unwrap().is_empty());
+}
+
+#[test]
+fn only_the_last_twenty_agent_edits_are_kept() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Log", "");
+    for i in 0..25 {
+        call(
+            &mut v,
+            "update_note",
+            json!({ "id": id, "append": format!("l{i}") }),
+        )
+        .unwrap();
+    }
+    assert_eq!(v.agent_edits(&id).unwrap().len(), 20);
+}
+
+#[test]
+fn reading_and_searching_record_nothing() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "a");
+    v.keep_agent_edits(&id).unwrap();
+    call(&mut v, "read_note", json!({ "id": id })).unwrap();
+    call(&mut v, "search_notes", json!({ "query": "plan" })).unwrap();
+    assert!(v.agent_edits(&id).unwrap().is_empty());
+    assert!(!v.note(&id).unwrap().0.agent);
+}
+
 #[test]
 fn agent_can_create_find_read_and_update_notes() {
     let dir = tempfile::tempdir().unwrap();
@@ -46,7 +127,10 @@ fn agent_can_create_find_read_and_update_notes() {
     assert!(v.note(&id).unwrap().0.agent, "agent edits are marked");
 
     v.set_title(&id, "Deploy steps (reviewed)").unwrap(); // the user edits it in the app
-    assert!(!v.note(&id).unwrap().0.agent, "a user edit clears the mark");
+    assert!(
+        v.note(&id).unwrap().0.agent,
+        "a user edit does not accept the agent's change"
+    );
 
     assert!(
         call(&mut v, "list_notebooks", json!({}))
@@ -169,7 +253,7 @@ fn a_rejected_create_leaves_nothing_behind() {
 }
 
 #[test]
-fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
+fn the_users_own_tag_or_status_change_keeps_the_agent_mark() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     let out = call(&mut v, "create_note", json!({ "title": "t" })).unwrap();
@@ -182,7 +266,8 @@ fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
         },
     )
     .unwrap();
-    assert!(!v.note(&id).unwrap().0.agent);
+    assert!(v.note(&id).unwrap().0.agent);
+    v.keep_agent_edits(&id).unwrap();
     call(
         &mut v,
         "set_status",
@@ -199,7 +284,7 @@ fn the_users_own_tag_or_status_change_clears_the_agent_mark() {
 fn the_agent_endpoint_refuses_huge_lines_and_uses_a_random_token() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
-    let ep = waymark_core::agent::serve(dir.path(), |_, _| Ok("ok".into())).unwrap();
+    let ep = waymark_core::agent::serve(dir.path(), |_, _, _| Ok("ok".into())).unwrap();
     assert_eq!(ep.token.len(), 64);
     assert!(
         ep.token.chars().all(|c| c.is_ascii_hexdigit()),
@@ -216,4 +301,64 @@ fn the_agent_endpoint_refuses_huge_lines_and_uses_a_random_token() {
         Ok(_) => assert!(line.contains("too long"), "{line}"),
         Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
     }
+}
+
+fn serve_vault(dir: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<Vault>> {
+    let v = std::sync::Arc::new(std::sync::Mutex::new(Vault::open(dir).unwrap()));
+    let h = v.clone();
+    waymark_core::agent::serve(dir, move |agent, tool, args| {
+        tools::call_as(&mut h.lock().unwrap(), agent, tool, args)
+    })
+    .unwrap();
+    v
+}
+
+#[test]
+fn the_endpoint_passes_the_agent_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = serve_vault(dir.path());
+    let out = waymark_core::agent::call_app(
+        dir.path(),
+        "Claude Code",
+        "create_note",
+        &json!({ "title": "x" }),
+    )
+    .unwrap()
+    .unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    assert_eq!(
+        v.lock().unwrap().agent_edits(&id).unwrap()[0].agent,
+        "Claude Code"
+    );
+}
+
+#[test]
+fn a_request_without_a_name_is_an_agent() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let v = serve_vault(dir.path());
+    let ep: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("app-endpoint.json")).unwrap())
+            .unwrap();
+    let s =
+        std::net::TcpStream::connect(("127.0.0.1", ep["port"].as_u64().unwrap() as u16)).unwrap();
+    // The shape an older waymark-mcp sends: no "agent" field.
+    writeln!(
+        &s,
+        "{}",
+        json!({ "token": ep["token"], "tool": "create_note", "args": { "title": "old" } })
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let id = reply["ok"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("Created note ")
+        .to_string();
+    assert_eq!(
+        v.lock().unwrap().agent_edits(&id).unwrap()[0].agent,
+        "An agent"
+    );
 }

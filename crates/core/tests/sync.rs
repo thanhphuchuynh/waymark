@@ -388,3 +388,57 @@ fn devices_are_listed_and_an_old_one_can_be_forgotten() {
         "can't forget this device"
     );
 }
+
+#[test]
+fn agent_records_travel_with_sync() {
+    let mut t = two();
+    let out = tools::call_as(
+        &mut t.a,
+        "Claude Code",
+        "create_note",
+        &serde_json::json!({ "title": "From A" }),
+    )
+    .unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).unwrap().0.agent);
+    assert_eq!(
+        t.b.agent_edits(&id).unwrap().last().unwrap().agent,
+        "Claude Code"
+    );
+}
+
+#[test]
+fn undo_reverts_agent_edits_made_on_two_devices() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "a\nb\nc\nd\n")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    tools::call_as(
+        &mut t.a,
+        "Agent A",
+        "update_note",
+        &serde_json::json!({ "id": id, "body": "a\nB\nc\nd\n" }),
+    )
+    .unwrap();
+    tools::call_as(
+        &mut t.b,
+        "Agent B",
+        "update_note",
+        &serde_json::json!({ "id": id, "body": "a\nb\nc\nD\n" }),
+    )
+    .unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(t.a.note(&id).unwrap().1, "a\nB\nc\nD\n");
+    assert_eq!(t.a.can_undo_agent_edit(&id).unwrap(), UndoCheck::Ready);
+    t.a.undo_agent_edit(&id).unwrap();
+    assert_eq!(
+        t.a.note(&id).unwrap().1,
+        "a\nb\nc\nd\n",
+        "both agents' edits are reverted"
+    );
+}

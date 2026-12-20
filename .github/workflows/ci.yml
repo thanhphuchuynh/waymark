@@ -38,3 +38,13 @@ jobs:
         working-directory: app
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  mac-core:
+    # The Swift bridge to the Rust core (apple/WaymarkKit).
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: apple/scripts/build-core.sh
+      - run: swift test --package-path apple/WaymarkKit
