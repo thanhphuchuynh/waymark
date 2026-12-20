@@ -1,6 +1,6 @@
 # Waymark for Mac — design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-20
 Date: 2026-12-20
 Mockups: https://claude.ai/artifact/QZThPjza898MaK3phnrQCj (boards MacMain, MacCapture, MacShare, MacStates)
 
