@@ -13,7 +13,7 @@ Tauri app on the same Rust core (`crates/core`, `waymark-core`); nothing about n
 encryption or agents is rewritten.
 
 Success: a developer who uses Bear or Apple Notes opens Waymark for Mac and it behaves like
-one of those apps (windows, menus, text editing, Spotlight, Share), while keeping Waymark's
+one of those apps (windows, menus, text editing, Spotlight), while keeping Waymark's
 own strengths: plain Markdown, statuses, encrypted sync to a folder they own, and coding
 agents that can read and edit notes.
 
@@ -24,8 +24,8 @@ agents that can read and edit notes.
 - Bear-style three columns: sidebar, note list, editor. Native window tabs and windows.
 - An editor that **styles Markdown as you type**: headings large, bold bold, the `#`, `**`,
   `[[ ]]` marks faded but still real, editable text. No preview pane.
-- Mac features in v1: Spotlight, a Share extension, quick capture (global ⌃⌥Space + menu bar
-  icon), drag and drop.
+- Mac features in v1: Spotlight, quick capture (global ⌃⌥Space + menu bar icon), drag and
+  drop. The Share extension waits for a signed build (§11).
 - Agent edits are visible and reversible: who changed a note, which lines, Show changes,
   Undo agent edit.
 - Every state in the MacStates board exists: first launch, locked vault, each sync status,
@@ -39,6 +39,8 @@ agents that can read and edit notes.
   binding layer are written so iOS can reuse them).
 - Split panes inside one window (window tabs and separate windows cover "two notes at once").
 - Mac App Store distribution.
+- The Share extension, until there is an Apple Developer account (user's decision,
+  2026-12-20: unsigned for now).
 - Any change to the sync format, encryption, or the MCP tool list.
 
 ## Anti-goals
@@ -74,7 +76,6 @@ app/             Tauri app; its src-tauri now calls waymark-runtime instead of i
                  sync.rs / export.rs
 apple/           NEW Xcode project (generated from apple/project.yml with XcodeGen)
   Waymark/              the app target (SwiftUI)
-  WaymarkShare/         Share extension target
   WaymarkKit/           Swift package: generated bindings + VaultStore + Markdown styler
   scripts/build-core.sh builds waymark-ffi for arm64+x86_64, makes
                         WaymarkCore.xcframework and the Swift bindings
@@ -115,7 +116,7 @@ project, SwiftPM alone cannot build them.
   signed by the same team.
 - The main app is **not sandboxed** (Developer ID, not App Store). It needs direct access to
   the vault folder, the lock `waymark-mcp` also uses, and a loopback port for the agent
-  endpoint. Only the Share extension is sandboxed. My call.
+  endpoint. My call. (The deferred Share extension would be sandboxed.)
 - Settings are per app, per Mac: the Mac app uses `UserDefaults` (native, per computer). My
   call; the Tauri `settings.json` plan is unaffected.
 
@@ -168,7 +169,7 @@ Today the core only records `agent: bool` on a note. v1 needs:
   edits. Sort menu: date edited (default), date created, title. Search field searches the
   selected sidebar item; the no-results state offers "Search all notebooks". Query syntax is
   the core's (`tag:` `status:` `book:`). Dates: relative today, weekday this week, else date.
-- **Toolbar:** status pop-up button, the note's tags with "+ tag", Share, Note info, More.
+- **Toolbar:** status pop-up button, the note's tags with "+ tag", Share (the system share menu, sending a note out), Note info, More.
 - **Amber** (the accent) is reserved for agent marks and the selected list row. Statuses and
   icons never use it.
 - Light and dark follow the system. Accent colour is a setting (same four as the mockup).
@@ -233,7 +234,11 @@ Today the core only records `agent: bool` on a note. v1 needs:
   Setting: "Show notes in Spotlight": On (title and preview) / Titles only / Off. Default On.
   My call; it says so next to the switch.
 
-### 11. Share extension (board MacShare, right)
+### 11. Share extension (board MacShare, right) — deferred
+
+**Not in v1.** App extensions and App Groups need a signed app with an Apple Team ID, and the
+user chose to ship unsigned for now. Keep the mockup and this section as the plan for when
+the account exists. No `WaymarkShare` target, no App Group, no inbox import in v1.
 
 - `WaymarkShare` accepts URLs, plain text and images. Sheet: title (page title), quote
   (selected text), link, notebook (default Inbox), tag chips, Cancel / Save.
@@ -273,10 +278,13 @@ Spotlight (§10), Export (folder, keep up to date).
   runner, then `xcodebuild test`.
 - Tests: Rust tests for runtime and ffi (move the existing Tauri sync/export tests with the
   code); Swift Testing for `Library`, the Markdown styler (input text → attribute runs), the
-  edit-to-`TextChange` mapping (emoji, CRLF, IME composition), and share-inbox import; one
+  edit-to-`TextChange` mapping (emoji, CRLF, IME composition); one
   UI test that types, quits, relaunches and reads the note back.
-- **Distribution (needs the user's decision, see Open questions):** Share extensions and App
-  Groups need a signed app with an Apple Team ID.
+- **Distribution: unsigned for now** (user's decision, 2026-12-20). The app is ad-hoc signed
+  (`codesign -s -`), installed through the Homebrew cask, which avoids most of the Gatekeeper
+  warning. Known cost: an ad-hoc signature changes with every build, so macOS may ask once
+  per update before the app can read its Keychain item. The README says so. When an account
+  exists: Developer ID signing, notarisation, then §11.
 - The release is a DMG plus a Homebrew cask. The bundle id is `app.waymark.mac`.
   The Tauri app keeps shipping for Windows and Linux. Its macOS build stays buildable for
   contributors but is not released. My call. Changing `release.yml`, the Homebrew cask and
@@ -289,11 +297,6 @@ Spotlight (§10), Export (folder, keep up to date).
 - No new sync format, no new encryption, no new MCP tools.
 - Keychain is never touched in tests (`WAYMARK_DATA_DIR` turns it off, as today).
 - Open source, MIT/Apache like the rest; no closed dependencies.
-
-## Open questions (theirs)
-
-1. Signing: the Mac app needs an Apple Developer account ($99/yr) for the Share extension,
-   App Group and notarisation, against the earlier "unsigned at first" decision.
 
 ## Left to the builder
 
