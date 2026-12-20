@@ -375,3 +375,50 @@ fn unreadable_notes_are_reported_to_the_ui() {
     let (_app, w) = app(dir.path());
     assert_eq!(invoke(&w, "vault_problems", json!({})), json!(["0198-bad"]));
 }
+
+#[test]
+fn in_this_app_the_users_own_edit_clears_the_agent_dot() {
+    // The Tauri app has no Keep / Undo review yet, so editing a note accepts the agent's change.
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let id = |r: Result<String, String>| r.unwrap().trim_start_matches("Created note ").to_string();
+    let a = id(waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "a" }),
+    )
+    .unwrap());
+    let b = id(waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "b" }),
+    )
+    .unwrap());
+    let c = id(waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "c" }),
+    )
+    .unwrap());
+    let e = invoke(
+        &w,
+        "apply_edit",
+        json!({ "id": a, "changes": [{ "from": 0, "to": 0, "insert": "x" }] }),
+    );
+    assert_eq!(e["meta"]["agent"], false);
+    assert_eq!(
+        invoke(&w, "set_title", json!({ "id": b, "title": "B" }))["agent"],
+        false
+    );
+    assert_eq!(
+        invoke(
+            &w,
+            "update_meta",
+            json!({ "id": c, "patch": { "pinned": true } })
+        )["agent"],
+        false
+    );
+}

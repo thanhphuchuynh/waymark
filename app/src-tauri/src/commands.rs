@@ -14,6 +14,16 @@ fn with<T>(v: &State<VaultState>, f: impl FnOnce(&mut Vault) -> waymark_core::Re
     f(&mut vault).map_err(|e| e.to_string())
 }
 
+/// This app has no Keep / Undo review yet: the user's own change to a note accepts the
+/// agent's (the Mac app reviews them instead; see waymark_core::Vault::keep_agent_edits).
+fn accept(v: &mut Vault, id: &str, meta: NoteMeta) -> waymark_core::Result<NoteMeta> {
+    if meta.agent {
+        v.keep_agent_edits(id)
+    } else {
+        Ok(meta)
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteWithBody {
@@ -54,8 +64,16 @@ pub fn apply_edit(
     base: Option<String>,
 ) -> Res<Edited> {
     with(&v, |v| {
-        v.apply_edit_at(&id, &changes, base.as_deref())
-            .map(|(meta, version)| Edited { meta, version })
+        let (meta, mut version) = v.apply_edit_at(&id, &changes, base.as_deref())?;
+        if !meta.agent {
+            return Ok(Edited { meta, version });
+        }
+        let current = version == v.note_with_version(&id)?.1;
+        let meta = v.keep_agent_edits(&id)?;
+        if current {
+            version = v.note_with_version(&id)?.1; // the mark is meta, not text: the editor's text is still current
+        }
+        Ok(Edited { meta, version })
     })
 }
 
@@ -70,12 +88,16 @@ pub fn add_image(v: State<VaultState>, request: tauri::ipc::Request<'_>) -> Res<
 
 #[tauri::command(async)]
 pub fn set_title(v: State<VaultState>, id: String, title: String) -> Res<NoteMeta> {
-    with(&v, |v| v.set_title(&id, &title))
+    with(&v, |v| {
+        v.set_title(&id, &title).and_then(|m| accept(v, &id, m))
+    })
 }
 
 #[tauri::command(async)]
 pub fn update_meta(v: State<VaultState>, id: String, patch: MetaPatch) -> Res<NoteMeta> {
-    with(&v, |v| v.update_meta(&id, &patch))
+    with(&v, |v| {
+        v.update_meta(&id, &patch).and_then(|m| accept(v, &id, m))
+    })
 }
 
 #[tauri::command(async)]

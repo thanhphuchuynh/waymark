@@ -199,24 +199,6 @@ impl NoteDoc {
         Ok(fork.get_text("body").to_string())
     }
 
-    /// Sets the body to `body` as an edit made at `version`, then merges it in: changes made
-    /// after `version` elsewhere in the text survive.
-    pub fn set_body_at(&mut self, version: &str, body: &str, now: i64) -> Result<()> {
-        let mut fork = NoteDoc {
-            doc: self
-                .doc
-                .fork_at(&parse_version(version)?)
-                .map_err(loro_err)?,
-        };
-        fork.set_body(body, now);
-        let updates = fork
-            .doc
-            .export(ExportMode::updates(&self.doc.oplog_vv()))
-            .map_err(loro_err)?;
-        self.doc.import(&updates).map_err(loro_err)?;
-        Ok(())
-    }
-
     pub fn apply_changes(&mut self, changes: &[TextChange], now: i64) -> Result<()> {
         let text = self.doc.get_text("body");
         let units: Vec<u16> = text.to_string().encode_utf16().collect();

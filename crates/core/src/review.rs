@@ -63,38 +63,87 @@ fn diff(a: &str, b: &str) -> Vec<DiffLine> {
     out
 }
 
-/// Indices of lines in the diff's new text (`Added`) or old text (`Removed`) that changed.
-fn touched(d: &[DiffLine], kind: DiffKind) -> Vec<usize> {
-    let (mut idx, mut out) = (0, vec![]);
-    for l in d {
-        if l.kind == kind {
-            out.push(idx);
-        }
-        // Count lines of the side we index: new side for Added, old side for Removed.
-        if l.kind == DiffKind::Same || l.kind == kind {
-            idx += 1;
+/// `diff(a, x)` seen from `a`'s lines: which of them are gone in `x`, and which lines `x`
+/// inserts before each of them (index `a.len()` = at the end).
+struct Delta {
+    removed: Vec<bool>,
+    inserted: Vec<Vec<String>>,
+}
+
+fn delta(a: &str, x: &str) -> Delta {
+    let n = a.lines().count();
+    let mut d = Delta {
+        removed: vec![false; n],
+        inserted: vec![vec![]; n + 1],
+    };
+    let mut k = 0;
+    for l in diff(a, x) {
+        match l.kind {
+            DiffKind::Same => k += 1,
+            DiffKind::Removed => {
+                d.removed[k] = true;
+                k += 1
+            }
+            DiffKind::Added => d.inserted[k].push(l.text),
         }
     }
-    out
+    d
+}
+
+/// `text` with the change `before → after` taken back, at line level. `None` when `text`
+/// changed one of the lines that change wrote (the user edited the agent's lines since).
+fn revert(before: &str, after: &str, text: &str) -> Option<String> {
+    let lines: Vec<&str> = after.lines().collect();
+    let (agent, user) = (delta(after, before), delta(after, text));
+    let mut out: Vec<String> = vec![];
+    for k in 0..=lines.len() {
+        out.extend(user.inserted[k].iter().cloned());
+        out.extend(agent.inserted[k].iter().cloned());
+        if k < lines.len() {
+            match (agent.removed[k], user.removed[k]) {
+                (true, true) => return None,
+                (true, false) | (false, true) => {}
+                (false, false) => out.push(lines[k].to_string()),
+            }
+        }
+    }
+    let mut s = out.join("\n");
+    if !out.is_empty() && (text.ends_with('\n') || before.ends_with('\n')) {
+        s.push('\n');
+    }
+    Some(s)
 }
 
 impl Vault {
-    /// (before of the oldest, after of the newest) unreviewed agent edit.
-    fn agent_span(&mut self, id: &str) -> Result<Option<(String, String)>> {
-        let edits = self.agent_edits(id)?;
-        Ok(match (edits.first(), edits.last()) {
-            (Some(f), Some(l)) => Some((f.before.clone(), l.after.clone())),
-            _ => None,
-        })
+    /// The note's text with every unreviewed agent change taken back (newest first), keeping
+    /// the user's own edits. `Ok(None)`: the user changed lines an agent wrote.
+    fn without_agent_changes(&mut self, id: &str) -> Result<Option<String>> {
+        let doc = self.doc(id)?;
+        let mut text = doc.body();
+        for e in doc.agent_edits().iter().rev() {
+            match revert(&doc.body_at(&e.before)?, &doc.body_at(&e.after)?, &text) {
+                Some(t) => text = t,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(text))
     }
 
     /// The agent's unreviewed changes as lines, with one unchanged line around each change.
     pub fn agent_changes(&mut self, id: &str) -> Result<Vec<DiffLine>> {
-        let Some((before, after)) = self.agent_span(id)? else {
+        let edits = self.agent_edits(id)?;
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
             return Ok(vec![]);
         };
-        let doc = self.doc(id)?;
-        let d = diff(&doc.body_at(&before)?, &doc.body_at(&after)?);
+        let (from, to) = match self.without_agent_changes(id)? {
+            Some(t) => (t, self.doc(id)?.body()),
+            // The user rewrote agent lines: show what the agents did, as they did it.
+            None => {
+                let doc = self.doc(id)?;
+                (doc.body_at(&first.before)?, doc.body_at(&last.after)?)
+            }
+        };
+        let d = diff(&from, &to);
         let near = |i: usize| {
             (i.saturating_sub(1)..=(i + 1).min(d.len().saturating_sub(1)))
                 .any(|k| d[k].kind != DiffKind::Same)
@@ -107,39 +156,31 @@ impl Vault {
     }
 
     pub fn can_undo_agent_edit(&mut self, id: &str) -> Result<UndoCheck> {
-        let Some((before, after)) = self.agent_span(id)? else {
+        if self.agent_edits(id)?.is_empty() {
             return Ok(UndoCheck::NothingToUndo);
-        };
-        let doc = self.doc(id)?;
-        let at_after = doc.body_at(&after)?;
-        let agent = touched(&diff(&doc.body_at(&before)?, &at_after), DiffKind::Added);
-        let user = touched(&diff(&at_after, &doc.body()), DiffKind::Removed);
-        Ok(if agent.iter().any(|l| user.contains(l)) {
-            UndoCheck::UserEditedSince
-        } else {
-            UndoCheck::Ready
+        }
+        Ok(match self.without_agent_changes(id)? {
+            Some(_) => UndoCheck::Ready,
+            None => UndoCheck::UserEditedSince,
         })
     }
 
-    /// Reverts the agent's unreviewed text changes, keeping the user's later edits elsewhere.
-    /// A note the agent created goes to Trash.
+    /// Takes back the agents' unreviewed text changes, keeping the user's edits. A note an
+    /// agent created that holds nothing of the user's goes to Trash.
     pub fn undo_agent_edit(&mut self, id: &str) -> Result<NoteMeta> {
-        match self.can_undo_agent_edit(id)? {
-            UndoCheck::Ready => {}
-            UndoCheck::UserEditedSince => return Err(Error::Invalid(REFUSED.into())),
-            UndoCheck::NothingToUndo => {
-                return Err(Error::Invalid("There's no agent change to undo.".into()));
-            }
+        if self.agent_edits(id)?.is_empty() {
+            return Err(Error::Invalid("There's no agent change to undo.".into()));
         }
-        let (before, after) = self.agent_span(id)?.expect("checked");
+        let Some(text) = self.without_agent_changes(id)? else {
+            return Err(Error::Invalid(REFUSED.into()));
+        };
+        let created = self.agent_edits(id)?[0].before.is_empty();
         let doc = self.doc(id)?;
-        if before.is_empty() {
-            doc.review_agent_edits();
+        doc.set_body(&text, now_ms());
+        doc.review_agent_edits();
+        if created && text.trim().is_empty() {
             return self.trash_note(id);
         }
-        let old = doc.body_at(&before)?;
-        doc.set_body_at(&after, &old, now_ms())?;
-        doc.review_agent_edits();
         self.save(id)
     }
 }

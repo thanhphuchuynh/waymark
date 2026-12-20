@@ -149,3 +149,105 @@ fn undoing_a_note_the_agent_created_moves_it_to_trash() {
     let id = out.trim_start_matches("Created note ").to_string();
     assert!(v.undo_agent_edit(&id).unwrap().trashed);
 }
+
+fn body(v: &mut Vault, id: &str) -> String {
+    v.note(id).unwrap().1
+}
+
+#[test]
+fn undo_keeps_the_users_typing_between_two_agent_edits() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v); // a B c d
+    let end = body(&mut v, &id).encode_utf16().count();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: end,
+            to: end,
+            insert: "USER\n".into(),
+        }],
+    )
+    .unwrap();
+    tools::call_as(
+        &mut v,
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "a\nB\nC\nd\nUSER\n" }),
+    )
+    .unwrap();
+    assert_eq!(v.can_undo_agent_edit(&id).unwrap(), UndoCheck::Ready);
+    v.undo_agent_edit(&id).unwrap();
+    assert_eq!(body(&mut v, &id), "a\nb\nc\nd\nUSER\n");
+}
+
+#[test]
+fn show_changes_does_not_credit_the_users_lines_to_the_agent() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v);
+    let end = body(&mut v, &id).encode_utf16().count();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: end,
+            to: end,
+            insert: "USER\n".into(),
+        }],
+    )
+    .unwrap();
+    tools::call_as(
+        &mut v,
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "a\nB\nC\nd\nUSER\n" }),
+    )
+    .unwrap();
+    let changes = v.agent_changes(&id).unwrap();
+    assert!(
+        changes
+            .iter()
+            .all(|l| l.text != "USER" || l.kind == DiffKind::Same),
+        "{changes:?}"
+    );
+    assert!(changes.contains(&line(DiffKind::Added, "C")));
+}
+
+#[test]
+fn an_agent_editing_its_own_line_twice_can_still_be_undone() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v); // b -> B
+    tools::call_as(
+        &mut v,
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "a\nBee\nc\nd\n" }),
+    )
+    .unwrap();
+    assert_eq!(v.can_undo_agent_edit(&id).unwrap(), UndoCheck::Ready);
+    v.undo_agent_edit(&id).unwrap();
+    assert_eq!(body(&mut v, &id), "a\nb\nc\nd\n");
+}
+
+#[test]
+fn undoing_an_agent_created_note_keeps_what_the_user_added() {
+    let (_d, mut v) = vault();
+    let out = tools::call_as(
+        &mut v,
+        "Claude Code",
+        "create_note",
+        &json!({ "title": "x", "body": "hi\n" }),
+    )
+    .unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 3,
+            to: 3,
+            insert: "mine\n".into(),
+        }],
+    )
+    .unwrap();
+    let meta = v.undo_agent_edit(&id).unwrap();
+    assert!(!meta.trashed, "the user's text is in it");
+    assert_eq!(body(&mut v, &id), "mine\n");
+}
