@@ -101,9 +101,10 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
                     Arc::new(Mutex::new(waymark_core::Vault::open(&dir)?));
                 let (v, handle) = (vault.clone(), app.clone());
                 // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
-                if let Err(e) = waymark_core::agent::serve(&dir, move |tool, args| {
-                    let out = waymark_core::tools::call(
+                if let Err(e) = waymark_core::agent::serve(&dir, move |agent, tool, args| {
+                    let out = waymark_core::tools::call_as(
                         &mut v.lock().unwrap_or_else(|p| p.into_inner()),
+                        agent,
                         tool,
                         args,
                     );

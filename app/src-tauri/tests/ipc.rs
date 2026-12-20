@@ -230,9 +230,13 @@ fn agents_reach_the_running_app_and_need_its_token() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
     let (_app, w) = app(dir.path());
-    let reply =
-        waymark_core::agent::call_app(dir.path(), "create_note", &json!({ "title": "via app" }))
-            .expect("app listening");
+    let reply = waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "via app" }),
+    )
+    .expect("app listening");
     assert!(reply.unwrap().starts_with("Created note"));
     let notes = invoke(&w, "list_notes", json!({ "filter": { "trashed": false } }));
     assert_eq!(notes[0]["meta"]["title"], "via app");
@@ -346,7 +350,7 @@ fn only_agent_writes_tell_the_ui_to_refresh() {
         "listener works"
     );
     let call = |tool: &str, args: Value| {
-        waymark_core::agent::call_app(dir.path(), tool, &args)
+        waymark_core::agent::call_app(dir.path(), "test-agent", tool, &args)
             .unwrap()
             .unwrap()
     };

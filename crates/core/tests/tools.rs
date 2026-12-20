@@ -284,7 +284,7 @@ fn the_users_own_tag_or_status_change_keeps_the_agent_mark() {
 fn the_agent_endpoint_refuses_huge_lines_and_uses_a_random_token() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
-    let ep = waymark_core::agent::serve(dir.path(), |_, _| Ok("ok".into())).unwrap();
+    let ep = waymark_core::agent::serve(dir.path(), |_, _, _| Ok("ok".into())).unwrap();
     assert_eq!(ep.token.len(), 64);
     assert!(
         ep.token.chars().all(|c| c.is_ascii_hexdigit()),
@@ -301,4 +301,64 @@ fn the_agent_endpoint_refuses_huge_lines_and_uses_a_random_token() {
         Ok(_) => assert!(line.contains("too long"), "{line}"),
         Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset),
     }
+}
+
+fn serve_vault(dir: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<Vault>> {
+    let v = std::sync::Arc::new(std::sync::Mutex::new(Vault::open(dir).unwrap()));
+    let h = v.clone();
+    waymark_core::agent::serve(dir, move |agent, tool, args| {
+        tools::call_as(&mut h.lock().unwrap(), agent, tool, args)
+    })
+    .unwrap();
+    v
+}
+
+#[test]
+fn the_endpoint_passes_the_agent_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = serve_vault(dir.path());
+    let out = waymark_core::agent::call_app(
+        dir.path(),
+        "Claude Code",
+        "create_note",
+        &json!({ "title": "x" }),
+    )
+    .unwrap()
+    .unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    assert_eq!(
+        v.lock().unwrap().agent_edits(&id).unwrap()[0].agent,
+        "Claude Code"
+    );
+}
+
+#[test]
+fn a_request_without_a_name_is_an_agent() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let v = serve_vault(dir.path());
+    let ep: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("app-endpoint.json")).unwrap())
+            .unwrap();
+    let s =
+        std::net::TcpStream::connect(("127.0.0.1", ep["port"].as_u64().unwrap() as u16)).unwrap();
+    // The shape an older waymark-mcp sends: no "agent" field.
+    writeln!(
+        &s,
+        "{}",
+        json!({ "token": ep["token"], "tool": "create_note", "args": { "title": "old" } })
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let id = reply["ok"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("Created note ")
+        .to_string();
+    assert_eq!(
+        v.lock().unwrap().agent_edits(&id).unwrap()[0].agent,
+        "An agent"
+    );
 }
