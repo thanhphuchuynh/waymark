@@ -1,0 +1,112 @@
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use waymark_ffi::*;
+
+#[derive(Default)]
+struct Rec(Mutex<Vec<String>>);
+impl SessionListener for Rec {
+    fn note_changed(&self, id: String, source: ChangeSource) {
+        self.0.lock().unwrap().push(format!("{id} {source:?}"));
+    }
+    fn notes_changed(&self) {}
+    fn sync_status_changed(&self, _: SyncState) {}
+}
+
+fn open(dir: &std::path::Path) -> (Arc<Session>, Arc<Rec>) {
+    let rec = Arc::new(Rec::default());
+    (
+        Session::open(dir.to_string_lossy().into(), false, rec.clone()).unwrap(),
+        rec,
+    )
+}
+
+fn edit(from: u32, to: u32, insert: &str) -> TextEdit {
+    TextEdit {
+        from,
+        to,
+        insert: insert.into(),
+    }
+}
+
+#[test]
+fn open_create_edit_and_read_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let n = s.create_note(None).unwrap();
+    s.apply_edit(n.id.clone(), vec![edit(0, 0, "héllo 👋")], None)
+        .unwrap();
+    assert_eq!(s.note(n.id).unwrap().body, "héllo 👋");
+}
+
+#[test]
+fn edit_offsets_are_utf16() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    s.apply_edit(id.clone(), vec![edit(0, 0, "👋x")], None)
+        .unwrap();
+    s.apply_edit(id.clone(), vec![edit(2, 3, "y")], None)
+        .unwrap();
+    assert_eq!(s.note(id).unwrap().body, "👋y");
+}
+
+#[test]
+fn second_session_is_vault_in_use() {
+    let d = tempfile::tempdir().unwrap();
+    let _first = open(d.path());
+    let second = Session::open(
+        d.path().to_string_lossy().into(),
+        false,
+        Arc::new(Rec::default()),
+    );
+    assert!(matches!(second, Err(WaymarkError::VaultInUse)));
+}
+
+#[test]
+fn listener_hears_agent_edits() {
+    let d = tempfile::tempdir().unwrap();
+    let (_s, rec) = open(d.path());
+    let out = waymark_core::agent::call_app(
+        d.path(),
+        "Claude Code",
+        "create_note",
+        &json!({ "title": "x" }),
+    )
+    .unwrap()
+    .unwrap();
+    let id = out.trim_start_matches("Created note ");
+    assert_eq!(*rec.0.lock().unwrap(), vec![format!("{id} Agent")]);
+}
+
+#[test]
+fn undo_agent_edit_round_trips_through_the_ffi_types() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    s.apply_edit(id.clone(), vec![edit(0, 0, "a\nb\n")], None)
+        .unwrap();
+    waymark_core::agent::call_app(
+        d.path(),
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "a\nB\n" }),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(s.note(id.clone()).unwrap().meta.agent);
+    let kinds: Vec<DiffKind> = s
+        .agent_changes(id.clone())
+        .unwrap()
+        .into_iter()
+        .map(|l| l.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![DiffKind::Same, DiffKind::Removed, DiffKind::Added]
+    );
+    assert_eq!(s.agent_edits(id.clone()).unwrap()[0].agent, "Claude Code");
+    s.undo_agent_edit(id.clone()).unwrap();
+    assert_eq!(s.note(id.clone()).unwrap().body, "a\nb\n");
+    assert_eq!(s.can_undo_agent_edit(id).unwrap(), UndoCheck::NothingToUndo);
+}
