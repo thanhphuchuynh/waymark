@@ -1,7 +1,7 @@
 import SwiftUI
 import WaymarkKit
 
-enum SettingsTab: String { case general, editor, sync, agents, export }
+enum SettingsTab: String { case general, editor, sync, spotlight, agents, export }
 
 /// The error's own words: the core's messages are written for people.
 func describe(_ error: Error) -> String {
@@ -20,6 +20,7 @@ struct SettingsView: View {
             GeneralPane().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general.rawValue)
             EditorPane().tabItem { Label("Editor", systemImage: "textformat") }.tag(SettingsTab.editor.rawValue)
             SyncPane().tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag(SettingsTab.sync.rawValue)
+            SpotlightPane().tabItem { Label("Spotlight", systemImage: "magnifyingglass") }.tag(SettingsTab.spotlight.rawValue)
             AgentsPane().tabItem { Label("Agents", systemImage: "sparkle") }.tag(SettingsTab.agents.rawValue)
             ExportPane().tabItem { Label("Export", systemImage: "square.and.arrow.up") }.tag(SettingsTab.export.rawValue)
         }

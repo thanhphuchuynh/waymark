@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         Task { await library.open(dataDir: dir, keychain: keychain) }
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
+        SpotlightService.start()
     }
 
     /// Saves queued typing and titles in every window first, then the core's buffers.

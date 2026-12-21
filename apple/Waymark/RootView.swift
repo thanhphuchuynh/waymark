@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftUI
 import WaymarkKit
 
@@ -35,6 +36,10 @@ struct MainView: View {
         }
         .focusedSceneValue(\.browser, browser)
         // Like Apple Notes and Bear: open with the most recent note selected.
+        // A Spotlight result was opened.
+        .onContinueUserActivity(CSSearchableItemActionType) { a in
+            library.openRequest = a.userInfo?[CSSearchableItemActivityIdentifier] as? String
+        }
         // The menu bar or Spotlight asked for a note.
         .onChange(of: library.openRequest, initial: true) { _, id in
             guard let id else { return }
