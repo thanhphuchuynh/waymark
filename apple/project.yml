@@ -43,7 +43,7 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          "$SRCROOT/scripts/build-core.sh"
+          "$SRCROOT/scripts/build-core.sh" ${WAYMARK_CORE_ARGS:-}
     postBuildScripts:
       - name: Bundle waymark-mcp
         basedOnDependencyAnalysis: false
