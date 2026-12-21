@@ -46,6 +46,17 @@ enum QuickCaptureWindow {
 final class CapturePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+
+    /// Esc hides the panel wherever the focus is (the title's field editor would otherwise keep it),
+    /// except while an input method is composing text.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53,
+           (firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
+            orderOut(nil)
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 struct QuickCaptureView: View {

@@ -71,6 +71,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: brew install xcodegen
       - name: Mac app (universal DMG)
+        shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
           dmg=$(apple/scripts/package.sh --universal "$version" | tail -1)

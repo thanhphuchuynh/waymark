@@ -5,6 +5,7 @@ import Testing
 @Test func titleFromHeadingOrFileName() {
     #expect(importTitle(text: "intro\n# Plan  \nbody", fileName: "x.md") == "Plan")
     #expect(importTitle(text: "no heading", fileName: "meeting notes.txt") == "meeting notes")
+    #expect(importTitle(text: "# Plan\r\nbody line\r\nmore", fileName: "x.md") == "Plan")
 }
 
 @MainActor @Test func filesImportIntoTheSelectedNotebook() async throws {

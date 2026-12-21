@@ -1,3 +1,4 @@
+import CoreSpotlight
 import AppKit
 import SwiftUI
 import WaymarkKit
@@ -11,6 +12,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await library.open(dataDir: dir, keychain: keychain) }
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
         SpotlightService.start()
+    }
+
+    /// A Spotlight result was opened, even before any window exists: the first ready window opens it.
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard userActivity.activityType == CSSearchableItemActionType,
+              let id = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return false }
+        library.openRequest = id
+        return true
     }
 
     /// Saves queued typing and titles in every window first, then the core's buffers.
@@ -41,6 +51,8 @@ struct WaymarkApp: App {
     var body: some Scene {
         WindowGroup(id: "main") {
             RootView()
+                // Spotlight results go to an existing window instead of opening a new one.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .tint(Accent(rawValue: accent)?.color ?? Accent.amber.color)
                 .frame(minWidth: 820, minHeight: 480)
         }

@@ -47,12 +47,25 @@ public final class SpotlightSync {
     private let defaults: UserDefaults
     private var indexed: [String: Int64] = [:]   // note id → updatedAt it was indexed at
     private var lastMode: SpotlightMode?
+    private var running: Task<Void, Never>?
 
     public init(library: Library, index: SpotlightIndex, defaults: UserDefaults = .standard) {
         self.library = library; self.index = index; self.defaults = defaults
     }
 
+    /// One sync at a time: a call waits for the one in progress, then runs with the current
+    /// setting, so a sync that started before "Off" can't re-add previews after it.
     public func sync() async {
+        let previous = running
+        let task = Task { @MainActor in
+            await previous?.value
+            await self.run()
+        }
+        running = task
+        await task.value
+    }
+
+    private func run() async {
         let mode = SpotlightMode(rawValue: defaults.string(forKey: "spotlight") ?? "") ?? .on
         if mode != lastMode {
             // First run (clears anything left from before) or a changed setting: start over.

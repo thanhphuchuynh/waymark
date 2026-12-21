@@ -10,6 +10,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 if [ -n "$UNIVERSAL" ]; then ARCHS="arm64 x86_64"; CORE="--universal"; else ARCHS="$(uname -m)"; CORE=""; fi
 
+# The Swift package needs the core built before Xcode can even resolve it (apple/build is git-ignored).
+apple/scripts/build-core.sh $CORE
 (cd apple && xcodegen generate -q)
 xcodebuild -project apple/Waymark.xcodeproj -scheme Waymark -configuration Release \
   -derivedDataPath apple/build/release -quiet \

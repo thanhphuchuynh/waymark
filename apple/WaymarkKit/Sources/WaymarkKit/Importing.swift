@@ -13,8 +13,8 @@ public enum ImportError: Error, Equatable {
 
 /// "# First heading" → that heading; else the file name without its extension.
 public func importTitle(text: String, fileName: String) -> String {
-    for line in text.split(separator: "\n", omittingEmptySubsequences: true) where line.hasPrefix("# ") {
-        let t = line.dropFirst(2).trimmingCharacters(in: .whitespaces)
+    for line in text.split(whereSeparator: \.isNewline) where line.hasPrefix("# ") {
+        let t = line.dropFirst(2).trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty { return t }
     }
     return (fileName as NSString).deletingPathExtension

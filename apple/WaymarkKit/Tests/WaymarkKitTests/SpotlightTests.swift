@@ -37,3 +37,26 @@ final class FakeIndex: SpotlightIndex, @unchecked Sendable {
     d.set(SpotlightMode.off.rawValue, forKey: "spotlight"); await s.sync()
     #expect(idx.items.isEmpty)
 }
+
+/// An index that is slow to accept items, so a second sync can start while the first is mid-way.
+final class SlowIndex: SpotlightIndex, @unchecked Sendable {
+    var items: [String: SpotlightEntry] = [:]
+    func index(_ e: [SpotlightEntry]) async {
+        try? await Task.sleep(for: .milliseconds(200))
+        for x in e { items[x.id] = x }
+    }
+    func delete(_ ids: [String]) async { for i in ids { items[i] = nil } }
+    func deleteAll() async { items = [:] }
+}
+
+@MainActor @Test func turningSpotlightOffDuringASyncLeavesNothing() async throws {
+    let d = suite(); let lib = await openLibrary(); let b = Browser(library: lib); let idx = SlowIndex()
+    let s = SpotlightSync(library: lib, index: idx, defaults: d)
+    await b.createNote(); await b.edit(text: "secret"); await lib.refresh()
+    let first = Task { await s.sync() }
+    try await Task.sleep(for: .milliseconds(50))
+    d.set(SpotlightMode.off.rawValue, forKey: "spotlight")
+    await s.sync()
+    await first.value
+    #expect(idx.items.isEmpty)
+}
