@@ -25,6 +25,8 @@ public final class Browser {
     public private(set) var pendingReload: Reload?
     /// The open note's unreviewed agent edits; `nil` when there are none.
     public private(set) var agentReview: AgentReview?
+    /// The review sheet is open (the agent bar and Note › Show Changes open it).
+    public var showingChanges = false
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults

@@ -45,6 +45,9 @@ struct WaymarkApp: App {
         .windowResizability(.contentMinSize)
         .commands { WaymarkCommands() }
 
+        Window("Markdown & Shortcuts", id: "help") { HelpWindow() }
+            .defaultSize(width: 640, height: 720)
+
         Settings {
             SettingsView()
                 .tint(Accent(rawValue: accent)?.color ?? Accent.amber.color)

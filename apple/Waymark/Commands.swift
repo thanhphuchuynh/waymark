@@ -4,6 +4,7 @@ import WaymarkKit
 
 struct WaymarkCommands: Commands {
     @FocusedValue(\.browser) private var browser
+    @FocusedValue(\.editor) private var editor
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @AppStorage("settingsTab") private var settingsTab = SettingsTab.general.rawValue
@@ -28,10 +29,26 @@ struct WaymarkCommands: Commands {
             if let browser { MoveMenu(browser: browser).disabled(note == nil) }
             Button(note?.pinned == true ? "Unpin" : "Pin") { Task { await browser?.setPinned(!(note?.pinned ?? false)) } }
                 .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(note == nil)
+            Button("Show Changes") { browser?.showingChanges = true }
+                .disabled(browser?.agentReview == nil)
             Divider()
             // No ⌘⌫ here: in the editor it deletes to the start of the line. The note list handles it.
             Button("Move to Trash") { Task { await browser?.trash() } }
                 .disabled(note == nil || note?.trashed == true)
+        }
+        CommandMenu("Format") {
+            Group {
+                Button("Heading 1") { editor?.run { setHeading($0, selection: $1, level: 1) } }.keyboardShortcut("1")
+                Button("Heading 2") { editor?.run { setHeading($0, selection: $1, level: 2) } }.keyboardShortcut("2")
+                Button("Heading 3") { editor?.run { setHeading($0, selection: $1, level: 3) } }.keyboardShortcut("3")
+                Divider()
+                Button("Bold") { editor?.run { wrap($0, selection: $1, marker: "**") } }.keyboardShortcut("b")
+                Button("Italic") { editor?.run { wrap($0, selection: $1, marker: "_") } }.keyboardShortcut("i")
+                Button("Code") { editor?.run { wrap($0, selection: $1, marker: "`") } }.keyboardShortcut("e")
+                Button("Link") { editor?.run { makeLink($0, selection: $1) } }.keyboardShortcut("k")
+                Button("Checkbox") { editor?.run { toggleTask($0, selection: $1) } }.keyboardShortcut("l", modifiers: [.command, .shift])
+            }
+            .disabled(editor?.textView == nil)
         }
         SidebarCommands()
         CommandGroup(after: .sidebar) {
@@ -44,6 +61,7 @@ struct WaymarkCommands: Commands {
             }
         }
         CommandGroup(replacing: .help) {
+            Button("Markdown & Shortcuts") { openWindow(id: "help") }
             Button("Connect an Agent…") { settings(.agents) }
         }
     }

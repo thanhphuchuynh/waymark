@@ -46,6 +46,13 @@ rpc create_note '{"title":"Hello from an agent","body":"Written by the smoke tes
 grep -q "Created note" "$OUT/create.json" || { echo "smoke: create_note failed"; cat "$OUT/create.json"; exit 1; }
 shot after-agent 2
 
+# The app opens the note it shows first; an agent then rewrites it with styled Markdown.
+NOTE=$(sed -n 's/.*Created note \([A-Za-z0-9-]*\).*/\1/p' "$OUT/create.json" | head -1)
+BODY='Written by the smoke test.\n\n# Styled heading\nSome **bold**, _italic_ and `code`, and a [[Hello from an agent]] link.\n\n- [ ] A task\n- [x] A finished task\n\n```sh\necho fenced\n```\n'
+rpc update_note "{\"id\":\"$NOTE\",\"body\":\"$BODY\"}" > "$OUT/update.json"
+grep -q 'Updated note' "$OUT/update.json" || { echo "smoke: update_note failed"; cat "$OUT/update.json"; exit 1; }
+shot editor 2
+
 osascript -e 'tell application id "app.waymark.mac" to quit' >/dev/null 2>&1 || kill $PID
 i=0; while kill -0 $PID 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done
 kill -0 $PID 2>/dev/null && { echo "smoke: app didn't quit"; exit 1; }

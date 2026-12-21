@@ -16,6 +16,12 @@ struct NoteDetailView: View {
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
+                if let r = browser.agentReview {
+                    AgentBar(review: r, browser: browser, showChanges: $browser.showingChanges)
+                        .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity, alignment: .leading)
+                        .padding(.horizontal, 24).padding(.bottom, 6)
+                        .frame(maxWidth: .infinity)
+                }
                 StyledEditor(noteId: note.meta.id, initialText: note.body, reload: browser.pendingReload,
                              agentLines: browser.agentReview?.lines ?? [], fontSize: fontSize,
                              lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck,
@@ -24,6 +30,9 @@ struct NoteDetailView: View {
             }
             .toolbar { NoteToolbar(note: note.meta, browser: browser) }
             .focusedSceneValue(\.editor, editor)
+            .sheet(isPresented: $browser.showingChanges) {
+                if let r = browser.agentReview { ReviewSheet(review: r, browser: browser) }
+            }
             .navigationTitle("")
         } else {
             Text("No note selected").font(.title3).foregroundStyle(.tertiary)

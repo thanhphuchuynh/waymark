@@ -229,7 +229,7 @@ struct StyledEditor: NSViewRepresentable {
             for line in agentLineRanges(text as NSString) {
                 let r = NSIntersectionRange(line, range)
                 guard r.length > 0 else { continue }
-                storage.addAttributes([.wmAgent: true, .backgroundColor: NSColor(Accent.current).withAlphaComponent(0.12)], range: r)
+                storage.addAttribute(.wmAgent, value: true, range: r)   // the fragment draws tint and dot
             }
             storage.endEditing()
         }
