@@ -29,6 +29,9 @@ struct SettingsView: View {
 
 struct GeneralPane: View {
     @AppStorage("accent") private var accent = Accent.amber.rawValue
+    @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
+    @State private var shortcut = KeyCombo.load(.standard)
+    @State private var shortcutError: String?
     var body: some View {
         Form {
             LabeledContent("Accent colour") {
@@ -43,6 +46,17 @@ struct GeneralPane: View {
                 }
             }
             Text("Used for agent marks and the selected note.").font(.caption).foregroundStyle(.secondary)
+            Toggle("Show Waymark in the menu bar", isOn: $showMenuBarIcon)
+            LabeledContent("Quick note shortcut") {
+                ShortcutRecorder(combo: shortcut) { k in
+                    if HotKey.shared.register(k, action: { QuickCaptureWindow.toggle() }) {
+                        k.save(.standard); shortcut = k; shortcutError = nil
+                    } else {
+                        shortcutError = "That shortcut is in use by another app."
+                    }
+                }
+            }
+            if let shortcutError { Text(shortcutError).font(.caption).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
     }
