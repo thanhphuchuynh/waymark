@@ -19,6 +19,8 @@ struct WaymarkCommands: Commands {
             Button("Quick Note (\(KeyCombo.load(.standard).display))") { QuickCaptureWindow.show() }
         }
         CommandGroup(after: .importExport) {
+            Button("Import…") { if let browser { chooseAndImport(into: browser) } }
+                .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(browser == nil)
             Button("Export as Markdown…") { settings(.export) }
         }
         CommandMenu("Note") {

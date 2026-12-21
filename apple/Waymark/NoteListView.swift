@@ -18,6 +18,7 @@ struct NoteListView: View {
             }
             ForEach(notes, id: \.meta.id) { n in
                 NoteRow(note: n).tag(n.meta.id).contextMenu { menu(n.meta) }
+                    .draggable(n.meta.id)
             }
         }
         .overlay {
@@ -25,6 +26,13 @@ struct NoteListView: View {
                 if browser.query.isEmpty { EmptyNotebookView(name: name, browser: browser) }
                 else { NoResultsView(name: name, browser: browser) }
             }
+        }
+        // Markdown or text files dropped on the list become notes here.
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter { $0.isFileURL && importExtensions.contains($0.pathExtension.lowercased()) }
+            guard !files.isEmpty else { return false }
+            Task { await runImport(files, into: browser) }
+            return true
         }
         .onDeleteCommand {
             if browser.openNote?.meta.trashed == false { Task { await browser.trash() } }
