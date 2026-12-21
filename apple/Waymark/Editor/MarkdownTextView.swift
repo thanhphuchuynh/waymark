@@ -6,6 +6,12 @@ import WaymarkKit
 final class MarkdownTextView: NSTextView {
     /// Stores image bytes and returns the Markdown that shows them.
     var storeImage: ((Data) async -> String?)?
+    /// Esc hands control back (quick capture hides) instead of opening completions.
+    var onEscape: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { super.cancelOperation(sender) }
+    }
 
     // MARK: Images
 

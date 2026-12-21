@@ -12,7 +12,7 @@ struct SidebarView: View {
         })) {
             Section("Library") {
                 row(.allNotes, "All Notes", "tray.full")
-                row(.inbox, "Inbox", "tray")
+                row(.inbox, "Inbox", "tray").noteDrop(.inbox, browser)
                 Label { Text("Edited by agents") } icon: { Image(systemName: "sparkle").foregroundStyle(Accent.current) }
                     .badge(library.count(.agents)).tag(SidebarItem.agents)
             }
@@ -21,6 +21,7 @@ struct SidebarView: View {
                     Label { Text(book.name) } icon: { Image(systemName: "folder").foregroundStyle(.secondary) }
                         .badge(library.count(.notebook(book.id)))
                         .tag(SidebarItem.notebook(book.id))
+                        .noteDrop(.notebook(book.id), browser)
                         .contextMenu {
                             Button("New Notebook Inside…") { naming = NotebookPrompt(parent: book.id) }
                             Button("Rename…") { naming = NotebookPrompt(renaming: book) }
@@ -40,6 +41,7 @@ struct SidebarView: View {
                 ForEach(NoteStatus.allCases) { s in
                     Label { Text(s.label) } icon: { Image(systemName: s.icon).foregroundStyle(s.color) }
                         .badge(library.count(.status(s))).tag(SidebarItem.status(s))
+                        .noteDrop(.status(s), browser)
                 }
             }
             if !library.tags.isEmpty {
@@ -50,7 +52,7 @@ struct SidebarView: View {
                 }
             }
             Section {
-                row(.trash, "Trash", "trash")
+                row(.trash, "Trash", "trash").noteDrop(.trash, browser)
             }
         }
         .listStyle(.sidebar)
@@ -133,6 +135,16 @@ struct SyncStatusView: View {
         case .warning: .orange
         case .error: .red
         case .off: .secondary
+        }
+    }
+}
+
+extension View {
+    /// Accepts notes dragged from the list (their ids): moves, sets the status or trashes them.
+    func noteDrop(_ target: SidebarItem, _ browser: Browser) -> some View {
+        dropDestination(for: String.self) { ids, _ in
+            Task { for id in ids { await browser.move(note: id, to: target) } }
+            return !ids.isEmpty
         }
     }
 }

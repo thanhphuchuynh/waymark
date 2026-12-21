@@ -16,6 +16,10 @@ public final class Library {
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
+    /// A note the menu bar or Spotlight asks a window to open; the window clears it.
+    public var openRequest: String?
+    /// Runs after each successful refresh (the app keeps Spotlight current from it).
+    @ObservationIgnored public var onRefresh: (@MainActor () -> Void)?
 
     @ObservationIgnored public let listener: SessionListener
     @ObservationIgnored private let relay: Relay
@@ -78,6 +82,7 @@ public final class Library {
             (notebooks, tags, allNotes, sync, unreadable, saveError) = r
             // Notes arrived (an agent, sync): the welcome screen has done its job.
             if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
+            onRefresh?()
         } catch {
             lastError = String(describing: error)
         }
@@ -173,5 +178,12 @@ extension Library {
     public var noteTitles: [String] {
         allNotes.filter { !$0.meta.trashed && !$0.meta.title.isEmpty }.map(\.meta.title)
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+}
+
+extension Library {
+    /// The newest untrashed notes, for the menu bar.
+    public func recentNotes(_ n: Int) -> [NoteSummary] {
+        Array(allNotes.filter { !$0.meta.trashed }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
     }
 }

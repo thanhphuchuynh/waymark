@@ -35,8 +35,22 @@ struct MainView: View {
         }
         .focusedSceneValue(\.browser, browser)
         // Like Apple Notes and Bear: open with the most recent note selected.
+        // The menu bar or Spotlight asked for a note. Claimed at once so only one window opens it;
+        // `opening` keeps the most-recent-note default below from racing it.
+        .onChange(of: library.openRequest, initial: true) { _, id in
+            guard let id else { return }
+            library.openRequest = nil
+            opening = id
+            Task {
+                if !browser.visibleNotes.contains(where: { $0.meta.id == id }) { await browser.select(.allNotes) }
+                await browser.selectNote(id)
+                opening = nil
+            }
+        }
         .onChange(of: browser.visibleNotes.first?.meta.id, initial: true) { _, first in
-            if browser.selectedNoteId == nil, let first { Task { await browser.selectNote(first) } }
+            if browser.selectedNoteId == nil, opening == nil, library.openRequest == nil, let first {
+                Task { await browser.selectNote(first) }
+            }
         }
         .sheet(isPresented: Binding(get: { library.sync?.locked == true && !dismissedUnlock },
                                     set: { if !$0 { dismissedUnlock = true } })) {
@@ -45,6 +59,7 @@ struct MainView: View {
     }
 
     @State private var dismissedUnlock = false
+    @State private var opening: String?
 }
 
 extension FocusedValues {

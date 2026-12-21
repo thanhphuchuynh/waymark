@@ -15,8 +15,12 @@ struct WaymarkCommands: Commands {
                 .keyboardShortcut("n").disabled(browser == nil)
             Button("New Tab") { newTab() }.keyboardShortcut("t")
             Button("New Window") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .shift])
+            // The global shortcut is Carbon's, so it's shown in the title rather than as a key equivalent.
+            Button("Quick Note (\(KeyCombo.load(.standard).display))") { QuickCaptureWindow.show() }
         }
         CommandGroup(after: .importExport) {
+            Button("Import…") { if let browser { chooseAndImport(into: browser) } }
+                .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(browser == nil)
             Button("Export as Markdown…") { settings(.export) }
         }
         CommandMenu("Note") {

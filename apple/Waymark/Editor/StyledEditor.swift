@@ -39,6 +39,9 @@ struct StyledEditor: NSViewRepresentable {
     let spellcheck: Bool
     let browser: Browser?        // nil: read-only (the help window)
     var controller: EditorController? = nil
+    /// For text that isn't a note yet (quick capture): makes it editable and reports each change.
+    var onText: ((String) -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -63,7 +66,8 @@ struct StyledEditor: NSViewRepresentable {
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
         tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]
-        tv.isEditable = browser != nil
+        tv.isEditable = browser != nil || onText != nil
+        tv.onEscape = onEscape
         tv.string = initialText
         tv.delegate = context.coordinator
         tv.textLayoutManager?.delegate = context.coordinator
@@ -144,6 +148,7 @@ struct StyledEditor: NSViewRepresentable {
         func textDidChange(_ n: Notification) {
             guard let tv, !tv.hasMarkedText() else { return }
             parent.browser?.type(text: tv.string, in: parent.noteId)
+            parent.onText?(tv.string)
             scheduleRestyle()
             // Just typed "[[": offer note titles.
             if let p = wikiPrefix(tv.string, cursor: tv.selectedRange().location), p.length == 0 {

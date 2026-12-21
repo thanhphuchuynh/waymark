@@ -1,7 +1,7 @@
 import SwiftUI
 import WaymarkKit
 
-enum SettingsTab: String { case general, editor, sync, agents, export }
+enum SettingsTab: String { case general, editor, sync, spotlight, agents, export }
 
 /// The error's own words: the core's messages are written for people.
 func describe(_ error: Error) -> String {
@@ -20,6 +20,7 @@ struct SettingsView: View {
             GeneralPane().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general.rawValue)
             EditorPane().tabItem { Label("Editor", systemImage: "textformat") }.tag(SettingsTab.editor.rawValue)
             SyncPane().tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag(SettingsTab.sync.rawValue)
+            SpotlightPane().tabItem { Label("Spotlight", systemImage: "magnifyingglass") }.tag(SettingsTab.spotlight.rawValue)
             AgentsPane().tabItem { Label("Agents", systemImage: "sparkle") }.tag(SettingsTab.agents.rawValue)
             ExportPane().tabItem { Label("Export", systemImage: "square.and.arrow.up") }.tag(SettingsTab.export.rawValue)
         }
@@ -29,6 +30,9 @@ struct SettingsView: View {
 
 struct GeneralPane: View {
     @AppStorage("accent") private var accent = Accent.amber.rawValue
+    @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
+    @State private var shortcut = KeyCombo.load(.standard)
+    @State private var shortcutError: String?
     var body: some View {
         Form {
             LabeledContent("Accent colour") {
@@ -43,6 +47,17 @@ struct GeneralPane: View {
                 }
             }
             Text("Used for agent marks and the selected note.").font(.caption).foregroundStyle(.secondary)
+            Toggle("Show Waymark in the menu bar", isOn: $showMenuBarIcon)
+            LabeledContent("Quick note shortcut") {
+                ShortcutRecorder(combo: shortcut) { k in
+                    if HotKey.shared.register(k, action: { QuickCaptureWindow.toggle() }) {
+                        k.save(.standard); shortcut = k; shortcutError = nil
+                    } else {
+                        shortcutError = "That shortcut is in use by another app."
+                    }
+                }
+            }
+            if let shortcutError { Text(shortcutError).font(.caption).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
     }

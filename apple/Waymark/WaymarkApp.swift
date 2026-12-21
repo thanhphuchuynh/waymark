@@ -1,3 +1,4 @@
+import CoreSpotlight
 import AppKit
 import SwiftUI
 import WaymarkKit
@@ -9,6 +10,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         Task { await library.open(dataDir: dir, keychain: keychain) }
+        _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
+        SpotlightService.start()
+    }
+
+    /// A Spotlight result was opened, even before any window exists: the first ready window opens it.
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard userActivity.activityType == CSSearchableItemActionType,
+              let id = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return false }
+        library.openRequest = id
+        return true
     }
 
     /// Saves queued typing and titles in every window first, then the core's buffers.
@@ -34,16 +46,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct WaymarkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @AppStorage("accent") private var accent = Accent.amber.rawValue
+    @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
 
     var body: some Scene {
         WindowGroup(id: "main") {
             RootView()
+                // Spotlight results go to an existing window instead of opening a new one.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .tint(Accent(rawValue: accent)?.color ?? Accent.amber.color)
                 .frame(minWidth: 820, minHeight: 480)
         }
         .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
         .commands { WaymarkCommands() }
+
+        MenuBarExtra("Waymark", systemImage: "square.stack.3d.up.fill", isInserted: $showMenuBarIcon) { MenuBarMenu() }
 
         Window("Markdown & Shortcuts", id: "help") { HelpWindow() }
             .defaultSize(width: 640, height: 720)

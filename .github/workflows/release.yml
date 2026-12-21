@@ -1,5 +1,6 @@
 # Push a tag like v0.1.0 to build unsigned installers for every desktop OS into a draft release.
-# Signing later: add APPLE_* / WINDOWS_* secrets and tauri-action picks them up; nothing else changes.
+# macOS ships the native Swift app (job `mac`); Windows and Linux ship the Tauri app (job `build`).
+# Signing later: add WINDOWS_* secrets for tauri-action, and an Apple identity to apple/scripts/package.sh.
 name: Release
 on:
   push:
@@ -14,8 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            args: --target universal-apple-darwin
           - os: windows-latest
             args: ''
           - os: ubuntu-22.04
@@ -29,8 +28,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
         with:
@@ -55,28 +52,33 @@ jobs:
         shell: bash
         run: |
           ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            cargo build --release -p waymark-mcp --target aarch64-apple-darwin
-            cargo build --release -p waymark-mcp --target x86_64-apple-darwin
-            lipo -create -output waymark-mcp target/aarch64-apple-darwin/release/waymark-mcp target/x86_64-apple-darwin/release/waymark-mcp
-            name="waymark-mcp-macos-universal"
-            mv waymark-mcp "$name"
-          else
-            cargo build --release -p waymark-mcp
-            name="waymark-mcp-$(echo $RUNNER_OS | tr A-Z a-z)-$(uname -m)$ext"
-            cp "target/release/waymark-mcp$ext" "$name"
-          fi
+          cargo build --release -p waymark-mcp
+          name="waymark-mcp-$(echo $RUNNER_OS | tr A-Z a-z)-$(uname -m)$ext"
+          cp "target/release/waymark-mcp$ext" "$name"
           gh release upload "${{ github.ref_name }}" "$name" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Homebrew cask with the real checksum
-        if: runner.os == 'macOS'
+
+  mac:
+    # After `build`, so the draft release tauri-action creates already exists.
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install xcodegen
+      - name: Mac app (universal DMG)
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          dmg=$(ls target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          dmg=$(apple/scripts/package.sh --universal "$version" | tail -1)
+          lipo -create -output waymark-mcp-macos-universal \
+            target/aarch64-apple-darwin/release/waymark-mcp target/x86_64-apple-darwin/release/waymark-mcp
           sum=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
           sed -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 .*/  sha256 \"$sum\"/" packaging/homebrew/waymark.rb > waymark.rb
-          gh release upload "${{ github.ref_name }}" waymark.rb --clobber
+          gh release upload "$GITHUB_REF_NAME" "$dmg" waymark-mcp-macos-universal waymark.rb --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

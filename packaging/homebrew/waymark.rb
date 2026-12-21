@@ -4,10 +4,12 @@ cask "waymark" do
   version "0.1.0"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000" # filled in by release.yml
 
-  url "https://github.com/waymark-notes/waymark/releases/download/v#{version}/Waymark_#{version}_universal.dmg"
+  url "https://github.com/waymark-notes/waymark/releases/download/v#{version}/Waymark-#{version}.dmg"
   name "Waymark"
   desc "Local-first Markdown notes for developers, with encrypted sync and an MCP server"
   homepage "https://github.com/waymark-notes/waymark"
+
+  depends_on macos: ">= :sequoia"
 
   app "Waymark.app"
 
@@ -16,5 +18,8 @@ cask "waymark" do
     system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/Waymark.app"]
   end
 
-  zap trash: "~/Library/Application Support/app.waymark.desktop"
+  zap trash: [
+    "~/Library/Application Support/app.waymark.desktop",
+    "~/Library/Preferences/app.waymark.mac.plist",
+  ]
 end
