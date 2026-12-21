@@ -294,3 +294,26 @@ fn kept_edits_have_no_agent_lines() {
     v.keep_agent_edits(&id).unwrap();
     assert!(v.agent_lines(&id).unwrap().is_empty());
 }
+
+#[test]
+fn a_user_line_between_two_agent_edits_is_not_tinted() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v); // "a\nB\nc\nd\n"
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 8,
+            to: 8,
+            insert: "mine\n".into(),
+        }],
+    )
+    .unwrap();
+    tools::call_as(
+        &mut v,
+        "Claude Code",
+        "update_note",
+        &json!({ "id": id, "body": "a\nB\nc\nd\nmine\nagent2\n" }),
+    )
+    .unwrap();
+    assert_eq!(v.agent_lines(&id).unwrap(), vec![1, 5]);
+}

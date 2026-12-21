@@ -30,7 +30,13 @@ struct Theme {
 
     static let headingScale: [CGFloat] = [1.6, 1.4, 1.25, 1.1, 1.0, 1.0]
 
-    func attributes(_ s: MDStyle, font current: NSFont) -> [NSAttributedString.Key: Any] {
+    func attributes(_ run: StyleRun, font current: NSFont) -> [NSAttributedString.Key: Any] {
+        var a = style(run.style, font: current)
+        if let url = linkURL(for: run) { a[.link] = url }
+        return a
+    }
+
+    private func style(_ s: MDStyle, font current: NSFont) -> [NSAttributedString.Key: Any] {
         let fm = NSFontManager.shared
         switch s {
         case .heading(let n):
@@ -49,13 +55,8 @@ struct Theme {
             return [.font: mono, .backgroundColor: NSColor.quaternarySystemFill]
         case .quote:
             return [.foregroundColor: NSColor.secondaryLabelColor]
-        case .link(let url):
-            var a: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.linkColor]
-            if let u = URL(string: url) { a[.link] = u }
-            return a
-        case .wikiLink(let title):
-            let t = title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            return [.foregroundColor: NSColor.linkColor, .link: URL(string: "waymark-note:\(t)") as Any]
+        case .link, .wikiLink:
+            return [.foregroundColor: NSColor.linkColor]
         case .checkbox:
             return [.foregroundColor: NSColor.clear, .wmCheckbox: true]
         case .done:

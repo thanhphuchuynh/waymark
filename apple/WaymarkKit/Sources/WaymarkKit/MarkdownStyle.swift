@@ -40,9 +40,10 @@ private func matches(_ rx: NSRegularExpression, _ s: NSString, _ r: NSRange) -> 
     rx.matches(in: s as String, range: r)
 }
 
-/// Style runs for a whole note, in UTF-16 ranges, sorted by location. Overlaps are allowed
-/// (bold inside a heading gives two runs).
-public func markdownRuns(_ text: String) -> [StyleRun] {
+/// Style runs in UTF-16 ranges, sorted by location. Overlaps are allowed (bold inside a heading
+/// gives two runs). With `range`, only runs touching it: fences are still tracked from the top,
+/// but other lines are only parsed inside `range`, so restyling a paragraph stays cheap.
+public func markdownRuns(_ text: String, in range: NSRange? = nil) -> [StyleRun] {
     let s = text as NSString
     var out: [StyleRun] = []
     var fenceStart: Int?, fenceMarker = "", fenceLang: String?
@@ -52,7 +53,9 @@ public func markdownRuns(_ text: String) -> [StyleRun] {
         s.getLineStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: pos, length: 0))
         let line = NSRange(location: start, length: contentsEnd - start)
         pos = end
-        if let f = matches(RX.fence, s, line).first {
+        let touches = range.map { NSIntersectionRange($0, NSRange(location: start, length: end - start)).length > 0
+            || ($0.length == 0 && $0.location >= start && $0.location <= end) } ?? true
+        if mayBeFence(s, line), let f = matches(RX.fence, s, line).first {
             let marker = s.substring(with: f.range(at: 1))
             if let open = fenceStart {
                 if marker.first == fenceMarker.first, marker.count >= fenceMarker.count {
@@ -68,13 +71,37 @@ public func markdownRuns(_ text: String) -> [StyleRun] {
             out.append(StyleRun(range: line, style: .mark))
             continue
         }
-        if fenceStart != nil { continue }
+        if fenceStart != nil || !touches { continue }
         out += blockRuns(s, line)
     }
     if let open = fenceStart {
         out.append(StyleRun(range: NSRange(location: open, length: s.length - open), style: .codeBlock(language: fenceLang)))
     }
+    if let range { out = out.filter { NSIntersectionRange($0.range, range).length > 0 || NSLocationInRange(range.location, $0.range) } }
     return out.sorted { $0.range.location < $1.range.location }
+}
+
+/// Cheap pre-check before the fence regex: the line's first non-space character is ` or ~.
+private func mayBeFence(_ s: NSString, _ line: NSRange) -> Bool {
+    var i = line.location
+    while i < NSMaxRange(line), i < line.location + 4 {
+        let c = s.character(at: i)
+        if c == 32 { i += 1; continue }
+        return c == 96 || c == 126
+    }
+    return false
+}
+
+/// What a click on a run opens: a link's URL, `waymark-note:<title>` for a wiki link, or
+/// `waymark-check:<offset>` for a task box. `nil` for runs that aren't clickable.
+public func linkURL(for run: StyleRun) -> URL? {
+    switch run.style {
+    case .link(let url): URL(string: url)
+    case .wikiLink(let title):
+        URL(string: "waymark-note:" + (title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))
+    case .checkbox: URL(string: "waymark-check:\(run.range.location)")
+    default: nil
+    }
 }
 
 private func blockRuns(_ s: NSString, _ line: NSRange) -> [StyleRun] {

@@ -159,14 +159,19 @@ impl Vault {
     /// still there word for word (the user's rewrites drop out), for tinting in the editor.
     pub fn agent_lines(&mut self, id: &str) -> Result<Vec<u32>> {
         let edits = self.agent_edits(id)?;
-        let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
+        if edits.is_empty() {
             return Ok(vec![]);
-        };
+        }
         let doc = self.doc(id)?;
+        // Each edit's own additions: what the user typed between two agent edits isn't theirs.
+        // ponytail: matched by text, so a repeated line ("}") can tint an earlier copy; map
+        // positions through diff(last.after, current) if that bites.
         let mut added: std::collections::HashMap<String, usize> = Default::default();
-        for l in diff(&doc.body_at(&first.before)?, &doc.body_at(&last.after)?) {
-            if l.kind == DiffKind::Added {
-                *added.entry(l.text).or_default() += 1;
+        for e in &edits {
+            for l in diff(&doc.body_at(&e.before)?, &doc.body_at(&e.after)?) {
+                if l.kind == DiffKind::Added {
+                    *added.entry(l.text).or_default() += 1;
+                }
             }
         }
         let mut out = vec![];

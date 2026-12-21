@@ -1,5 +1,4 @@
 import AppKit
-import UniformTypeIdentifiers
 import WaymarkKit
 
 /// The editor's text view: images pasted or dropped become vault images; `[[` completes
@@ -9,19 +8,6 @@ final class MarkdownTextView: NSTextView {
     var storeImage: ((Data) async -> String?)?
 
     // MARK: Images
-
-    /// Image data on `pb`, only when it holds no text (pasting text that mentions an image stays text).
-    private func images(on pb: NSPasteboard) -> [Data] {
-        guard pb.string(forType: .string) == nil else { return [] }
-        let files = pb.readObjects(forClasses: [NSURL.self], options: [
-            .urlReadingFileURLsOnly: true,
-            .urlReadingContentsConformToTypes: [UTType.image.identifier],
-        ]) as? [URL] ?? []
-        if !files.isEmpty { return files.compactMap { try? Data(contentsOf: $0) } }
-        return (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage] ?? []).compactMap { img in
-            img.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
-        }
-    }
 
     private func insertImages(_ data: [Data], at index: Int) {
         guard let storeImage else { return }
@@ -43,12 +29,12 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func paste(_ sender: Any?) {
-        let data = images(on: .general)
+        let data = pastedImages(.general)
         if data.isEmpty { super.paste(sender) } else { insertImages(data, at: selectedRange().location) }
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let data = images(on: sender.draggingPasteboard)
+        let data = pastedImages(sender.draggingPasteboard)
         guard !data.isEmpty else { return super.performDragOperation(sender) }
         insertImages(data, at: characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
         return true

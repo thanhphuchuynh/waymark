@@ -7,15 +7,23 @@ import WaymarkKit
 final class EditorController {
     weak var textView: MarkdownTextView?
 
-    /// Applies a text command as a normal, undoable edit (it reaches the save queue like typing).
+    /// Applies a text command to the note — only when its text has focus, so ⌘B in the title or
+    /// search field never edits the body.
     func run(_ make: (String, NSRange) -> TextCommand?) {
-        guard let tv = textView, tv.isEditable, let c = make(tv.string, tv.selectedRange()) else { return }
-        let r = NSRange(location: Int(c.edit.from), length: Int(c.edit.to - c.edit.from))
-        if tv.shouldChangeText(in: r, replacementString: c.edit.insert) {
-            tv.textStorage?.replaceCharacters(in: r, with: c.edit.insert)
-            tv.didChangeText()
-            tv.setSelectedRange(c.selection)
-        }
+        guard let tv = textView, tv.isEditable, tv.window?.firstResponder === tv,
+              let c = make(tv.string, tv.selectedRange()) else { return }
+        applyCommand(c, in: tv)
+    }
+}
+
+/// A text command as a normal, undoable edit (it reaches the save queue like typing).
+@MainActor
+func applyCommand(_ c: TextCommand, in tv: NSTextView) {
+    let r = NSRange(location: Int(c.edit.from), length: Int(c.edit.to - c.edit.from))
+    if tv.shouldChangeText(in: r, replacementString: c.edit.insert) {
+        tv.textStorage?.replaceCharacters(in: r, with: c.edit.insert)
+        tv.didChangeText()
+        tv.setSelectedRange(c.selection)
     }
 }
 
@@ -77,7 +85,9 @@ struct StyledEditor: NSViewRepresentable {
         c.parent = self
         controller?.textView = tv
         apply(tv, scroll, c)
-        if old.agentLines != agentLines || old.fontSize != fontSize { c.restyleAll() }
+        // A pending reload restyles after it's taken: tints index the new text, not the shown one.
+        let reloading = reload?.id == noteId && c.handled != reload
+        if (old.agentLines != agentLines || old.fontSize != fontSize) && !reloading { c.restyleAll() }
         if let r = reload, r.id == noteId, c.handled != r {
             c.handled = r
             // Outside the view update: taking the reload changes the browser's state.
@@ -152,24 +162,15 @@ struct StyledEditor: NSViewRepresentable {
             let outdent = sel == #selector(NSResponder.insertBacktab(_:))
             guard outdent || sel == #selector(NSResponder.insertTab(_:)) else { return false }
             guard let c = indentList(tv.string, selection: tv.selectedRange(), outdent: outdent) else { return false }
-            run(c, in: tv)
+            applyCommand(c, in: tv)
             return true
-        }
-
-        private func run(_ c: TextCommand, in tv: NSTextView) {
-            let r = NSRange(location: Int(c.edit.from), length: Int(c.edit.to - c.edit.from))
-            if tv.shouldChangeText(in: r, replacementString: c.edit.insert) {
-                tv.textStorage?.replaceCharacters(in: r, with: c.edit.insert)
-                tv.didChangeText()
-                tv.setSelectedRange(c.selection)
-            }
         }
 
         func textView(_ tv: NSTextView, clickedOnLink link: Any, at index: Int) -> Bool {
             guard let url = link as? URL else { return false }
             switch url.scheme {
             case "waymark-check":
-                if tv.isEditable, let c = toggleCheckbox(tv.string, at: index) { run(c, in: tv) }
+                if tv.isEditable, let c = toggleCheckbox(tv.string, at: index) { applyCommand(c, in: tv) }
             case "waymark-note":
                 let title = url.absoluteString.dropFirst("waymark-note:".count).removingPercentEncoding ?? ""
                 Task { if await parent.browser?.openNote(titled: title) != true { NSSound.beep() } }
@@ -185,6 +186,7 @@ struct StyledEditor: NSViewRepresentable {
         /// unless something was typed since the reload was offered.
         func take(_ r: Browser.Reload) {
             guard let tv, let browser = parent.browser else { return }
+            defer { restyleAll() }   // tints follow the note's current lines either way
             guard tv.string == r.from, browser.acceptReload(r) else { browser.declineReload(r); return }
             guard let e = singleEdit(from: r.from, to: r.text) else { return }
             let range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
@@ -219,11 +221,11 @@ struct StyledEditor: NSViewRepresentable {
             let t = theme
             storage.beginEditing()
             storage.setAttributes(t.base, range: range)
-            for run in markdownRuns(text) {
+            for run in markdownRuns(text, in: range) {
                 let r = NSIntersectionRange(run.range, range)
                 guard r.length > 0 else { continue }
                 let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont ?? t.body
-                storage.addAttributes(t.attributes(run.style, font: font), range: r)
+                storage.addAttributes(t.attributes(run, font: font), range: r)
                 if case .image(let hash) = run.style { image(hash, at: run.range, in: storage, text: text as NSString) }
             }
             for line in agentLineRanges(text as NSString) {

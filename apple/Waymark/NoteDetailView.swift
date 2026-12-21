@@ -30,7 +30,8 @@ struct NoteDetailView: View {
             }
             .toolbar { NoteToolbar(note: note.meta, browser: browser) }
             .focusedSceneValue(\.editor, editor)
-            .sheet(isPresented: $browser.showingChanges) {
+            .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
+                                        set: { browser.showingChanges = $0 })) {
                 if let r = browser.agentReview { ReviewSheet(review: r, browser: browser) }
             }
             .navigationTitle("")

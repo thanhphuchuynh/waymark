@@ -237,6 +237,8 @@ public final class Browser {
     public func keepAgentEdits() async {
         guard let id = selectedNoteId else { return }
         await update(id) { try $0.keepAgentEdits(id: $1) }
+        showingChanges = false
+        library.noteEdited(id, by: self)   // other windows on this note drop the bar too
         await loadReview(id)
         await library.refresh()
     }
@@ -246,6 +248,10 @@ public final class Browser {
     public func undoAgentEdit() async {
         guard let id = selectedNoteId else { return }
         await update(id) { try $0.undoAgentEdit(id: $1) }
+        showingChanges = false
+        // Other windows on this note must reload too, or their next keystrokes land at offsets
+        // computed against text that still has the agent's lines.
+        library.noteEdited(id, by: self)
         await offerReload(id)
         await library.refresh()
     }

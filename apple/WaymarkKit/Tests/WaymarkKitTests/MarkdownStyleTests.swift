@@ -77,3 +77,20 @@ func runs(_ t: String) -> [(String, MDStyle)] {
     _ = markdownRuns(text)
     #expect(Date().timeIntervalSince(t0) < 0.25)
 }
+
+@Test func checkboxesWikiLinksAndLinksAreClickable() {
+    let t = "- [ ] a [[Sync protocol]] [x](https://a.b)"
+    let urls = markdownRuns(t).compactMap { linkURL(for: $0)?.absoluteString }
+    #expect(urls == ["waymark-check:2", "waymark-note:Sync%20protocol", "https://a.b"])
+}
+
+@Test func stylingOneParagraphOfALongNoteIsQuickAndTheSame() {
+    let para = "## Heading\nSome **bold** and *italic* text with `code` and [[a link]] here.\n- [ ] task\n\n"
+    let text = "```\nfenced **not bold**\n```\n" + String(repeating: para, count: 700)
+    let r = (text as NSString).paragraphRange(for: NSRange(location: (text as NSString).length / 2, length: 0))
+    let t0 = Date()
+    let part = markdownRuns(text, in: r)
+    #expect(Date().timeIntervalSince(t0) < 0.01)
+    #expect(part == markdownRuns(text).filter { NSIntersectionRange($0.range, r).length > 0 })
+    #expect(markdownRuns(text, in: NSRange(location: 5, length: 3)).contains { $0.style == .codeBlock(language: nil) })
+}

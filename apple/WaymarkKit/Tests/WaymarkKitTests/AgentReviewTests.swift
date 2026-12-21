@@ -78,3 +78,19 @@ func agentSetup() async throws -> (Library, Browser, String, String) {
     let r = AgentReview(agent: "Agents", at: 0, lines: [0, 1], changes: [], undo: .ready)
     #expect(agentLine(r, now: Date(timeIntervalSince1970: 10)) == "Agents changed 2 lines · just now")
 }
+
+@MainActor @Test func undoInOneWindowReloadsTheOther() async throws {
+    var (lib, a, id, _) = try await agentSetup()
+    let b = Browser(library: lib)
+    await b.selectNote(id)
+    var other = "a\nB\nc"
+    a.showingChanges = true
+    await a.undoAgentEdit()
+    #expect(a.showingChanges == false)
+    try await settle(b, &other)
+    #expect(other == "a\nb\nc")
+    #expect(b.agentReview == nil)
+    other += "\nz"; await b.edit(text: other)
+    other += "y"; await b.edit(text: other)
+    #expect(try await body(lib, id) == "a\nb\nc\nzy")
+}
