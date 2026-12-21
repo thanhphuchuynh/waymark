@@ -6,6 +6,7 @@ struct NoteDetailView: View {
     @AppStorage("editorFontSize") private var fontSize = 15.0
     @AppStorage("lineWidth") private var lineWidth = LineWidth.wide.rawValue
     @AppStorage("spellcheck") private var spellcheck = true
+    @State private var editor = EditorController()
 
     var body: some View {
         if let note = browser.openNote {
@@ -15,11 +16,14 @@ struct NoteDetailView: View {
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
-                PlainEditor(noteId: note.meta.id, initialText: note.body, reload: browser.pendingReload, fontSize: fontSize,
-                            lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck, browser: browser)
+                StyledEditor(noteId: note.meta.id, initialText: note.body, reload: browser.pendingReload,
+                             agentLines: browser.agentReview?.lines ?? [], fontSize: fontSize,
+                             lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck,
+                             browser: browser, controller: editor)
                     .id(note.meta.id)
             }
             .toolbar { NoteToolbar(note: note.meta, browser: browser) }
+            .focusedSceneValue(\.editor, editor)
             .navigationTitle("")
         } else {
             Text("No note selected").font(.title3).foregroundStyle(.tertiary)

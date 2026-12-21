@@ -45,4 +45,5 @@ struct MainView: View {
 
 extension FocusedValues {
     @Entry var browser: Browser?
+    @Entry var editor: EditorController?
 }

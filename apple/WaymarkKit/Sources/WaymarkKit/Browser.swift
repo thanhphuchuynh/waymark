@@ -248,6 +248,25 @@ public final class Browser {
         await library.refresh()
     }
 
+    // MARK: Editor support
+
+    /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
+    public func addImage(_ data: Data) async throws -> String {
+        let hash = try await library.run { try $0.addImage(bytes: data) }
+        library.imageCache.setObject(data as NSData, forKey: hash as NSString)
+        return "![](wm-img://\(hash))"
+    }
+
+    /// Opens the note a `[[wiki link]]` names (title, ignoring case). False if there's none.
+    public func openNote(titled title: String) async -> Bool {
+        let t = title.trimmingCharacters(in: .whitespaces)
+        guard let n = library.allNotes.first(where: { !$0.meta.trashed && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
+        else { return false }
+        if !visibleNotes.contains(where: { $0.meta.id == n.meta.id }) { selection = .allNotes; query = "" }
+        await selectNote(n.meta.id)
+        return true
+    }
+
     // MARK: Note details
 
     private func update(_ id: String?, _ body: @escaping @Sendable (Session, String) throws -> NoteMeta) async {
