@@ -251,3 +251,46 @@ fn undoing_an_agent_created_note_keeps_what_the_user_added() {
     assert!(!meta.trashed, "the user's text is in it");
     assert_eq!(body(&mut v, &id), "mine\n");
 }
+
+#[test]
+fn agent_lines_point_at_the_current_text() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v); // body "a\nB\nc\nd\n"
+    assert_eq!(v.agent_lines(&id).unwrap(), vec![1]);
+    // The user adds a line above: the agent's line moves down with it.
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "top\n".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(v.agent_lines(&id).unwrap(), vec![2]);
+}
+
+#[test]
+fn a_rewritten_agent_line_loses_its_mark() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v);
+    // "B" is at UTF-16 offset 2; the user retypes it.
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 2,
+            to: 3,
+            insert: "mine".into(),
+        }],
+    )
+    .unwrap();
+    assert!(v.agent_lines(&id).unwrap().is_empty());
+}
+
+#[test]
+fn kept_edits_have_no_agent_lines() {
+    let (_d, mut v) = vault();
+    let id = agent_rewrote_line_two(&mut v);
+    v.keep_agent_edits(&id).unwrap();
+    assert!(v.agent_lines(&id).unwrap().is_empty());
+}
