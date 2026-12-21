@@ -513,6 +513,11 @@ impl Session {
             .collect())
     }
 
+    /// Current-text line indices an unreviewed agent edit wrote (for tinting).
+    pub fn agent_lines(&self, id: String) -> Res<Vec<u32>> {
+        Ok(self.v().agent_lines(&id)?)
+    }
+
     pub fn can_undo_agent_edit(&self, id: String) -> Res<UndoCheck> {
         use waymark_core::UndoCheck as U;
         Ok(match self.v().can_undo_agent_edit(&id)? {

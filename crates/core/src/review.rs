@@ -155,6 +155,35 @@ impl Vault {
             .collect())
     }
 
+    /// Indices of the current body's lines that unreviewed agent edits added and that are
+    /// still there word for word (the user's rewrites drop out), for tinting in the editor.
+    pub fn agent_lines(&mut self, id: &str) -> Result<Vec<u32>> {
+        let edits = self.agent_edits(id)?;
+        if edits.is_empty() {
+            return Ok(vec![]);
+        }
+        let doc = self.doc(id)?;
+        // Each edit's own additions: what the user typed between two agent edits isn't theirs.
+        // ponytail: matched by text, so a repeated line ("}") can tint an earlier copy; map
+        // positions through diff(last.after, current) if that bites.
+        let mut added: std::collections::HashMap<String, usize> = Default::default();
+        for e in &edits {
+            for l in diff(&doc.body_at(&e.before)?, &doc.body_at(&e.after)?) {
+                if l.kind == DiffKind::Added {
+                    *added.entry(l.text).or_default() += 1;
+                }
+            }
+        }
+        let mut out = vec![];
+        for (i, line) in doc.body().lines().enumerate() {
+            if let Some(n) = added.get_mut(line).filter(|n| **n > 0) {
+                *n -= 1;
+                out.push(i as u32);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn can_undo_agent_edit(&mut self, id: &str) -> Result<UndoCheck> {
         if self.agent_edits(id)?.is_empty() {
             return Ok(UndoCheck::NothingToUndo);

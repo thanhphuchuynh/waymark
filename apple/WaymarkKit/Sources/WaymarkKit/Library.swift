@@ -23,6 +23,7 @@ public final class Library {
     @ObservationIgnored private var store: VaultStore?
     @ObservationIgnored private var location: (URL, Bool)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
+    @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -155,4 +156,22 @@ private final class Relay: SessionListener, @unchecked Sendable {
 private final class WeakBrowser {
     weak var browser: Browser?
     init(browser: Browser) { self.browser = browser }
+}
+
+// MARK: Editor support
+
+extension Library {
+    /// A vault image's bytes, decrypted once and then cached.
+    public func image(_ hash: String) async -> Data? {
+        if let d = imageCache.object(forKey: hash as NSString) { return d as Data }
+        guard let img = try? await run({ try $0.image(hash: hash) }) else { return nil }
+        imageCache.setObject(img.bytes as NSData, forKey: hash as NSString)
+        return img.bytes
+    }
+
+    /// Titles of notes not in Trash, for `[[` completion.
+    public var noteTitles: [String] {
+        allNotes.filter { !$0.meta.trashed && !$0.meta.title.isEmpty }.map(\.meta.title)
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
 }

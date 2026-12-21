@@ -23,6 +23,10 @@ public final class Browser {
     public private(set) var selectedNoteId: String?
     public private(set) var openNote: NoteWithVersion?
     public private(set) var pendingReload: Reload?
+    /// The open note's unreviewed agent edits; `nil` when there are none.
+    public private(set) var agentReview: AgentReview?
+    /// The review sheet is open (the agent bar and Note › Show Changes open it).
+    public var showingChanges = false
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -98,6 +102,7 @@ public final class Browser {
         await flush()
         selectedNoteId = id
         pendingReload = nil
+        agentReview = nil
         guard let id else { openNote = nil; return }
         guard let n = try? await library.run({ try $0.note(id: id) }) else { openNote = nil; return }
         guard id == selectedNoteId else { return }
@@ -105,6 +110,7 @@ public final class Browser {
         sent[id] = n.body
         versions[id] = n.version
         stale.remove(id)
+        await loadReview(id)
     }
 
     /// A new note in the selected notebook (or unfiled), selected.
@@ -158,7 +164,11 @@ public final class Browser {
             versions[id] = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
             sent[id] = text
             library.noteEdited(id, by: self)
-            if id == selectedNoteId { scheduleListRefresh() }
+            if id == selectedNoteId {
+                scheduleListRefresh()
+                // Typing can rewrite an agent's lines: their tint and Undo change.
+                if agentReview != nil { await loadReview(id) }
+            }
         } catch {
             // Not saved: the editor still has the text, and the next save sends it again.
             library.report(error)
@@ -188,6 +198,7 @@ public final class Browser {
         guard id == selectedNoteId, let from = sent[id] else { return }
         guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
         openNote?.meta = n.meta
+        await loadReview(id)
         // A save landed meanwhile: its text is newer than this read. Try again after it.
         guard sent[id] == from else { stale.insert(id); return }
         stale.remove(id)
@@ -213,6 +224,55 @@ public final class Browser {
     public func declineReload(_ r: Reload) {
         if pendingReload == r { pendingReload = nil }
         stale.insert(r.id)
+    }
+
+    // MARK: Agent review
+
+    private func loadReview(_ id: String) async {
+        let r = try? await library.run { try $0.agentReview(id) }
+        if id == selectedNoteId { agentReview = r ?? nil }
+    }
+
+    /// Accepts the agents' changes: the marker and tints go.
+    public func keepAgentEdits() async {
+        guard let id = selectedNoteId else { return }
+        await update(id) { try $0.keepAgentEdits(id: $1) }
+        showingChanges = false
+        library.noteEdited(id, by: self)   // other windows on this note drop the bar too
+        await loadReview(id)
+        await library.refresh()
+    }
+
+    /// Takes the agents' changes back, keeping the user's. The editor gets the result as a
+    /// reload: one undoable replacement, so ⌘Z brings the agent's text back.
+    public func undoAgentEdit() async {
+        guard let id = selectedNoteId else { return }
+        await update(id) { try $0.undoAgentEdit(id: $1) }
+        showingChanges = false
+        // Other windows on this note must reload too, or their next keystrokes land at offsets
+        // computed against text that still has the agent's lines.
+        library.noteEdited(id, by: self)
+        await offerReload(id)
+        await library.refresh()
+    }
+
+    // MARK: Editor support
+
+    /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
+    public func addImage(_ data: Data) async throws -> String {
+        let hash = try await library.run { try $0.addImage(bytes: data) }
+        library.imageCache.setObject(data as NSData, forKey: hash as NSString)
+        return "![](wm-img://\(hash))"
+    }
+
+    /// Opens the note a `[[wiki link]]` names (title, ignoring case). False if there's none.
+    public func openNote(titled title: String) async -> Bool {
+        let t = title.trimmingCharacters(in: .whitespaces)
+        guard let n = library.allNotes.first(where: { !$0.meta.trashed && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
+        else { return false }
+        if !visibleNotes.contains(where: { $0.meta.id == n.meta.id }) { selection = .allNotes; query = "" }
+        await selectNote(n.meta.id)
+        return true
     }
 
     // MARK: Note details

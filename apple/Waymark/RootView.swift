@@ -34,6 +34,10 @@ struct MainView: View {
             NoteDetailView(browser: browser)
         }
         .focusedSceneValue(\.browser, browser)
+        // Like Apple Notes and Bear: open with the most recent note selected.
+        .onChange(of: browser.visibleNotes.first?.meta.id, initial: true) { _, first in
+            if browser.selectedNoteId == nil, let first { Task { await browser.selectNote(first) } }
+        }
         .sheet(isPresented: Binding(get: { library.sync?.locked == true && !dismissedUnlock },
                                     set: { if !$0 { dismissedUnlock = true } })) {
             UnlockView(folder: library.sync?.folder ?? "")
@@ -45,4 +49,5 @@ struct MainView: View {
 
 extension FocusedValues {
     @Entry var browser: Browser?
+    @Entry var editor: EditorController?
 }
