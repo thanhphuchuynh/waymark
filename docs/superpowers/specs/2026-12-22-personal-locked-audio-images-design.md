@@ -1,6 +1,6 @@
 # Personal space, locked notes, audio recordings and text in images: design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockups: Waymark mockup artifact, row "Personal space, locked notes, audio and images" (boards MacLocked, MacAudio, MacImages).
 
 ## Why
