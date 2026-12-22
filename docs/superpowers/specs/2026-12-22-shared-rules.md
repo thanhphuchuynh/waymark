@@ -15,8 +15,8 @@ Constant for both: local-first, end-to-end encrypted sync, plain Markdown files,
 
 1. Sync server (the iPhone syncs only through it).
 2. iPhone app.
-3. Apple Notes import.
-4. The media store, text in images, audio recordings with transcripts.
+3. Apple Notes import, with the shared importer foundation and the audio part of the media store (storing and playing recordings).
+4. Text in images, recording and transcription (including transcribing imported recordings).
 5. Reminders and due dates.
 6. Personal and locked notes.
 7. Backlinks and version history, templates, tables/diagrams/math, rename links.

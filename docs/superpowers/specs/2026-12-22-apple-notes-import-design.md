@@ -62,10 +62,10 @@ The user chose (a) with (b) as the fallback.
 - **Hashtags** (`#tag` tokens Notes recognises) → Waymark tags; the text stays in the body.
 - **Tables** (embedded `com.apple.notes.table` objects) → GFM tables, cell text with inline styles; merged or empty structures that can't map → the table's text as lines plus an issue.
 - **Attachments** (the U+FFFC character with its attachment id):
-  - Photos and images → stored in the media store, `![](wm-img://…)`.
+  - Photos and images → stored in the media store, `![](wm-img://…)`. HEIC and TIFF (most iPhone photos are HEIC) are converted to JPEG (quality 0.9, full resolution) with ImageIO by the Mac app before they reach the core (my call); the media store keeps accepting only PNG, JPEG, GIF and WebP, so every app and export can show them. The iPhone app converts pasted HEIC photos the same way.
   - Scans (`com.apple.paper.doc.scan`) → one image per page, from the scan's cropped page images.
   - Drawings and handwriting (`com.apple.drawing`, `com.apple.paper`) → their fallback PNG image.
-  - Audio (m4a, recorded in Notes) → a recording `![name](wm-audio://…)` and transcribed on the Mac after the import (personal/locked/audio design). Until audio support exists, listed under things to check.
+  - Audio (m4a, recorded in Notes) → a recording `![name](wm-audio://…)`. Because a second import never updates a note, audio can't wait: the audio part of the media store (accepting M4A/MP3/WAV, the `wm-audio://` card with play/pause) is built with this import (my call). Transcribing comes with the recordings work (build step 4), which then offers "Transcribe 41 imported recordings" once; transcripts go into each note's `media` map without touching its text.
   - URL previews → a plain link.
   - PDFs and other files → things to check ("PDF not imported: Lease.pdf"), as the importers design does for non-image attachments.
 - Images over the media store's limit are skipped with an issue, as in the importers design.
@@ -83,11 +83,18 @@ The user chose (a) with (b) as the fallback.
 - Shown in Connect when reading fails, and always as a link: "Or import notes you exported with File › Export as › Markdown".
 - Imports the chosen folder through the existing Markdown-folder reader, with Apple-specific cleanup: the title from the file name, attachments from the folder Notes writes next to each file, checklist lines as written. Source ids are `folder:` ids (importers rule), so this path and the database path can't see each other's notes as duplicates; Preview warns if a note with the same title and created date already exists in Waymark.
 
+## Scope of this work (my calls)
+
+- Builds the shared importer foundation from the importers design now: `Importer` and `ImportItem`, the `source` field and the synced set of imported source ids, the one-save "create complete note" call, the Preview and Done sheet, and the Markdown-folder reader (front matter, relative images) used by the fallback. The Inkdrop and Obsidian readers stay at build step 8.
+- Mac app only. The Tauri app gets the Apple Notes tab with the other importers at step 8.
+- The Mac app's existing loose-file import stays as it is until step 8.
+
 ## Constraints
 
-- macOS only (the Mac app, and the Tauri app on macOS through the same core call).
-- Tests use fixture databases made from a test Notes account (committed, small, no personal data) and never read the real Notes container.
-- Reading must work on the macOS versions the Mac app supports (15 and later); each supported version gets a fixture.
+- macOS only, in the Mac app.
+- Tests use synthetic fixture databases built from the community schema (committed, small, no personal data) and never read the real Notes container. They prove the code follows that schema, not what Notes writes.
+- So the import isn't done until a manual check on the user's own Mac (my call): a "Preview only" run against their real Notes, which reads and counts but creates nothing, compared with what Notes shows (note and folder counts, a few notes with checklists, tables, scans, recordings). Mismatches become fixtures (rebuilt synthetically, never copied from personal notes).
+- Reading must work on macOS 15 and later (the Mac app's minimum; the user's Mac runs a newer version). File › Export as › Markdown exists only on macOS 26 and later, so on 15 the fallback link is hidden.
 
 ## Left to the builder
 
