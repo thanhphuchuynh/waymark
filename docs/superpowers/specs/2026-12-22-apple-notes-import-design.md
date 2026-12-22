@@ -1,6 +1,6 @@
 # Import from Apple Notes: design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Builds on: `2026-12-22-importers-design.md` (the shared `Importer`, `ImportItem`, three-step flow, source ids and dedupe, "things to check").
 
