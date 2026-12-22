@@ -527,7 +527,9 @@ impl Runtime {
         setup_code: Option<&str>,
     ) -> Res<Option<String>> {
         let url = url.trim().trim_end_matches('/');
-        let user = user.trim();
+        // Server names are lowercase.
+        let user = user.trim().to_lowercase();
+        let user = user.as_str();
         let folder = self.folder_target();
         if let Some(code) = setup_code.map(str::trim).filter(|c| !c.is_empty()) {
             check_new_password(password)?;
@@ -813,7 +815,9 @@ impl Runtime {
     ) -> Res<()> {
         check_new_password(new)?;
         let url = url.trim().trim_end_matches('/');
-        let user = user.trim();
+        // Server names are lowercase.
+        let user = user.trim().to_lowercase();
+        let user = user.as_str();
         let acct = account(url, user);
         let seen = self.sync.seen_generation(&acct);
         let token = self

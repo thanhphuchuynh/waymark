@@ -927,3 +927,15 @@ fn change_password_keeps_other_devices_syncing() {
         .unwrap();
     assert_eq!(rt_titles(&c), ["after change"]);
 }
+
+#[test]
+fn a_username_typed_with_capitals_signs_in_to_the_lowercase_account() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    a.server_sign_in(&s.url(), " Alice ", PASSWORD, Some(&s.code))
+        .expect("setup with capitals");
+    assert_eq!(a.sync_status().user.as_deref(), Some(USER));
+    b.server_sign_in(&s.url(), "ALICE", PASSWORD, None)
+        .expect("sign-in with capitals");
+    assert_eq!(b.sync_status().user.as_deref(), Some(USER));
+}
