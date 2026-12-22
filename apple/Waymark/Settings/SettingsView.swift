@@ -248,6 +248,7 @@ private struct ServerSyncSections: View {
     @State private var user = ""
     @State private var password = ""
     @State private var setupCode = ""
+    @State private var confirmation = ""
     @State private var firstSignIn = false
     @State private var devices: [DeviceInfo] = []
     @State private var error: String?
@@ -328,6 +329,12 @@ private struct ServerSyncSections: View {
             SecureField("Password", text: $password).onSubmit(submit)
             DisclosureGroup("First sign-in on a new account?", isExpanded: $firstSignIn) {
                 TextField("Setup code", text: $setupCode)
+                if !setupCode.isEmpty {
+                    SecureField("Confirm password", text: $confirmation).onSubmit(submit)
+                    if !confirmation.isEmpty, confirmation != password {
+                        Text("Passwords don't match").font(.caption).foregroundStyle(.red)
+                    }
+                }
                 Text("The password you enter becomes the account’s password: use at least 12 characters.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -348,7 +355,6 @@ private struct ServerSyncSections: View {
                 Spacer()
                 Button("Forgot password?") { notice = nil; forgot = true }.buttonStyle(.link)
                     .disabled(server.isEmpty || user.isEmpty)
-                // A dead token still counts as "signed in" to a password reset: leaving drops it.
                 if signedOut { Button("Sign Out of This Mac", role: .destructive) { leaving = true } }
             }
         }
@@ -356,7 +362,7 @@ private struct ServerSyncSections: View {
 
     private var canSignIn: Bool {
         !busy && !folderLocked && !server.isEmpty && !user.isEmpty && !password.isEmpty
-            && (setupCode.isEmpty || password.unicodeScalars.count >= 12)
+            && (setupCode.isEmpty || password.unicodeScalars.count >= 12 && password == confirmation)
     }
 
     private func submit() {
@@ -366,7 +372,7 @@ private struct ServerSyncSections: View {
         Task {
             do {
                 try await library.signInToServer(url: url, user: name, password: pass, setupCode: code)
-                password = ""; setupCode = ""
+                password = ""; setupCode = ""; confirmation = ""
                 await loadDevices()
             } catch { self.error = describe(error) }
             busy = false
@@ -376,7 +382,7 @@ private struct ServerSyncSections: View {
     private func act(_ body: @escaping @Sendable (Session) throws -> Void) {
         error = nil
         Task {
-            do { try await library.run(body) } catch { self.error = describe(error) }
+            do { try await library.runNetwork(body) } catch { self.error = describe(error) }
             await library.refresh()
             await loadDevices()
         }
@@ -384,7 +390,7 @@ private struct ServerSyncSections: View {
 
     private func loadDevices() async {
         guard library.sync?.server != nil, !signedOut else { devices = []; return }
-        do { devices = try await library.run { try $0.serverDevices() } } catch { self.error = describe(error) }
+        do { devices = try await library.runNetwork { try $0.serverDevices() } } catch { self.error = describe(error) }
     }
 }
 
@@ -412,7 +418,7 @@ private struct ChangePasswordSheet: View {
                     let (o, n, out) = (old, new, signOutOthers)
                     busy = true; error = nil
                     Task {
-                        do { try await library.run { try $0.serverChangePassword(old: o, new: n, signOutOthers: out) }; dismiss() }
+                        do { try await library.runNetwork { try $0.serverChangePassword(old: o, new: n, signOutOthers: out) }; dismiss() }
                         catch { self.error = describe(error) }
                         busy = false
                     }
@@ -456,7 +462,7 @@ private struct ForgotPasswordSheet: View {
                     busy = true; error = nil
                     Task {
                         do {
-                            try await library.run { try $0.serverResetPassword(url: url, user: name, recoveryKey: key, new: pass, code: c) }
+                            try await library.runNetwork { try $0.serverResetPassword(url: url, user: name, recoveryKey: key, new: pass, code: c) }
                             done()
                             dismiss()
                         } catch { self.error = describe(error) }

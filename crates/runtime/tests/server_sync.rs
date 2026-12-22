@@ -819,6 +819,25 @@ fn forgot_password_reset_with_recovery_key_and_admin_code() {
 }
 
 #[test]
+fn a_revoked_device_resets_with_the_admin_code() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    let recovery = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .unwrap();
+    let db = Db::open(s.data()).unwrap();
+    db.revoke_devices(USER).unwrap();
+    assert!(a.sync_now().is_err(), "the token is dead");
+    let code = db.reset_login(USER).unwrap();
+    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, Some(&code))
+        .unwrap();
+    a.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    a.sync_now().unwrap();
+}
+
+#[test]
 fn lost_setup_reply_still_returns_the_recovery_key() {
     let s = Server::spawn();
     let (_da, a) = device();

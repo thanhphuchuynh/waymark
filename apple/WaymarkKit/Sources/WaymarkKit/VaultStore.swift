@@ -17,6 +17,12 @@ public actor VaultStore {
 }
 
 extension VaultStore {
+    /// For calls that wait on the network: off the actor, so saving and opening notes don't
+    /// queue behind them. The core does its own locking.
+    public nonisolated func network<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
+        try await Task.detached { try body(self.session) }.value
+    }
+
     /// Flushes unsaved text; safe to call from `applicationWillTerminate`.
     public nonisolated func shutdown() { session.shutdown() }
 }

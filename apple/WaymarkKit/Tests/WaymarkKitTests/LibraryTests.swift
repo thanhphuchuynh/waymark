@@ -102,3 +102,19 @@ func body(_ lib: Library, _ id: String) async throws -> String {
     for _ in 0..<50 where lib.phase != .ready { try await Task.sleep(for: .milliseconds(20)) }
     #expect(lib.phase == .ready)
 }
+
+/// A call waiting on the network must not queue the editor's vault calls behind it.
+@MainActor @Test func networkCallsDoNotHoldUpVaultCalls() async throws {
+    let lib = await openLibrary()
+    let started = DispatchSemaphore(value: 0), released = DispatchSemaphore(value: 0)
+    async let slow = lib.runNetwork { _ in
+        started.signal()
+        return released.wait(timeout: .now() + 5) == .success
+    }
+    while !signalled(started) { try await Task.sleep(for: .milliseconds(10)) }
+    try await lib.run { _ in _ = released.signal() }
+    #expect(try await slow, "run waited for the network call to finish")
+}
+
+/// `wait` is off limits in async code; this never blocks.
+private func signalled(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now()) == .success }

@@ -74,6 +74,12 @@ public final class Library {
         return try await store.run(body)
     }
 
+    /// `run` for calls that may wait on the network (see `VaultStore.network`).
+    public func runNetwork<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
+        guard let store else { throw WaymarkError.Invalid(message: "The vault isn't open.") }
+        return try await store.network(body)
+    }
+
     public func refresh() async {
         let all = NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: false)
         let trashed = NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: true)
@@ -113,12 +119,13 @@ public final class Library {
 
     public func syncNow() async {
         syncing = true
-        await act { _ = try $0.syncNow() }
+        do { _ = try await runNetwork { try $0.syncNow() } } catch { lastError = String(describing: error) }
+        await refresh()
         syncing = false
     }
 
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
-        if let key = try await run({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
+        if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
             pendingRecoveryKey = key
         }
         markStarted()

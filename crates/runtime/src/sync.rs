@@ -746,8 +746,10 @@ impl Runtime {
         else {
             return Err("not signed in to a Waymark server".into());
         };
+        // Asked first, without the vault lock: an unreachable server must not hold up editing.
+        let signed_in = store.signed_in_devices().map_err(err)?;
         let mut out = self.lock_vault().sync_devices(store, key).map_err(err)?;
-        for d in store.signed_in_devices().map_err(err)? {
+        for d in signed_in {
             let seen = d.last_seen.saturating_mul(1000);
             match out.iter_mut().find(|o| o.id == d.id) {
                 Some(o) => {
@@ -798,8 +800,9 @@ impl Runtime {
     }
 
     /// Forgot password: the recovery key opens the master key, then a new password is set.
-    /// The second proof is this device's token if it is signed in to that account, else the
-    /// admin's `reset-login` code (which also fetches the account's `vault.json`).
+    /// The second proof is the admin's `reset-login` code (which also fetches the account's
+    /// `vault.json`) when one is given, else this device's token if it is signed in to that
+    /// account. The code wins: a revoked device still holds its dead token.
     pub fn server_reset_password(
         &self,
         url: &str,
@@ -820,14 +823,14 @@ impl Runtime {
             .map(|s| s.token);
         let code = code.map(str::trim).filter(|c| !c.is_empty());
         let vf = match (&token, code) {
-            (Some(t), _) => fetch_vault(&ServerStore::new(url, t), seen)?,
-            (None, Some(c)) => {
+            (_, Some(c)) => {
                 let vf: VaultFile =
                     serde_json::from_str(&ServerClient::new(url).reset_vault(user, c)?)
                         .map_err(|_| "the server's vault.json is damaged".to_string())?;
                 vf.check_newer_than(seen).map_err(err)?;
                 vf
             }
+            (Some(t), None) => fetch_vault(&ServerStore::new(url, t), seen)?,
             (None, None) => {
                 return Err(
                     "ask the server's admin for a reset code (waymark-server reset-login)".into(),
@@ -842,10 +845,9 @@ impl Runtime {
         let auth = next.rewrap_account(&master, new);
         let np = new_password(&next, auth);
         match (&token, code) {
-            (Some(t), _) => ServerStore::new(url, t).reset_password(user, &proof, &np)?,
-            (None, c) => {
-                ServerClient::new(url).reset_password(user, &proof, c.unwrap_or_default(), &np)?
-            }
+            (_, Some(c)) => ServerClient::new(url).reset_password(user, &proof, c, &np)?,
+            (Some(t), None) => ServerStore::new(url, t).reset_password(user, &proof, &np)?,
+            (None, None) => unreachable!("returned above"),
         }
         self.sync.remember(&acct, &next)
     }
