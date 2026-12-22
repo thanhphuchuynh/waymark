@@ -31,7 +31,7 @@ Notes need to leave Waymark as documents: study notes or test answers for a teac
 
 ## Approaches
 
-- (a) **Chosen: one HTML renderer, the platform's own PDF printing.** A shared JavaScript export bundle (`marked` with GFM, Mermaid, KaTeX, our print CSS) turns notes into static HTML. Both apps already run these libraries offline (the tables design's hidden `WKWebView` Renderer on the Mac, the Preview in Tauri). For PDF, each app prints that HTML with its web view's built-in PDF output. Small, same output everywhere, no new heavy dependency.
+- (a) **Chosen: one HTML renderer, the platform's own PDF printing.** A shared JavaScript export bundle (`marked` with GFM, Mermaid, KaTeX, our print CSS) turns notes into static HTML. The Tauri app already ships `marked` and DOMPurify; Mermaid and KaTeX come with the tables design (or with this one if it's built first, below). For PDF, each app prints that HTML with its web view's built-in PDF output. Small, same output everywhere, no new heavy dependency.
 - (b) Typst in the Rust core: excellent typography and one engine everywhere, but a large dependency, a Markdown→Typst converter to maintain, and Mermaid still needs a web renderer. Rejected for v1.
 - (c) A bundled headless Chromium: hundreds of MB. Rejected.
 
@@ -52,7 +52,8 @@ Notes need to leave Waymark as documents: study notes or test answers for a teac
    - Mac (both apps): `WKWebView.printOperation(with:)` saving to the chosen URL, with `NSPrintInfo` paper size and margins.
    - Windows (Tauri): WebView2 `PrintToPdfAsync`.
    - Linux (Tauri): WebKitGTK print operation to a PDF file.
-   Page numbers ("1 of 2") come from the print footer; page breaks between notes and before headings that would end a page come from print CSS (`break-before`, `break-inside: avoid` on tables, cards, diagrams).
+   Native print headers and footers are turned off everywhere (they differ by platform: WebView2 adds title, URL and date, WebKitGTK adds nothing). The core then stamps "1 of N" centred at the bottom of each page in a post-pass with the `lopdf` crate and the standard Helvetica font (my call), so every platform's PDF looks the same.
+    page breaks between notes and before headings that would end a page come from print CSS (`break-before`, `break-inside: avoid` on tables, cards, diagrams).
 
 ### Options (mockup)
 
@@ -65,7 +66,9 @@ Notes need to leave Waymark as documents: study notes or test answers for a teac
 
 ### Markdown tab
 
-Exports each note as `<title>.md` with its images and recordings copied into `<title> files/`, links rewritten to those relative paths; several notes go into one folder. Same converter as the automatic export folder, which doesn't change.
+Exports each note as `<title>.md` with its images and recordings copied into `<title> files/`, links rewritten to those relative paths; several notes go into one folder. The automatic export folder's converter is split into a per-note function that both use; the folder itself doesn't change. My calls for one-off exports:
+- Front matter keeps what's useful elsewhere (Obsidian, static sites): `title`, `tags`, `status`, `created`, `updated`. Internal fields (`id`, `pinned`) are left out.
+- Never overwrites: a name already in the chosen folder gets " (2)", " (3)" and so on.
 
 ### Where it lives
 
@@ -82,13 +85,15 @@ Exports each note as `<title>.md` with its images and recordings copied into `<t
 ## Constraints
 
 - No network during export; content rules in the Mac web view block all requests, and the Tauri web view's CSP already does.
-- No new native dependency; `export.js` reuses `marked`, DOMPurify, Mermaid and KaTeX already in the app bundles.
+- No new rendering engine. New dependencies, all small and pinned (my call): `mermaid` and `katex` in `app/package.json` if the tables work hasn't added them yet; `lopdf` in the core; the platform web view bindings the Tauri app needs to reach print-to-PDF (`webview2-com` on Windows, `webkit2gtk` on Linux, `objc2-web-kit`/`objc2-app-kit` on the Mac), since Tauri 2 has no print-to-PDF API.
+- **`export.js` build:** built with the Tauri app's Vite setup from `app/`, and the built file is checked in to the Mac app's resources by a script (`apple/scripts/build-export-js.sh`); CI fails if it's out of date. So the Xcode build doesn't need Node.
+- **Mac web view:** export uses an offscreen `WKWebView` with all network requests blocked. It's the same Renderer the tables design adds; whichever of the two is built first creates it.
 - Output must be identical (apart from fonts) on the Mac and in Tauri for the same note: one renderer, golden-file tests on the HTML.
 - Tests use temp vaults; PDF tests check page count and text extraction, not pixels.
 
 ## Build order
 
-1. Core export bundle + `export.js` + HTML export (both apps).
+1. Core export bundle + `export.js` + HTML export (both apps). Brings in Mermaid, KaTeX and the Mac Renderer if the tables work hasn't yet.
 2. PDF on the Mac, then Windows and Linux.
 3. Markdown tab.
 4. Recording cards, transcripts and image text once the audio/images work exists; locked-note rules once locked notes exist.
