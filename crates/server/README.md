@@ -109,9 +109,12 @@ Run them with `docker exec -it waymark waymark-server <command>`:
 ## Backups
 
 The `/data` folder is everything: the database `waymark.db`, the encrypted
-files under `users/`, and the certificate under `acme/`. Backups are as
-encrypted as the server is; they are only readable with the users' passwords
-or recovery keys.
+files under `users/`, and the certificate under `acme/`. In a backup the notes
+stay encrypted, but the rest does not: `acme/` holds the server's TLS private
+key and Let's Encrypt account key, and `waymark.db` holds user names, device
+names and login records in plain form. **Keep backups private**, as you would
+the server itself: someone with a copy could pose as your server until the
+certificate expires, and see who uses it.
 
 **Simplest: copy it while the server is stopped.**
 
