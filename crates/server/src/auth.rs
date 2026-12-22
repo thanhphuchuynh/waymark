@@ -233,8 +233,16 @@ impl FromRequestParts<AppState> for Authed {
     }
 }
 
-/// Seconds until `user` may try again from `ip`, if it must wait.
-fn wait_for(conn: &Connection, user: &str, ip: &str, now: i64) -> rusqlite::Result<Option<i64>> {
+/// Seconds until `user` may try again from `ip`, if it must wait. `user_window: false` for
+/// admin-code resets: the code is the way out of a per-user lockout, so others flooding
+/// failures for that name must not block it (the user+IP and IP limits still apply).
+fn wait_for(
+    conn: &Connection,
+    user: &str,
+    ip: &str,
+    now: i64,
+    user_window: bool,
+) -> rusqlite::Result<Option<i64>> {
     let (n, last): (i64, Option<i64>) = conn.query_row(
         "SELECT count(*), max(at) FROM failures WHERE key = ?1 AND at > ?2",
         params![format!("pair:{user}:{ip}"), now - DAY],
@@ -258,7 +266,9 @@ fn wait_for(conn: &Connection, user: &str, ip: &str, now: i64) -> rusqlite::Resu
         Ok(())
     };
     window(format!("ip:{ip}"), 20, HOUR)?;
-    window(format!("user:{user}"), 50, DAY)?;
+    if user_window {
+        window(format!("user:{user}"), 50, DAY)?;
+    }
     Ok((wait > 0).then_some(wait))
 }
 
@@ -411,7 +421,7 @@ pub async fn setup(
         let now = state.now();
         let mut conn = state.db.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(wait) = wait_for(&tx, &req.user, &ip, now)? {
+        if let Some(wait) = wait_for(&tx, &req.user, &ip, now, true)? {
             return Err(limited(wait));
         }
         // Only for users who never set a password; a reset-login code is for /password/reset.
@@ -504,7 +514,7 @@ pub async fn login(
         let now = state.now();
         let mut conn = state.db.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(wait) = wait_for(&tx, &req.user, &ip, now)? {
+        if let Some(wait) = wait_for(&tx, &req.user, &ip, now, true)? {
             return Err(limited(wait));
         }
         let row: Option<(i64, Vec<u8>, Vec<u8>)> = tx
@@ -721,7 +731,7 @@ pub async fn change_password(
             )
             .optional()?
             .ok_or_else(not_signed_in)?;
-        if let Some(wait) = wait_for(&tx, &name, &ip, now)? {
+        if let Some(wait) = wait_for(&tx, &name, &ip, now, true)? {
             return Err(limited(wait));
         }
         if !ct_eq(&sha256(&[&auth_salt, &old_key]), &auth_hash) {
@@ -787,7 +797,7 @@ pub async fn reset_password(
         let now = state2.now();
         let mut conn = state2.db.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(wait) = wait_for(&tx, &req.user, &ip, now)? {
+        if let Some(wait) = wait_for(&tx, &req.user, &ip, now, req.code.is_none())? {
             return Err(limited(wait));
         }
         let row: Option<ResetRow> = tx
@@ -854,7 +864,7 @@ pub async fn reset_vault(
         let now = state.now();
         let mut conn = state.db.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(wait) = wait_for(&tx, &req.user, &ip, now)? {
+        if let Some(wait) = wait_for(&tx, &req.user, &ip, now, false)? {
             return Err(limited(wait));
         }
         let row: Option<(i64, Option<Vec<u8>>, Option<i64>)> = tx

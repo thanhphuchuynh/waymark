@@ -837,6 +837,27 @@ fn lost_setup_reply_still_returns_the_recovery_key() {
 }
 
 #[test]
+fn lost_setup_reply_and_a_failing_round_still_return_the_recovery_key() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    s.drop_setup_reply.store(true, Ordering::SeqCst);
+    s.puts_left.store(0, Ordering::SeqCst); // the flaky network goes on: every upload fails
+    let recovery = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .expect("the account exists with this device's recovery key");
+    assert!(a.sync_status().error.is_some(), "the failed round is shown");
+    s.puts_left.store(i64::MAX, Ordering::SeqCst);
+    let code = Db::open(s.data()).unwrap().reset_login(USER).unwrap();
+    let (_dc, c) = device();
+    c.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, Some(&code))
+        .unwrap();
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+}
+
+#[test]
 fn failed_sign_in_to_another_account_leaves_the_current_one_syncing() {
     let s = Server::spawn();
     let bob_code = Db::open(s.data()).unwrap().add_user("bob").unwrap();

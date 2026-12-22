@@ -47,6 +47,14 @@ struct NewAccount {
     auth_key: [u8; 32],
 }
 
+/// A sign-in that worked: the account's vault.json, unlocked, and a token for this device's id.
+struct Auth {
+    vf: VaultFile,
+    master: Key,
+    token: String,
+    auth_key: [u8; 32],
+}
+
 /// What a signed-in server target needs outside the lock.
 struct Signed {
     url: String,
@@ -529,15 +537,27 @@ impl Runtime {
                 // /setup may have landed with its reply lost, or a move broke off after it:
                 // sign in and resume. The same verifier means the vault made here, so its
                 // recovery key is the account's.
-                Err(e) => match self.server_login(url, user, password, folder.as_ref()) {
-                    Ok(vf) if vf.verifier == new.vf.verifier => Ok(new.recovery),
-                    Ok(_) => Ok(None),
-                    Err(_) => Err(e),
-                },
+                Err(e) => {
+                    let Ok(auth) = self.server_auth(url, user, password) else {
+                        return Err(e);
+                    };
+                    match &new.recovery {
+                        // From here the key must reach the user whatever fails next.
+                        Some(r) if auth.vf.verifier == new.vf.verifier => {
+                            if let Err(e) = self.server_join(url, user, auth, folder.as_ref()) {
+                                self.sync.status.lock().unwrap().error = Some(e);
+                            }
+                            Ok(Some(r.clone()))
+                        }
+                        _ => self
+                            .server_join(url, user, auth, folder.as_ref())
+                            .map(|_| None),
+                    }
+                }
             };
         }
-        self.server_login(url, user, password, folder.as_ref())
-            .map(|_| None)
+        let auth = self.server_auth(url, user, password)?;
+        self.server_join(url, user, auth, folder.as_ref())
     }
 
     /// The account vault a setup uploads: the folder's master key rewrapped, or a new one.
@@ -644,29 +664,47 @@ impl Runtime {
         Ok(())
     }
 
-    /// Returns the account's `vault.json`.
-    fn server_login(
-        &self,
-        url: &str,
-        user: &str,
-        password: &str,
-        folder: Option<&(String, [u8; 32])>,
-    ) -> Res<VaultFile> {
+    /// Signs in and unlocks the account's `vault.json`; changes nothing on this device.
+    fn server_auth(&self, url: &str, user: &str, password: &str) -> Res<Auth> {
         let client = ServerClient::new(url);
-        let acct = account(url, user);
         let (salt, kdf, _) = client.prelogin(user)?;
         // Refuses weak key settings: a server must not make `auth_key` cheap to guess.
         let keys = AccountKeys::derive(password, &salt, kdf).map_err(err)?;
-        let login = |id: &str| client.login(user, &keys.auth_key, &device_name(), id);
-        let mut token = login(&self.lock_vault().sync_device_id().map_err(err)?)?;
+        let id = self.lock_vault().sync_device_id().map_err(err)?;
+        let token = client.login(user, &keys.auth_key, &device_name(), &id)?;
         let store = ServerStore::new(url, &token);
-        let vf = fetch_vault(&store, self.sync.seen_generation(&acct))?;
+        let vf = fetch_vault(&store, self.sync.seen_generation(&account(url, user)))?;
         if vf.salt != salt || (vf.kdf.m_kib, vf.kdf.t, vf.kdf.p) != (kdf.m_kib, kdf.t, kdf.p) {
             return Err("the server's vault.json doesn't match its sign-in settings".into());
         }
         let master = vf
             .unlock_account(&keys.wrap_key)
             .map_err(|_| "the server's vault.json doesn't open with this password".to_string())?;
+        Ok(Auth {
+            vf,
+            master,
+            token,
+            auth_key: keys.auth_key,
+        })
+    }
+
+    /// After `server_auth`: moves this device's folder vault or joins as a device, then switches.
+    fn server_join(
+        &self,
+        url: &str,
+        user: &str,
+        auth: Auth,
+        folder: Option<&(String, [u8; 32])>,
+    ) -> Res<Option<String>> {
+        let Auth {
+            vf,
+            master,
+            mut token,
+            auth_key,
+        } = auth;
+        let acct = account(url, user);
+        let store = ServerStore::new(url, &token);
+        let login = |id: &str| ServerClient::new(url).login(user, &auth_key, &device_name(), id);
         // Signed in and unlocked: only now may the current target or the sync identity change.
         let st = self.sync_status();
         let same_account = st.server.as_deref() == Some(url) && st.user.as_deref() == Some(user);
@@ -695,7 +733,7 @@ impl Runtime {
                 self.listener.notes_changed();
             }
         }
-        Ok(vf)
+        Ok(None)
     }
 
     /// Signed-in devices, merged with the names devices write into their sync state.

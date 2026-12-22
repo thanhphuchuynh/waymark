@@ -459,3 +459,46 @@ async fn reset_vault_route_needs_a_valid_admin_code_and_keeps_it() {
     let (status, _) = fetch("me", code).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "used up by the reset");
 }
+
+#[tokio::test]
+async fn admin_code_resets_skip_the_daily_user_lockout_but_not_the_ip_limits() {
+    let s = start().await;
+    let code = s.db().reset_login("me").unwrap();
+    // Someone else flooded failed logins for "me" from many addresses: 50 in the last day.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let c = rusqlite::Connection::open(s.dir.path().join("waymark.db")).unwrap();
+    for i in 0..50 {
+        c.execute(
+            "INSERT INTO failures (key, at) VALUES ('user:me', ?1)",
+            [now - i],
+        )
+        .unwrap();
+    }
+    let (status, _) = s.login(&key(1), "dev-9").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "logins are locked");
+
+    let fetch = |code: &str| {
+        let body = json!({"user": "me", "code": code});
+        s.call(Method::POST, "/password/reset/vault", None, Some(body))
+    };
+    let (status, body) = fetch(&code).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = s.reset(None, PROOF, Some(&code)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for i in 0..5 {
+        assert_eq!(
+            fetch("WRONG-CODE").await.0,
+            StatusCode::FORBIDDEN,
+            "attempt {i}"
+        );
+    }
+    assert_eq!(
+        fetch("WRONG-CODE").await.0,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the user+IP limit still applies"
+    );
+}
