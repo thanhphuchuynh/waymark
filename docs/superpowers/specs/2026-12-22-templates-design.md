@@ -1,6 +1,6 @@
 # Templates and Today's Note: design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockup: Waymark mockup canvas, board MacTemplates, approved 2026-12-22.
 
 ## Intent and why

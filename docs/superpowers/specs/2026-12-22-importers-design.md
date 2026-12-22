@@ -1,6 +1,6 @@
 # Importers (Inkdrop, Obsidian, Markdown): design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockup: Waymark mockup canvas, board MacImport ("Import, templates and tables" row), approved 2026-12-22.
 
 ## Intent and why

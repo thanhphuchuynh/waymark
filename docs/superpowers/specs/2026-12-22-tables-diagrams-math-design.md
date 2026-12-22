@@ -1,6 +1,6 @@
 # Tables, Mermaid diagrams and math: design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockup: Waymark mockup canvas, board MacTables, approved 2026-12-22.
 
 ## Intent and why
