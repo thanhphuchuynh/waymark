@@ -55,38 +55,50 @@ Four features, designed together because they share one idea: text that Waymark 
 - **Agents.** Every agent tool (`waymark-mcp` and the app's agent endpoint, both through `crates/core/src/tools.rs`) treats Personal notes as not existing: list and search skip them, read/edit/delete answer "not found", create cannot target a Personal notebook. Enforced in the core, not in each app.
 - **Export folder.** Personal notes are skipped by the one-way Markdown export.
 - **Spotlight.** Unlocked Personal notes stay in Spotlight; it's the user's own Mac. Locked notes never are (below).
-- **Setting.** Settings › Agents › "Let agents see Personal notes", off by default. Locked notes stay hidden even when it's on.
+- **Setting.** Settings › Agents › "Let agents see Personal notes", off by default. Stored in the workspace document (synced, my call) so the core, `waymark-mcp` and every Mac read the same value. Locked notes stay hidden even when it's on.
 
 ### 2. Locked notes
 
 **Keys.**
-- One random 32-byte **lock key** per vault encrypts all locked notes.
-- It is wrapped by the **lock password** (Argon2id with the vault's KDF defaults, the same code as `crypto.rs`) and by a **recovery key**. A syncing vault reuses its existing recovery key; a local-only vault shows a new recovery key once when the lock password is set ("Save this; it's the only way back if you forget the lock password").
-- The wrapped key and an optional password hint live in the workspace document (`lock` entry), so they sync to every device. Changing the password rewraps the key; locked notes aren't re-encrypted.
+- A random 32-byte **lock key** encrypts locked notes. Each key has a short random `key_id`.
+- The workspace document holds a `lock_keys` map: `key_id` → the key wrapped by the **lock password** (Argon2id with the vault's KDF defaults, same code as `crypto.rs`), the key wrapped by a **lock recovery key**, and an optional password hint. Each locked note records which `key_id` sealed it.
+- **Recovery key, my call.** The vault's existing recovery key is never stored (only shown once), so it can't be reused silently. The first-lock sheet asks: "Enter your recovery key so it can also open locked notes", with "I don't have it" making a new lock recovery key shown once. Local-only vaults always get a new one. Never the master key: that sits in the Keychain without Touch ID and would make the lock no stronger than sync.
+- **One key per vault in practice.** If a lock key already exists (seen through sync), setting up locking on another device asks for that key's password instead of making a new one. If two devices made keys before they synced, both stay in the map; unlocking tries the password against each; Settings shows "Two lock passwords are in use" with a Merge action that re-seals the second key's notes under the first once both are unlocked. A local vault with locked notes merged into a server account keeps its key the same way. No note is ever left with a key that isn't in the map.
+- Changing the password rewraps that one key in place (concurrent changes: one password wins; the key and the recovery key still open everything). Notes aren't re-encrypted.
 
 **Touch ID.**
-- With "Use Touch ID" on, the lock key is also stored in the login Keychain for this Mac. Opening a locked note runs `LAContext` with `.deviceOwnerAuthenticationWithBiometrics`; on success the app reads the key. "Use Lock Password…" falls back to the password.
-- Known limit, my call: the unsigned app can't use a Keychain item bound to biometrics (that needs the data-protection keychain and a signed app). The key is protected by the login Keychain's per-app access, and Touch ID is a gate in the app. When the app is signed later, move the key to a `.biometryCurrentSet` item.
+- With "Use Touch ID" on, the lock key is also kept in the login Keychain for this Mac. Opening a locked note runs `LAContext` with `.deviceOwnerAuthenticationWithBiometrics`; on success the app reads the key. "Use Lock Password…" falls back to the password.
+- Known limit, my call: the unsigned app can't use a Keychain item bound to biometrics (that needs the data-protection keychain and a signed app). The key is protected by the login Keychain's per-app access, and Touch ID is a gate in the app. When the app is signed, move the key to a `.biometryCurrentSet` item.
 - iPhone: Face ID the same way, after the iOS app exists.
 
-**Unlocked session.** Unlocking opens all locked notes on that device. They lock again together after 5 minutes without using a locked note, when the Mac sleeps or the screen locks, when the app quits, or with Lock Now (⌃⌘L, also a toolbar button). The key is held only in memory and zeroed when locking.
+**Unlocked session.** Unlocking opens all locked notes on that device. They lock again together after 5 minutes without using a locked note, when the Mac sleeps or the screen locks, when the app quits, or with Lock Now (⌃⌘L, also a toolbar button). The key is held only in memory and zeroed when locking. Playing a locked recording counts as using it.
 
-**What locking does.**
-- `NoteMeta` gains `locked: bool`. The title stays plain.
-- On disk the note file is the Loro snapshot sealed with the lock key (`notes/<id>.locked`, XChaCha20-Poly1305 via the existing `seal/open`). Version history, transcripts and image text are inside the snapshot, so they're encrypted too.
+**What stays plain: the locked-note record.**
+- While a note is locked, its metadata lives in the workspace document under `locked_notes[id]`: title, notebook, tags, status, pinned, trashed, created/updated times, `key_id`, and its list of media blob ids (below). This is the source of truth for those fields while locked: renames, moves, Trash and pinning on a locked note edit this record, on any device, without the key. It merges like the rest of the workspace document.
+- So a device that never unlocked can show the title, list it in its notebook, know it's Personal, use it as a link target, and rebuild its index (the rebuild reads `locked_notes` instead of a `.loro` file).
+
+**What's sealed.**
+- The note's whole Loro document (body, history, `media` map) is sealed with the lock key into `notes/<id>.locked` (XChaCha20-Poly1305 via the existing `seal/open`). The plain `.loro` file is deleted.
 - The index keeps the title only: no body in FTS, snippet "Locked", no backlinks out of it, no `[[` suggestions from its text. Links to it still show its title.
-- Images and recordings used by a locked note are stored on disk sealed with the lock key (`media/<hash>.<ext>.locked`); a plain copy is deleted when no unlocked note uses it.
 - Spotlight item removed; export skipped; agents treat it as not existing (even with the Personal setting on); Shortcuts actions and future widgets never return its text.
 - Locking a note while it's open replaces the editor with "This note is locked" right away.
-- Remove Lock (password or Touch ID) turns it back into a normal note.
+
+**Locking.** The locking device seals the note, writes `locked_notes[id]`, deletes its plain file, and forces a fresh sync snapshot at its next round (below). Other devices, on seeing `locked_notes[id]`, first send any plain edits they still hold for it, then delete their plain copy and from then on only keep the sealed one. **Remove Lock** (password or Touch ID) writes the record's fields back into the note document, removes the record, and stores it plain again.
 
 **Sync.**
-- A locked note's changes go into the device's change file with an inner seal: the entry is `seal(lock_key, update)` and marked locked. Its media blobs are uploaded with a one-byte "lock-sealed" header inside the usual vault seal.
-- A device that receives locked entries while locked stores them sealed in `pending/<id>/` and merges them into the note the next time it's unlocked. Nothing locked is ever written plain.
-- Edits made on another device before it learned about the lock are merged normally; that device seals from its next save.
-- Known limit: change files written before a note was locked stay readable with the vault key until they're pruned after the next snapshot. The doc and the lock sheet don't claim otherwise.
+- Change-file entries for a locked note use the key `lnote:<id>` and carry `seal(lock_key, update)`. A device that is locked and receives them, or receives late plain `note:<id>` updates for a note it knows is locked, keeps them in `pending/<id>/`, sealed (plain stragglers are sealed with the vault master key, the only key it has), and merges them the next time it unlocks. Nothing locked is written to disk plain.
+- **Snapshots.** A snapshot includes, for every locked note, the newest sealed document the device has plus every sealed pending entry, as opaque bytes. It never claims to cover changes it didn't include, so `prune` can't delete anything a new device would need. When it next unlocks, the device folds pending entries into the sealed document.
+- **Old plain copies.** Locking forces each device to write a fresh snapshot without the plain note at its next round and to prune its older snapshots and change files as usual. Known limit, stated in the lock sheet's help: copies made before locking remain in sync files of devices that haven't run since (until they run or are removed from Devices), and in images already uploaded (below). Those are still encrypted with the vault key; they're just not behind the lock password.
 
-**First lock.** The "Set lock password" sheet from the mockup: password, verify, hint, Use Touch ID, and the warning that Waymark can't open locked notes without the password or recovery key.
+**Media of locked notes.**
+- New images and recordings added to a locked note are stored on disk sealed with the lock key (`media/<id>.locked`) and uploaded as blobs named by `HMAC(lock_key, content hash)`, so they never share a name with a plain copy and the name gives nothing away. The server's path shape (`blobs/<64 hex>.bin`) and write-once rule don't change. A locked device checks these blobs by their vault seal only; an unlocked one also checks the content hash.
+- Images and recordings the note already had when it was locked are re-stored sealed on this Mac; a plain copy is deleted when no unlocked note uses it. Their plain blobs already in sync stay (known limit above).
+- Cleanup (`collect_images`) adds the media blob ids listed in `locked_notes` to the "in use" set, so a locked note's files aren't deleted after 30 days.
+- **Recording into a locked note isn't offered in v1** (my call): the recorder and the speech engine write to a plain file while recording. Record is disabled there with "Remove the lock to record, or record in another note and move it in." Dropping an audio file into a locked note works: it's sealed on import.
+
+**Older Waymark versions.** Old clients don't know `locked_notes` and would keep the plain note. Each device's sync state file gains its Waymark version; the first-lock sheet lists synced devices that report an older version or none ("Update Waymark on Mac mini before locking notes") and locking waits until they're updated or removed. Known limit: a device that hasn't synced since cannot be detected until it does.
+
+**First lock.** The "Set lock password" sheet from the mockup: password, verify, hint, Use Touch ID, the recovery-key step above, and the warning that Waymark can't open locked notes without the password or recovery key.
 
 ### 3. Audio recordings with transcripts
 
@@ -104,7 +116,7 @@ Four features, designed together because they share one idea: text that Waymark 
 - Speech: `SpeechAnalyzer`/`SpeechTranscriber` on macOS 26 and later; on macOS 15, `SFSpeechRecognizer` with `requiresOnDeviceRecognition`. If the language model isn't downloaded, the panel offers to download it from Apple (the system does it) or record without a transcript and transcribe later.
 - Language: Settings › Recording › Transcription language (defaults to the system language), and a menu in the panel.
 - Permissions: microphone and speech recognition prompts on first use. Known limit of the unsigned build: macOS may ask again after updates.
-- Recording continues when you switch notes; the panel stays on the recording. Quitting asks first.
+- Recording continues when you switch notes (not available in locked notes, see section 2); the panel stays on the recording. Quitting asks first.
 - Dropping or importing an audio file adds a card and transcribes it in the background.
 
 **Playing.** The right panel (mockup "Playing"): transcript with past lines grey and the current word highlighted, ↺15 / play-pause / 15↻, speed (0.75×, 1×, 1.25×, 1.5×, 2×), Copy Transcript, Insert into Note. Clicking a word seeks there. Space plays/pauses when the panel has focus.
