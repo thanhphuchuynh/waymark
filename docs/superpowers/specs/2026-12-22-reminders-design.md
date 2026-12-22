@@ -1,6 +1,6 @@
 # Reminders on notes: design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockup: Waymark mockup artifact, row "Reminders" (board MacReminders: Set reminder, Reminders list, Notification).
 
 ## Why
@@ -37,16 +37,21 @@ The user wants Waymark to tell them when to come back to a note, the way Apple N
 
 ### Data
 
-- The note's `meta` map gains `reminder`, one value replaced as a whole (last writer wins), or null:
-  - `at`: the first occurrence as local wall-clock time (`2026-12-26T18:00`) plus an IANA time zone (`Europe/Berlin`), the zone the Mac was in when it was set (my call). A repeating reminder keeps its wall-clock time across daylight-saving changes. When you travel, times show converted to the current zone.
-  - `repeat`: none, daily, weekdays (Mon–Fri), weekly (same weekday), monthly (same day; a 31st falls back to the month's last day), yearly.
-  - `message`: optional, up to 200 characters.
-  - `done_through`: the latest occurrence marked Done (null at first).
-  - `snoozed_until`: an absolute time, or null.
-- **Next occurrence** is computed, never stored: the first occurrence after `done_through` (or `at` if nothing is done yet), replaced by `snoozed_until` if that's later. A non-repeating reminder marked Done has no next occurrence; the Reminders list drops it and the chip disappears.
-- Marking Done sets `done_through` to the occurrence being acknowledged, not "now". So a Done arriving late from another device can't cancel a newer occurrence, and editing the reminder (new `at`) resets `done_through` and `snoozed_until`.
-- **Index.** A `reminder_next` column (UTC ms or null) and `reminder_json`, kept up to date with the note, so the Reminders list and search are one query. Rebuilt with the rest of the index.
-- **Locked notes.** The reminder lives in the plain `locked_notes[id]` record (the personal/locked design), so a locked device can still fire it. A locked note's reminder can't have a message (the field is hidden in the panel), and its notification shows only the title and "Locked note".
+- The note document gains three entries (my call: separate so concurrent Done, Snooze and edits never overwrite each other):
+  - `reminder`: the definition, one value replaced as a whole (last writer wins), or null:
+    - `gen`: a random id, new every time the reminder is set or edited.
+    - `at`: the first occurrence as local wall-clock time (`2026-12-26T18:00`) plus an IANA time zone (`Europe/Berlin`), the zone the Mac was in when it was set (my call). A repeating reminder keeps its wall-clock time across daylight-saving changes. When you travel, times show converted to the current zone.
+    - `repeat`: none, daily, weekdays (Mon–Fri), weekly (same weekday), monthly (same day; a 31st falls back to the month's last day), yearly.
+    - `message`: optional, up to 200 characters.
+  - `reminder_done`: a Loro map used as a set: key `<gen>/<occurrence>` → true. Marking Done adds the occurrence being acknowledged (not "now"). Sets merge by union, so a Done from any device is never lost, and a Done for an old `gen` simply doesn't apply to the new definition.
+  - `reminder_snooze`: `{gen, until}` (last writer wins), ignored if its `gen` is old or it's earlier than an occurrence already Done.
+- **Occurrences roll forward** (my call): missing a Friday doesn't stop next Friday.
+  - **Due now** = the newest past occurrence that isn't Done (only the newest one; older missed ones are counted, "missed 3 times", not listed).
+  - **Next** = the first future occurrence, or the snooze time if snoozed. That's what's scheduled with the system, whether or not an older one is still overdue.
+  - A non-repeating reminder whose single occurrence is Done is finished: the chip disappears and it leaves the list.
+- Editing the reminder makes a new `gen`, so Done and Snooze start fresh.
+- **Index.** A `reminder_json` column (definition, Done set and snooze), kept up to date with the note and rebuilt with the rest of the index. Because "due" and "next" depend on the current time, the core computes them when the Reminders list or a `remind:` search runs, over the notes whose `reminder_json` isn't null (a few hundred at most); nothing time-dependent is stored.
+- **Locked notes.** The three reminder entries live in the plain `locked_notes[id]` record (the personal/locked design is amended to list them and to copy them on lock and Remove Lock), so a locked device can still fire it. A locked note's reminder can't have a message (the field is hidden in the panel), and its notification shows only the title and "Locked note".
 - **Trash.** Moving a note to the Trash removes its reminder (my call); restoring it doesn't bring it back.
 
 ### Mac app
@@ -68,8 +73,12 @@ The user wants Waymark to tell them when to come back to a note, the way Apple N
 ### Search, agents, export
 
 - **Search qualifiers.** `remind:overdue`, `remind:today`, `remind:upcoming`, `remind:any`.
-- **Agent tools.** `set_reminder(note, at, repeat?, message?)` with `at` as ISO 8601 with offset or a local time plus zone; `clear_reminder(note)`; `read_note` and `list_notes` show the reminder. Personal notes are refused unless the Personal setting allows it; locked notes always are. An agent-set reminder is marked like other agent edits (amber dot, review).
+- **Agent tools.** `set_reminder(note, at, repeat?, message?)` with `at` as ISO 8601 with offset or a local time plus zone; `clear_reminder(note)`; `read_note` and `list_notes` show the reminder. Personal notes are refused unless the Personal setting allows it; locked notes always are. An agent-set or agent-cleared reminder is marked like other agent edits (amber dot). The agent-edit record keeps the reminder as it was before; the review panel shows "Set a reminder: Fri 26 Dec, 18:00" (or "Removed the reminder"), and Undo puts the previous reminder back. Status changes keep today's behaviour (marked, not undone).
 - **Export folder.** Front matter gains `remind: 2026-12-26T18:00 Europe/Berlin` and `repeat: weekly` when set.
+
+## Order
+
+Reminders don't depend on Personal or locked notes and can be built first. Whichever of the two is built second carries the reminder fields in `locked_notes` and the Personal rule for agents.
 
 ## Constraints
 

@@ -74,7 +74,7 @@ Four features, designed together because they share one idea: text that Waymark 
 **Unlocked session.** Unlocking opens all locked notes on that device. They lock again together after 5 minutes without using a locked note, when the Mac sleeps or the screen locks, when the app quits, or with Lock Now (⌃⌘L, also a toolbar button). The key is held only in memory and zeroed when locking. Playing a locked recording counts as using it.
 
 **What stays plain: the locked-note record.**
-- While a note is locked, its metadata lives in the workspace document under `locked_notes[id]`: title, notebook, tags, status, pinned, trashed, created/updated times, `key_id`, and its list of media blob ids (below). This is the source of truth for those fields while locked: renames, moves, Trash and pinning on a locked note edit this record, on any device, without the key. It merges like the rest of the workspace document.
+- While a note is locked, its metadata lives in the workspace document under `locked_notes[id]`: title, notebook, tags, status, pinned, trashed, created/updated times, the reminder entries (`reminder`, `reminder_done`, `reminder_snooze`, from the reminders design), `key_id`, and its list of media blob ids (below). This is the source of truth for those fields while locked: renames, moves, Trash and pinning on a locked note edit this record, on any device, without the key. It merges like the rest of the workspace document.
 - So a device that never unlocked can show the title, list it in its notebook, know it's Personal, use it as a link target, and rebuild its index (the rebuild reads `locked_notes` instead of a `.loro` file).
 
 **What's sealed.**
