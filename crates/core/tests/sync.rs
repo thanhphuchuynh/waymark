@@ -571,3 +571,75 @@ fn a_failed_read_is_not_mistaken_for_a_pruned_file() {
         serde_json::from_slice(&std::fs::read(t._d[1].path().join("sync.json")).unwrap()).unwrap();
     assert!(!s.read_upto.contains_key(&device_id(t._d[0].path())));
 }
+
+fn own_id(v: &Vault, store: &FolderStore, key: &Key) -> String {
+    let devices = v.sync_devices(store, key).unwrap();
+    devices.into_iter().find(|d| d.this_device).unwrap().id
+}
+
+#[test]
+fn moving_to_a_new_store_lets_a_fresh_device_catch_up() {
+    let mut t = two();
+    for title in ["one", "two"] {
+        let id = t.a.create_note(None).unwrap().id;
+        t.a.set_title(&id, title).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let id = t.b.create_note(None).unwrap().id;
+    t.b.set_title(&id, "three").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // A's change files are pruned: only its snapshot on the new store can carry "one" and "two".
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let a_dir = format!("devices/{}", own_id(&t.a, &t.folder, &t.key));
+    assert!(
+        t.folder.list(&a_dir).unwrap().is_empty(),
+        "A's files pruned"
+    );
+
+    let (d2, dc) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let to = FolderStore::new(d2.path());
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    t.b.move_sync(&t.folder, &to, &t.key).unwrap();
+    let mut c = Vault::open(dc.path()).unwrap();
+    c.sync(&to, &t.key, "C").unwrap();
+    assert_eq!(titles(&c), titles(&t.a));
+    assert_eq!(titles(&c), vec!["one", "three", "two"]);
+}
+
+#[test]
+fn move_sync_twice_copies_nothing_new() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    let to = FolderStore::new(d2.path());
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    let mtimes = || {
+        let mut m: Vec<_> = walk(d2.path())
+            .into_iter()
+            .chain(to.devices().unwrap().iter().map(|id| {
+                d2.path().join(format!("devices/{id}/state")) // no .bin: `walk` misses it
+            }))
+            .map(|p| (p.clone(), std::fs::metadata(p).unwrap().modified().unwrap()))
+            .collect();
+        m.sort();
+        m
+    };
+    let before = mtimes();
+    assert_eq!(before.len(), 3, "change file, snapshot, state");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    assert_eq!(mtimes(), before);
+}
+
+#[test]
+fn a_vault_that_never_synced_keeps_other_snapshots() {
+    let mut t = two();
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.b.write_snapshot_now(&t.folder, &t.key).unwrap();
+    assert_eq!(t.folder.list("snapshots").unwrap().len(), 2);
+}

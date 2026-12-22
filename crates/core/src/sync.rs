@@ -145,6 +145,51 @@ fn updates_since(doc: &LoroDoc, sent: &VersionVector) -> Option<Vec<u8>> {
 }
 
 impl Vault {
+    /// Sync state with a device id assigned: one identity per vault, even if the caller then fails.
+    fn own_sync_state(&self) -> Result<SyncState> {
+        let mut state: SyncState = self.store.read_sync_state()?.unwrap_or_default();
+        if state.device_id.is_empty() {
+            state.device_id = new_id();
+            self.store.write_sync_state(&state)?;
+        }
+        Ok(state)
+    }
+
+    /// Copies this device's unpruned change files and state to `to`, then writes a snapshot there.
+    /// Idempotent: files already present on `to` with the same length are skipped.
+    /// Sealed bytes are copied as they are: their AAD is the path, the same on both stores.
+    pub fn move_sync(&mut self, from: &dyn SyncStore, to: &dyn SyncStore, key: &Key) -> Result<()> {
+        self.flush()?;
+        let state = self.own_sync_state()?;
+        let dir = format!("devices/{}", state.device_id);
+        for name in from.list(&dir)?.into_iter().chain(["state".to_string()]) {
+            let rel = format!("{dir}/{name}");
+            let bytes = match from.read(&rel) {
+                Ok(bytes) => bytes,
+                Err(StoreError::NotFound) => continue, // never synced, so no state file
+                Err(e) => return Err(e.into()),
+            };
+            match to.read(&rel) {
+                Ok(old) if old.len() == bytes.len() => {}
+                Ok(_) | Err(StoreError::NotFound) => to.write(&rel, &bytes)?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // Last, so it being there means an earlier move finished.
+        let snap = format!("{}-{}", state.device_id, file_name(state.seq));
+        if !to.list("snapshots")?.contains(&snap) {
+            self.write_snapshot(to, key, &state.device_id, &state)?;
+        }
+        Ok(())
+    }
+
+    /// A snapshot of everything on `store` now, whatever the change-file number.
+    pub fn write_snapshot_now(&mut self, store: &dyn SyncStore, key: &Key) -> Result<()> {
+        self.flush()?;
+        let state = self.own_sync_state()?;
+        self.write_snapshot(store, key, &state.device_id, &state)
+    }
+
     /// One sync round against `store`: send local changes, import other devices' files.
     pub fn sync(
         &mut self,
@@ -153,11 +198,7 @@ impl Vault {
         device_name: &str,
     ) -> Result<SyncReport> {
         self.flush()?;
-        let mut state: SyncState = self.store.read_sync_state()?.unwrap_or_default();
-        if state.device_id.is_empty() {
-            state.device_id = new_id();
-            self.store.write_sync_state(&state)?; // one identity per vault, even if this round fails
-        }
+        let mut state = self.own_sync_state()?;
         let me = state.device_id.clone();
         let round_start = now_ms();
         let mut report = SyncReport::default();
