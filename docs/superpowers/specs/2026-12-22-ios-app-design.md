@@ -35,7 +35,7 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 - WaymarkKit is macOS-only today (`platforms: [.macOS(.v15)]`); only `KeyCombo.swift` and `Paste.swift` use AppKit. The Mac editor (`MarkdownTextView`, `MarkdownFragment`, `StyledEditor`) is AppKit and lives in the app target.
 - The core opens the vault with a lock and starts the loopback agent endpoint; both exist on iOS, but the endpoint must be off there.
 - On iOS, an app can only read a folder outside its sandbox through a security-scoped bookmark from the document picker, and iCloud Drive may keep files as not-yet-downloaded placeholders.
-- Background time is limited to what iOS grants (`BGAppRefreshTask`, a few times an hour at best).
+- Background time is limited to what iOS grants (`BGAppRefreshTask`: often a few times a day, about 30 s each).
 
 ## Approaches
 
@@ -50,7 +50,11 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 - `apple/WaymarkKit`: `platforms: [.macOS(.v15), .iOS(.v18)]`. `KeyCombo` and the AppKit parts of `Paste` move behind `#if os(macOS)` (or into the Mac app target). Everything else (Library, Browser, Sidebar, AgentReview, TextDiff, TextCommands, Formatting, MarkdownStyle, QuickCapture logic) is shared as is.
 - Styling output: `MarkdownStyle` already produces runs; attribute building moves to a small per-platform theme (`NSFont/NSColor` on Mac, `UIFont/UIColor` on iOS).
 - `apple/WaymarkPhone/`: the iOS app target (`app.waymark.ios`), sharing the XCFramework and WaymarkKit. Free Apple ID signing (personal team) set locally, not committed.
-- Rust: `crates/ffi` builds for iOS unchanged; `VaultStore.open` passes "no agent endpoint" on iOS. `keyring` (apple-native) stores the sync key in the iOS Keychain.
+- Rust: `crates/ffi` builds for iOS. `build-core.sh` gains an iOS mode that builds `aarch64-apple-ios` and `aarch64-apple-ios-sim` with `IPHONEOS_DEPLOYMENT_TARGET=18.0` and passes each as its own `-library` to `-create-xcframework` (the macOS slice stays lipo'd as today).
+- New runtime `Options`, defaulting to today's behaviour so the Mac and Tauri apps are unchanged: `agent_endpoint: bool` (off on iOS: no loopback server, no `app-endpoint.json`), `auto_sync: bool` (off on iOS: the app starts rounds), `device_name: Option<String>` (iOS passes one, since `hostname` isn't allowed there; the app asks for a name once, prefilled "iPhone"). `Session.open` takes them.
+- New FFI `save_now()` that flushes pending edits without the shutdown work, called when the app goes to the background. (Edits are held in memory and saved every 500 ms today.)
+- The iOS app passes its own data folder (Application Support), not `default_data_dir()`.
+- `keyring` (apple-native) stores the sync key in the iOS Keychain. Its account is the folder path today; when the bookmark resolves to a different path, the app rewrites the sync config and Keychain entry for the new path.
 
 ### Editor (iOS)
 
@@ -69,12 +73,23 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 ### Sync on iOS
 
 - Folder chosen with `UIDocumentPickerViewController` (folder mode); a security-scoped bookmark is saved and resolved at launch; access is started around each sync round.
-- Before each round the app asks the file provider to download the folder's files (`NSFileCoordinator` reads / `startDownloadingUbiquitousItem`) and waits for them; files still not downloaded are skipped this round and tried next time (the core already tolerates missing files from other devices; the plan must confirm it never treats a placeholder as an empty change file).
-- When: on launch and on returning to the foreground, every 30 s while in the foreground, on Sync Now, and a `BGAppRefreshTask` when iOS allows. Going to the background flushes the current note and runs one round if time allows.
+- **Folder access through Swift on iOS.** The core's sync `Folder` (plain `std::fs` today) becomes a trait with two implementations: the existing `std::fs` one (Mac, Tauri; unchanged) and an iOS one implemented in Swift over UniFFI that does every read, write, list and delete through `NSFileCoordinator` inside the security-scoped access. Apple doesn't support uncoordinated writes into provider folders, and an uncoordinated read of a cloud-only file can block while the core holds its lock. The Swift implementation:
+  - lists items whether downloaded or not (both the old `.name.icloud` placeholders and dataless files under their real names), so images and clean-up see the true contents;
+  - starts downloads for what a round needs and returns "not available yet" instead of blocking; the core treats that like a missing file (checked: a missing or partial change file is never imported, the round stops without advancing).
+- Rounds are started by the app: on launch and on returning to the foreground, every 30 s while in the foreground, 5 s after an edit pause, on Sync Now, and from a `BGAppRefreshTask` when iOS allows (often only a few times a day, about 30 s each; not relied on). Going to the background calls `save_now()` and runs one round if time allows.
+- A stale bookmark shows "Sync folder not found · Choose Again".
 
 ### Signing and install (personal use)
 
-- README section "Run on your own iPhone": open the Xcode project, pick your personal team, connect the phone, build. Free provisioning expires after 7 days; rebuild to renew. Data stays in the app's container across rebuilds (same bundle id and team).
+- README section "Run on your own iPhone": turn on Developer Mode on the phone, open the Xcode project, pick your personal team and a bundle id of your own (`app.waymark.ios` may be taken across accounts; the id is a local setting), connect the phone, build, trust the developer profile in Settings. Free provisioning expires after 7 days; rebuild to renew. Data stays in the app's container across rebuilds (same bundle id and team).
+
+## Calls made after the builder check
+
+- Sync folder access on iOS goes through a Swift implementation of a new core `Folder` trait using `NSFileCoordinator`; the Mac and Tauri apps keep the plain file version.
+- New runtime options (agent endpoint, auto sync, device name), all defaulting to today's behaviour; the iOS app starts sync rounds itself.
+- A `save_now()` call for going to the background.
+- The Keychain entry and sync config follow the folder if its path changes.
+- The iOS build adds separate device and simulator slices to the XCFramework.
 
 ## Left to the builder
 
