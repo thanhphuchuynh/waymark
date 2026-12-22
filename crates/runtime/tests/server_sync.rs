@@ -939,3 +939,72 @@ fn a_username_typed_with_capitals_signs_in_to_the_lowercase_account() {
         .expect("sign-in with capitals");
     assert_eq!(b.sync_status().user.as_deref(), Some(USER));
 }
+
+#[test]
+fn revoking_every_device_keeps_their_sync_history() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    note(&a, None, "one");
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "two");
+    a.sync_now().unwrap(); // B hasn't read this one
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    Db::open(s.data()).unwrap().revoke_devices(USER).unwrap();
+    assert!(a.sync_now().is_err(), "signed out");
+    assert!(
+        !s.files(&format!("devices/{ida}")).is_empty(),
+        "only the tokens go"
+    );
+    a.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "three");
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    assert_eq!(rt_titles(&b), ["one", "three", "two"]);
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(rt_titles(&c), ["one", "three", "two"]);
+}
+
+#[test]
+fn revoking_a_device_keeps_its_notes_for_new_devices() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    note(&a, None, "from A");
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "late");
+    a.sync_now().unwrap(); // B hasn't read this one
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    b.server_revoke_device(&ida).unwrap();
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(rt_titles(&c), ["from A", "late"], "A never comes back");
+}
+
+#[test]
+fn a_revoked_device_signing_in_again_republishes_its_notes() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    note(&a, None, "one");
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "two");
+    a.sync_now().unwrap(); // B hasn't read this one
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    // Revoked by a client that doesn't snapshot first: A's files and snapshot are gone.
+    let client = ServerClient::new(&s.url());
+    let (salt, kdf, _) = client.prelogin(USER).unwrap();
+    let keys = waymark_core::crypto::AccountKeys::derive(PASSWORD, &salt, kdf).unwrap();
+    let token = client.login(USER, &keys.auth_key, "raw", "raw-client").unwrap();
+    ServerStore::new(&s.url(), &token).revoke(&ida).unwrap();
+    a.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "three");
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    assert_eq!(rt_titles(&b), ["one", "three", "two"]);
+}

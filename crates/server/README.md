@@ -102,7 +102,8 @@ Run them with `docker exec -it waymark waymark-server <command>`:
 - `reset-login <name>`: a new setup code, for someone locked out after too many
   failed logins, or who forgot their password (the app also asks for their
   recovery key; nothing on the server can recover notes).
-- `revoke-devices <name>`: sign out all of a user's devices.
+- `revoke-devices <name>`: sign out all of a user's devices (their synced
+  notes stay on the server; each device signs in again to go on syncing).
 - `remove-user <name>`: shows what would be deleted; add `--yes` to delete the
   user and all their files.
 

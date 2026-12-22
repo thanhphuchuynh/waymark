@@ -239,12 +239,12 @@ async fn revoking_a_device_401s_it_and_deletes_its_files() {
     assert_eq!(s.whoami(&other).await, StatusCode::UNAUTHORIZED);
     assert!(dir.join("snapshots/dev-2-b-000000000001.bin").exists());
 
-    // The admin's revoke-devices deletes like revoking each one.
+    // The admin's revoke-devices signs out like signing out each one: files stay.
     let used = s.sql("SELECT bytes_used FROM users");
     assert_eq!(s.db().revoke_devices("me").unwrap(), 1);
     assert_eq!(s.whoami(&s.token).await, StatusCode::UNAUTHORIZED);
-    assert!(!dir.join("devices/dev-1").exists());
-    assert_eq!(s.sql("SELECT bytes_used FROM users"), used - 4);
+    assert!(dir.join("devices/dev-1/000000000001.bin").exists());
+    assert_eq!(s.sql("SELECT bytes_used FROM users"), used);
 }
 
 #[tokio::test]

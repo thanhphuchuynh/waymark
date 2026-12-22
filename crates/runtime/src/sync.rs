@@ -729,6 +729,9 @@ impl Runtime {
         self.sync.activate_server(url, user, &token, master)?;
         if !moving {
             self.sync_now()?;
+            // Its files may have been deleted while it was signed out (revoked): publish
+            // everything again so devices behind on them, and new ones, still get it all.
+            self.snapshot_now()?;
             // ponytail: merged once, after the first round; if that round fails the merge is skipped.
             if self.lock_vault().merge_same_name_notebooks().map_err(err)? > 0 {
                 self.sync_now()?;
@@ -773,10 +776,22 @@ impl Runtime {
         Ok(out)
     }
 
-    /// Signs another device out and deletes its files on the server.
+    /// Signs another device out and deletes its files on the server. Reads them first and
+    /// writes a snapshot: its notes stay for devices that haven't read them, and new ones.
     pub fn server_revoke_device(&self, id: &str) -> Res<()> {
         self.signed_in()?;
+        self.sync_now()?;
+        self.snapshot_now()?;
         self.sync_forget_device(id)
+    }
+
+    /// A snapshot of everything on the current target now.
+    fn snapshot_now(&self) -> Res<()> {
+        let active = self.sync.active.lock().unwrap();
+        let a = active.as_ref().ok_or("sync is not set up")?;
+        self.lock_vault()
+            .write_snapshot_now(a.store(), &a.key)
+            .map_err(err)
     }
 
     /// New account password; the master key and every device token stay.

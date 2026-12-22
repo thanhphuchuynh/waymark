@@ -293,21 +293,12 @@ impl Db {
         Ok(code)
     }
 
-    /// Signs every device out and deletes their files, as revoking each one
-    /// does; returns how many there were.
+    /// Signs every device out; returns how many there were. Their files stay: other
+    /// devices may not have read them yet, and a device signing in again goes on from them.
     pub fn revoke_devices(&self, name: &str) -> Result<usize> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = user_id(&tx, name)?;
-        let devices: Vec<String> = tx
-            .prepare("SELECT id FROM devices WHERE user_id = ?1")?
-            .query_map([id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for dev in &devices {
-            forget_device(&tx, &self.user_dir(id), id, dev)?;
-        }
-        tx.commit()?;
-        Ok(devices.len())
+        let conn = self.conn();
+        let id = user_id(&conn, name)?;
+        Ok(conn.execute("DELETE FROM devices WHERE user_id = ?1", [id])?)
     }
 }
 
