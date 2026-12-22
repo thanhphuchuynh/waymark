@@ -1,6 +1,7 @@
 //! What both Waymark apps run around the vault: the vault lock, the agent endpoint, autosave,
 //! and sync and export scheduling. The Tauri app and the Mac app (through `waymark-ffi`) share it.
 mod export;
+mod server_store;
 mod sync;
 
 use std::fs::File;
@@ -11,6 +12,9 @@ use std::time::Duration;
 
 use waymark_core::{Error, Vault};
 
+pub use server_store::{
+    DEFAULT_MAX_UPLOAD, NewPassword, ServerClient, ServerDevice, ServerStore, SetupRequest,
+};
 pub use sync::SyncStatus;
 
 pub struct Options {
