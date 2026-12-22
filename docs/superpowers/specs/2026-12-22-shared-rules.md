@@ -1,6 +1,6 @@
 # Shared rules for all Waymark designs
 
-Status: draft, awaiting approval (consistency pass over every design dated 2026-12-20 and 2026-12-22)
+Status: approved 2026-12-22 (consistency pass over every design dated 2026-12-20 and 2026-12-22)
 
 Every feature design follows these rules. Where a design says something different, this document wins and the design is read as amended.
 
