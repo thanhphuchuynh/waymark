@@ -77,7 +77,7 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 - First launch: "Start writing" (local vault, sign in later) or "Join a synced vault" (server, username, password; mockup "iPhone: first launch").
 - Rounds are started by the app: on launch and on returning to the foreground, when the server's change notification arrives while in the foreground, every 30 s as a fallback, 5 s after an edit pause, on Sync Now, and from a `BGAppRefreshTask` when iOS allows (often only a few times a day, about 30 s each; not relied on). Going to the background calls `save_now()` and runs one round if time allows. The WebSocket is closed in the background.
 - Locked phone: the Keychain items are readable only while the phone is unlocked (the user's choice); a background task that finds the phone locked skips the round.
-- A revoked device or a changed password shows "Sign in again" in Settings › Sync.
+- A revoked device shows "Sign in again" in Settings › Sync. A password changed on another device needs nothing here (the master key stays in the Keychain).
 
 ### Signing and install (personal use)
 
