@@ -10,9 +10,9 @@ Vim is the one editor feature the Tauri app has (through `@replit/codemirror-vim
 ## Goals
 
 1. A Vim layer over the Mac styled editor: Normal, Insert, Visual, Visual Line, Replace and Command-line modes.
-2. The common Vim vocabulary (below), with counts and `.` repeat, matching what the Tauri app's Vim supports and what its help lists.
+2. The common Vim vocabulary listed below, with counts and `.` repeat. This list is the scope (the Tauri app's full CodeMirror Vim does more; it has no Vim help page and no Waymark `:` commands yet).
 3. A Vim bar at the bottom of the editor: mode label, keys typed so far, command line, line and column.
-4. Waymark commands: `:w` (save now), `:q` (close the tab or window), `:wq`/`:x`, `:e <title>` (open a note, Tab completes from note titles), `:sp`/`:vs` (new window tab with the same note, as the Mac has no split panes), `:noh`.
+4. Waymark commands: `:w` (save now), `:q` (close the tab or window), `:wq`/`:x`, `:e <title>` (open a note, Tab completes from note titles), `:sp`/`:vs` (a new window tab opened on the same note, as the Mac has no split panes; new plumbing: today ⌘T opens a blank window), `:noh`.
 5. Off by default; Settings › Editor › "Vim mode". A help page in the "Markdown & Shortcuts" window lists what works and what doesn't.
 
 ## Non-goals
@@ -44,7 +44,7 @@ Vim is the one editor feature the Tauri app has (through `@replit/codemirror-vim
 - Keys with ⌘ are never consumed (menus win). In Insert mode only Esc and ⌃[ are consumed (and ⌃o for one Normal command); everything else, including IME, goes to the text view.
 - **Motions:** `h j k l`, `w W b B e E ge`, `0 ^ $`, `gg G` (with count = line), `f F t T ; ,`, `%`, `{ }` (paragraphs), `H M L`, `⌃d ⌃u ⌃f ⌃b`, `*` `#`, `/ ?` with `n N`.
   - `j`/`k` move by logical line (not wrapped display line); `gj`/`gk` by display line.
-- **Operators:** `d c y`, `>` `<` (indent using the list-indent rules), `gu gU g~`, with motions, counts and doubled forms (`dd`, `cc`, `yy`, `>>`).
+- **Operators:** `d c y`, `>` `<` (list items only, using the list-indent rules; on other lines they do nothing and beep, because indenting a paragraph four spaces would turn it into a code block), `gu gU g~`, with motions, counts and doubled forms (`dd`, `cc`, `yy`, `>>`).
 - **Text objects:** `iw aw iW aW`, `i" a" i' a' i\` a\``, `i( a( ib ab`, `i[ a[`, `i{ a{ iB aB`, `ip ap`.
 - **Other Normal commands:** `x X s S r R`, `i a I A o O`, `p P`, `J`, `~`, `u ⌃r`, `.`, `v V`, `gv`, `zz zt zb`, `:`.
 - **Registers:** the unnamed register is the system clipboard (`"+`/`"*` are the same); yanks and deletes copy to it. Linewise yanks paste as lines.
@@ -55,9 +55,14 @@ Vim is the one editor feature the Tauri app has (through `@replit/codemirror-vim
 
 - `MarkdownTextView` hands key-downs to the engine first when Vim is on; consumed keys stop there.
 - Normal and Visual draw a block cursor over the character under the cursor (drawn, not a selection); Insert shows the normal caret.
-- Esc in Normal mode with nothing pending keeps today's meaning (quick capture hide etc. don't apply because Vim is body-only); Esc then Tab still moves focus out of the editor (the accessibility rule from the Tauri design).
-- Tab in Normal mode does nothing special; in Insert it keeps today's behaviour (list indent, table cells once tables ship).
-- Clicking with the mouse moves the cursor and stays in the current mode; a mouse selection enters Visual mode.
+- Esc in Normal mode with nothing pending does nothing (it doesn't open NSTextView's word-completion popup).
+- **Leaving the editor by keyboard:** with Vim on, Tab in Normal mode moves focus to the next control (`selectNextKeyView`), ⇧Tab to the previous. In Insert mode Tab keeps today's behaviour (list indent, table cells once tables ship, else a tab character). With Vim off, nothing changes.
+- **Selections and mode:**
+  - Clicking moves the cursor and keeps the current mode.
+  - A mouse drag in Normal mode enters Visual; in Insert mode it stays Insert (a plain text selection).
+  - Any other non-empty selection that appears while in Normal mode (⌘A, Find, Find Next, `[[` completion) enters Visual, so the next key acts on it the way Vim would.
+  - Format commands (⌘B etc.) keep the current mode; in Normal mode the selection collapses to its start afterwards.
+  - Agent reloads keep the mode and move the cursor as today.
 
 ### Vim bar
 
@@ -67,6 +72,14 @@ Vim is the one editor feature the Tauri app has (through `@replit/codemirror-vim
 ### Help
 
 - "Markdown & Shortcuts" window gains a Vim section: modes, motions, operators, text objects, Waymark commands, and "Not supported: macros, marks across notes, named registers, `:s`, plugins".
+
+## Calls made after the builder check
+
+- The design's own list is the scope, not the Tauri app's.
+- Normal-mode Esc does nothing; Normal-mode Tab leaves the editor (Vim on only).
+- Mouse drags enter Visual from Normal only; other selections in Normal enter Visual.
+- `>>`/`<<` only indent list items.
+- `:sp`/`:vs` need a way to open a window tab on a given note.
 
 ## Left to the builder
 
