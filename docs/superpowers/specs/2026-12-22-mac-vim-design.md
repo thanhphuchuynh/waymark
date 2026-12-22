@@ -1,0 +1,73 @@
+# Vim mode for the Mac app: design
+
+Status: draft, awaiting approval
+Mockup: Waymark mockup canvas, board MacVim ("Vim mode, Shortcuts and widgets" row), approved 2026-12-22.
+
+## Intent and why
+
+Vim is the one editor feature the Tauri app has (through `@replit/codemirror-vim`) and the Mac app doesn't. Developers who live in Vim notice at once and won't switch to a notes app that makes them reach for the mouse. Waymark's audience is exactly these people.
+
+## Goals
+
+1. A Vim layer over the Mac styled editor: Normal, Insert, Visual, Visual Line, Replace and Command-line modes.
+2. The common Vim vocabulary (below), with counts and `.` repeat, matching what the Tauri app's Vim supports and what its help lists.
+3. A Vim bar at the bottom of the editor: mode label, keys typed so far, command line, line and column.
+4. Waymark commands: `:w` (save now), `:q` (close the tab or window), `:wq`/`:x`, `:e <title>` (open a note, Tab completes from note titles), `:sp`/`:vs` (new window tab with the same note, as the Mac has no split panes), `:noh`.
+5. Off by default; Settings › Editor › "Vim mode". A help page in the "Markdown & Shortcuts" window lists what works and what doesn't.
+
+## Non-goals
+
+- Macros (`q`, `@`), marks across notes, named registers beyond `"` and `+`/`*`, `:s` substitution, ex ranges, `.vimrc`, plugins, key remapping.
+- Vim in quick capture, the title field or other text fields (editor body only).
+
+## Anti-goals
+
+- Vim must never break the editor's guarantees: one undo stack (Vim `u`/`⌃r` are the editor's ⌘Z/⇧⌘Z), IME composition (Japanese, Chinese) works in Insert mode, ⌘ shortcuts keep working in every mode, the agent bar and styled Markdown are unchanged.
+- No surprise: with Vim off, nothing about the editor changes.
+
+## Constraints
+
+- Mac editor: `MarkdownTextView` (NSTextView, TextKit 2) inside `StyledEditor`; Tab, list indent and Escape are handled there today (`doCommandBy`, `cancelOperation`). macOS 15+, Swift 6.
+- Positions are UTF-16 in the bridge; Vim motions work on grapheme clusters (an emoji is one character).
+
+## Approaches
+
+1. **Our own Vim engine in WaymarkKit (picked).** A pure Swift state machine (`VimEngine`) that takes key events and the text plus selection, and returns edits, a new selection and the bar's state. The editor view applies them through its normal edit path. Testable without any UI; owns exactly the subset we support. Cost: we write and maintain it.
+2. **Embed Neovim** (as VimR does) and mirror text both ways. Full Vim, but a process per editor, a second source of truth for the text, and broken IME and styling. Rejected.
+3. **Run the CodeMirror Vim add-on in a hidden web view.** Same behaviour as Tauri, but it needs a CodeMirror document kept in sync with TextKit on every key. Rejected as fragile.
+
+## Design
+
+### Engine (WaymarkKit, `VimEngine`)
+
+- Input: a key (characters, key code, modifiers), the text (as `NSString` for UTF-16), the selection. Output: zero or more `TextEdit`s, the new selection, whether the key was consumed, and `VimStatus { mode, pending, command, message }`.
+- Keys with ⌘ are never consumed (menus win). In Insert mode only Esc and ⌃[ are consumed (and ⌃o for one Normal command); everything else, including IME, goes to the text view.
+- **Motions:** `h j k l`, `w W b B e E ge`, `0 ^ $`, `gg G` (with count = line), `f F t T ; ,`, `%`, `{ }` (paragraphs), `H M L`, `⌃d ⌃u ⌃f ⌃b`, `*` `#`, `/ ?` with `n N`.
+  - `j`/`k` move by logical line (not wrapped display line); `gj`/`gk` by display line.
+- **Operators:** `d c y`, `>` `<` (indent using the list-indent rules), `gu gU g~`, with motions, counts and doubled forms (`dd`, `cc`, `yy`, `>>`).
+- **Text objects:** `iw aw iW aW`, `i" a" i' a' i\` a\``, `i( a( ib ab`, `i[ a[`, `i{ a{ iB aB`, `ip ap`.
+- **Other Normal commands:** `x X s S r R`, `i a I A o O`, `p P`, `J`, `~`, `u ⌃r`, `.`, `v V`, `gv`, `zz zt zb`, `:`.
+- **Registers:** the unnamed register is the system clipboard (`"+`/`"*` are the same); yanks and deletes copy to it. Linewise yanks paste as lines.
+- **Undo:** each Normal-mode command, and each Insert session, is one undo step on the text view's undo manager.
+- `.` repeats the last change, including an Insert session's typed text.
+
+### Editor integration (Mac app)
+
+- `MarkdownTextView` hands key-downs to the engine first when Vim is on; consumed keys stop there.
+- Normal and Visual draw a block cursor over the character under the cursor (drawn, not a selection); Insert shows the normal caret.
+- Esc in Normal mode with nothing pending keeps today's meaning (quick capture hide etc. don't apply because Vim is body-only); Esc then Tab still moves focus out of the editor (the accessibility rule from the Tauri design).
+- Tab in Normal mode does nothing special; in Insert it keeps today's behaviour (list indent, table cells once tables ship).
+- Clicking with the mouse moves the cursor and stays in the current mode; a mouse selection enters Visual mode.
+
+### Vim bar
+
+- 30 px bar under the editor, shown only with Vim on: mode label (NORMAL blue, INSERT green, VISUAL purple, COMMAND), pending keys (`d2`), the command line when typing `:`, messages (`E492: Not a command: foo`, `Saved`), and `Ln, Col`.
+- `:e` completion: a list of matching note titles above the bar (case-insensitive prefix, then substring; up to 8), Tab and ⇧Tab move, ↩ opens, Esc cancels. `:e` with no match shows "No note called …".
+
+### Help
+
+- "Markdown & Shortcuts" window gains a Vim section: modes, motions, operators, text objects, Waymark commands, and "Not supported: macros, marks across notes, named registers, `:s`, plugins".
+
+## Left to the builder
+
+The engine's internal structure, key-event normalisation, exact drawing of the block cursor, message wording beyond the examples, and the test layout (the engine is tested with plain text and selections, no UI).
