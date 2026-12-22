@@ -41,36 +41,50 @@ Developers write the same shapes of note again and again: bug reports, meeting n
 ### Core
 
 - `NoteMeta.template: bool` (serde default false), synced. `set_template(id, bool)`. Notes start as non-templates; "Make Template" / "Stop Using as Template" in the Note menu and the template's banner.
-- Every listing (`list_notes`, Inbox, notebook views, search, backlinks, mentions, Spotlight, export, agents' `search_notes`) excludes templates, except the Templates view and an explicit `template: true` filter.
-- `new_from_template(template_id, title, notebook_id: Option<String>, now) -> (note_id, cursor_utf16: Option<u32>)`:
-  - Body = template body with `{{title}}` → title, `{{date}}` → `YYYY-MM-DD` (local), `{{time}}` → `HH:mm` (local, 24 h), `{{date:FORMAT}}` not supported (left as is). `{{cursor}}` is removed; its first position is returned as the cursor offset. Unknown `{{…}}` stay as written. Placeholders inside code spans and fences are replaced too (templates often contain them there on purpose).
+- `list_notes` keeps returning templates, with the flag, because both apps load all notes once and filter views themselves. The apps' filters exclude templates from: All Notes, Inbox, notebook, tag, status and "Edited by agents" views, notebook counts, recent notes (menu bar), `[[` completion and opening a `[[link]]` by title, and Spotlight. Trashed templates do show in Trash, and Empty Trash purges them.
+- Core-side searches exclude templates: `search` (both apps and agents' `search_notes`), backlinks and unlinked mentions (whichever of the two features ships second adds the filter), and export. A new query qualifier `template:yes` searches templates only (used by the Mac Templates view's search and the Tauri palette).
+- The flag is a column in the search index; adding it rebuilds the index once.
+- `new_from_template(template_id, title: Option<String>, notebook_id: Option<String>, date: &str, time: &str, now) -> (note_id, cursor_utf16: Option<u32>)`. The caller (app or MCP host) passes today's local date and time as text, so the core needs no time-zone code:
+  - Body = template body with `{{title}}` → title, `{{date}}` → the given date (`YYYY-MM-DD`), `{{time}}` → the given time (`HH:mm`, 24 h), `{{date:FORMAT}}` not supported (left as is). `{{cursor}}` is removed; its first position is returned as the cursor offset. Unknown `{{…}}` stay as written. Placeholders inside code spans and fences are replaced too (templates often contain them there on purpose).
   - Copies tags and status; not pinned; not a template; `created_at = now`.
   - Title: the given title, or the template's title with placeholders filled if none is given (so a template titled `{{date}} standup` works).
 - Templates are ordered by title; ⌥⌘1–9 follow that order.
 
 ### Today's Note
 
-- Settings › General: "Daily note template" (a template, or "Blank"), default Blank.
+- Settings › General: "Daily note template" (a template, or "Blank"), default Blank. Stored in the vault (workspace doc, by template note id), so it follows you to other devices and between the Mac and Tauri apps. If that template is trashed, deleted or no longer a template, Today's Note uses Blank and Settings shows "Blank (template missing)".
 - ⇧⌘D finds an untrashed, non-template note titled today's `YYYY-MM-DD`; opens it if found (the newest if several), else creates it from the daily template with title `YYYY-MM-DD` in the selected notebook (Inbox if none) and opens it.
 - Also in the menu bar extra (Mac) and the ⌘K palette.
 
 ### Editor
 
 - In a template, `{{title}}`, `{{date}}`, `{{time}}`, `{{cursor}}` are styled as blue chips (the text stays editable characters). A banner above the title: "This is a template…" with **New Note from This**.
+- With the Templates view selected, ⌘N makes a new, empty template (flagged, no notebook). New Note from This and ⇧⌘D used from the Templates view put the new note in Inbox.
 - In a new note made from a template, the cursor is placed at the returned offset and the title field is focused if no title was typed.
 
 ### Agents (MCP)
 
-- `create_note` gains optional `template` (a template's title, case-insensitive). Unknown template → error listing the template titles. `list_templates` tool returns their titles. Agent-created notes from templates are agent edits as today.
+- `create_note` gains optional `template` (a template's title, case-insensitive). Unknown template → error listing the template titles. With a template: `title` is still required and fills `{{title}}`; `body`, if given, is added after the template's text; `tags` are added to the template's tags; `status` replaces the template's. `{{cursor}}` is removed.
+- `list_templates` returns template titles. `read_note` works on templates; `search_notes` skips them unless the query has `template:yes`.
+- Agent-created notes from templates are agent edits as today.
 
 ### Tauri
 
-- Templates as a sidebar entry in the tree; the template menu on the new-note button; palette commands "New Note from Template…" and "Today's Note".
+- Templates as a sidebar entry in the tree (searchable from the palette with `template:yes`); the template menu on the new-note button; palette commands "New Note from Template…" and "Today's Note".
 
 ## States
 
 - No templates yet: the Templates view shows "Make any note a template from Note › Make Template", and the new-note menu shows only Blank Note and Manage Templates…
 - A trashed template disappears from the menu; restoring brings it back.
+
+## Calls made after the builder check
+
+- The apps filter templates out of their own views (they load all notes once); the core filters its searches, with a `template:yes` qualifier to search templates.
+- `[[` completion and link opening skip templates.
+- ⌘N in the Templates view makes a template; other new notes from there go to Inbox.
+- The daily template setting is stored in the vault, by id, and falls back to Blank.
+- Callers pass the local date and time as text.
+- MCP: body appends, tags add, status replaces.
 
 ## Left to the builder
 

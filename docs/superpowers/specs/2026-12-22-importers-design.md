@@ -32,7 +32,8 @@ Win Inkdrop and Obsidian users at launch. Switching cost is the main thing stopp
 
 - Built in the Rust core (`crates/core`, new `import` module) so both apps share it, exposed through `crates/ffi` and Tauri commands. Network access for Inkdrop goes through the core (`ureq` or similar blocking client, loopback only).
 - Inkdrop local server (developers.inkdrop.app/data-access/local-http-server): turned on in Inkdrop › Preferences › Local Server (Enabled, port default 19840, bind 127.0.0.1, username, password), HTTP Basic auth. Endpoints: `GET /` (`{"version","ok"}`), `GET /notes?limit&skip`, `/books`, `/tags`, `/files` (bare JSON arrays), `GET /file:<id>?attachments=true` (base64 in `_attachments.index.data`). Note `status` values `none|active|onHold|completed|dropped`; images referenced in bodies as `inkdrop://file:<id>`; times in milliseconds.
-- Images go through the existing encrypted image store (`add_image`) and appear as Waymark image links; limit 10 MB each, as Inkdrop's.
+- Images go through the existing image store (`add_image`; plain files on this Mac, encrypted when synced) and appear as Waymark image links; the core's limit applies (`MAX_IMAGE_BYTES`, 20 MB).
+- Tags are stored lower-cased and trimmed (`update_meta`), so Inkdrop tags differing only in case become one tag; colours are set with `set_tag_color` after the tag exists.
 - Tests never touch the real vault or a real Inkdrop: an in-process fake HTTP server and fixture folders.
 
 ## Approaches
@@ -45,13 +46,16 @@ For the shape of the code: one core `Importer` that turns any source into the sa
 
 ### Source ids and dedupe
 
-- Every imported note records where it came from: a new `source: Option<String>` on the note (`inkdrop:<note _id>`, `obsidian:<vault name>/<relative path>`, `md:<absolute path hash>`), synced with the note, kept if the note is edited.
-- Preview counts notes whose source id already exists in the vault (trashed included) as "already imported"; they are skipped, never updated.
+- Every note made by an Inkdrop or folder import records where it came from: a new `source: Option<String>` on the note (`inkdrop:<note _id>`, `obsidian:<vault name>/<relative path>`, `folder:<folder name>/<relative path>`), synced with the note.
+- The workspace doc keeps a synced set of every source id ever imported, which survives emptying the Trash. Preview counts notes whose source id is in that set as "already imported"; they are skipped, never updated, so notes you deleted stay deleted.
+- Two Macs that import the same source before they sync will both import it (duplicates). Accepted: rare, and visible.
+- Loose files (drag and drop, File › Import… with files) keep today's quick path: no preview, straight into the selected notebook, no dedupe (each drop is deliberate). They now get front matter, tags and relative images handled like folder imports.
 
 ### Inkdrop
 
 - Connect: address (default `http://localhost:19840`), username, password. **Continue** calls `GET /`; success shows "Connected to Inkdrop <version> · N notes found". Errors: can't connect ("Is Inkdrop open with its local server on?"), 401 ("Username or password is wrong"), anything else shown as-is. Credentials are kept only for the session, never saved.
-- Read all pages of `/books`, `/tags`, `/notes` (limit 100, skip until an empty page). Notes in `bookId: "trash"` are skipped unless "Include notes in Inkdrop's Trash" is on (then imported straight into Waymark's Trash). Inkdrop templates are skipped.
+- Read all pages of `/books`, `/tags`, `/notes` (limit 100, skip until an empty page). Notes in `bookId: "trash"` are skipped unless "Include notes in Inkdrop's Trash" is on (then imported straight into Waymark's Trash). Inkdrop templates (`bookId: "template"`; `/notes` already excludes them) are skipped.
+- Each note is created complete in one save (new core call taking title, body, notebook, tags, status, pinned, created/updated dates, source), so no empty note is ever stored and the given dates are kept.
 - Mapping: books → notebooks by `parentBookId` (same tree); tags → tags with colour mapped to the nearest Waymark tag colour; `status` `none` → no status, `onHold` → On hold, others by name; `pinned`; `createdAt/updatedAt` (ms → Waymark time) when "Keep created and edited dates" is on.
 - Images: every `inkdrop://file:<id>` in a body is fetched once (`GET /file:<id>?attachments=true`), stored, and the link rewritten. A failed fetch keeps the original link and adds an issue.
 
@@ -68,14 +72,22 @@ For the shape of the code: one core `Importer` that turns any source into the sa
 
 - Preview: counts of notes, notebooks, tags, images; already-imported count; where notebooks go: inside a new notebook named "From Inkdrop" / "From <vault name>" (default) or at the top level (merging into existing notebooks with the same name); "Keep created and edited dates" (on); Inkdrop only: "Include notes in Inkdrop's Trash (N)" (off).
 - Import runs off the main thread with a progress bar and Cancel. Cancel stops before the next note; notes already made stay (and are skipped next time).
-- Done: "Imported N new notes …", plus "Things to check": each issue with the note's name and an Open button. Kinds: image not found or failed, attachment not imported, tag over 64 characters shortened, file not UTF-8 skipped, file over 10 MB skipped. "Show Import Log" saves the full list as a note in Inbox ("Import log <date>").
-- Each imported note's history starts with a version marked "Imported from Inkdrop" / "Imported from Obsidian".
+- Done: "Imported N new notes …", plus "Things to check": each issue with the note's name and an Open button. Kinds: image not found or failed, image over 20 MB skipped, attachment not imported, file not UTF-8 skipped, file over 10 MB skipped, tags merged because they differ only in case. "Show Import Log" saves the full list as a note in Inbox ("Import log <date>").
+- Each imported note's single save is committed with the message `import:inkdrop` / `import:obsidian` / `import:folder`, so version history (designed separately) can show "Imported from Inkdrop". If history isn't built yet, nothing shows; the mark is there for later. The first version's time is the import time; the note's created and edited dates are Inkdrop's.
 
 ### Apps
 
 - Mac: the MacImport sheet; existing drop-on-list and File › Import… for loose files go through the same core reader.
 - Tauri: the same three steps as a dialog; folder picking through Tauri's dialog plugin.
 - Agents: no import tool (out of scope).
+
+## Calls made after the builder check
+
+- Imported source ids live in a synced set in the workspace doc, so emptying the Trash doesn't make them come back.
+- Loose-file drops stay quick (no preview, no dedupe) but gain front matter and image handling.
+- A one-save "create complete note" core call carries the given dates and avoids empty notes.
+- Import is marked with a commit message for history to show later.
+- Tag case is lost (Waymark stores tags lower-case); merges are listed under things to check.
 
 ## Left to the builder
 
