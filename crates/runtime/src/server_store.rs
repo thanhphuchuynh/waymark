@@ -397,7 +397,11 @@ impl ServerStore {
     }
 
     pub fn with_net(base_url: &str, token: &str, net: &Net) -> ServerStore {
-        ServerStore::build(ServerClient::with_net(base_url, net), token, DEFAULT_MAX_UPLOAD)
+        ServerStore::build(
+            ServerClient::with_net(base_url, net),
+            token,
+            DEFAULT_MAX_UPLOAD,
+        )
     }
 
     /// `max_upload`: the server's per-file cap in bytes; bigger files aren't sent

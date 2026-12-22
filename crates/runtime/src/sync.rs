@@ -233,7 +233,11 @@ impl SyncCtl {
     /// Stops new server requests and retries: a round stuck on the network ends at the
     /// current request's stall timeout.
     pub(crate) fn cancel(&self) {
-        self.net.lock().unwrap().cancel.store(true, Ordering::SeqCst);
+        self.net
+            .lock()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::SeqCst);
     }
 
     /// A server target, with its events listener running.
@@ -339,7 +343,7 @@ impl Runtime {
             };
             let started = now_ms();
             *self.sync.attempted.lock().unwrap() = started;
-            let result = self.lock_vault().sync(a.store(), &a.key, &device_name());
+            let result = self.round(a.store(), &a.key);
             let mut st = self.sync.status.lock().unwrap();
             match &result {
                 Ok(r) => {
@@ -356,6 +360,16 @@ impl Runtime {
         }
         self.listener.sync_status_changed(&self.sync_status());
         result.map_err(err)
+    }
+
+    /// One round on `store`: notes under the vault lock, then images without it (taken per
+    /// image only to record it), so editing goes on during a long upload.
+    fn round(&self, store: &dyn SyncStore, key: &Key) -> waymark_core::Result<SyncReport> {
+        let (mut report, images) = self.lock_vault().sync_round(store, key, &device_name())?;
+        images.run(store, key, &mut report, |dev, id| {
+            self.lock_vault().image_synced(dev, id)
+        })?;
+        Ok(report)
     }
 
     /// Called by the background loop: sync 5 s after an edit pause, and every 30 s.
@@ -699,10 +713,10 @@ impl Runtime {
     /// Copies this device's folder files to the server, then one round there so images upload.
     fn move_to_server(&self, folder: &str, url: &str, token: &str, master: &Key) -> Res<()> {
         let store = self.sync.store(url, token);
-        let mut v = self.lock_vault();
-        v.move_sync(&FolderStore::new(Path::new(folder)), &store, master)
+        self.lock_vault()
+            .move_sync(&FolderStore::new(Path::new(folder)), &store, master)
             .map_err(err)?;
-        v.sync(&store, master, &device_name()).map_err(err)?;
+        self.round(&store, master).map_err(err)?;
         Ok(())
     }
 
@@ -746,7 +760,11 @@ impl Runtime {
         } = auth;
         let acct = account(url, user);
         let store = self.sync.store(url, &token);
-        let login = |id: &str| self.sync.client(url).login(user, &auth_key, &device_name(), id);
+        let login = |id: &str| {
+            self.sync
+                .client(url)
+                .login(user, &auth_key, &device_name(), id)
+        };
         // Signed in and unlocked: only now may the current target or the sync identity change.
         let st = self.sync_status();
         let same_account = st.server.as_deref() == Some(url) && st.user.as_deref() == Some(user);

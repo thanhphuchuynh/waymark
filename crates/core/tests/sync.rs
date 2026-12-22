@@ -525,8 +525,8 @@ fn a_failed_list_stops_the_round_and_prunes_nothing() {
     let (n, before) = (files(&devices), mtimes(&blobs));
     assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 6, 1));
     let own = format!("devices/{}", device_id(t._d[0].path()));
-    // Image upload, image download, then prune's two listings.
-    for (dir, skip) in [("blobs", 0), ("blobs", 1), ("snapshots", 0), (&own, 0)] {
+    // The image listing (upload and download), then prune's two listings.
+    for (dir, skip) in [("blobs", 0), ("snapshots", 0), (&own, 0)] {
         *store.fail_list.lock().unwrap() = Some((dir.to_string(), skip));
         assert!(t.a.sync(&store, &t.key, "A").is_err(), "{dir} {skip}");
         assert_eq!(files(&devices), n, "{dir} {skip}");

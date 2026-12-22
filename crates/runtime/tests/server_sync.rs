@@ -57,6 +57,10 @@ struct Server {
     drop_setup_reply: Arc<AtomicBool>,
     /// The next /login answers 500 without signing in.
     fail_login: Arc<AtomicBool>,
+    /// Image uploads (PUT blobs/…) wait this many ms first.
+    slow_blobs: Arc<AtomicI64>,
+    /// Image uploads begun and finished.
+    blob_puts: Arc<(AtomicI64, AtomicI64)>,
 }
 
 impl Server {
@@ -71,6 +75,8 @@ impl Server {
             puts_left: Arc::new(AtomicI64::new(i64::MAX)),
             drop_setup_reply: Arc::new(AtomicBool::new(false)),
             fail_login: Arc::new(AtomicBool::new(false)),
+            slow_blobs: Arc::new(AtomicI64::new(0)),
+            blob_puts: Arc::default(),
         };
         s.start();
         s
@@ -97,6 +103,7 @@ impl Server {
         let puts_left = self.puts_left.clone();
         let drop_setup = self.drop_setup_reply.clone();
         let fail_login = self.fail_login.clone();
+        let (slow_blobs, blob_puts) = (self.slow_blobs.clone(), self.blob_puts.clone());
         let t = std::thread::spawn(move || {
             rt.block_on(async {
                 let limit = axum::middleware::from_fn(
@@ -107,6 +114,9 @@ impl Server {
                             && drop_setup.swap(false, Ordering::SeqCst);
                         let refuse = req.uri().path() == "/v1/login"
                             && fail_login.swap(false, Ordering::SeqCst);
+                        let image = req.method() == axum::http::Method::PUT
+                            && req.uri().path().starts_with("/v1/blob/blobs/");
+                        let (slow, puts) = (slow_blobs.load(Ordering::SeqCst), blob_puts.clone());
                         async move {
                             if refuse {
                                 return axum::http::StatusCode::INTERNAL_SERVER_ERROR
@@ -116,7 +126,14 @@ impl Server {
                                 return axum::http::StatusCode::INSUFFICIENT_STORAGE
                                     .into_response();
                             }
+                            if image {
+                                puts.0.fetch_add(1, Ordering::SeqCst);
+                                tokio::time::sleep(Duration::from_millis(slow as u64)).await;
+                            }
                             let res = next.run(req).await;
+                            if image {
+                                puts.1.fetch_add(1, Ordering::SeqCst);
+                            }
                             if lose {
                                 axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
                             } else {
@@ -1010,7 +1027,9 @@ fn a_revoked_device_signing_in_again_republishes_its_notes() {
     let client = ServerClient::new(&s.url());
     let (salt, kdf, _) = client.prelogin(USER).unwrap();
     let keys = waymark_core::crypto::AccountKeys::derive(PASSWORD, &salt, kdf).unwrap();
-    let token = client.login(USER, &keys.auth_key, "raw", "raw-client").unwrap();
+    let token = client
+        .login(USER, &keys.auth_key, "raw", "raw-client")
+        .unwrap();
     ServerStore::new(&s.url(), &token).revoke(&ida).unwrap();
     a.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
     note(&a, None, "three");
@@ -1072,7 +1091,11 @@ fn stalling_proxy(to: SocketAddr) -> (String, Arc<AtomicBool>) {
                 continue;
             }
             let up = TcpStream::connect(to).unwrap();
-            let (c2, up2, f) = (c.try_clone().unwrap(), up.try_clone().unwrap(), flag.clone());
+            let (c2, up2, f) = (
+                c.try_clone().unwrap(),
+                up.try_clone().unwrap(),
+                flag.clone(),
+            );
             std::thread::spawn(move || pump(c, up, Some(f)));
             std::thread::spawn(move || pump(up2, c2, None));
         }
@@ -1132,4 +1155,40 @@ fn shutdown_does_not_wait_out_a_stuck_round() {
         took < Duration::from_secs(3),
         "no retries after quitting: {took:?}"
     );
+}
+
+#[test]
+fn editing_goes_on_while_an_image_uploads() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let h = a.vault().lock().unwrap().add_image(&png(5)).unwrap();
+    let id = note(&a, None, "with image");
+    a.vault()
+        .lock()
+        .unwrap()
+        .apply_edit(&id, &ins(0, &format!("![](wm-img://{h})")))
+        .unwrap();
+    s.slow_blobs.store(2000, Ordering::SeqCst);
+    let a2 = a.clone();
+    let round = std::thread::spawn(move || a2.sync_now());
+    let start = std::time::Instant::now();
+    while s.blob_puts.0.load(Ordering::SeqCst) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "no upload began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    note(&a, None, "typed meanwhile");
+    assert_eq!(
+        s.blob_puts.1.load(Ordering::SeqCst),
+        0,
+        "the edit didn't wait for the upload"
+    );
+    round.join().unwrap().unwrap();
+    s.slow_blobs.store(0, Ordering::SeqCst);
+    a.sync_now().unwrap();
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(c.vault().lock().unwrap().image(&h).unwrap().0, png(5));
+    assert_eq!(rt_titles(&c), ["typed meanwhile", "with image"]);
 }

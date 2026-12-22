@@ -14,7 +14,8 @@ use std::time::Duration;
 use waymark_core::{Error, Vault};
 
 pub use server_store::{
-    DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore, SetupRequest,
+    DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore,
+    SetupRequest,
 };
 pub use sync::SyncStatus;
 

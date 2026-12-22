@@ -12,6 +12,65 @@ use crate::{Error, NoteDoc, Result, StoreError, SyncStore, Vault, new_id, now_ms
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
 pub const SNAPSHOT_EVERY: u64 = 50;
 
+/// The image blobs a round found to move. `run` moves them; it needs no vault lock, so a
+/// caller can let editing go on meanwhile.
+#[must_use]
+pub struct ImageWork {
+    device_id: String,
+    images: std::path::PathBuf,
+    /// (blob id, image hash) to upload.
+    up: Vec<(String, String)>,
+    /// Blob ids to download.
+    down: Vec<String>,
+}
+
+/// The blob name hides the image hash: without the key nobody can test for a known picture.
+fn blob_id(key: &Key, hash: &str) -> String {
+    crate::images::sha256_hex(&[&key.0, hash.as_bytes()])
+}
+
+impl ImageWork {
+    /// Uploads and downloads each blob; `done(device_id, blob_id)` records one (call
+    /// `Vault::image_synced`, taking the vault lock just for that).
+    pub fn run(
+        self,
+        store: &dyn SyncStore,
+        key: &Key,
+        report: &mut SyncReport,
+        mut done: impl FnMut(&str, &str) -> Result<()>,
+    ) -> Result<()> {
+        for (id, hash) in &self.up {
+            let rel = format!("blobs/{id}.bin");
+            let Ok((bytes, _)) = crate::images::read_image(&self.images, hash) else {
+                report.skipped += 1;
+                continue;
+            };
+            store.write(&rel, &seal(key, rel.as_bytes(), &bytes))?;
+            done(&self.device_id, id)?;
+        }
+        for id in &self.down {
+            let rel = format!("blobs/{id}.bin");
+            let sealed = match store.read(&rel) {
+                Ok(sealed) => sealed,
+                Err(StoreError::NotFound) => {
+                    report.skipped += 1; // gone since the listing: retried next round
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            match open(key, rel.as_bytes(), &sealed) {
+                // A blob that isn't an image or doesn't match its name is skipped, never fatal.
+                Ok(bytes) => match crate::images::store_image(&self.images, &bytes) {
+                    Ok(hash) if blob_id(key, &hash) == *id => done(&self.device_id, id)?,
+                    _ => report.skipped += 1,
+                },
+                Err(_) => report.skipped += 1, // still uploading or damaged: retried next round
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Local, per-device sync bookkeeping (`sync.json` in the data dir; never synced).
 #[derive(Default, Serialize, Deserialize)]
 pub struct SyncState {
@@ -211,13 +270,28 @@ impl Vault {
         self.write_snapshot(store, key, &state.device_id, &state)
     }
 
-    /// One sync round against `store`: send local changes, import other devices' files.
+    /// One sync round against `store`: send local changes, import other devices' files,
+    /// move images.
     pub fn sync(
         &mut self,
         store: &dyn SyncStore,
         key: &Key,
         device_name: &str,
     ) -> Result<SyncReport> {
+        let (mut report, images) = self.sync_round(store, key, device_name)?;
+        images.run(store, key, &mut report, |dev, id| {
+            self.image_synced(dev, id)
+        })?;
+        Ok(report)
+    }
+
+    /// `sync` without moving images: returns what to move, for `ImageWork::run`.
+    pub fn sync_round(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        device_name: &str,
+    ) -> Result<(SyncReport, ImageWork)> {
         self.flush()?;
         let mut state = self.own_sync_state()?;
         let me = state.device_id.clone();
@@ -292,7 +366,7 @@ impl Vault {
             }
         }
 
-        self.sync_images(store, key, &mut state, &mut report)?;
+        let images = self.plan_images(store, key, &mut state)?;
 
         if report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY) {
             self.write_snapshot(store, key, &me, &state)?;
@@ -312,7 +386,16 @@ impl Vault {
         )?;
         state.last_round_ms = round_start;
         self.store.write_sync_state(&state)?;
-        Ok(report)
+        Ok((report, images))
+    }
+
+    /// Records a blob `ImageWork::run` moved, unless sync started over under another id since.
+    pub fn image_synced(&self, device_id: &str, blob_id: &str) -> Result<()> {
+        let mut state = self.store.read_sync_state()?.unwrap_or_default();
+        if state.device_id == device_id && state.blobs.insert(blob_id.into()) {
+            self.store.write_sync_state(&state)?;
+        }
+        Ok(())
     }
 
     /// A write can land and still report failure (the reply was lost). Others may already have read
@@ -445,16 +528,14 @@ impl Vault {
         Ok(())
     }
 
-    /// Uploads new local images, downloads unknown blobs, removes blobs of collected images.
-    fn sync_images(
+    /// Removes blobs of collected images; lists new local images to upload and unknown
+    /// blobs to download.
+    fn plan_images(
         &mut self,
         store: &dyn SyncStore,
         key: &Key,
         state: &mut SyncState,
-        report: &mut SyncReport,
-    ) -> Result<()> {
-        // The blob name hides the image hash: without the key nobody can test for a known picture.
-        let blob_id = |hash: &str| crate::images::sha256_hex(&[&key.0, hash.as_bytes()]);
+    ) -> Result<ImageWork> {
         // Clean-up reads every note body: once a day is plenty for a 30-day grace period.
         let gc_due = now_ms() - state.last_gc_ms >= 24 * 3600 * 1000;
         if gc_due {
@@ -465,54 +546,35 @@ impl Vault {
         } else {
             vec![]
         } {
-            let id = blob_id(&hash);
+            let id = blob_id(key, &hash);
             store.remove(&format!("blobs/{id}.bin"))?;
             state.blobs.remove(&id);
         }
-        let present: std::collections::HashSet<String> = store.list("blobs")?.into_iter().collect();
+        let present: std::collections::BTreeSet<String> = store
+            .list("blobs")?
+            .into_iter()
+            .map(|n| n.trim_end_matches(".bin").to_string())
+            .collect();
+        let mut up = vec![];
         for hash in self.image_hashes() {
-            let id = blob_id(&hash);
-            if present.contains(&format!("{id}.bin")) {
+            let id = blob_id(key, &hash);
+            if present.contains(&id) {
                 state.blobs.insert(id); // already there (another device pasted the same image)
-                continue;
-            }
-            // Missing: never uploaded, or another device collected it while this one may still use it.
-            {
-                let rel = format!("blobs/{id}.bin");
-                let Ok((bytes, _)) = self.image(&hash) else {
-                    report.skipped += 1;
-                    continue;
-                };
-                store.write(&rel, &seal(key, rel.as_bytes(), &bytes))?;
-                state.blobs.insert(id);
+            } else {
+                // Missing: never uploaded, or another device collected it while this one may still use it.
+                up.push((id, hash));
             }
         }
-        for name in store.list("blobs")? {
-            let id = name.trim_end_matches(".bin").to_string();
-            if state.blobs.contains(&id) {
-                continue;
-            }
-            let rel = format!("blobs/{name}");
-            let sealed = match store.read(&rel) {
-                Ok(sealed) => sealed,
-                Err(StoreError::NotFound) => {
-                    report.skipped += 1; // gone since the listing: retried next round
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            match open(key, rel.as_bytes(), &sealed) {
-                // A blob that isn't an image or doesn't match its name is skipped, never fatal.
-                Ok(bytes) => match self.add_image(&bytes) {
-                    Ok(hash) if blob_id(&hash) == id => {
-                        state.blobs.insert(id);
-                    }
-                    _ => report.skipped += 1,
-                },
-                Err(_) => report.skipped += 1, // still uploading or damaged: retried next round
-            }
-        }
-        Ok(())
+        let down = present
+            .into_iter()
+            .filter(|id| !state.blobs.contains(id))
+            .collect();
+        Ok(ImageWork {
+            device_id: state.device_id.clone(),
+            images: self.images_dir(),
+            up,
+            down,
+        })
     }
 
     fn mark_exported(&mut self, state: &mut SyncState, keys: impl Iterator<Item = String>) {
