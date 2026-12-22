@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 
 pub use auth::Authed;
 use config::Config;
@@ -87,6 +87,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/list/{*dir}", get(blobs::list))
         .route("/v1/devices-dirs", get(blobs::devices_dirs))
+        .route("/v1/devices", get(auth::devices))
+        .route("/v1/devices/{id}", delete(auth::revoke_device))
+        .route("/v1/session", delete(auth::sign_out))
+        .route("/v1/password", post(auth::change_password))
+        .route("/v1/password/reset", post(auth::reset_password))
         .layer(DefaultBodyLimit::max(JSON_LIMIT))
         .with_state(state)
 }

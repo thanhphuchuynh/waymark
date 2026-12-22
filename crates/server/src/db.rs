@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+use crate::blobs::{BlobPath, parse_path};
+
 /// AUTOINCREMENT: a removed user's id (and so their folder) is never reused.
 /// `failures.key` is `user:<name>`, `pair:<name>:<ip>` or `ip:<ip>`.
 const SCHEMA: &str = "
@@ -230,19 +232,38 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes the account and its files. If the files can't be deleted the
-    /// account stays, so the command can be run again.
+    /// Deletes the account and its files. Under the write lock the folder is
+    /// renamed aside (an upload still running then can't write into it), and it is
+    /// deleted after the commit. If the rename fails the account stays, so the
+    /// command can be run again.
     pub fn remove_user(&self, name: &str) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = user_id(&tx, name)?;
         clear_lockout(&tx, name)?;
         tx.execute("DELETE FROM users WHERE id = ?1", [id])?;
-        match std::fs::remove_dir_all(self.user_dir(id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+        let dir = self.user_dir(id);
+        let aside = self
+            .data_dir
+            .join("users")
+            .join(format!(".removed-{id}-{}", hex::encode(random::<8>())));
+        let moved = match std::fs::rename(&dir, &aside) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        if let Err(e) = tx.commit() {
+            if moved {
+                let _ = std::fs::rename(&aside, &dir);
+            }
+            return Err(e.into());
         }
-        Ok(tx.commit()?)
+        if moved {
+            std::fs::remove_dir_all(&aside).map_err(|e| {
+                std::io::Error::new(e.kind(), format!("left {} behind: {e}", aside.display()))
+            })?;
+        }
+        Ok(())
     }
 
     /// A new setup code (the old password and devices stay) and no lockout.
@@ -260,12 +281,90 @@ impl Db {
         Ok(code)
     }
 
-    /// Signs every device out; returns how many there were.
+    /// Signs every device out and deletes their files, as revoking each one
+    /// does; returns how many there were.
     pub fn revoke_devices(&self, name: &str) -> Result<usize> {
-        let conn = self.conn();
-        let id = user_id(&conn, name)?;
-        Ok(conn.execute("DELETE FROM devices WHERE user_id = ?1", [id])?)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = user_id(&tx, name)?;
+        let devices: Vec<String> = tx
+            .prepare("SELECT id FROM devices WHERE user_id = ?1")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for dev in &devices {
+            forget_device(&tx, &self.user_dir(id), id, dev)?;
+        }
+        tx.commit()?;
+        Ok(devices.len())
     }
+}
+
+/// Signs `dev` out and deletes its `devices/<dev>/` and `snapshots/<dev>-*`.
+/// Run under the write lock: `bytes_used` drops by what is deleted and the change
+/// counter goes up. Returns the new counter, or `None` if there was nothing.
+// ponytail: files go before the commit; if the commit then fails, `bytes_used`
+// stays too high (quota errs strict). Rename aside first if that ever matters.
+pub(crate) fn forget_device(
+    conn: &Connection,
+    user_dir: &Path,
+    user_id: i64,
+    dev: &str,
+) -> Result<Option<i64>> {
+    let signed_in = conn.execute(
+        "DELETE FROM devices WHERE user_id = ?1 AND id = ?2",
+        params![user_id, dev],
+    )? > 0;
+    let folder = user_dir.join("devices").join(dev);
+    let snapshots = user_dir.join("snapshots");
+    // Parsed, not prefix-matched: `a-b-<seq>.bin` belongs to `a-b`, not `a`.
+    let mine = |name: &str| {
+        matches!(parse_path(&format!("snapshots/{name}")),
+                 Ok(BlobPath::Snapshot { dev: d, .. }) if d == dev)
+    };
+    let mut files = entries(&folder, |_| true)?;
+    let snaps = entries(&snapshots, mine)?;
+    files.extend(snaps.iter().cloned());
+    if !signed_in && files.is_empty() && !folder.exists() {
+        return Ok(None);
+    }
+    let mut freed = 0u64;
+    for f in &files {
+        freed += std::fs::metadata(f)?.len();
+    }
+    let counter = conn.query_row(
+        "UPDATE users SET bytes_used = max(bytes_used - ?1, 0), counter = counter + 1
+         WHERE id = ?2 RETURNING counter",
+        params![freed as i64, user_id],
+        |r| r.get(0),
+    )?;
+    for f in &snaps {
+        std::fs::remove_file(f)?;
+    }
+    if !snaps.is_empty() {
+        std::fs::File::open(&snapshots)?.sync_all()?;
+    }
+    match std::fs::remove_dir_all(&folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    Ok(Some(counter))
+}
+
+/// Files in `dir` whose names pass `keep`; a missing folder is empty.
+fn entries(dir: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = vec![];
+    for e in rd {
+        let e = e?;
+        if e.file_type()?.is_file() && e.file_name().to_str().is_some_and(&keep) {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
 }
 
 pub fn valid_name(name: &str) -> bool {

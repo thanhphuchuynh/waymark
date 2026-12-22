@@ -134,7 +134,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// it is all before (and `f` doesn't run) or all after (and deletes what `f` made).
 // ponytail: one write lock for every user, held across rename + fsync; per-user locks
 // if many users write at once.
-fn locked<T>(
+pub(crate) fn locked<T>(
     state: &AppState,
     who: &Authed,
     f: impl FnOnce(&Transaction) -> Result<T, ApiError>,

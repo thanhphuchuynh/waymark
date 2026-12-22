@@ -94,6 +94,11 @@ fn remove_user_deletes_its_files() {
 
     db.remove_user("me").unwrap();
     assert!(!files.exists());
+    // Renamed aside under the lock, then deleted: nothing left in `users/`.
+    let left: Vec<_> = std::fs::read_dir(dir.path().join("users"))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(count(&c, "SELECT count(*) FROM devices"), 0);
     assert_eq!(db.list_users().unwrap()[0].name, "other");
     assert!(matches!(db.remove_user("me"), Err(Error::NoUser)));

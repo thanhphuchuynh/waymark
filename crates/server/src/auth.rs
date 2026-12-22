@@ -10,18 +10,19 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 use axum::Json;
-use axum::extract::{ConnectInfo, FromRequestParts, Query, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path as UrlPath, Query, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
-use crate::db::{random, valid_name};
+use crate::blobs::locked;
+use crate::db::{forget_device, random, valid_name};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -68,6 +69,13 @@ impl From<rusqlite::Error> for ApiError {
     }
 }
 
+impl From<crate::db::Error> for ApiError {
+    fn from(e: crate::db::Error) -> Self {
+        eprintln!("{e}");
+        server_error()
+    }
+}
+
 impl From<std::io::Error> for ApiError {
     fn from(e: std::io::Error) -> Self {
         eprintln!("files: {e}");
@@ -96,6 +104,22 @@ fn wrong() -> ApiError {
 
 pub(crate) fn not_signed_in() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, json!({"error": "not signed in"}))
+}
+
+/// `/password/reset` with a wrong verifier or for an unknown user.
+fn wrong_verifier() -> ApiError {
+    ApiError(
+        StatusCode::FORBIDDEN,
+        json!({"error": "wrong username or recovery key"}),
+    )
+}
+
+/// `/password/reset` with neither a token of that user nor a valid admin code.
+fn no_reset_proof() -> ApiError {
+    ApiError(
+        StatusCode::UNAUTHORIZED,
+        json!({"error": "sign in on one of your devices or use a reset code from the admin"}),
+    )
 }
 
 /// SQLite and fsync off the async workers.
@@ -159,6 +183,15 @@ impl FromRequestParts<AppState> for ClientIp {
     }
 }
 
+fn bearer(headers: &HeaderMap) -> Option<Vec<u8>> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|t| hex::decode(t.trim()).ok())
+        .filter(|t| t.len() == 32)
+}
+
 /// A signed-in device, from `Authorization: Bearer <token>`.
 #[derive(Clone)]
 pub struct Authed {
@@ -170,14 +203,7 @@ impl FromRequestParts<AppState> for Authed {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .and_then(|t| hex::decode(t.trim()).ok())
-            .filter(|t| t.len() == 32)
-            .ok_or_else(not_signed_in)?;
+        let token = bearer(&parts.headers).ok_or_else(not_signed_in)?;
         let state = state.clone();
         blocking(move || {
             let now = state.now();
@@ -356,6 +382,8 @@ struct VaultV2 {
     salt: String,
     by_recovery: String,
     verifier: String,
+    #[serde(default)]
+    generation: u64,
 }
 
 pub async fn setup(
@@ -476,6 +504,303 @@ pub async fn login(
         Ok(Json(json!({"token": token})))
     })
     .await
+}
+
+/// `GET /v1/devices`: this user's signed-in devices.
+pub async fn devices(State(state): State<AppState>, who: Authed) -> Result<Json<Value>, ApiError> {
+    blocking(move || {
+        let conn = state.db.conn();
+        let mut q = conn.prepare(
+            "SELECT id, name, created_at, last_seen FROM devices WHERE user_id = ?1
+             ORDER BY created_at, id",
+        )?;
+        let rows = q
+            .query_map([who.user_id], |r| {
+                let id: String = r.get(0)?;
+                Ok(json!({
+                    "this_device": id == who.device_id,
+                    "id": id,
+                    "name": r.get::<_, String>(1)?,
+                    "created_at": r.get::<_, i64>(2)?,
+                    "last_seen": r.get::<_, i64>(3)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Json(Value::Array(rows)))
+    })
+    .await
+}
+
+/// `DELETE /v1/devices/<id>`: signs another device out and deletes its files.
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    who: Authed,
+    UrlPath(id): UrlPath<String>,
+) -> Result<StatusCode, ApiError> {
+    if !valid_device_id(&id) {
+        return Err(bad("not a device id"));
+    }
+    if id == who.device_id {
+        return Err(bad("that is this device: sign out with DELETE /v1/session"));
+    }
+    let (state2, who2, id2) = (state.clone(), who.clone(), id.clone());
+    let counter = blocking(move || {
+        locked(&state2, &who2, |tx| {
+            let dir = state2.db.user_dir(who2.user_id);
+            Ok(forget_device(tx, &dir, who2.user_id, &id2)?)
+        })
+    })
+    .await?
+    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({"error": "no such device"})))?;
+    let path = format!("devices/{id}");
+    state
+        .events
+        .notify(who.user_id, &who.device_id, &path, counter);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/session`: signs this device out; its files stay.
+pub async fn sign_out(State(state): State<AppState>, who: Authed) -> Result<StatusCode, ApiError> {
+    blocking(move || {
+        state.db.conn().execute(
+            "DELETE FROM devices WHERE user_id = ?1 AND id = ?2",
+            params![who.user_id, who.device_id],
+        )?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+/// A new password's parts, checked for format only.
+struct NewPassword {
+    auth_key: Vec<u8>,
+    salt: Vec<u8>,
+    kdf: Kdf,
+    vault_json: String,
+}
+
+impl NewPassword {
+    fn parse(auth_key: &str, salt: &str, kdf: Kdf, vault_json: String) -> Result<Self, ApiError> {
+        Ok(NewPassword {
+            auth_key: hex_bytes(auth_key, "new_auth_key", 32..=32)?,
+            salt: hex_bytes(salt, "new_salt", 16..=64)?,
+            kdf,
+            vault_json,
+        })
+    }
+
+    /// Checks the new `vault.json` against the stored one, then swaps it and the
+    /// users row under `tx` and commits; returns the change counter. The file is
+    /// renamed in before the commit and put back if the commit fails.
+    // ponytail: a crash between the rename and the commit leaves the new file with
+    // the old row (the old password signs in but can't unwrap); the recovery key
+    // and /password/reset get out of it. Stage + reconcile at startup if that matters.
+    fn swap(self, state: &AppState, tx: Transaction, user_id: i64) -> Result<i64, ApiError> {
+        if !self.kdf.acceptable() {
+            return Err(bad(
+                "key settings are below the minimum (64 MiB, t=3) or too large",
+            ));
+        }
+        let (verifier, recovery_wrap): (Vec<u8>, String) = tx.query_row(
+            "SELECT verifier, recovery_wrap FROM users WHERE id = ?1",
+            [user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let recovery_wrap = hex::decode(recovery_wrap).map_err(|_| server_error())?;
+        let dir = state.db.user_dir(user_id);
+        let old = std::fs::read(dir.join("vault.json"))?;
+        let stored: VaultV2 = serde_json::from_slice(&old).map_err(|_| server_error())?;
+        let vault: VaultV2 = serde_json::from_str(&self.vault_json)
+            .map_err(|_| bad("vault_json: not a vault file"))?;
+        // Compared as bytes, so hex case doesn't matter.
+        let same = |hex: &str, bytes: &[u8]| hex::decode(hex).ok().as_deref() == Some(bytes);
+        if vault.version != 2 || vault.kdf != self.kdf || !same(&vault.salt, &self.salt) {
+            return Err(bad(
+                "vault_json: must be version 2 with the new salt and kdf",
+            ));
+        }
+        if stored.generation.checked_add(1) != Some(vault.generation) {
+            return Err(bad(
+                "vault_json: generation must be one more than the server's; fetch vault.json again",
+            ));
+        }
+        if !same(&vault.by_recovery, &recovery_wrap) || !same(&vault.verifier, &verifier) {
+            return Err(bad(
+                "vault_json: the recovery key wrap and verifier must stay the same",
+            ));
+        }
+        let auth_salt = random::<16>();
+        let counter = tx.query_row(
+            "UPDATE users SET salt = ?1, kdf_json = ?2, auth_salt = ?3, auth_hash = ?4,
+                 setup_code_hash = NULL, setup_code_expires = NULL, counter = counter + 1
+             WHERE id = ?5 RETURNING counter",
+            params![
+                self.salt,
+                serde_json::to_string(&self.kdf).expect("plain struct"),
+                auth_salt,
+                sha256(&[&auth_salt, &self.auth_key]),
+                user_id
+            ],
+            |r| r.get(0),
+        )?;
+        write_atomic(&dir, "vault.json", self.vault_json.as_bytes())?;
+        if let Err(e) = tx.commit() {
+            write_atomic(&dir, "vault.json", &old)?;
+            return Err(e.into());
+        }
+        Ok(counter)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PasswordRequest {
+    old_auth_key: String,
+    new_auth_key: String,
+    new_salt: String,
+    new_kdf: Kdf,
+    vault_json: String,
+    #[serde(default)]
+    sign_out_others: bool,
+}
+
+/// `POST /v1/password`: needs the old `auth_key`, not just the token.
+pub async fn change_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    who: Authed,
+    Json(req): Json<PasswordRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let old_key = hex_bytes(&req.old_auth_key, "old_auth_key", 32..=32)?;
+    let new = NewPassword::parse(
+        &req.new_auth_key,
+        &req.new_salt,
+        req.new_kdf,
+        req.vault_json,
+    )?;
+    let ip = ip.to_string();
+    let (state2, who2) = (state.clone(), who.clone());
+    let counter = blocking(move || {
+        let now = state2.now();
+        let mut conn = state2.db.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (name, auth_salt, auth_hash): (String, Vec<u8>, Vec<u8>) = tx
+            .query_row(
+                "SELECT users.name, auth_salt, auth_hash FROM devices
+                 JOIN users ON users.id = devices.user_id
+                 WHERE devices.user_id = ?1 AND devices.id = ?2 AND auth_hash IS NOT NULL",
+                params![who2.user_id, who2.device_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(not_signed_in)?;
+        if let Some(wait) = wait_for(&tx, &name, &ip, now)? {
+            return Err(limited(wait));
+        }
+        if !ct_eq(&sha256(&[&auth_salt, &old_key]), &auth_hash) {
+            record_failure(&tx, &name, &ip, now)?;
+            tx.commit()?;
+            return Err(wrong());
+        }
+        clear_pair(&tx, &name, &ip)?;
+        if req.sign_out_others {
+            tx.execute(
+                "DELETE FROM devices WHERE user_id = ?1 AND id != ?2",
+                params![who2.user_id, who2.device_id],
+            )?;
+        }
+        new.swap(&state2, tx, who2.user_id)
+    })
+    .await?;
+    state
+        .events
+        .notify(who.user_id, &who.device_id, "vault.json", counter);
+    Ok(Json(json!({})))
+}
+
+/// id, verifier, admin code hash and expiry.
+type ResetRow = (i64, Vec<u8>, Option<Vec<u8>>, Option<i64>);
+
+#[derive(Deserialize)]
+pub struct ResetRequest {
+    user: String,
+    verifier: String,
+    #[serde(default)]
+    code: Option<String>,
+    new_auth_key: String,
+    new_salt: String,
+    new_kdf: Kdf,
+    vault_json: String,
+}
+
+/// `POST /v1/password/reset`: the verifier (proof of the master key) plus either
+/// a token of that user or an unexpired admin `reset-login` code, used up here.
+pub async fn reset_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Json(req): Json<ResetRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let verifier = hex_bytes(&req.verifier, "verifier", 32..=32)?;
+    let new = NewPassword::parse(
+        &req.new_auth_key,
+        &req.new_salt,
+        req.new_kdf,
+        req.vault_json,
+    )?;
+    let token_hash = bearer(&headers).map(|t| sha256(&[&t]));
+    let ip = ip.to_string();
+    let state2 = state.clone();
+    let (user_id, counter) = blocking(move || {
+        let now = state2.now();
+        let mut conn = state2.db.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(wait) = wait_for(&tx, &req.user, &ip, now)? {
+            return Err(limited(wait));
+        }
+        let row: Option<ResetRow> = tx
+            .query_row(
+                "SELECT id, verifier, setup_code_hash, setup_code_expires FROM users
+                 WHERE name = ?1 AND auth_hash IS NOT NULL",
+                [&req.user],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        // Unknown users get the same compare, so timing doesn't tell.
+        let (id, stored, code_hash, expires) = row.unwrap_or((0, vec![0; 32], None, None));
+        if !(ct_eq(&verifier, &stored) && id != 0) {
+            record_failure(&tx, &req.user, &ip, now)?;
+            tx.commit()?;
+            return Err(wrong_verifier());
+        }
+        let by_token = match token_hash {
+            Some(h) => tx
+                .query_row(
+                    "SELECT 1 FROM devices WHERE token_hash = ?1 AND user_id = ?2",
+                    params![h, id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some(),
+            None => false,
+        };
+        let by_code = req.code.as_deref().is_some_and(|c| {
+            let typed = state2.db.setup_code_hash(c);
+            ct_eq(&typed, code_hash.as_deref().unwrap_or(&[0; 32]))
+                && code_hash.is_some()
+                && expires.is_some_and(|e| now < e)
+        });
+        if !(by_token || by_code) {
+            record_failure(&tx, &req.user, &ip, now)?;
+            tx.commit()?;
+            return Err(no_reset_proof());
+        }
+        clear_pair(&tx, &req.user, &ip)?;
+        // `swap` clears the code, so it works once.
+        Ok((id, new.swap(&state2, tx, id)?))
+    })
+    .await?;
+    state.events.notify(user_id, "", "vault.json", counter);
+    Ok(Json(json!({})))
 }
 
 /// Temp file, fsync, rename, fsync the folder.
