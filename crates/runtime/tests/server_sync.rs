@@ -53,6 +53,8 @@ struct Server {
     code: String,
     /// PUTs still accepted; after that the server answers 507 (disk full).
     puts_left: Arc<AtomicI64>,
+    /// /setup commits, then the reply is lost (the client sees a 500).
+    drop_setup_reply: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -65,6 +67,7 @@ impl Server {
             running: Mutex::new(None),
             code,
             puts_left: Arc::new(AtomicI64::new(i64::MAX)),
+            drop_setup_reply: Arc::new(AtomicBool::new(false)),
         };
         s.start();
         s
@@ -89,17 +92,25 @@ impl Server {
         *addr = listener.local_addr().unwrap();
         let (tx, rx) = oneshot::channel();
         let puts_left = self.puts_left.clone();
+        let drop_setup = self.drop_setup_reply.clone();
         let t = std::thread::spawn(move || {
             rt.block_on(async {
                 let limit = axum::middleware::from_fn(
                     move |req: axum::extract::Request, next: axum::middleware::Next| {
                         let full = req.method() == axum::http::Method::PUT
                             && puts_left.fetch_sub(1, Ordering::SeqCst) <= 0;
+                        let lose = req.uri().path() == "/v1/setup"
+                            && drop_setup.swap(false, Ordering::SeqCst);
                         async move {
                             if full {
-                                axum::http::StatusCode::INSUFFICIENT_STORAGE.into_response()
+                                return axum::http::StatusCode::INSUFFICIENT_STORAGE
+                                    .into_response();
+                            }
+                            let res = next.run(req).await;
+                            if lose {
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
                             } else {
-                                next.run(req).await
+                                res
                             }
                         }
                     },
@@ -780,24 +791,81 @@ fn forgot_password_reset_with_recovery_key_and_admin_code() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .unwrap();
-    a.sync_disconnect().unwrap();
+    // A device that never signed in: only the recovery key and the admin's code.
+    let (_dc, c) = device();
     assert!(
-        a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
+        c.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
             .is_err(),
-        "signed out and no code: no second proof"
-    );
-    assert_eq!(
-        a.server_reset_password(&s.url(), USER, "AAAA-BBBB", NEW_PASSWORD, None),
-        Err("wrong recovery key".into())
+        "no token and no code: no second proof"
     );
     let code = Db::open(s.data()).unwrap().reset_login(USER).unwrap();
-    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, Some(&code))
+    assert_eq!(
+        c.server_reset_password(&s.url(), USER, "AAAA-BBBB", NEW_PASSWORD, Some(&code)),
+        Err("wrong recovery key".into())
+    );
+    c.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, Some(&code))
         .unwrap();
-    let (_dc, c) = device();
     assert!(c.server_sign_in(&s.url(), USER, PASSWORD, None).is_err());
     c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
         .unwrap();
     assert_eq!(rt_titles(&c), ["kept"]);
+    note(&c, None, "after reset");
+    c.sync_now().unwrap();
+    a.sync_now().unwrap();
+    assert!(
+        rt_titles(&a).contains(&"after reset".to_string()),
+        "A kept syncing"
+    );
+}
+
+#[test]
+fn lost_setup_reply_still_returns_the_recovery_key() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    s.drop_setup_reply.store(true, Ordering::SeqCst);
+    let recovery = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .expect("the account was made with this device's recovery key");
+    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
+        .expect("the key opens the account (signed in: the token is the second proof)");
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    assert_eq!(rt_titles(&c), ["mine"]);
+}
+
+#[test]
+fn failed_sign_in_to_another_account_leaves_the_current_one_syncing() {
+    let s = Server::spawn();
+    let bob_code = Db::open(s.data()).unwrap().add_user("bob").unwrap();
+    let carol_code = Db::open(s.data()).unwrap().add_user("carol").unwrap();
+    let ((_da, a), (_db, b), (_dd, d)) = (device(), device(), device());
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    d.server_sign_in(&s.url(), "bob", PASSWORD, Some(&bob_code))
+        .unwrap();
+    note(&a, None, "before");
+    a.sync_now().unwrap();
+    let id = a.vault().lock().unwrap().sync_device_id().unwrap();
+
+    assert!(
+        a.server_sign_in(&s.url(), "bob", "not the password", None)
+            .is_err()
+    );
+    let wrong_code = format!("{carol_code}X");
+    assert!(
+        a.server_sign_in(&s.url(), "carol", PASSWORD, Some(&wrong_code))
+            .is_err()
+    );
+    assert_eq!(a.vault().lock().unwrap().sync_device_id().unwrap(), id);
+    assert_eq!(a.sync_status().user.as_deref(), Some(USER));
+    note(&a, None, "after");
+    a.sync_now().expect("still syncing with alice's account");
+    b.sync_now().unwrap();
+    assert_eq!(rt_titles(&b), ["after", "before"]);
 }
 
 #[test]

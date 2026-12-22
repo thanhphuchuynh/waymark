@@ -145,6 +145,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/session", delete(auth::sign_out))
         .route("/v1/password", post(auth::change_password))
         .route("/v1/password/reset", post(auth::reset_password))
+        .route("/v1/password/reset/vault", post(auth::reset_vault))
         .layer(DefaultBodyLimit::max(JSON_LIMIT))
         .layer(middleware::from_fn_with_state(state.clone(), log_request))
         .with_state(state)

@@ -836,6 +836,57 @@ pub async fn reset_password(
     Ok(Json(json!({})))
 }
 
+#[derive(Deserialize)]
+pub struct ResetVaultRequest {
+    user: String,
+    code: String,
+}
+
+/// `POST /v1/password/reset/vault`: the user's `vault.json` for a forgot-password reset on
+/// a device with no token, given an unexpired admin `reset-login` code (not used up here).
+pub async fn reset_vault(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<ResetVaultRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let ip = ip.to_string();
+    blocking(move || {
+        let now = state.now();
+        let mut conn = state.db.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(wait) = wait_for(&tx, &req.user, &ip, now)? {
+            return Err(limited(wait));
+        }
+        let row: Option<(i64, Option<Vec<u8>>, Option<i64>)> = tx
+            .query_row(
+                "SELECT id, setup_code_hash, setup_code_expires FROM users
+                 WHERE name = ?1 AND auth_hash IS NOT NULL",
+                [&req.user],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        // Unknown users get the same compare, so timing doesn't tell.
+        let (id, stored, expires) = row.unwrap_or((0, None, None));
+        let typed = state.db.setup_code_hash(&req.code);
+        let ok = ct_eq(&typed, stored.as_deref().unwrap_or(&[0; 32]))
+            && stored.is_some()
+            && expires.is_some_and(|e| now < e)
+            && id != 0;
+        if !ok {
+            record_failure(&tx, &req.user, &ip, now)?;
+            tx.commit()?;
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                json!({"error": "wrong username or reset code"}),
+            ));
+        }
+        let vault = std::fs::read_to_string(state.db.user_dir(id).join("vault.json"))
+            .map_err(|_| server_error())?;
+        Ok(Json(json!({"vault_json": vault})))
+    })
+    .await
+}
+
 /// Temp file, fsync, rename, fsync the folder.
 pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;

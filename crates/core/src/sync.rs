@@ -160,20 +160,20 @@ impl Vault {
         Ok(self.own_sync_state()?.device_id)
     }
 
-    /// Before joining a store this vault's sync history doesn't belong to: a vault that has
-    /// synced elsewhere starts over under a new device id, so every local note is sent again
-    /// and nobody's read position for the old id hides a file. Returns the device id.
-    pub fn sync_as_new_device(&self) -> Result<String> {
-        let state = self.own_sync_state()?;
-        if state.seq == 0 && state.read_upto.is_empty() && state.exported.is_empty() {
-            return Ok(state.device_id);
-        }
-        let fresh = SyncState {
-            device_id: new_id(),
+    /// Whether this vault has synced anywhere (sent, read or exported anything).
+    pub fn has_sync_history(&self) -> Result<bool> {
+        let s = self.store.read_sync_state()?.unwrap_or_default();
+        Ok(s.seq > 0 || !s.read_upto.is_empty() || !s.exported.is_empty())
+    }
+
+    /// Starts sync over under `device_id`: every local note and image is sent again and
+    /// nobody's read position for the old id hides a file. For joining a store this vault's
+    /// sync history doesn't belong to.
+    pub fn reset_sync_identity(&self, device_id: &str) -> Result<()> {
+        self.store.write_sync_state(&SyncState {
+            device_id: device_id.into(),
             ..Default::default()
-        };
-        self.store.write_sync_state(&fresh)?;
-        Ok(fresh.device_id)
+        })
     }
 
     /// Copies this device's unpruned change files and state to `to`, then writes a snapshot there.

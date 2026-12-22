@@ -433,3 +433,29 @@ async fn setup_without_reset_proof_is_400() {
         1
     );
 }
+
+#[tokio::test]
+async fn reset_vault_route_needs_a_valid_admin_code_and_keeps_it() {
+    let s = start().await;
+    let failures = || s.sql("SELECT count(*) FROM failures WHERE key = 'user:me'");
+    let fetch = |user: &'static str, code: String| {
+        let body = json!({"user": user, "code": code});
+        s.call(Method::POST, "/password/reset/vault", None, Some(body))
+    };
+    let (status, body) = fetch("me", "WRONG-CODE".into()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(failures(), 1, "a wrong code counts as a failed sign-in");
+    let (status, _) = fetch("nobody", "WRONG-CODE".into()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let code = s.db().reset_login("me").unwrap();
+    for _ in 0..2 {
+        let (status, body) = fetch("me", code.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["vault_json"].as_str().unwrap(), vault(SALT, 1, "bbcc"));
+    }
+    let (status, body) = s.reset(None, PROOF, Some(&code)).await;
+    assert_eq!(status, StatusCode::OK, "the code still resets: {body}");
+    let (status, _) = fetch("me", code).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "used up by the reset");
+}

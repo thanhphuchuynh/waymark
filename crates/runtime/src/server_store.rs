@@ -308,6 +308,20 @@ impl ServerClient {
         Self::token_of(self.post("login", None, &body)?)
     }
 
+    /// The account's `vault.json` for a forgot-password reset on a device with no token,
+    /// with the admin's `reset-login` code (not used up).
+    pub fn reset_vault(&self, user: &str, code: &str) -> Result<String, String> {
+        let v = self.post(
+            "password/reset/vault",
+            None,
+            &json!({"user": user, "code": code}),
+        )?;
+        v["vault_json"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| "the server sent a bad answer".into())
+    }
+
     /// Forgot password, with the admin's `reset-login` code instead of a device token.
     pub fn reset_password(
         &self,
