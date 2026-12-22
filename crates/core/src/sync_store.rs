@@ -97,14 +97,36 @@ impl SyncStore for FolderStore {
             .collect())
     }
     fn devices(&self) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .entries("devices")?
-            .into_iter()
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect())
+        let mut ids = vec![];
+        for e in self.entries("devices")? {
+            // Not `is_dir()`: it reads any error as "no", and prune would forget the device.
+            match fs::metadata(e.path()) {
+                Ok(m) if m.is_dir() => ids.extend(e.file_name().into_string().ok()),
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(ids)
     }
     fn remove_device(&self, id: &str) -> Result<(), StoreError> {
         missing_is_ok(fs::remove_dir_all(self.0.join("devices").join(id)))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_cannot_be_examined_is_an_error_not_absent() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("devices");
+        fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink("gone", dir.join("dangling")).unwrap();
+        let store = FolderStore::new(d.path());
+        assert!(store.devices().unwrap().is_empty()); // NotFound: nothing there
+        std::os::unix::fs::symlink("loop", dir.join("loop")).unwrap(); // stat fails: ELOOP
+        assert!(store.devices().is_err());
     }
 }

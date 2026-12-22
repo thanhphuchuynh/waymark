@@ -178,6 +178,7 @@ impl Vault {
             }
         }
         if !entries.is_empty() {
+            self.skip_landed_files(store, &mut state)?;
             let rel = format!("devices/{me}/{}", file_name(state.seq + 1));
             store.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
             state.seq += 1;
@@ -250,6 +251,25 @@ impl Vault {
         state.last_round_ms = round_start;
         self.store.write_sync_state(&state)?;
         Ok(report)
+    }
+
+    /// A write can land and still report failure (the reply was lost). Others may already have read
+    /// that file, so never overwrite it: move `seq` past every own file.
+    fn skip_landed_files(&self, store: &dyn SyncStore, state: &mut SyncState) -> Result<()> {
+        let dir = format!("devices/{}", state.device_id);
+        match store.read(&format!("{dir}/{}", file_name(state.seq + 1))) {
+            Err(StoreError::NotFound) => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        let last = store
+            .list(&dir)?
+            .iter()
+            .filter_map(|n| n.trim_end_matches(".bin").parse::<u64>().ok())
+            .max();
+        state.seq = last.unwrap_or(0).max(state.seq + 1);
+        self.store.write_sync_state(state)?;
+        Ok(())
     }
 
     /// Full state of every doc plus what it covers: lets new devices skip pruned change files.

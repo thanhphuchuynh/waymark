@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::result::Result;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use waymark_core::SNAPSHOT_EVERY;
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
@@ -448,15 +449,19 @@ fn undo_reverts_agent_edits_made_on_two_devices() {
 /// A folder store whose `list` or `read` can be made to fail like an unreachable server.
 struct Flaky {
     inner: FolderStore,
-    fail_list: AtomicBool,
+    /// `(dir, n)`: listing `dir` fails after `n` more successes.
+    fail_list: Mutex<Option<(String, usize)>>,
     fail_read: AtomicBool,
+    /// The next write lands, but its reply is lost.
+    lose_reply: AtomicBool,
 }
 impl Flaky {
     fn new(root: &Path) -> Flaky {
         Flaky {
             inner: FolderStore::new(root),
-            fail_list: AtomicBool::new(false),
+            fail_list: Mutex::new(None),
             fail_read: AtomicBool::new(false),
+            lose_reply: AtomicBool::new(false),
         }
     }
     fn check(flag: &AtomicBool) -> Result<(), StoreError> {
@@ -468,7 +473,11 @@ impl Flaky {
 }
 impl SyncStore for Flaky {
     fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        self.inner.write(rel, bytes)
+        self.inner.write(rel, bytes)?;
+        match self.lose_reply.swap(false, Relaxed) {
+            true => Err(StoreError::Other("connection dropped".into())),
+            false => Ok(()),
+        }
     }
     fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
         Flaky::check(&self.fail_read)?;
@@ -478,7 +487,14 @@ impl SyncStore for Flaky {
         self.inner.remove(rel)
     }
     fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
-        Flaky::check(&self.fail_list)?;
+        if let Some((d, left)) = self.fail_list.lock().unwrap().as_mut()
+            && d == dir
+        {
+            match *left {
+                0 => return Err(StoreError::Other("offline".into())),
+                _ => *left -= 1,
+            }
+        }
         self.inner.list(dir)
     }
     fn devices(&self) -> Result<Vec<String>, StoreError> {
@@ -494,7 +510,10 @@ fn a_failed_list_stops_the_round_and_prunes_nothing() {
     let mut t = two();
     let store = Flaky::new(t.folder.root());
     t.a.add_image(b"\x89PNG\r\n\x1a\nnot really").unwrap();
-    t.b.sync(&store, &t.key, "B").unwrap(); // B is known and has read nothing: A keeps its files
+    // A has read a file of B's, so A's receive loop never needs the snapshots.
+    let id = t.b.create_note(None).unwrap().id;
+    t.b.set_title(&id, "from b").unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap();
     for i in 0..SNAPSHOT_EVERY + 5 {
         let id = t.a.create_note(None).unwrap().id;
         t.a.set_title(&id, &format!("a{i:02}")).unwrap();
@@ -504,11 +523,39 @@ fn a_failed_list_stops_the_round_and_prunes_nothing() {
     let devices = t.folder.root().join("devices");
     let blobs = t.folder.root().join("blobs");
     let (n, before) = (files(&devices), mtimes(&blobs));
-    assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 5, 1));
-    store.fail_list.store(true, Relaxed);
+    assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 6, 1));
+    let own = format!("devices/{}", device_id(t._d[0].path()));
+    // Image upload, image download, then prune's two listings.
+    for (dir, skip) in [("blobs", 0), ("blobs", 1), ("snapshots", 0), (&own, 0)] {
+        *store.fail_list.lock().unwrap() = Some((dir.to_string(), skip));
+        assert!(t.a.sync(&store, &t.key, "A").is_err(), "{dir} {skip}");
+        assert_eq!(files(&devices), n, "{dir} {skip}");
+        assert_eq!(mtimes(&blobs), before, "{dir} {skip}");
+    }
+}
+
+#[test]
+fn a_write_that_landed_but_errored_is_not_overwritten() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "one").unwrap();
+    store.lose_reply.store(true, Relaxed);
     assert!(t.a.sync(&store, &t.key, "A").is_err());
-    assert_eq!(files(&devices), n);
-    assert_eq!(mtimes(&blobs), before);
+    let own = t
+        .folder
+        .root()
+        .join("devices")
+        .join(device_id(t._d[0].path()));
+    let first = std::fs::read(own.join("000000000001.bin")).unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap(); // B reads file 1 and never will again
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "two").unwrap();
+    t.a.sync(&store, &t.key, "A").unwrap();
+    assert_eq!(std::fs::read(own.join("000000000001.bin")).unwrap(), first);
+    assert!(own.join("000000000002.bin").exists());
+    t.b.sync(&store, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["one", "two"]);
 }
 
 #[test]
