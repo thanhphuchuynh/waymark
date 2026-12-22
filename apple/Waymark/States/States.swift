@@ -148,6 +148,7 @@ struct UnlockView: View {
 /// Shown once, right after sync is set up.
 struct RecoveryKeySheet: View {
     let key: String
+    var note = "If you forget your passphrase, this key is the only way back into your synced notes. Waymark can’t recover it for you."
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -162,7 +163,7 @@ struct RecoveryKeySheet: View {
                 }
             }
             .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-            Text("If you forget your passphrase, this key is the only way back into your synced notes. Waymark can’t recover it for you.")
+            Text(note)
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack { Spacer(); Button("I’ve saved it") { dismiss() }.keyboardShortcut(.defaultAction) }
         }

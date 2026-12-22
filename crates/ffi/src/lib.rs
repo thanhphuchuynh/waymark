@@ -203,7 +203,11 @@ pub struct ImageData {
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SyncState {
     pub folder: Option<String>,
-    /// A folder is set up but its key isn't in the Keychain: ask for the passphrase.
+    /// Server target: its address and the account's username.
+    pub server: Option<String>,
+    pub user: Option<String>,
+    /// A target is set up but its key isn't in the Keychain: ask for the passphrase (folder)
+    /// or sign in again (server).
     pub locked: bool,
     pub last_sync: Option<i64>,
     pub error: Option<String>,
@@ -213,6 +217,8 @@ impl From<waymark_runtime::SyncStatus> for SyncState {
     fn from(s: waymark_runtime::SyncStatus) -> Self {
         SyncState {
             folder: s.folder,
+            server: s.server,
+            user: s.user,
             locked: s.locked,
             last_sync: s.last_sync,
             error: s.error,
@@ -233,6 +239,17 @@ pub struct DeviceInfo {
     pub name: String,
     pub last_seen: i64,
     pub this_device: bool,
+}
+
+impl From<waymark_core::DeviceInfo> for DeviceInfo {
+    fn from(d: waymark_core::DeviceInfo) -> Self {
+        DeviceInfo {
+            id: d.id,
+            name: d.name,
+            last_seen: d.last_seen,
+            this_device: d.this_device,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -591,17 +608,65 @@ impl Session {
             .sync_devices()
             .map_err(sync_err)?
             .into_iter()
-            .map(|d| DeviceInfo {
-                id: d.id,
-                name: d.name,
-                last_seen: d.last_seen,
-                this_device: d.this_device,
-            })
+            .map(Into::into)
             .collect())
     }
 
     pub fn sync_forget_device(&self, id: String) -> Res<()> {
         self.rt.sync_forget_device(&id).map_err(sync_err)
+    }
+
+    // Waymark server. These talk to the network and derive keys: seconds, never on the main thread.
+
+    /// Returns a new recovery key, to show once, when this sign-in made a new vault.
+    pub fn server_sign_in(
+        &self,
+        url: String,
+        user: String,
+        password: String,
+        setup_code: Option<String>,
+    ) -> Res<Option<String>> {
+        self.rt
+            .server_sign_in(&url, &user, &password, setup_code.as_deref())
+            .map_err(sync_err)
+    }
+
+    pub fn server_devices(&self) -> Res<Vec<DeviceInfo>> {
+        Ok(self
+            .rt
+            .server_devices()
+            .map_err(sync_err)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn server_revoke_device(&self, id: String) -> Res<()> {
+        self.rt.server_revoke_device(&id).map_err(sync_err)
+    }
+
+    pub fn server_change_password(
+        &self,
+        old: String,
+        new: String,
+        sign_out_others: bool,
+    ) -> Res<()> {
+        self.rt
+            .server_change_password(&old, &new, sign_out_others)
+            .map_err(sync_err)
+    }
+
+    pub fn server_reset_password(
+        &self,
+        url: String,
+        user: String,
+        recovery_key: String,
+        new: String,
+        code: Option<String>,
+    ) -> Res<()> {
+        self.rt
+            .server_reset_password(&url, &user, &recovery_key, &new, code.as_deref())
+            .map_err(sync_err)
     }
 
     // Export

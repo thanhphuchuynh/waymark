@@ -52,7 +52,7 @@ struct MainView: View {
                 Task { await browser.selectNote(first) }
             }
         }
-        .sheet(isPresented: Binding(get: { library.sync?.locked == true && !dismissedUnlock },
+        .sheet(isPresented: Binding(get: { library.sync?.folder != nil && library.sync?.locked == true && !dismissedUnlock },
                                     set: { if !$0 { dismissedUnlock = true } })) {
             UnlockView(folder: library.sync?.folder ?? "")
         }
