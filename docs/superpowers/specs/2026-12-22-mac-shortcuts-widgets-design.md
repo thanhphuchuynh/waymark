@@ -1,6 +1,6 @@
 # Shortcuts actions and desktop widgets (Mac): design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockup: Waymark mockup canvas, board MacWidgets, approved 2026-12-22.
 
 ## Intent and why
