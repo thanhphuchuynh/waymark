@@ -14,7 +14,7 @@ use std::time::Duration;
 use waymark_core::{Error, Vault};
 
 pub use server_store::{
-    DEFAULT_MAX_UPLOAD, NewPassword, ServerClient, ServerDevice, ServerStore, SetupRequest,
+    DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore, SetupRequest,
 };
 pub use sync::SyncStatus;
 
@@ -148,7 +148,10 @@ impl Runtime {
     }
 
     /// Writes edits still held in memory and refreshes the export mirror. Call on quit.
+    /// Server requests stop first: a round stuck on the network ends at its current
+    /// request's stall timeout instead of retrying while the vault lock is held.
     pub fn shutdown(&self) {
+        self.sync.cancel();
         if let Err(e) = self.lock_vault().flush() {
             eprintln!("waymark: could not save on exit: {e}");
         }

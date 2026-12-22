@@ -1,4 +1,6 @@
 //! Sync storage on a `waymark-server` over HTTPS, and the account calls (sign-in, password).
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -10,6 +12,8 @@ use waymark_core::{StoreError, SyncStore};
 /// The server's default `WAYMARK_MAX_FILE_MB` (512 MiB).
 pub const DEFAULT_MAX_UPLOAD: u64 = 512 << 20;
 const JSON_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest a read or write may make no progress before the connection is given up on.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Waits before the 2nd and 3rd attempt.
 const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 
@@ -85,14 +89,37 @@ fn fail(e: ureq::Error) -> Fail {
     }
 }
 
+/// Shared by every client of one app: `cancel` stops new attempts and retries (the app is
+/// quitting); `stall` is the longest a connection may make no progress.
+#[derive(Clone)]
+pub struct Net {
+    pub cancel: Arc<AtomicBool>,
+    pub stall: Duration,
+}
+
+impl Default for Net {
+    fn default() -> Net {
+        Net {
+            cancel: Arc::default(),
+            stall: STALL_TIMEOUT,
+        }
+    }
+}
+
 /// Proxies from the environment (`HTTPS_PROXY`…) only for https: plain http is
 /// allowed to this machine only, and a proxy would carry it (token, keys) off it.
-fn agent_config(base_url: &str) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+fn agent_config(
+    base_url: &str,
+    stall: Duration,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     let mut b = Agent::config_builder()
         .http_status_as_error(false)
         // A redirect could take the token somewhere else, or to plain http.
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(10)))
+        // A blackholed connection fails at `stall`; the size-scaled global is the outer bound.
+        .timeout_per_read(Some(stall))
+        .timeout_per_write(Some(stall))
         .timeout_global(Some(JSON_TIMEOUT));
     if !base_url.starts_with("https://") {
         b = b.proxy(None);
@@ -106,6 +133,7 @@ pub struct ServerClient {
     agent: Agent,
     /// Largest reply body read.
     max_body: u64,
+    cancel: Arc<AtomicBool>,
 }
 
 pub struct SetupRequest {
@@ -151,17 +179,23 @@ fn merge(mut a: Value, b: Value) -> Value {
 
 impl ServerClient {
     pub fn new(base_url: &str) -> ServerClient {
-        let agent = agent_config(base_url).build().into();
+        ServerClient::with_net(base_url, &Net::default())
+    }
+
+    pub fn with_net(base_url: &str, net: &Net) -> ServerClient {
+        let agent = agent_config(base_url, net.stall).build().into();
         ServerClient {
             base: base_url.trim_end_matches('/').to_string(),
             agent,
             max_body: DEFAULT_MAX_UPLOAD,
+            cancel: net.cancel.clone(),
         }
     }
 
     /// One request. GET, PUT (same bytes) and DELETE are retried on no answer and
     /// 5xx except 507; never on 4xx. POST is never retried: a setup or password
-    /// change that landed but lost its reply would fail the second time.
+    /// change that landed but lost its reply would fail the second time. Nothing is
+    /// sent or retried once `cancel` is set.
     fn call(
         &self,
         method: Method,
@@ -173,15 +207,19 @@ impl ServerClient {
         let url = format!("{}/v1/{path}", self.base);
         check_url(&url).map_err(|m| Fail::Status(0, m))?;
         let retry = method != Method::POST;
+        let cancelled = || self.cancel.load(Ordering::SeqCst);
         let mut attempt = 0;
         loop {
+            if cancelled() {
+                return Err(Fail::Transport("the app is quitting".into()));
+            }
             let out = self.once(&method, &url, token, body, timeout);
             let again = match &out {
                 Err(Fail::Transport(_)) => true,
                 Err(Fail::Status(s, _)) => (500..600).contains(s) && *s != 507,
                 Ok(_) => false,
             };
-            if !(retry && again && attempt < BACKOFF.len()) {
+            if !(retry && again && attempt < BACKOFF.len()) || cancelled() {
                 return out;
             }
             std::thread::sleep(BACKOFF[attempt]);
@@ -355,13 +393,20 @@ pub struct ServerDevice {
 
 impl ServerStore {
     pub fn new(base_url: &str, token: &str) -> ServerStore {
-        ServerStore::with_max_upload(base_url, token, DEFAULT_MAX_UPLOAD)
+        ServerStore::with_net(base_url, token, &Net::default())
+    }
+
+    pub fn with_net(base_url: &str, token: &str, net: &Net) -> ServerStore {
+        ServerStore::build(ServerClient::with_net(base_url, net), token, DEFAULT_MAX_UPLOAD)
     }
 
     /// `max_upload`: the server's per-file cap in bytes; bigger files aren't sent
     /// (the server may reset the connection rather than answer 413).
     pub fn with_max_upload(base_url: &str, token: &str, max_upload: u64) -> ServerStore {
-        let mut client = ServerClient::new(base_url);
+        ServerStore::build(ServerClient::new(base_url), token, max_upload)
+    }
+
+    fn build(mut client: ServerClient, token: &str, max_upload: u64) -> ServerStore {
         client.max_body = max_upload;
         ServerStore {
             client,

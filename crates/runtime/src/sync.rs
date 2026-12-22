@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
 use waymark_core::{DeviceInfo, FolderStore, SyncReport, SyncStore, now_ms};
 
-use crate::{NewPassword, Runtime, ServerClient, ServerStore, SetupRequest, events};
+use crate::{Net, NewPassword, Runtime, ServerClient, ServerStore, SetupRequest, events};
 
 type Res<T> = Result<T, String>;
 const INTERVAL_MS: i64 = 30_000;
@@ -131,6 +131,8 @@ pub(crate) struct SyncCtl {
     /// `url|user` and the new account vault last sent to its /setup, until its recovery key
     /// has been returned: a /setup that landed unseen is retried with the same master key.
     pending: Mutex<Option<(String, NewAccount)>>,
+    /// Given to every server client this runtime makes.
+    net: Mutex<Net>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -172,6 +174,7 @@ impl SyncCtl {
             events: Mutex::new(None),
             events_started: AtomicUsize::new(0),
             pending: Mutex::new(None),
+            net: Mutex::default(),
         };
         let Some(cfg) = std::fs::read(&ctl.config_path)
             .ok()
@@ -219,12 +222,26 @@ impl SyncCtl {
         }
     }
 
+    fn client(&self, url: &str) -> ServerClient {
+        ServerClient::with_net(url, &self.net.lock().unwrap())
+    }
+
+    fn store(&self, url: &str, token: &str) -> ServerStore {
+        ServerStore::with_net(url, token, &self.net.lock().unwrap())
+    }
+
+    /// Stops new server requests and retries: a round stuck on the network ends at the
+    /// current request's stall timeout.
+    pub(crate) fn cancel(&self) {
+        self.net.lock().unwrap().cancel.store(true, Ordering::SeqCst);
+    }
+
     /// A server target, with its events listener running.
     fn server_target(&self, url: &str, user: &str, token: &str) -> Target {
         *self.events.lock().unwrap() = Some(events::listen(url, token, self.wake.clone()));
         self.events_started.fetch_add(1, Ordering::SeqCst);
         Target::Server {
-            store: ServerStore::new(url, token),
+            store: self.store(url, token),
             url: url.into(),
             user: user.into(),
             token: token.into(),
@@ -638,7 +655,7 @@ impl Runtime {
             false => self.lock_vault().sync_device_id().map_err(err)?,
         };
         let master = Key(new.master);
-        let token = ServerClient::new(url).setup(&SetupRequest {
+        let token = self.sync.client(url).setup(&SetupRequest {
             user: user.into(),
             code: code.into(),
             salt: new.vf.salt.clone(),
@@ -681,7 +698,7 @@ impl Runtime {
 
     /// Copies this device's folder files to the server, then one round there so images upload.
     fn move_to_server(&self, folder: &str, url: &str, token: &str, master: &Key) -> Res<()> {
-        let store = ServerStore::new(url, token);
+        let store = self.sync.store(url, token);
         let mut v = self.lock_vault();
         v.move_sync(&FolderStore::new(Path::new(folder)), &store, master)
             .map_err(err)?;
@@ -691,13 +708,13 @@ impl Runtime {
 
     /// Signs in and unlocks the account's `vault.json`; changes nothing on this device.
     fn server_auth(&self, url: &str, user: &str, password: &str) -> Res<Auth> {
-        let client = ServerClient::new(url);
+        let client = self.sync.client(url);
         let (salt, kdf, _) = client.prelogin(user)?;
         // Refuses weak key settings: a server must not make `auth_key` cheap to guess.
         let keys = AccountKeys::derive(password, &salt, kdf).map_err(err)?;
         let id = self.lock_vault().sync_device_id().map_err(err)?;
         let token = client.login(user, &keys.auth_key, &device_name(), &id)?;
-        let store = ServerStore::new(url, &token);
+        let store = self.sync.store(url, &token);
         let vf = fetch_vault(&store, self.sync.seen_generation(&account(url, user)))?;
         if vf.salt != salt || (vf.kdf.m_kib, vf.kdf.t, vf.kdf.p) != (kdf.m_kib, kdf.t, kdf.p) {
             return Err("the server's vault.json doesn't match its sign-in settings".into());
@@ -728,8 +745,8 @@ impl Runtime {
             auth_key,
         } = auth;
         let acct = account(url, user);
-        let store = ServerStore::new(url, &token);
-        let login = |id: &str| ServerClient::new(url).login(user, &auth_key, &device_name(), id);
+        let store = self.sync.store(url, &token);
+        let login = |id: &str| self.sync.client(url).login(user, &auth_key, &device_name(), id);
         // Signed in and unlocked: only now may the current target or the sync identity change.
         let st = self.sync_status();
         let same_account = st.server.as_deref() == Some(url) && st.user.as_deref() == Some(user);
@@ -822,7 +839,7 @@ impl Runtime {
         check_new_password(new)?;
         let s = self.signed_in()?;
         let acct = account(&s.url, &s.user);
-        let store = ServerStore::new(&s.url, &s.token);
+        let store = self.sync.store(&s.url, &s.token);
         let vf = fetch_vault(&store, self.sync.seen_generation(&acct))?;
         let old_keys = AccountKeys::derive(old, &vf.salt, vf.kdf).map_err(err)?;
         match vf.unlock_account(&old_keys.wrap_key) {
@@ -867,12 +884,12 @@ impl Runtime {
         let vf = match (&token, code) {
             (_, Some(c)) => {
                 let vf: VaultFile =
-                    serde_json::from_str(&ServerClient::new(url).reset_vault(user, c)?)
+                    serde_json::from_str(&self.sync.client(url).reset_vault(user, c)?)
                         .map_err(|_| "the server's vault.json is damaged".to_string())?;
                 vf.check_newer_than(seen).map_err(err)?;
                 vf
             }
-            (Some(t), None) => fetch_vault(&ServerStore::new(url, t), seen)?,
+            (Some(t), None) => fetch_vault(&self.sync.store(url, t), seen)?,
             (None, None) => {
                 return Err(
                     "ask the server's admin for a reset code (waymark-server reset-login)".into(),
@@ -887,11 +904,17 @@ impl Runtime {
         let auth = next.rewrap_account(&master, new);
         let np = new_password(&next, auth);
         match (&token, code) {
-            (_, Some(c)) => ServerClient::new(url).reset_password(user, &proof, c, &np)?,
-            (Some(t), None) => ServerStore::new(url, t).reset_password(user, &proof, &np)?,
+            (_, Some(c)) => self.sync.client(url).reset_password(user, &proof, c, &np)?,
+            (Some(t), None) => self.sync.store(url, t).reset_password(user, &proof, &np)?,
             (None, None) => unreachable!("returned above"),
         }
         self.sync.remember(&acct, &next)
+    }
+
+    /// Tests: a short stall timeout for the server clients made from now on.
+    #[doc(hidden)]
+    pub fn set_server_stall_timeout(&self, stall: std::time::Duration) {
+        self.sync.net.lock().unwrap().stall = stall;
     }
 
     /// Event-listener threads started so far (tests: reconnects reuse the thread).

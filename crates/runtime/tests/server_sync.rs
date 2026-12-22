@@ -1042,3 +1042,94 @@ fn lost_setup_reply_and_a_failed_sign_in_keep_the_recovery_key_for_a_retry() {
         .unwrap();
     assert_eq!(rt_titles(&c), ["mine"]);
 }
+
+/// Forwards to `to` until the flag is set; from then on requests get no answer and
+/// connections stay open (a blackholed network).
+fn stalling_proxy(to: SocketAddr) -> (String, Arc<AtomicBool>) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let stall = Arc::new(AtomicBool::new(false));
+    let pump = |mut from: TcpStream, mut to: TcpStream, stall: Option<Arc<AtomicBool>>| {
+        let mut buf = [0; 16384];
+        while let Ok(n @ 1..) = from.read(&mut buf) {
+            if stall.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                while from.read(&mut buf).is_ok_and(|n| n > 0) {} // swallow, never answer
+                return;
+            }
+            if to.write_all(&buf[..n]).is_err() {
+                return;
+            }
+        }
+    };
+    let flag = stall.clone();
+    std::thread::spawn(move || {
+        let mut held = vec![];
+        for c in l.incoming().flatten() {
+            if flag.load(Ordering::SeqCst) {
+                held.push(c);
+                continue;
+            }
+            let up = TcpStream::connect(to).unwrap();
+            let (c2, up2, f) = (c.try_clone().unwrap(), up.try_clone().unwrap(), flag.clone());
+            std::thread::spawn(move || pump(c, up, Some(f)));
+            std::thread::spawn(move || pump(up2, c2, None));
+        }
+    });
+    (url, stall)
+}
+
+#[test]
+fn a_server_that_stops_answering_is_given_up_on() {
+    // Accepts connections (the OS backlog) and never answers.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let stall = Duration::from_millis(300);
+    let net = waymark_runtime::Net {
+        stall,
+        ..Default::default()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let r = ServerStore::with_net(&url, "00", &net).read("vault.json");
+        tx.send((r, start.elapsed())).unwrap();
+    });
+    let (r, took) = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("a stalled read gives up at the stall timeout");
+    let msg = other(r);
+    assert!(msg.contains("can't reach"), "{msg}");
+    assert!(took < stall * 3 + Duration::from_secs(7), "{took:?}");
+    drop(l);
+}
+
+#[test]
+fn shutdown_does_not_wait_out_a_stuck_round() {
+    let s = Server::spawn();
+    let (proxy, stall) = stalling_proxy(*s.addr.lock().unwrap());
+    let (_da, a) = device();
+    a.set_server_stall_timeout(Duration::from_millis(500));
+    a.server_sign_in(&proxy, USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    note(&a, None, "typed before quitting");
+    stall.store(true, Ordering::SeqCst);
+    let a2 = a.clone();
+    std::thread::spawn(move || drop(a2.sync_now()));
+    std::thread::sleep(Duration::from_millis(200)); // the round is waiting on the server
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a3 = a.clone();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        a3.shutdown();
+        tx.send(start.elapsed()).unwrap();
+    });
+    let took = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("shutdown returned");
+    assert!(
+        took < Duration::from_secs(3),
+        "no retries after quitting: {took:?}"
+    );
+}

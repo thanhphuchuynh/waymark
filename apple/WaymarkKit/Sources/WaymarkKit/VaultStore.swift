@@ -17,8 +17,10 @@ public actor VaultStore {
 }
 
 extension VaultStore {
-    /// For calls that wait on the network: off the actor, so saving and opening notes don't
-    /// queue behind them. The core does its own locking.
+    /// For calls that wait on the network: off the actor, so other calls don't queue behind
+    /// them on it. A sync round still holds the core's vault lock while it talks to the
+    /// server (images move without it); a stalled connection is given up on after 30 s and
+    /// `shutdown()` stops the retries.
     public nonisolated func network<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
         try await Task.detached { try body(self.session) }.value
     }
