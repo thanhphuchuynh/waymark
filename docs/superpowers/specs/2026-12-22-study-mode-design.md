@@ -1,6 +1,6 @@
 # Study mode (flashcards and listening cards): design
 
-Status: draft, awaiting approval
+Status: approved 2026-12-22
 Mockup: Waymark mockup artifact, row "Reminders and study mode" (board MacStudy: Cards in a note, Review, Listening card).
 
 ## Why
