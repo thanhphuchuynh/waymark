@@ -1,0 +1,70 @@
+use std::process::ExitCode;
+
+use waymark_server::config::Config;
+use waymark_server::db::{Db, Error};
+
+const USAGE: &str = "usage: waymark-server [serve | add-user <name> | list-users \
+| remove-user <name> --yes | reset-login <name> | revoke-devices <name>]";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&args).unwrap_or_else(|e| {
+        eprintln!("waymark-server: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let open = || -> Result<Db, Box<dyn std::error::Error>> {
+        let dir = Config::data_dir_from(|name| std::env::var(name).ok());
+        std::fs::create_dir_all(&dir).map_err(Error::Io)?;
+        Ok(Db::open(&dir)?)
+    };
+    match *args {
+        [] | ["serve"] => {
+            Config::from_env()?;
+            return Err("serving is not built yet".into());
+        }
+        ["add-user", name] => {
+            let code = open()?.add_user(name)?;
+            println!("Added {name}. Setup code (shown once, valid 7 days): {code}");
+        }
+        ["list-users"] => {
+            println!("name\tcreated (unix)\tdevices\tpassword set");
+            for u in open()?.list_users()? {
+                let set_up = if u.set_up { "yes" } else { "no" };
+                println!("{}\t{}\t{}\t{set_up}", u.name, u.created_at, u.devices);
+            }
+        }
+        ["remove-user", name] => {
+            let db = open()?;
+            let user = db.list_users()?.into_iter().find(|u| u.name == name);
+            let user = user.ok_or(Error::NoUser)?;
+            println!(
+                "This would delete user {name}, {} device(s) and all files in {}.\n\
+                 Run again with --yes to delete.",
+                user.devices,
+                db.user_dir(user.id).display()
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        ["remove-user", name, "--yes"] => {
+            open()?.remove_user(name)?;
+            println!("Removed {name}.");
+        }
+        ["reset-login", name] => {
+            let code = open()?.reset_login(name)?;
+            println!("New setup code for {name} (shown once, valid 7 days): {code}");
+        }
+        ["revoke-devices", name] => {
+            let n = open()?.revoke_devices(name)?;
+            println!("Signed out {n} device(s) of {name}.");
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return Ok(ExitCode::from(2));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
