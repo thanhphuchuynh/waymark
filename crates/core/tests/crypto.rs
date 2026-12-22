@@ -242,3 +242,15 @@ fn v1_json_without_new_fields_still_parses_and_stays_v1() {
     assert_eq!((back.version, back.generation), (1, 0));
     assert_eq!(back.unlock("pw").unwrap().0, master.0);
 }
+
+#[test]
+fn reset_proof_is_not_the_verifier_and_is_deterministic() {
+    let master = waymark_core::crypto::Key([7; 32]);
+    let proof = VaultFile::reset_proof_for(&master);
+    assert_eq!(proof, VaultFile::reset_proof_for(&master));
+    assert_ne!(proof.to_vec(), VaultFile::verifier_for(&master));
+    assert_ne!(
+        proof,
+        VaultFile::reset_proof_for(&waymark_core::crypto::Key([8; 32]))
+    );
+}

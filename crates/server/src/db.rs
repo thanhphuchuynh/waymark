@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
     auth_salt BLOB,
     verifier BLOB,
     recovery_wrap TEXT,
+    reset_hash BLOB,
     setup_code_hash BLOB,
     setup_code_expires INTEGER,
     counter INTEGER NOT NULL DEFAULT 0,

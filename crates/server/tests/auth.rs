@@ -168,6 +168,7 @@ fn setup_body(user: &str, code: &str, auth_key: &str) -> Value {
         "kdf": {"m_kib": 65536, "t": 3, "p": 1},
         "auth_key": auth_key,
         "verifier": VERIFIER,
+        "reset_proof": "cd".repeat(32),
         "vault_json": vault_json(SALT, 65536),
         "device_name": "Mac",
         "sync_device_id": "dev-1"

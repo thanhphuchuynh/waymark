@@ -106,8 +106,8 @@ pub(crate) fn not_signed_in() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, json!({"error": "not signed in"}))
 }
 
-/// `/password/reset` with a wrong verifier or for an unknown user.
-fn wrong_verifier() -> ApiError {
+/// `/password/reset` with a wrong reset proof or for an unknown user.
+fn wrong_reset_proof() -> ApiError {
     ApiError(
         StatusCode::FORBIDDEN,
         json!({"error": "wrong username or recovery key"}),
@@ -369,6 +369,10 @@ pub struct SetupRequest {
     kdf: Kdf,
     auth_key: String,
     verifier: String,
+    /// HMAC(master key, "waymark reset v2"); only its hash is kept. Missing is
+    /// a 400 from the format check, not axum's 422.
+    #[serde(default)]
+    reset_proof: String,
     vault_json: String,
     device_name: String,
     sync_device_id: String,
@@ -394,6 +398,7 @@ pub async fn setup(
     let auth_key = hex_bytes(&req.auth_key, "auth_key", 32..=32)?;
     let salt = hex_bytes(&req.salt, "salt", 16..=64)?;
     let verifier = hex_bytes(&req.verifier, "verifier", 32..=32)?;
+    let reset_proof = hex_bytes(&req.reset_proof, "reset_proof", 32..=32)?;
     Device::check(&req.sync_device_id, &req.device_name)?;
     let ip = ip.to_string();
     blocking(move || {
@@ -422,24 +427,34 @@ pub async fn setup(
         }
 
         if !req.kdf.acceptable() {
-            return Err(bad("key settings are below the minimum (64 MiB, t=3) or too large"));
+            return Err(bad(
+                "key settings are below the minimum (64 MiB, t=3) or too large",
+            ));
         }
-        let vault: VaultV2 = serde_json::from_str(&req.vault_json).map_err(|_| bad("vault_json: not a vault file"))?;
+        let vault: VaultV2 = serde_json::from_str(&req.vault_json)
+            .map_err(|_| bad("vault_json: not a vault file"))?;
         let by_recovery = hex_bytes(&vault.by_recovery, "vault_json by_recovery", 1..=1024)?;
         if vault.version != 2
             || vault.kdf != req.kdf
             || hex::decode(&vault.salt).ok() != Some(salt.clone())
             || hex::decode(&vault.verifier).ok() != Some(verifier.clone())
         {
-            return Err(bad("vault_json: must be version 2 with the same salt, kdf and verifier"));
+            return Err(bad(
+                "vault_json: must be version 2 with the same salt, kdf and verifier",
+            ));
         }
 
-        write_atomic(&state.db.user_dir(id), "vault.json", req.vault_json.as_bytes())?;
+        write_atomic(
+            &state.db.user_dir(id),
+            "vault.json",
+            req.vault_json.as_bytes(),
+        )?;
         let auth_salt = random::<16>();
         tx.execute(
             "UPDATE users SET salt = ?1, kdf_json = ?2, auth_salt = ?3, auth_hash = ?4,
-                 verifier = ?5, recovery_wrap = ?6, setup_code_hash = NULL, setup_code_expires = NULL
-             WHERE id = ?7",
+                 verifier = ?5, recovery_wrap = ?6, reset_hash = ?7,
+                 setup_code_hash = NULL, setup_code_expires = NULL
+             WHERE id = ?8",
             params![
                 salt,
                 serde_json::to_string(&req.kdf).expect("plain struct"),
@@ -447,10 +462,14 @@ pub async fn setup(
                 sha256(&[&auth_salt, &auth_key]),
                 verifier,
                 hex::encode(by_recovery),
+                sha256(&[&reset_proof]),
                 id
             ],
         )?;
-        let device = Device { id: &req.sync_device_id, name: &req.device_name };
+        let device = Device {
+            id: &req.sync_device_id,
+            name: &req.device_name,
+        };
         let token = device.sign_in(&tx, id, now)?;
         clear_pair(&tx, &req.user, &ip)?;
         tx.commit()?;
@@ -717,13 +736,13 @@ pub async fn change_password(
     Ok(Json(json!({})))
 }
 
-/// id, verifier, admin code hash and expiry.
+/// id, reset proof hash, admin code hash and expiry.
 type ResetRow = (i64, Vec<u8>, Option<Vec<u8>>, Option<i64>);
 
 #[derive(Deserialize)]
 pub struct ResetRequest {
     user: String,
-    verifier: String,
+    reset_proof: String,
     #[serde(default)]
     code: Option<String>,
     new_auth_key: String,
@@ -732,7 +751,8 @@ pub struct ResetRequest {
     vault_json: String,
 }
 
-/// `POST /v1/password/reset`: the verifier (proof of the master key) plus either
+/// `POST /v1/password/reset`: the reset proof (of the master key; not in
+/// `vault.json`, so a token can't read it) plus either
 /// a token of that user or an unexpired admin `reset-login` code, used up here.
 pub async fn reset_password(
     State(state): State<AppState>,
@@ -740,7 +760,7 @@ pub async fn reset_password(
     headers: HeaderMap,
     Json(req): Json<ResetRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let verifier = hex_bytes(&req.verifier, "verifier", 32..=32)?;
+    let proof = sha256(&[&hex_bytes(&req.reset_proof, "reset_proof", 32..=32)?]);
     let new = NewPassword::parse(
         &req.new_auth_key,
         &req.new_salt,
@@ -759,18 +779,18 @@ pub async fn reset_password(
         }
         let row: Option<ResetRow> = tx
             .query_row(
-                "SELECT id, verifier, setup_code_hash, setup_code_expires FROM users
-                 WHERE name = ?1 AND auth_hash IS NOT NULL",
+                "SELECT id, reset_hash, setup_code_hash, setup_code_expires FROM users
+                 WHERE name = ?1 AND auth_hash IS NOT NULL AND reset_hash IS NOT NULL",
                 [&req.user],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         // Unknown users get the same compare, so timing doesn't tell.
         let (id, stored, code_hash, expires) = row.unwrap_or((0, vec![0; 32], None, None));
-        if !(ct_eq(&verifier, &stored) && id != 0) {
+        if !(ct_eq(&proof, &stored) && id != 0) {
             record_failure(&tx, &req.user, &ip, now)?;
             tx.commit()?;
-            return Err(wrong_verifier());
+            return Err(wrong_reset_proof());
         }
         let by_token = match token_hash {
             Some(h) => tx

@@ -281,6 +281,15 @@ impl VaultFile {
         mac.finalize().into_bytes().to_vec()
     }
 
+    /// Proof of the master key for `/v1/password/reset`. Never stored in
+    /// `vault.json` (unlike `verifier`, which any device token can read); the
+    /// server keeps only its SHA-256 from setup.
+    pub fn reset_proof_for(master: &Key) -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&master.0).expect("any key length");
+        mac.update(b"waymark reset v2");
+        mac.finalize().into_bytes().into()
+    }
+
     /// Rollback guard: `seen_generation` is the highest this device has seen.
     pub fn check_newer_than(&self, seen_generation: u64) -> Result<()> {
         if self.generation < seen_generation {

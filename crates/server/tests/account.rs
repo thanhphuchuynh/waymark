@@ -9,6 +9,8 @@ use waymark_server::{AppState, router};
 const SALT: &str = "00112233445566778899aabbccddeeff";
 const NEW_SALT: &str = "ffeeddccbbaa99887766554433221100";
 const VERIFIER: &str = "abababababababababababababababababababababababababababababababab";
+/// What `VaultFile::reset_proof_for` gives; not in vault.json.
+const PROOF: &str = "5151515151515151515151515151515151515151515151515151515151515151";
 
 struct Server {
     dir: tempfile::TempDir,
@@ -66,7 +68,8 @@ async fn start() -> Server {
             Some(json!({
                 "user": "me", "code": code, "salt": SALT,
                 "kdf": {"m_kib": 65536, "t": 3, "p": 1}, "auth_key": key(1),
-                "verifier": VERIFIER, "vault_json": vault(SALT, 1, "bbcc"),
+                "verifier": VERIFIER, "reset_proof": PROOF,
+                "vault_json": vault(SALT, 1, "bbcc"),
                 "device_name": "Mac", "sync_device_id": "dev-1"
             })),
         )
@@ -157,11 +160,11 @@ impl Server {
     async fn reset(
         &self,
         token: Option<&str>,
-        verifier: &str,
+        proof: &str,
         code: Option<&str>,
     ) -> (StatusCode, Value) {
         let body = json!({
-            "user": "me", "verifier": verifier, "code": code, "new_auth_key": key(3),
+            "user": "me", "reset_proof": proof, "code": code, "new_auth_key": key(3),
             "new_salt": NEW_SALT, "new_kdf": {"m_kib": 65536, "t": 3, "p": 1},
             "vault_json": vault(NEW_SALT, 2, "bbcc")
         });
@@ -305,15 +308,15 @@ async fn password_change_refuses_stale_generation_or_changed_recovery_wrap() {
 }
 
 #[tokio::test]
-async fn reset_needs_verifier_plus_token_or_admin_code() {
+async fn reset_needs_reset_proof_plus_token_or_admin_code() {
     let s = start().await;
     let wrong = hex::encode([0xcd; 32]);
     let (status, body) = s.reset(Some(&s.token), &wrong, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "token alone: {body}");
     assert!(body["error"].is_string());
-    let (status, body) = s.reset(None, VERIFIER, None).await;
+    let (status, body) = s.reset(None, PROOF, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "verifier alone: {body}");
-    let (status, _) = s.reset(None, VERIFIER, Some("AAAA-AAAA")).await;
+    let (status, _) = s.reset(None, PROOF, Some("AAAA-AAAA")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "wrong code");
     assert_eq!(
         s.sql("SELECT count(*) FROM failures WHERE key = 'user:me'"),
@@ -329,26 +332,27 @@ async fn reset_needs_verifier_plus_token_or_admin_code() {
             Some(json!({
                 "user": "other", "code": code, "salt": SALT,
                 "kdf": {"m_kib": 65536, "t": 3, "p": 1}, "auth_key": key(5),
-                "verifier": VERIFIER, "vault_json": vault(SALT, 1, "bbcc"),
+                "verifier": VERIFIER, "reset_proof": PROOF,
+                "vault_json": vault(SALT, 1, "bbcc"),
                 "device_name": "Mac", "sync_device_id": "o-1"
             })),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let theirs = body["token"].as_str().unwrap().to_string();
-    let (status, _) = s.reset(Some(&theirs), VERIFIER, None).await;
+    let (status, _) = s.reset(Some(&theirs), PROOF, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "another user's token");
     assert_eq!(s.stored_vault()["generation"], 1);
 
     let code = s.db().reset_login("me").unwrap();
-    let (status, body) = s.reset(None, VERIFIER, Some(&code)).await;
+    let (status, body) = s.reset(None, PROOF, Some(&code)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(s.stored_vault()["generation"], 2);
     let (status, _) = s.login(&key(3), "dev-3").await;
     assert_eq!(status, StatusCode::OK);
     // One time only: the next reset (generation 3) can't use it again.
     let body = json!({
-        "user": "me", "verifier": VERIFIER, "code": code, "new_auth_key": key(4),
+        "user": "me", "reset_proof": PROOF, "code": code, "new_auth_key": key(4),
         "new_salt": SALT, "new_kdf": {"m_kib": 65536, "t": 3, "p": 1},
         "vault_json": vault(SALT, 3, "bbcc")
     });
@@ -373,4 +377,59 @@ async fn old_password_stops_working_after_change() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, body) = s.login(&key(2), "dev-2").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_stolen_token_cannot_reset_with_the_vault_json_verifier() {
+    let s = start().await;
+    let res = s
+        .http
+        .get(format!("{}/blob/vault.json", s.url))
+        .bearer_auth(&s.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = res.json().await.unwrap();
+    let verifier = v["verifier"].as_str().unwrap().to_string();
+    let generation = v["generation"].as_u64().unwrap();
+    let by_recovery = v["by_recovery"].as_str().unwrap().to_string();
+    let body = json!({
+        "user": "me", "reset_proof": verifier, "new_auth_key": key(7),
+        "new_salt": NEW_SALT, "new_kdf": {"m_kib": 65536, "t": 3, "p": 1},
+        "vault_json": vault(NEW_SALT, generation + 1, &by_recovery)
+    });
+    let token = s.token.clone();
+    let (status, body) = s
+        .call(Method::POST, "/password/reset", Some(&token), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(s.stored_vault()["generation"], 1);
+    assert_eq!(s.login(&key(7), "dev-2").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.login(&key(1), "dev-2").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn setup_without_reset_proof_is_400() {
+    let s = start().await;
+    let code = s.db().add_user("other").unwrap();
+    let (status, body) = s
+        .call(
+            Method::POST,
+            "/setup",
+            None,
+            Some(json!({
+                "user": "other", "code": code, "salt": SALT,
+                "kdf": {"m_kib": 65536, "t": 3, "p": 1}, "auth_key": key(5),
+                "verifier": VERIFIER, "vault_json": vault(SALT, 1, "bbcc"),
+                "device_name": "Mac", "sync_device_id": "o-1"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body, json!({"error": "reset_proof: wrong format"}));
+    assert_eq!(
+        s.sql("SELECT count(*) FROM users WHERE name = 'other' AND auth_hash IS NULL"),
+        1
+    );
 }

@@ -77,7 +77,8 @@ impl Server {
         .to_string();
         let body = json!({
             "user": "me", "code": code, "salt": SALT, "kdf": {"m_kib": 65536, "t": 3, "p": 1},
-            "auth_key": hex::encode([1u8; 32]), "verifier": VERIFIER, "vault_json": vault,
+            "auth_key": hex::encode([1u8; 32]), "verifier": VERIFIER, "reset_proof": "cd".repeat(32),
+            "vault_json": vault,
             "device_name": "Mac", "sync_device_id": "dev-1"
         });
         let res = self
