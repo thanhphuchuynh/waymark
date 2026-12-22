@@ -55,6 +55,8 @@ struct Server {
     puts_left: Arc<AtomicI64>,
     /// /setup commits, then the reply is lost (the client sees a 500).
     drop_setup_reply: Arc<AtomicBool>,
+    /// The next /login answers 500 without signing in.
+    fail_login: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -68,6 +70,7 @@ impl Server {
             code,
             puts_left: Arc::new(AtomicI64::new(i64::MAX)),
             drop_setup_reply: Arc::new(AtomicBool::new(false)),
+            fail_login: Arc::new(AtomicBool::new(false)),
         };
         s.start();
         s
@@ -93,6 +96,7 @@ impl Server {
         let (tx, rx) = oneshot::channel();
         let puts_left = self.puts_left.clone();
         let drop_setup = self.drop_setup_reply.clone();
+        let fail_login = self.fail_login.clone();
         let t = std::thread::spawn(move || {
             rt.block_on(async {
                 let limit = axum::middleware::from_fn(
@@ -101,7 +105,13 @@ impl Server {
                             && puts_left.fetch_sub(1, Ordering::SeqCst) <= 0;
                         let lose = req.uri().path() == "/v1/setup"
                             && drop_setup.swap(false, Ordering::SeqCst);
+                        let refuse = req.uri().path() == "/v1/login"
+                            && fail_login.swap(false, Ordering::SeqCst);
                         async move {
+                            if refuse {
+                                return axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                                    .into_response();
+                            }
                             if full {
                                 return axum::http::StatusCode::INSUFFICIENT_STORAGE
                                     .into_response();
@@ -1007,4 +1017,28 @@ fn a_revoked_device_signing_in_again_republishes_its_notes() {
     a.sync_now().unwrap();
     b.sync_now().unwrap();
     assert_eq!(rt_titles(&b), ["one", "three", "two"]);
+}
+
+#[test]
+fn lost_setup_reply_and_a_failed_sign_in_keep_the_recovery_key_for_a_retry() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    s.drop_setup_reply.store(true, Ordering::SeqCst);
+    s.fail_login.store(true, Ordering::SeqCst);
+    assert!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+            .is_err(),
+        "the account exists, but this device couldn't sign in"
+    );
+    let recovery = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .expect("the retry returns the account's recovery key");
+    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
+        .expect("the key opens the account");
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    assert_eq!(rt_titles(&c), ["mine"]);
 }

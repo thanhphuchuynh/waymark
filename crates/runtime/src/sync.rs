@@ -39,6 +39,7 @@ impl Active {
 }
 
 /// An account vault made on this device for /setup.
+#[derive(Clone)]
 struct NewAccount {
     vf: VaultFile,
     master: [u8; 32],
@@ -127,6 +128,9 @@ pub(crate) struct SyncCtl {
     wake: Arc<AtomicBool>,
     events: Mutex<Option<events::Listener>>,
     events_started: AtomicUsize,
+    /// `url|user` and the new account vault last sent to its /setup, until its recovery key
+    /// has been returned: a /setup that landed unseen is retried with the same master key.
+    pending: Mutex<Option<(String, NewAccount)>>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -167,6 +171,7 @@ impl SyncCtl {
             wake: Arc::new(AtomicBool::new(false)),
             events: Mutex::new(None),
             events_started: AtomicUsize::new(0),
+            pending: Mutex::new(None),
         };
         let Some(cfg) = std::fs::read(&ctl.config_path)
             .ok()
@@ -533,8 +538,15 @@ impl Runtime {
         let folder = self.folder_target();
         if let Some(code) = setup_code.map(str::trim).filter(|c| !c.is_empty()) {
             check_new_password(password)?;
-            let new = self.new_account(password, folder.as_ref())?;
-            return match self.server_setup(url, user, code, &new, folder.as_ref()) {
+            let acct = account(url, user);
+            let new = match self.pending_account(&acct, password) {
+                Some(new) => new,
+                None => self.new_account(password, folder.as_ref())?,
+            };
+            if new.recovery.is_some() {
+                *self.sync.pending.lock().unwrap() = Some((acct, new.clone()));
+            }
+            let out = match self.server_setup(url, user, code, &new, folder.as_ref()) {
                 Ok(recovery) => Ok(recovery),
                 // /setup may have landed with its reply lost, or a move broke off after it:
                 // sign in and resume. The same verifier means the vault made here, so its
@@ -557,9 +569,20 @@ impl Runtime {
                     }
                 }
             };
+            if out.is_ok() {
+                *self.sync.pending.lock().unwrap() = None;
+            }
+            return out;
         }
         let auth = self.server_auth(url, user, password)?;
         self.server_join(url, user, auth, folder.as_ref())
+    }
+
+    /// The new account vault an earlier /setup for `acct` sent, if made with this password.
+    fn pending_account(&self, acct: &str, password: &str) -> Option<NewAccount> {
+        let (a, new) = self.sync.pending.lock().unwrap().clone()?;
+        let keys = AccountKeys::derive(password, &new.vf.salt, new.vf.kdf).ok()?;
+        (a == acct && keys.auth_key == new.auth_key).then_some(new)
     }
 
     /// The account vault a setup uploads: the folder's master key rewrapped, or a new one.
