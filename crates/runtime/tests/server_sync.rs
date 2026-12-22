@@ -327,9 +327,32 @@ impl SyncStore for StopAfterFirstWrite<'_> {
 #[test]
 fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     let s = Server::spawn();
-    let sa = s.setup();
-    let (_da, mut a) = vault(A);
+    let (sa, sb) = (s.setup(), s.login(B));
+    let ((_da, mut a), (_db, mut b)) = (vault(A), vault(B));
     let k = key();
+    b.sync(&sb, &k, "B").unwrap(); // B's state: read nothing of A yet, so A keeps its files
+    for i in 0..SNAPSHOT_EVERY {
+        let id = a.create_note(None).unwrap().id;
+        a.set_title(&id, &format!("a{i:02}")).unwrap();
+        a.sync(&sa, &k, "A").unwrap();
+    }
+    b.sync(&sb, &k, "B").unwrap(); // B has read all 50: A's next round would prune them
+    let lists = || {
+        let l = |d: &str| sa.list(d).unwrap();
+        (
+            l(&format!("devices/{A}")),
+            l(&format!("devices/{B}")),
+            l("snapshots"),
+        )
+    };
+    let before = lists();
+    assert_eq!(
+        before.0.len(),
+        SNAPSHOT_EVERY as usize,
+        "prunable files exist"
+    );
+    assert_eq!(before.2.len(), 1, "A's snapshot exists");
+
     let id = a.create_note(None).unwrap().id;
     a.set_title(&id, "Survivor").unwrap();
     let hook = StopAfterFirstWrite {
@@ -343,16 +366,18 @@ fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     );
 
     s.start();
+    let mut expected = before.clone();
+    expected.0.push(format!("{:012}.bin", SNAPSHOT_EVERY + 1)); // the one write that landed
+    assert_eq!(lists(), expected, "the failed round pruned nothing");
+    a.sync(&sa, &k, "A").unwrap();
     assert_eq!(
         sa.list(&format!("devices/{A}")).unwrap(),
-        ["000000000001.bin"],
-        "the landed file is still there"
+        [format!("{:012}.bin", SNAPSHOT_EVERY + 1)],
+        "the completed round prunes what B has read"
     );
-    a.sync(&sa, &k, "A").unwrap();
-    let sb = s.login(B);
-    let (_db, mut b) = vault(B);
     b.sync(&sb, &k, "B").unwrap();
-    assert_eq!(titles(&b), ["Survivor"]);
+    assert!(titles(&b).contains(&"Survivor".to_string()));
+    assert_eq!(titles(&b).len(), SNAPSHOT_EVERY as usize + 1);
 }
 
 #[test]

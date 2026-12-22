@@ -85,6 +85,21 @@ fn fail(e: ureq::Error) -> Fail {
     }
 }
 
+/// Proxies from the environment (`HTTPS_PROXY`…) only for https: plain http is
+/// allowed to this machine only, and a proxy would carry it (token, keys) off it.
+fn agent_config(base_url: &str) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    let mut b = Agent::config_builder()
+        .http_status_as_error(false)
+        // A redirect could take the token somewhere else, or to plain http.
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(JSON_TIMEOUT));
+    if !base_url.starts_with("https://") {
+        b = b.proxy(None);
+    }
+    b
+}
+
 /// Account calls that need no token.
 pub struct ServerClient {
     base: String,
@@ -136,14 +151,7 @@ fn merge(mut a: Value, b: Value) -> Value {
 
 impl ServerClient {
     pub fn new(base_url: &str) -> ServerClient {
-        let agent = Agent::config_builder()
-            .http_status_as_error(false)
-            // A redirect could take the token somewhere else, or to plain http.
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(JSON_TIMEOUT))
-            .build()
-            .into();
+        let agent = agent_config(base_url).build().into();
         ServerClient {
             base: base_url.trim_end_matches('/').to_string(),
             agent,
