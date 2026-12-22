@@ -2,6 +2,7 @@
 //! passwords or keys, so it can't read what it stores.
 
 pub mod auth;
+pub mod blobs;
 pub mod config;
 pub mod db;
 
@@ -18,11 +19,23 @@ use db::Db;
 
 const JSON_LIMIT: usize = 64 * 1024;
 
+/// Tells a user's other devices what changed. A no-op until `/v1/events` exists.
+pub struct Events;
+
+impl Events {
+    pub fn notify(&self, _user_id: i64, _from_device: &str, _path: &str, _counter: i64) {}
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Db>,
     pub cfg: Arc<Config>,
+    pub events: Arc<Events>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Bytes: `max_file_mb` and `quota_gb` (MiB and GiB).
+    max_file: u64,
+    quota: Option<u64>,
+    fail_writes_after: Option<u64>,
 }
 
 impl AppState {
@@ -31,14 +44,30 @@ impl AppState {
         let db = Db::open(&cfg.data_dir).map_err(std::io::Error::other)?;
         Ok(AppState {
             db: Arc::new(db),
+            max_file: cfg.max_file_mb.saturating_mul(1 << 20),
+            quota: cfg.quota_gb.map(|gb| gb.saturating_mul(1 << 30)),
             cfg: Arc::new(cfg),
+            events: Arc::new(Events),
             clock: Arc::new(db::now),
+            fail_writes_after: None,
         })
     }
 
     /// Test hook: unix seconds from `clock` instead of the system clock.
     pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> AppState {
         self.clock = Arc::new(clock);
+        self
+    }
+
+    /// Test hook: a quota in bytes rather than GiB.
+    pub fn with_quota_bytes(mut self, bytes: u64) -> AppState {
+        self.quota = Some(bytes);
+        self
+    }
+
+    /// Test hook: an upload's temp file fails as if the disk were full after `bytes`.
+    pub fn fail_writes_after(mut self, bytes: u64) -> AppState {
+        self.fail_writes_after = Some(bytes);
         self
     }
 
@@ -52,6 +81,12 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/prelogin", get(auth::prelogin))
         .route("/v1/setup", post(auth::setup))
         .route("/v1/login", post(auth::login))
+        .route(
+            "/v1/blob/{*path}",
+            get(blobs::get).put(blobs::put).delete(blobs::delete),
+        )
+        .route("/v1/list/{*dir}", get(blobs::list))
+        .route("/v1/devices-dirs", get(blobs::devices_dirs))
         .layer(DefaultBodyLimit::max(JSON_LIMIT))
         .with_state(state)
 }

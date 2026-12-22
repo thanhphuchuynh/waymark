@@ -49,7 +49,7 @@ impl Kdf {
     }
 }
 
-pub struct ApiError(StatusCode, Value);
+pub struct ApiError(pub(crate) StatusCode, pub(crate) Value);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -94,12 +94,12 @@ fn wrong() -> ApiError {
     )
 }
 
-fn not_signed_in() -> ApiError {
+pub(crate) fn not_signed_in() -> ApiError {
     ApiError(StatusCode::UNAUTHORIZED, json!({"error": "not signed in"}))
 }
 
 /// SQLite and fsync off the async workers.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f)
@@ -160,6 +160,7 @@ impl FromRequestParts<AppState> for ClientIp {
 }
 
 /// A signed-in device, from `Authorization: Bearer <token>`.
+#[derive(Clone)]
 pub struct Authed {
     pub user_id: i64,
     pub device_id: String,
@@ -260,6 +261,12 @@ fn clear_pair(conn: &Connection, user: &str, ip: &str) -> rusqlite::Result<usize
     )
 }
 
+/// The id becomes a folder name (`devices/<id>/`) and a path segment.
+pub(crate) fn valid_device_id(id: &str) -> bool {
+    let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+    (1..=64).contains(&id.len()) && id.bytes().all(ok)
+}
+
 struct Device<'a> {
     id: &'a str,
     name: &'a str,
@@ -267,9 +274,7 @@ struct Device<'a> {
 
 impl Device<'_> {
     fn check(id: &str, name: &str) -> Result<(), ApiError> {
-        // The id becomes a folder name (`devices/<id>/`).
-        let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
-        if !(1..=64).contains(&id.len()) || !id.bytes().all(ok) {
+        if !valid_device_id(id) {
             return Err(bad("sync_device_id: wrong format"));
         }
         if !(1..=200).contains(&name.len()) {

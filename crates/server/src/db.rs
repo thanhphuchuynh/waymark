@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
     setup_code_hash BLOB,
     setup_code_expires INTEGER,
     counter INTEGER NOT NULL DEFAULT 0,
+    bytes_used INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS devices (
@@ -123,11 +124,22 @@ fn new_setup_code() -> String {
 
 impl Db {
     pub fn open(data_dir: &Path) -> rusqlite::Result<Db> {
-        let conn = Connection::open(data_dir.join("waymark.db"))?;
+        let mut conn = Connection::open(data_dir.join("waymark.db"))?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(SCHEMA)?;
+        // Files made before `bytes_used` was added; locked so two processes don't both add it.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has: bool = tx.query_row(
+            "SELECT count(*) FROM pragma_table_info('users') WHERE name = 'bytes_used'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has {
+            tx.execute_batch("ALTER TABLE users ADD COLUMN bytes_used INTEGER NOT NULL DEFAULT 0")?;
+        }
+        tx.commit()?;
         // One statement, so two processes opening at once agree on the secret.
         conn.execute(
             "INSERT INTO server_secret (value)
