@@ -384,7 +384,7 @@ dependencies = [
  "log",
  "rustls-pki-types",
  "thiserror 2.0.21",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -4196,7 +4196,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "webpki-roots",
+ "webpki-roots 1.0.12",
  "x509-parser",
 ]
 
@@ -5583,8 +5583,11 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5812,7 +5815,7 @@ dependencies = [
  "serde_json",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -6091,14 +6094,19 @@ dependencies = [
 name = "waymark-runtime"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "keyring",
+ "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tungstenite",
  "ureq",
  "waymark-core",
  "waymark-server",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -6197,6 +6205,15 @@ dependencies = [
  "pkg-config",
  "soup3-sys",
  "system-deps 9.0.1",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

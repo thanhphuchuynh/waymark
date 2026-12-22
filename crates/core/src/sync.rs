@@ -155,6 +155,27 @@ impl Vault {
         Ok(state)
     }
 
+    /// This vault's identity on a sync store (assigned on first use).
+    pub fn sync_device_id(&self) -> Result<String> {
+        Ok(self.own_sync_state()?.device_id)
+    }
+
+    /// Before joining a store this vault's sync history doesn't belong to: a vault that has
+    /// synced elsewhere starts over under a new device id, so every local note is sent again
+    /// and nobody's read position for the old id hides a file. Returns the device id.
+    pub fn sync_as_new_device(&self) -> Result<String> {
+        let state = self.own_sync_state()?;
+        if state.seq == 0 && state.read_upto.is_empty() && state.exported.is_empty() {
+            return Ok(state.device_id);
+        }
+        let fresh = SyncState {
+            device_id: new_id(),
+            ..Default::default()
+        };
+        self.store.write_sync_state(&fresh)?;
+        Ok(fresh.device_id)
+    }
+
     /// Copies this device's unpruned change files and state to `to`, then writes a snapshot there.
     /// Idempotent: files already present on `to` with the same length are skipped.
     /// Sealed bytes are copied as they are: their AAD is the path, the same on both stores.

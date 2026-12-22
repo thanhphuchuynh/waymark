@@ -33,7 +33,7 @@ fn blob_timeout(bytes: u64) -> Duration {
 }
 
 /// Only `https://`, or plain `http://` to this machine (tests, a local proxy).
-fn check_url(url: &str) -> Result<(), String> {
+pub(crate) fn check_url(url: &str) -> Result<(), String> {
     let uri = url.parse::<Uri>().ok();
     match uri.as_ref().map(|u| (u.scheme_str(), u.host())) {
         Some((Some("https"), Some(_))) => Ok(()),

@@ -298,3 +298,39 @@ fn notes_that_cannot_be_read_are_reported() {
     assert_eq!(v.unreadable(), &["0198-broken".to_string()]);
     let _ = id;
 }
+
+#[test]
+fn same_name_notebooks_merge_keeping_the_older() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let old = v.create_notebook("Work", None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let new = v.create_notebook("work", None).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    let nested = v.create_notebook("Work", Some(&home)).unwrap(); // other level: kept
+    let sub = v.create_notebook("Sub", Some(&new)).unwrap();
+    let a = v.create_note(Some(&old)).unwrap().id;
+    let b = v.create_note(Some(&new)).unwrap().id;
+    let t = v.create_note(Some(&new)).unwrap().id;
+    v.trash_note(&t).unwrap();
+
+    assert_eq!(v.merge_same_name_notebooks().unwrap(), 1);
+    let books = v.notebooks();
+    let mut names: Vec<&str> = books.iter().map(|b| b.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Home", "Work"]);
+    let work = books
+        .iter()
+        .find(|b| b.id == old)
+        .expect("the older one stays");
+    assert_eq!(work.children[0].id, sub, "sub-notebooks move along");
+    let home_book = books.iter().find(|b| b.id == home).unwrap();
+    assert_eq!(home_book.children[0].id, nested);
+    for id in [&a, &b, &t] {
+        assert_eq!(
+            v.note(id).unwrap().0.notebook_id.as_deref(),
+            Some(old.as_str())
+        );
+    }
+    assert_eq!(v.merge_same_name_notebooks().unwrap(), 0);
+}

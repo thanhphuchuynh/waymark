@@ -1,22 +1,26 @@
 //! `ServerStore` against a real `waymark-server` on 127.0.0.1, two vaults syncing through it.
 use std::net::SocketAddr;
+use std::path::Path;
 use std::result::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use axum::response::IntoResponse;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use waymark_core::crypto::{KDF_FLOOR, Key, VaultFile};
 use waymark_core::*;
-use waymark_runtime::{ServerClient, ServerStore, SetupRequest};
+use waymark_runtime::{
+    Listener, Options, Runtime, ServerClient, ServerStore, SetupRequest, Source, SyncStatus,
+};
 use waymark_server::config::Config;
 use waymark_server::db::Db;
 
 const USER: &str = "alice";
-const A: &str = "device-a";
-const B: &str = "device-b";
+const PASSWORD: &str = "correct horse battery";
+const NEW_PASSWORD: &str = "staple battery horse";
 
 /// One account (one slow key derivation) for the whole suite; each test has its own server.
 struct Account {
@@ -47,6 +51,8 @@ struct Server {
     addr: Mutex<SocketAddr>,
     running: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     code: String,
+    /// PUTs still accepted; after that the server answers 507 (disk full).
+    puts_left: Arc<AtomicI64>,
 }
 
 impl Server {
@@ -58,6 +64,7 @@ impl Server {
             addr: Mutex::new("127.0.0.1:0".parse().unwrap()),
             running: Mutex::new(None),
             code,
+            puts_left: Arc::new(AtomicI64::new(i64::MAX)),
         };
         s.start();
         s
@@ -81,10 +88,27 @@ impl Server {
         let listener = rt.block_on(tokio::net::TcpListener::bind(*addr)).unwrap();
         *addr = listener.local_addr().unwrap();
         let (tx, rx) = oneshot::channel();
+        let puts_left = self.puts_left.clone();
         let t = std::thread::spawn(move || {
             rt.block_on(async {
+                let limit = axum::middleware::from_fn(
+                    move |req: axum::extract::Request, next: axum::middleware::Next| {
+                        let full = req.method() == axum::http::Method::PUT
+                            && puts_left.fetch_sub(1, Ordering::SeqCst) <= 0;
+                        async move {
+                            if full {
+                                axum::http::StatusCode::INSUFFICIENT_STORAGE.into_response()
+                            } else {
+                                next.run(req).await
+                            }
+                        }
+                    },
+                );
+                let app = waymark_server::router(waymark_server::AppState::new(cfg).unwrap())
+                    .layer(limit)
+                    .into_make_service_with_connect_info::<SocketAddr>();
                 tokio::select! {
-                    r = waymark_server::serve(listener, cfg) => r.unwrap(),
+                    r = axum::serve(listener, app) => r.unwrap(),
                     _ = rx => {}
                 }
             });
@@ -100,7 +124,32 @@ impl Server {
         }
     }
 
-    fn setup(&self) -> ServerStore {
+    fn data(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The one user's files on disk.
+    fn files(&self, dir: &str) -> Vec<String> {
+        let users = self.data().join("users");
+        let user = std::fs::read_dir(&users)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut names: Vec<String> = std::fs::read_dir(user.join(dir))
+            .map(|r| {
+                r.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".bin"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn setup(&self, device: &str) -> ServerStore {
         let acc = account();
         let client = ServerClient::new(&self.url());
         let token = client
@@ -114,7 +163,7 @@ impl Server {
                 reset_proof: VaultFile::reset_proof_for(&key()),
                 vault_json: serde_json::to_string(&acc.vault).unwrap(),
                 device_name: "A".into(),
-                sync_device_id: A.into(),
+                sync_device_id: device.into(),
             })
             .unwrap();
         ServerStore::new(&self.url(), &token)
@@ -135,20 +184,12 @@ impl Drop for Server {
     }
 }
 
-/// A vault whose sync device id is known up front (the server's identity for it).
-fn vault(device_id: &str) -> (TempDir, Vault) {
+/// A vault and its sync device id (the server's identity for it).
+fn vault() -> (TempDir, Vault, String) {
     let d = tempfile::tempdir().unwrap();
-    let state = SyncState {
-        device_id: device_id.into(),
-        ..Default::default()
-    };
-    std::fs::write(
-        d.path().join("sync.json"),
-        serde_json::to_vec(&state).unwrap(),
-    )
-    .unwrap();
     let v = Vault::open(d.path()).unwrap();
-    (d, v)
+    let id = v.sync_device_id().unwrap();
+    (d, v, id)
 }
 
 fn ins(at: usize, s: &str) -> Vec<TextChange> {
@@ -189,7 +230,8 @@ fn two_vaults_sync_notes_through_the_server() {
     let acc = account();
     let (salt, kdf, _) = ServerClient::new(&s.url()).prelogin(USER).unwrap();
     assert_ne!(salt, acc.vault.salt, "before setup: a made-up salt");
-    let (sa, sb) = (s.setup(), s.login(B));
+    let ((_da, mut a, ida), (_db, mut b, idb)) = (vault(), vault());
+    let (sa, sb) = (s.setup(&ida), s.login(&idb));
     let (salt, kdf2, _) = ServerClient::new(&s.url()).prelogin(USER).unwrap();
     assert_eq!(
         (salt, kdf2.m_kib, kdf2.t),
@@ -199,7 +241,6 @@ fn two_vaults_sync_notes_through_the_server() {
     let stored: VaultFile = serde_json::from_str(&sa.vault_json().unwrap()).unwrap();
     assert_eq!(stored.verifier, acc.vault.verifier);
 
-    let ((_da, mut a), (_db, mut b)) = (vault(A), vault(B));
     let k = key();
     let nb = a.create_notebook("Work", None).unwrap();
     let id = a.create_note(Some(&nb)).unwrap().id;
@@ -224,13 +265,15 @@ fn two_vaults_sync_notes_through_the_server() {
 
     let mut ids = sa.devices().unwrap();
     ids.sort();
-    assert_eq!(ids, [A, B]);
+    let mut both = [ida.clone(), idb.clone()];
+    both.sort();
+    assert_eq!(ids, both);
     let signed_in = sa.signed_in_devices().unwrap();
     assert_eq!(signed_in.len(), 2);
 
     // Forgetting B signs it out and deletes its files.
-    a.forget_device(&sa, B).unwrap();
-    assert_eq!(sa.devices().unwrap(), [A]);
+    a.forget_device(&sa, &idb).unwrap();
+    assert_eq!(sa.devices().unwrap(), [ida.as_str()]);
     assert_eq!(other(sb.list("blobs")), "signed out of the server");
     let bogus = ServerStore::new(&s.url(), &"00".repeat(32));
     assert!(matches!(
@@ -238,18 +281,18 @@ fn two_vaults_sync_notes_through_the_server() {
         Err(StoreError::Other(_))
     ));
     assert!(matches!(
-        sa.read(&format!("devices/{A}/000000000099.bin")),
+        sa.read(&format!("devices/{ida}/000000000099.bin")),
         Err(StoreError::NotFound)
     ));
-    sa.remove(&format!("devices/{A}/000000000099.bin"))
+    sa.remove(&format!("devices/{ida}/000000000099.bin"))
         .expect("removing a missing file is Ok");
 }
 
 #[test]
 fn images_sync_through_the_server() {
     let s = Server::spawn();
-    let (sa, sb) = (s.setup(), s.login(B));
-    let ((_da, mut a), (_db, mut b)) = (vault(A), vault(B));
+    let ((_da, mut a, ida), (_db, mut b, idb)) = (vault(), vault());
+    let (sa, sb) = (s.setup(&ida), s.login(&idb));
     let k = key();
     let h = a.add_image(&png(7)).unwrap();
     let id = a.create_note(None).unwrap().id;
@@ -269,8 +312,8 @@ fn images_sync_through_the_server() {
 #[test]
 fn new_device_bootstraps_from_snapshot_after_prune_on_server() {
     let s = Server::spawn();
-    let sa = s.setup();
-    let (_da, mut a) = vault(A);
+    let (_da, mut a, ida) = vault();
+    let sa = s.setup(&ida);
     let k = key();
     let rounds = |a: &mut Vault, n: usize| {
         for i in 0..n {
@@ -281,13 +324,13 @@ fn new_device_bootstraps_from_snapshot_after_prune_on_server() {
     };
     rounds(&mut a, SNAPSHOT_EVERY as usize);
     assert_eq!(
-        sa.list(&format!("devices/{A}")).unwrap().len(),
+        sa.list(&format!("devices/{ida}")).unwrap().len(),
         0,
         "alone: everything covered by the snapshot is pruned"
     );
     rounds(&mut a, 1);
-    let sb = s.login(B);
-    let (_db, mut b) = vault(B);
+    let (_db, mut b, idb) = vault();
+    let sb = s.login(&idb);
     b.sync(&sb, &k, "B").unwrap();
     assert_eq!(titles(&b).len(), SNAPSHOT_EVERY as usize + 1);
 }
@@ -327,8 +370,8 @@ impl SyncStore for StopAfterFirstWrite<'_> {
 #[test]
 fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     let s = Server::spawn();
-    let (sa, sb) = (s.setup(), s.login(B));
-    let ((_da, mut a), (_db, mut b)) = (vault(A), vault(B));
+    let ((_da, mut a, ida), (_db, mut b, idb)) = (vault(), vault());
+    let (sa, sb) = (s.setup(&ida), s.login(&idb));
     let k = key();
     b.sync(&sb, &k, "B").unwrap(); // B's state: read nothing of A yet, so A keeps its files
     for i in 0..SNAPSHOT_EVERY {
@@ -340,8 +383,8 @@ fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     let lists = || {
         let l = |d: &str| sa.list(d).unwrap();
         (
-            l(&format!("devices/{A}")),
-            l(&format!("devices/{B}")),
+            l(&format!("devices/{ida}")),
+            l(&format!("devices/{idb}")),
             l("snapshots"),
         )
     };
@@ -371,7 +414,7 @@ fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     assert_eq!(lists(), expected, "the failed round pruned nothing");
     a.sync(&sa, &k, "A").unwrap();
     assert_eq!(
-        sa.list(&format!("devices/{A}")).unwrap(),
+        sa.list(&format!("devices/{ida}")).unwrap(),
         [format!("{:012}.bin", SNAPSHOT_EVERY + 1)],
         "the completed round prunes what B has read"
     );
@@ -394,4 +437,385 @@ fn plain_http_to_a_remote_host_is_refused() {
         let err = ServerClient::new(url).prelogin(USER).unwrap_err();
         assert!(err.contains("https"), "{url}: {err}");
     }
+}
+
+// ---- The runtime's server target ----
+
+struct Quiet;
+impl Listener for Quiet {
+    fn note_changed(&self, _: &str, _: Source) {}
+    fn notes_changed(&self) {}
+    fn sync_status_changed(&self, _: &SyncStatus) {}
+}
+
+/// A device: its own data dir, never the keychain.
+fn device() -> (TempDir, Arc<Runtime>) {
+    let d = tempfile::tempdir().unwrap();
+    let opts = Options {
+        keychain_service: None,
+        lock_wait: Duration::from_millis(200),
+    };
+    let rt = Arc::new(Runtime::open(d.path(), opts, Arc::new(Quiet)).unwrap());
+    (d, rt)
+}
+
+fn note(rt: &Runtime, notebook: Option<&str>, title: &str) -> String {
+    let v = rt.vault();
+    let mut v = v.lock().unwrap();
+    let id = v.create_note(notebook).unwrap().id;
+    v.set_title(&id, title).unwrap();
+    id
+}
+
+fn rt_titles(rt: &Runtime) -> Vec<String> {
+    titles(&rt.vault().lock().unwrap())
+}
+
+fn folder_files(folder: &Path, dir: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder.join(dir))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".bin"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let t = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+#[test]
+fn folder_device_moves_to_server_and_second_device_follows() {
+    let s = Server::spawn();
+    let f = tempfile::tempdir().unwrap();
+    let folder = f.path().to_str().unwrap();
+    let ((_da, a), (_db, b)) = (device(), device());
+    let nb = a
+        .vault()
+        .lock()
+        .unwrap()
+        .create_notebook("Work", None)
+        .unwrap();
+    note(&a, Some(&nb), "from A");
+    a.sync_setup(folder, "folder passphrase").unwrap();
+    b.sync_unlock(folder, "folder passphrase").unwrap();
+    note(&b, None, "from B");
+    b.sync_now().unwrap();
+    a.sync_now().unwrap();
+    let vault_json = std::fs::read(f.path().join("vault.json")).unwrap();
+
+    assert_eq!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code)),
+        Ok(None),
+        "moving keeps the folder's recovery key"
+    );
+    let st = a.sync_status();
+    assert_eq!(
+        (st.server, st.user, st.folder),
+        (Some(s.url()), Some(USER.into()), None)
+    );
+    assert_eq!(b.server_sign_in(&s.url(), USER, PASSWORD, None), Ok(None));
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    let idb = b.vault().lock().unwrap().sync_device_id().unwrap();
+    let snaps = s.files("snapshots");
+    for id in [&ida, &idb] {
+        assert!(
+            snaps.iter().any(|n| n.starts_with(id.as_str())),
+            "moved as itself"
+        );
+    }
+
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(rt_titles(&c), ["from A", "from B"]);
+    assert_eq!(c.vault().lock().unwrap().notebooks()[0].name, "Work");
+    note(&b, None, "after the move");
+    b.sync_now().unwrap();
+    c.sync_now().unwrap();
+    assert!(rt_titles(&c).contains(&"after the move".to_string()));
+
+    let devices = c.server_devices().unwrap();
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices.iter().filter(|d| d.this_device).count(), 1);
+
+    assert_eq!(
+        std::fs::read(f.path().join("vault.json")).unwrap(),
+        vault_json,
+        "the folder is left as it was"
+    );
+    assert!(!folder_files(f.path(), &format!("devices/{ida}")).is_empty());
+}
+
+#[test]
+fn fresh_device_creates_account_and_gets_a_recovery_key() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "first");
+    let recovery = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .expect("a new account shows its recovery key");
+    assert!(recovery.len() > 20);
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(rt_titles(&c), ["first"]);
+}
+
+#[test]
+fn wrong_password_and_short_password_messages() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    assert_eq!(
+        a.server_sign_in(&s.url(), USER, "too short", Some(&s.code)),
+        Err("use a password of at least 12 characters".into())
+    );
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    assert_eq!(
+        a.server_change_password(PASSWORD, "too short", false),
+        Err("use a password of at least 12 characters".into())
+    );
+    assert_eq!(
+        a.server_change_password("not the password", NEW_PASSWORD, false),
+        Err("the current password is wrong".into())
+    );
+    let (_db, b) = device();
+    assert_eq!(
+        b.server_sign_in(&s.url(), USER, "not the password", None),
+        Err("wrong username or password".into())
+    );
+    assert_eq!(b.sync_status().server, None, "nothing switched");
+}
+
+#[test]
+fn server_sending_weak_params_is_refused() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    rusqlite::Connection::open(s.data().join("waymark.db"))
+        .unwrap()
+        .execute(
+            "UPDATE users SET kdf_json = '{\"m_kib\":1024,\"t\":3,\"p\":1}'",
+            [],
+        )
+        .unwrap();
+    let (_db, b) = device();
+    let e = b
+        .server_sign_in(&s.url(), USER, PASSWORD, None)
+        .unwrap_err();
+    assert!(e.contains("key settings"), "{e}");
+}
+
+#[test]
+fn rolled_back_vault_json_is_refused() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    s.stop();
+    copy_dir(s.data(), backup.path());
+    s.start();
+    a.server_change_password(PASSWORD, NEW_PASSWORD, false)
+        .unwrap();
+    // The server goes back to before the change: old vault.json, old password accepted.
+    s.stop();
+    std::fs::remove_dir_all(s.data().join("users")).unwrap();
+    copy_dir(backup.path(), s.data());
+    s.start();
+    let e = a
+        .server_sign_in(&s.url(), USER, PASSWORD, None)
+        .unwrap_err();
+    assert!(e.contains("older"), "{e}");
+    let (_db, b) = device();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None)
+        .expect("a device that never saw the newer one can't tell");
+}
+
+#[test]
+fn local_notes_merge_into_an_existing_account() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    let work = a
+        .vault()
+        .lock()
+        .unwrap()
+        .create_notebook("work", None)
+        .unwrap();
+    note(&a, Some(&work), "account note");
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let (_dd, d) = device();
+    let local = d
+        .vault()
+        .lock()
+        .unwrap()
+        .create_notebook("Work", None)
+        .unwrap();
+    note(&d, Some(&local), "local note");
+    d.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    a.sync_now().unwrap();
+    for rt in [&a, &d] {
+        let v = rt.vault();
+        let v = v.lock().unwrap();
+        let books = v.notebooks();
+        assert_eq!(books.len(), 1, "one notebook");
+        assert_eq!(books[0].id, work, "the older one stays");
+        let f = NoteFilter {
+            notebook_id: Some(work.clone()),
+            ..Default::default()
+        };
+        assert_eq!(v.list_notes(&f).unwrap().len(), 2, "both notes");
+    }
+}
+
+/// A device syncing by folder: 5 change files, one with an image.
+fn folder_device() -> (TempDir, TempDir, Arc<Runtime>, String) {
+    let f = tempfile::tempdir().unwrap();
+    let (d, a) = device();
+    a.sync_setup(f.path().to_str().unwrap(), "folder passphrase")
+        .unwrap();
+    for i in 0..4 {
+        note(&a, None, &format!("n{i}"));
+        a.sync_now().unwrap();
+    }
+    let h = a.vault().lock().unwrap().add_image(&png(3)).unwrap();
+    let id = note(&a, None, "with image");
+    a.vault()
+        .lock()
+        .unwrap()
+        .apply_edit(&id, &ins(0, &format!("![](wm-img://{h})")))
+        .unwrap();
+    a.sync_now().unwrap();
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    assert_eq!(folder_files(f.path(), &format!("devices/{ida}")).len(), 5);
+    (f, d, a, ida)
+}
+
+#[test]
+fn interrupted_move_resumes_without_duplicates() {
+    let counts = |s: &Server, ida: &str| {
+        (
+            s.files(&format!("devices/{ida}")).len(),
+            s.files("blobs").len(),
+            s.files("snapshots").len(),
+        )
+    };
+    let clean = Server::spawn();
+    let (_f, _d, a, ida) = folder_device();
+    a.server_sign_in(&clean.url(), USER, PASSWORD, Some(&clean.code))
+        .unwrap();
+    let expected = counts(&clean, &ida);
+    assert_eq!((expected.1, expected.2), (1, 1));
+
+    let s = Server::spawn();
+    let (f, _d, a, ida) = folder_device();
+    s.puts_left.store(3, Ordering::SeqCst);
+    assert!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+            .is_err()
+    );
+    assert_eq!(
+        a.sync_status().folder.as_deref(),
+        f.path().to_str(),
+        "still on the folder"
+    );
+    assert_eq!(
+        s.files(&format!("devices/{ida}")).len(),
+        3,
+        "cut off mid-move"
+    );
+    s.puts_left.store(i64::MAX, Ordering::SeqCst);
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    assert_eq!(counts(&s, &ida), expected, "the same files as a clean move");
+}
+
+#[test]
+fn event_listener_reconnects_after_server_restart() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    a.start();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(a.server_events_started(), 1);
+    s.stop();
+    std::thread::sleep(Duration::from_millis(300));
+    s.start();
+    note(&b, None, "pushed");
+    b.sync_now().unwrap();
+    let start = std::time::Instant::now();
+    while !rt_titles(&a).contains(&"pushed".to_string()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "B's change didn't reach A"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        a.server_events_started(),
+        1,
+        "reconnected on the same thread"
+    );
+}
+
+#[test]
+fn forgot_password_reset_with_recovery_key_and_admin_code() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "kept");
+    let recovery = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .unwrap();
+    a.sync_disconnect().unwrap();
+    assert!(
+        a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
+            .is_err(),
+        "signed out and no code: no second proof"
+    );
+    assert_eq!(
+        a.server_reset_password(&s.url(), USER, "AAAA-BBBB", NEW_PASSWORD, None),
+        Err("wrong recovery key".into())
+    );
+    let code = Db::open(s.data()).unwrap().reset_login(USER).unwrap();
+    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, Some(&code))
+        .unwrap();
+    let (_dc, c) = device();
+    assert!(c.server_sign_in(&s.url(), USER, PASSWORD, None).is_err());
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    assert_eq!(rt_titles(&c), ["kept"]);
+}
+
+#[test]
+fn change_password_keeps_other_devices_syncing() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    a.server_change_password(PASSWORD, NEW_PASSWORD, false)
+        .unwrap();
+    note(&b, None, "after change");
+    b.sync_now().unwrap();
+    a.sync_now().unwrap();
+    assert_eq!(rt_titles(&a), ["after change"]);
+    let (_dc, c) = device();
+    assert!(c.server_sign_in(&s.url(), USER, PASSWORD, None).is_err());
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    assert_eq!(rt_titles(&c), ["after change"]);
 }
