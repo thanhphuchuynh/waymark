@@ -134,6 +134,11 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         sync::sync_forget_device,
         sync::sync_disconnect,
         sync::change_passphrase,
+        sync::server_sign_in,
+        sync::server_devices,
+        sync::server_revoke_device,
+        sync::server_change_password,
+        sync::server_reset_password,
     ])
 }
 

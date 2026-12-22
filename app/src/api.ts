@@ -34,7 +34,8 @@ export interface NoteFilter {
   trashed: boolean
 }
 
-export interface SyncStatus { folder: string | null; locked: boolean; lastSync: number | null; error: string | null }
+export interface Device { id: string; name: string; lastSeen: number; thisDevice: boolean }
+export interface SyncStatus { folder: string | null; server: string | null; user: string | null; locked: boolean; lastSync: number | null; error: string | null }
 export interface SyncReport { sent: number; received: number; skipped: number }
 
 export const api = {
@@ -60,7 +61,7 @@ export const api = {
   syncStatus: () => invoke<SyncStatus>('sync_status'),
   saveStatus: () => invoke<string | null>('save_status'),
   vaultProblems: () => invoke<string[]>('vault_problems'),
-  syncDevices: () => invoke<{ id: string; name: string; lastSeen: number; thisDevice: boolean }[]>('sync_devices'),
+  syncDevices: () => invoke<Device[]>('sync_devices'),
   syncForgetDevice: (id: string) => invoke<void>('sync_forget_device', { id }),
   exportMarkdown: (folder: string, mirror: boolean) => invoke<{ written: number; removed: number }>('export_markdown', { folder, mirror }),
   exportStatus: () => invoke<{ mirror: string | null }>('export_status'),
@@ -71,4 +72,21 @@ export const api = {
   syncNow: () => invoke<SyncReport>('sync_now'),
   syncDisconnect: () => invoke<void>('sync_disconnect'),
   changePassphrase: (old: string, next: string) => invoke<void>('change_passphrase', { old, new: next }),
+  serverSignIn: (url: string, user: string, password: string, setupCode: string | null) => invoke<string | null>('server_sign_in', { url, user, password, setupCode }),
+  serverDevices: () => invoke<Device[]>('server_devices'),
+  serverRevokeDevice: (id: string) => invoke<void>('server_revoke_device', { id }),
+  serverChangePassword: (old: string, next: string, signOutOthers: boolean) => invoke<void>('server_change_password', { old, new: next, signOutOthers }),
+  serverResetPassword: (url: string, user: string, recoveryKey: string, next: string, code: string | null) => invoke<void>('server_reset_password', { url, user, recoveryKey, new: next, code }),
+}
+
+/** A server account this computer can no longer use until the user signs in again. */
+export const isSignedOut = (s: SyncStatus) => !!s.server && (s.locked || !!s.error?.includes('signed out of the server'))
+
+/** A server account's status, worded as in the Mac app. */
+export function serverLine(s: SyncStatus, now = Date.now()) {
+  if (isSignedOut(s)) return 'Signed out — sign in again'
+  if (s.error) return `Sync failed · ${s.error}`
+  const secs = (now - (s.lastSync ?? 0)) / 1000
+  const when = !s.lastSync ? 'never' : secs < 60 ? 'just now' : secs < 3600 ? `${Math.floor(secs / 60)} min ago` : new Date(s.lastSync).toLocaleString()
+  return `Synced ${when} · changes arrive instantly`
 }

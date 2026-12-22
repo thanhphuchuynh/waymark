@@ -34,8 +34,8 @@ pub fn sync_now(rt: State<Rt>) -> Res<waymark_core::SyncReport> {
     rt.sync_now()
 }
 
-/// Stops syncing on this device. Local notes and the folder are left as they are.
-#[tauri::command]
+/// Stops syncing on this device (a server target signs out). Local notes and the folder stay.
+#[tauri::command(async)]
 pub fn sync_disconnect(rt: State<Rt>) -> Res<()> {
     rt.sync_disconnect()
 }
@@ -56,4 +56,48 @@ pub fn sync_devices(rt: State<Rt>) -> Res<Vec<waymark_core::DeviceInfo>> {
 #[tauri::command(async)]
 pub fn sync_forget_device(rt: State<Rt>, id: String) -> Res<()> {
     rt.sync_forget_device(&id)
+}
+
+/// Signs in to a Waymark server. Returns a new account's recovery key, to show once.
+#[tauri::command(async)]
+pub fn server_sign_in(
+    rt: State<Rt>,
+    url: String,
+    user: String,
+    password: String,
+    setup_code: Option<String>,
+) -> Res<Option<String>> {
+    rt.server_sign_in(&url, &user, &password, setup_code.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn server_devices(rt: State<Rt>) -> Res<Vec<waymark_core::DeviceInfo>> {
+    rt.server_devices()
+}
+
+#[tauri::command(async)]
+pub fn server_revoke_device(rt: State<Rt>, id: String) -> Res<()> {
+    rt.server_revoke_device(&id)
+}
+
+#[tauri::command(async)]
+pub fn server_change_password(
+    rt: State<Rt>,
+    old: String,
+    new: String,
+    sign_out_others: bool,
+) -> Res<()> {
+    rt.server_change_password(&old, &new, sign_out_others)
+}
+
+#[tauri::command(async)]
+pub fn server_reset_password(
+    rt: State<Rt>,
+    url: String,
+    user: String,
+    recovery_key: String,
+    new: String,
+    code: Option<String>,
+) -> Res<()> {
+    rt.server_reset_password(&url, &user, &recovery_key, &new, code.as_deref())
 }
