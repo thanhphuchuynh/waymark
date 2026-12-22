@@ -1,6 +1,6 @@
 # Waymark for iPhone: design
 
-Status: draft, awaiting approval
+Status: draft, awaiting approval (revised after the user chose a sync server)
 Mockup: Waymark mockup canvas, board iOSApp ("Waymark for iPhone" row), approved 2026-12-22.
 
 ## Intent and why
@@ -13,7 +13,7 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 2. Library → note list → note navigation (mockup screens 1–2), search, notebooks, statuses, tags, Trash.
 3. The styled Markdown editor (headings, bold, faded marks, checkboxes, `[[links]]` with completion, code, images), with a formatting bar above the keyboard (heading, bold, italic, list, checkbox, `[[`, code, indent, hide keyboard).
 4. Agent edits that arrive by sync show the agent bar; Review opens the Keep / Undo agent edit screen.
-5. Sync through a folder chosen in the Files app (iCloud Drive, or any Files provider), unlocking with the passphrase or recovery key, passphrase kept in the iPhone Keychain.
+5. Sync through the user's self-hosted Waymark sync server (see `2026-12-22-sync-server-design.md`): sign in with server, username and one password; the device token and master key are kept in the iPhone Keychain. The user's Macs use Syncthing, which has no real iPhone support, so the server replaces folder sync on the phone.
 6. Features from the approved designs (backlinks, version history, templates, tables, rename links) come to iPhone when they're built, through the shared core and WaymarkKit.
 
 ## Non-goals
@@ -21,20 +21,20 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 - iPad layout, Mac Catalyst, Apple Watch.
 - App extensions: Share sheet, widgets, quick capture from other apps, Shortcuts (each needs a separate signed extension; free accounts allow few).
 - Agents / MCP on the phone (Claude Code doesn't run there); Vim mode; importers.
+- Folder sync on the iPhone (Files-app folders, iCloud Drive): later, if wanted.
 - TestFlight or App Store distribution (needs the developer account).
 
 ## Anti-goals
 
 - The Mac app must not get worse: sharing code can't pull iOS compromises into it.
 - Never lose text when iOS suspends or kills the app: every edit is saved as today (per keystroke), and the app saves on going to the background.
-- Sync must never corrupt the vault if iCloud hasn't downloaded a file yet.
+- A failed or partial sync must never corrupt the vault (the server store returns whole blobs or an error).
 
 ## Constraints
 
 - iOS 18+, Swift 6, SwiftUI with UIKit where needed (the editor). Built with the existing XcodeGen project (a second target) and `apple/scripts/build-core.sh`, extended to build `aarch64-apple-ios` and `aarch64-apple-ios-sim` into the same XCFramework.
 - WaymarkKit is macOS-only today (`platforms: [.macOS(.v15)]`); only `KeyCombo.swift` and `Paste.swift` use AppKit. The Mac editor (`MarkdownTextView`, `MarkdownFragment`, `StyledEditor`) is AppKit and lives in the app target.
 - The core opens the vault with a lock and starts the loopback agent endpoint; both exist on iOS, but the endpoint must be off there.
-- On iOS, an app can only read a folder outside its sandbox through a security-scoped bookmark from the document picker, and iCloud Drive may keep files as not-yet-downloaded placeholders.
 - Background time is limited to what iOS grants (`BGAppRefreshTask`: often a few times a day, about 30 s each).
 
 ## Approaches
@@ -54,7 +54,8 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 - New runtime `Options`, defaulting to today's behaviour so the Mac and Tauri apps are unchanged: `agent_endpoint: bool` (off on iOS: no loopback server, no `app-endpoint.json`), `auto_sync: bool` (off on iOS: the app starts rounds), `device_name: Option<String>` (iOS passes one, since `hostname` isn't allowed there; the app asks for a name once, prefilled "iPhone"). `Session.open` takes them.
 - New FFI `save_now()` that flushes pending edits without the shutdown work, called when the app goes to the background. (Edits are held in memory and saved every 500 ms today.)
 - The iOS app passes its own data folder (Application Support), not `default_data_dir()`.
-- `keyring` (apple-native) stores the sync key in the iOS Keychain. Its account is the folder path today; when the bookmark resolves to a different path, the app rewrites the sync config and Keychain entry for the new path.
+- The sync server's client side (`SyncStore` trait, `ServerStore`, the runtime's server target) comes from the server design; the iOS app ships after it.
+- `keyring` (apple-native) stores the device token and master key in the iOS Keychain (default accessibility: only while unlocked).
 
 ### Editor (iOS)
 
@@ -72,12 +73,11 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 
 ### Sync on iOS
 
-- Folder chosen with `UIDocumentPickerViewController` (folder mode); a security-scoped bookmark is saved and resolved at launch; access is started around each sync round.
-- **Folder access through Swift on iOS.** The core's sync `Folder` (plain `std::fs` today) becomes a trait with two implementations: the existing `std::fs` one (Mac, Tauri; unchanged) and an iOS one implemented in Swift over UniFFI that does every read, write, list and delete through `NSFileCoordinator` inside the security-scoped access. Apple doesn't support uncoordinated writes into provider folders, and an uncoordinated read of a cloud-only file can block while the core holds its lock. The Swift implementation:
-  - lists items whether downloaded or not (both the old `.name.icloud` placeholders and dataless files under their real names), so images and clean-up see the true contents;
-  - starts downloads for what a round needs and returns "not available yet" instead of blocking; the core treats that like a missing file (checked: a missing or partial change file is never imported, the round stops without advancing).
-- Rounds are started by the app: on launch and on returning to the foreground, every 30 s while in the foreground, 5 s after an edit pause, on Sync Now, and from a `BGAppRefreshTask` when iOS allows (often only a few times a day, about 30 s each; not relied on). Going to the background calls `save_now()` and runs one round if time allows.
-- A stale bookmark shows "Sync folder not found · Choose Again".
+- Through the sync server only, using the core's `ServerStore` (HTTPS, all in Rust; no Files-app or iCloud access, no `NSFileCoordinator`).
+- First launch: "Start writing" (local vault, sign in later) or "Join a synced vault" (server, username, password; mockup "iPhone: first launch").
+- Rounds are started by the app: on launch and on returning to the foreground, when the server's change notification arrives while in the foreground, every 30 s as a fallback, 5 s after an edit pause, on Sync Now, and from a `BGAppRefreshTask` when iOS allows (often only a few times a day, about 30 s each; not relied on). Going to the background calls `save_now()` and runs one round if time allows. The WebSocket is closed in the background.
+- Locked phone: the Keychain items are readable only while the phone is unlocked (the user's choice); a background task that finds the phone locked skips the round.
+- A revoked device or a changed password shows "Sign in again" in Settings › Sync.
 
 ### Signing and install (personal use)
 
@@ -85,10 +85,10 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 
 ## Calls made after the builder check
 
-- Sync folder access on iOS goes through a Swift implementation of a new core `Folder` trait using `NSFileCoordinator`; the Mac and Tauri apps keep the plain file version.
+- The phone syncs through the self-hosted server only; no Files-app folder access in v1.
 - New runtime options (agent endpoint, auto sync, device name), all defaulting to today's behaviour; the iOS app starts sync rounds itself.
 - A `save_now()` call for going to the background.
-- The Keychain entry and sync config follow the folder if its path changes.
+- Keychain items readable only while the phone is unlocked (user's choice).
 - The iOS build adds separate device and simulator slices to the XCFramework.
 
 ## Left to the builder
