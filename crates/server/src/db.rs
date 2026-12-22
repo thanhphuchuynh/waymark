@@ -126,10 +126,21 @@ fn new_setup_code() -> String {
 }
 
 impl Db {
-    pub fn open(data_dir: &Path) -> rusqlite::Result<Db> {
-        let mut conn = Connection::open(data_dir.join("waymark.db"))?;
+    /// Creates `data_dir` if needed; only the server's user can read it or the database.
+    pub fn open(data_dir: &Path) -> Result<Db> {
+        std::fs::create_dir_all(data_dir)?;
+        private(data_dir, 0o700)?;
+        let db_path = data_dir.join("waymark.db");
+        let mut conn = Connection::open(&db_path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // SQLite gives a new -wal and -shm the database file's mode.
+        for end in ["", "-wal", "-shm"] {
+            let f = data_dir.join(format!("waymark.db{end}"));
+            if f.exists() {
+                private(&f, 0o600)?;
+            }
+        }
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(SCHEMA)?;
         // Files made before `bytes_used` was added; locked so two processes don't both add it.
@@ -366,6 +377,17 @@ fn entries(dir: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(unix)]
+fn private(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn private(_: &Path, _: u32) -> std::io::Result<()> {
+    Ok(())
 }
 
 pub fn valid_name(name: &str) -> bool {

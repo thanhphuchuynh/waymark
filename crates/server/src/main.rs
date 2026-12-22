@@ -18,21 +18,24 @@ fn main() -> ExitCode {
 fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let open = || -> Result<Db, Box<dyn std::error::Error>> {
         let dir = Config::data_dir_from(|name| std::env::var(name).ok());
-        std::fs::create_dir_all(&dir).map_err(Error::Io)?;
         Ok(Db::open(&dir)?)
     };
     match *args {
         [] | ["serve"] => {
             let cfg = Config::from_env()?;
-            if cfg.domain.is_some() {
-                return Err("HTTPS (WAYMARK_DOMAIN) is not built yet; \
-                            run behind a proxy with WAYMARK_BEHIND_PROXY=1"
-                    .into());
-            }
-            let addr = std::net::SocketAddr::new(cfg.bind, cfg.port);
             tokio::runtime::Runtime::new()?.block_on(async {
+                if let Some(domain) = cfg.domain.clone() {
+                    let https = tokio::net::TcpListener::bind((cfg.bind, 443)).await?;
+                    let http = tokio::net::TcpListener::bind((cfg.bind, 80)).await?;
+                    eprintln!("waymark-server: serving https://{domain} (ports 443 and 80)");
+                    return waymark_server::tls::serve(https, http, cfg).await;
+                }
+                if let Some(w) = cfg.warning() {
+                    eprintln!("waymark-server: {w}");
+                }
+                let addr = std::net::SocketAddr::new(cfg.bind, cfg.port);
                 let listener = tokio::net::TcpListener::bind(addr).await?;
-                eprintln!("waymark-server: listening on http://{addr}");
+                eprintln!("waymark-server: listening on http://{addr} (behind a proxy)");
                 waymark_server::serve(listener, cfg).await
             })?;
         }

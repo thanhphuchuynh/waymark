@@ -6,13 +6,16 @@ pub mod blobs;
 pub mod config;
 pub mod db;
 pub mod events;
+pub mod tls;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{delete, get, post};
 
 pub use auth::Authed;
@@ -34,12 +37,13 @@ pub struct AppState {
     fail_writes_after: Option<u64>,
     /// How often an event socket is pinged and its token re-checked.
     ping: Duration,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl AppState {
     pub fn new(cfg: Config) -> std::io::Result<AppState> {
-        std::fs::create_dir_all(&cfg.data_dir)?;
         let db = Db::open(&cfg.data_dir).map_err(std::io::Error::other)?;
+        clear_upload_leftovers(&cfg.data_dir);
         Ok(AppState {
             db: Arc::new(db),
             max_file: cfg.max_file_mb.saturating_mul(1 << 20),
@@ -49,6 +53,7 @@ impl AppState {
             clock: Arc::new(db::now),
             fail_writes_after: None,
             ping: Duration::from_secs(30),
+            log: Arc::new(|line| eprintln!("{line}")),
         })
     }
 
@@ -76,9 +81,51 @@ impl AppState {
         self
     }
 
+    /// Test hook: request log lines go to `log` instead of stderr.
+    pub fn with_log(mut self, log: impl Fn(&str) + Send + Sync + 'static) -> AppState {
+        self.log = Arc::new(log);
+        self
+    }
+
     pub fn now(&self) -> i64 {
         (self.clock)()
     }
+}
+
+/// Uploads cut off by a crash or restart leave temp files in `users/*/.tmp/`.
+fn clear_upload_leftovers(data_dir: &std::path::Path) {
+    let Ok(users) = std::fs::read_dir(data_dir.join("users")) else {
+        return;
+    };
+    for user in users.flatten() {
+        let Ok(tmp) = std::fs::read_dir(user.path().join(".tmp")) else {
+            continue;
+        };
+        for f in tmp.flatten() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// `GET blob/devices 200 3ms`: the route's top folder only, never ids,
+/// file names, queries, tokens or bodies.
+async fn log_request(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path();
+    let mut parts = path.strip_prefix("/v1/").unwrap_or(path).split('/');
+    let top = parts.next().unwrap_or_default();
+    let route = match (top, parts.next()) {
+        ("blob" | "list", Some(folder)) => format!("{top}/{folder}"),
+        _ => top.to_string(),
+    };
+    let start = Instant::now();
+    let res = next.run(req).await;
+    let ms = start.elapsed().as_millis();
+    (state.log)(&format!(
+        "{method} {route} {} {ms}ms",
+        res.status().as_u16()
+    ));
+    res
 }
 
 pub fn router(state: AppState) -> Router {
@@ -99,10 +146,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/password", post(auth::change_password))
         .route("/v1/password/reset", post(auth::reset_password))
         .layer(DefaultBodyLimit::max(JSON_LIMIT))
+        .layer(middleware::from_fn_with_state(state.clone(), log_request))
         .with_state(state)
 }
 
-/// Plain HTTP; the client address comes from the socket (see `auth::ClientIp`).
+/// Plain HTTP (proxy mode); the client address comes from the socket (see `auth::ClientIp`).
 pub async fn serve(listener: tokio::net::TcpListener, cfg: Config) -> std::io::Result<()> {
     let app = router(AppState::new(cfg)?);
     axum::serve(

@@ -47,9 +47,22 @@ impl Config {
             .into()
     }
 
+    /// Said at startup: a setting that works but probably isn't what's meant.
+    pub fn warning(&self) -> Option<&'static str> {
+        (self.domain.is_none() && self.trusted_proxy.is_none()).then_some(
+            "warning: WAYMARK_TRUSTED_PROXY is not set, so every client has the proxy's \
+             address and one client's failed logins can lock out the others; set it to \
+             the proxy's address",
+        )
+    }
+
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
         let domain = set(&get, "WAYMARK_DOMAIN");
-        let behind_proxy = set(&get, "WAYMARK_BEHIND_PROXY").as_deref() == Some("1");
+        let behind_proxy = match set(&get, "WAYMARK_BEHIND_PROXY").as_deref() {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(v) => return Err(format!("WAYMARK_BEHIND_PROXY: use 1 or 0, not {v:?}")),
+        };
         if domain.is_none() && !behind_proxy {
             return Err("set WAYMARK_DOMAIN for HTTPS, or WAYMARK_BEHIND_PROXY=1 \
                         to serve plain HTTP behind a reverse proxy"
