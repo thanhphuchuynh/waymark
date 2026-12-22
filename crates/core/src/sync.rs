@@ -1,63 +1,16 @@
-//! Folder sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
+//! Sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
 //! and imports everyone else's. Loro merges; files never conflict because each
 //! device writes only its own directory.
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use loro::{ExportMode, LoroDoc, VersionVector};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, open, seal};
-use crate::{Error, NoteDoc, Result, Vault, new_id, now_ms};
+use crate::{Error, NoteDoc, Result, StoreError, SyncStore, Vault, new_id, now_ms};
 
-/// The sync target: a folder that some other tool (iCloud Drive, Dropbox, Syncthing…) replicates.
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
 pub const SNAPSHOT_EVERY: u64 = 50;
-
-pub struct Folder(PathBuf);
-
-impl Folder {
-    pub fn new(root: &Path) -> Folder {
-        Folder(root.to_path_buf())
-    }
-    pub fn root(&self) -> &Path {
-        &self.0
-    }
-    fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
-        let path = self.0.join(rel);
-        fs::create_dir_all(path.parent().expect("has parent"))?;
-        let tmp = path.with_file_name(format!(".{}.tmp", new_id()));
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &path)?;
-        Ok(())
-    }
-    fn read(&self, rel: &str) -> Result<Vec<u8>> {
-        Ok(fs::read(self.0.join(rel))?)
-    }
-    fn remove(&self, rel: &str) {
-        let _ = fs::remove_file(self.0.join(rel));
-    }
-    fn list(&self, dir: &str) -> Vec<String> {
-        let Ok(rd) = fs::read_dir(self.0.join(dir)) else {
-            return vec![];
-        };
-        rd.flatten()
-            .filter_map(|e| e.file_name().to_str().map(String::from))
-            .filter(|n| n.ends_with(".bin"))
-            .collect()
-    }
-    /// Other devices' ids (directory names under `devices/`).
-    fn devices(&self) -> Vec<String> {
-        let Ok(rd) = fs::read_dir(self.0.join("devices")) else {
-            return vec![];
-        };
-        rd.flatten()
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().to_str().map(String::from))
-            .collect()
-    }
-}
 
 /// Local, per-device sync bookkeeping (`sync.json` in the data dir; never synced).
 #[derive(Default, Serialize, Deserialize)]
@@ -94,7 +47,7 @@ struct DeviceState {
     read_upto: BTreeMap<String, u64>,
 }
 
-/// A device that syncs through the folder, for the settings list.
+/// A device that syncs through the store, for the settings list.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
@@ -106,14 +59,14 @@ pub struct DeviceInfo {
 }
 
 impl Vault {
-    pub fn sync_devices(&self, folder: &Folder, key: &Key) -> Result<Vec<DeviceInfo>> {
+    pub fn sync_devices(&self, store: &dyn SyncStore, key: &Key) -> Result<Vec<DeviceInfo>> {
         let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
-        let mut out: Vec<DeviceInfo> = folder
-            .devices()
+        let mut out: Vec<DeviceInfo> = store
+            .devices()?
             .into_iter()
             .map(|id| {
                 let rel = format!("devices/{id}/state");
-                let ds = folder
+                let ds = store
                     .read(&rel)
                     .ok()
                     .and_then(|b| open(key, rel.as_bytes(), &b).ok())
@@ -133,17 +86,13 @@ impl Vault {
         Ok(out)
     }
 
-    /// Removes another device's files from the folder (it re-joins from snapshots if it ever syncs again).
-    pub fn forget_device(&self, folder: &Folder, id: &str) -> Result<()> {
+    /// Removes another device's files from the store (it re-joins from snapshots if it ever syncs again).
+    pub fn forget_device(&self, store: &dyn SyncStore, id: &str) -> Result<()> {
         let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
         if id == me || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(Error::Invalid("not a device you can forget".into()));
         }
-        let dir = folder.root().join("devices").join(id);
-        if dir.is_dir() {
-            fs::remove_dir_all(dir)?;
-        }
-        Ok(())
+        Ok(store.remove_device(id)?)
     }
 }
 
@@ -196,8 +145,13 @@ fn updates_since(doc: &LoroDoc, sent: &VersionVector) -> Option<Vec<u8>> {
 }
 
 impl Vault {
-    /// One sync round against `folder`: send local changes, import other devices' files.
-    pub fn sync(&mut self, folder: &Folder, key: &Key, device_name: &str) -> Result<SyncReport> {
+    /// One sync round against `store`: send local changes, import other devices' files.
+    pub fn sync(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        device_name: &str,
+    ) -> Result<SyncReport> {
         self.flush()?;
         let mut state: SyncState = self.store.read_sync_state()?.unwrap_or_default();
         if state.device_id.is_empty() {
@@ -225,7 +179,7 @@ impl Vault {
         }
         if !entries.is_empty() {
             let rel = format!("devices/{me}/{}", file_name(state.seq + 1));
-            folder.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
+            store.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
             state.seq += 1;
             report.sent = 1;
         }
@@ -235,27 +189,31 @@ impl Vault {
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
         let mut snapshots_read = false;
-        for dev in folder.devices().into_iter().filter(|d| *d != me) {
+        for dev in store.devices()?.into_iter().filter(|d| *d != me) {
             let mut next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
             loop {
                 let rel = format!("devices/{dev}/{}", file_name(next));
-                let Ok(sealed) = folder.read(&rel) else {
-                    // Usually just "nothing new". It means "pruned" only for a device we've never read
-                    // or when later files exist: then catch up from snapshots, once per round.
-                    let pruned = !state.read_upto.contains_key(&dev)
-                        || folder.list(&format!("devices/{dev}")).iter().any(|n| {
-                            n.trim_end_matches(".bin")
-                                .parse::<u64>()
-                                .is_ok_and(|q| q > next)
-                        });
-                    if pruned && !snapshots_read {
-                        snapshots_read = true;
-                        if self.import_snapshots(folder, key, &me, &mut state)? {
-                            next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
-                            continue;
+                let sealed = match store.read(&rel) {
+                    Ok(sealed) => sealed,
+                    Err(StoreError::NotFound) => {
+                        // Usually just "nothing new". It means "pruned" only for a device we've never read
+                        // or when later files exist: then catch up from snapshots, once per round.
+                        let pruned = !state.read_upto.contains_key(&dev)
+                            || store.list(&format!("devices/{dev}"))?.iter().any(|n| {
+                                n.trim_end_matches(".bin")
+                                    .parse::<u64>()
+                                    .is_ok_and(|q| q > next)
+                            });
+                        if pruned && !snapshots_read {
+                            snapshots_read = true;
+                            if self.import_snapshots(store, key, &me, &mut state)? {
+                                next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
+                                continue;
+                            }
                         }
+                        break;
                     }
-                    break;
+                    Err(e) => return Err(e.into()),
                 };
                 let Ok(entries) = open(key, rel.as_bytes(), &sealed).and_then(|p| decode(&p))
                 else {
@@ -271,12 +229,12 @@ impl Vault {
             }
         }
 
-        self.sync_images(folder, key, &mut state, &mut report)?;
+        self.sync_images(store, key, &mut state, &mut report)?;
 
         if report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY) {
-            self.write_snapshot(folder, key, &me, &state)?;
+            self.write_snapshot(store, key, &me, &state)?;
         }
-        self.prune(folder, key, &me)?;
+        self.prune(store, key, &me)?;
 
         // 3. Tell other devices how far this one has read (used for pruning).
         let rel = format!("devices/{me}/state");
@@ -285,7 +243,7 @@ impl Vault {
             last_seen: now_ms(),
             read_upto: state.read_upto.clone(),
         };
-        folder.write(
+        store.write(
             &rel,
             &seal(key, rel.as_bytes(), &serde_json::to_vec(&ds).expect("json")),
         )?;
@@ -297,7 +255,7 @@ impl Vault {
     /// Full state of every doc plus what it covers: lets new devices skip pruned change files.
     fn write_snapshot(
         &mut self,
-        folder: &Folder,
+        store: &dyn SyncStore,
         key: &Key,
         me: &str,
         state: &SyncState,
@@ -315,13 +273,13 @@ impl Vault {
             }
         }
         let rel = format!("snapshots/{me}-{}", file_name(state.seq));
-        folder.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
-        for old in folder
-            .list("snapshots")
+        store.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
+        for old in store
+            .list("snapshots")?
             .into_iter()
             .filter(|n| n.starts_with(me) && format!("snapshots/{n}") != rel)
         {
-            folder.remove(&format!("snapshots/{old}"));
+            store.remove(&format!("snapshots/{old}"))?;
         }
         Ok(())
     }
@@ -329,19 +287,20 @@ impl Vault {
     /// Imports every readable snapshot; raises `read_upto` to what they cover. Returns whether any helped.
     fn import_snapshots(
         &mut self,
-        folder: &Folder,
+        store: &dyn SyncStore,
         key: &Key,
         me: &str,
         state: &mut SyncState,
     ) -> Result<bool> {
         let mut helped = false;
-        for name in folder.list("snapshots") {
+        for name in store.list("snapshots")? {
             let rel = format!("snapshots/{name}");
-            let Ok(entries) = folder
-                .read(&rel)
-                .and_then(|b| open(key, rel.as_bytes(), &b))
-                .and_then(|p| decode(&p))
-            else {
+            let sealed = match store.read(&rel) {
+                Ok(sealed) => sealed,
+                Err(StoreError::NotFound) => continue, // its writer just replaced it
+                Err(e) => return Err(e.into()),
+            };
+            let Ok(entries) = open(key, rel.as_bytes(), &sealed).and_then(|p| decode(&p)) else {
                 continue;
             };
             let Some((_, cov)) = entries.iter().find(|(k, _)| k == "covered") else {
@@ -363,9 +322,9 @@ impl Vault {
     }
 
     /// Deletes own change files that the newest own snapshot covers and every active device has read.
-    fn prune(&self, folder: &Folder, key: &Key, me: &str) -> Result<()> {
-        let Some(snap) = folder
-            .list("snapshots")
+    fn prune(&self, store: &dyn SyncStore, key: &Key, me: &str) -> Result<()> {
+        let Some(snap) = store
+            .list("snapshots")?
             .into_iter()
             .filter(|n| n.starts_with(me))
             .max()
@@ -379,25 +338,26 @@ impl Vault {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let cutoff = now_ms() - 90 * 24 * 3600 * 1000;
-        for dev in folder.devices().into_iter().filter(|d| d != me) {
+        for dev in store.devices()?.into_iter().filter(|d| d != me) {
             let rel = format!("devices/{dev}/state");
-            let read = folder
-                .read(&rel)
-                .ok()
-                .and_then(|b| open(key, rel.as_bytes(), &b).ok());
+            let read = match store.read(&rel) {
+                Ok(b) => open(key, rel.as_bytes(), &b).ok(),
+                Err(StoreError::NotFound) => None,
+                Err(e) => return Err(e.into()),
+            };
             match read.and_then(|p| serde_json::from_slice::<DeviceState>(&p).ok()) {
                 Some(ds) if ds.last_seen < cutoff => {} // inactive: re-bootstraps from the snapshot if it returns
                 Some(ds) => bound = bound.min(ds.read_upto.get(me).copied().unwrap_or(0)),
                 None => bound = 0, // unknown progress: keep everything
             }
         }
-        for name in folder.list(&format!("devices/{me}")) {
+        for name in store.list(&format!("devices/{me}"))? {
             if name
                 .trim_end_matches(".bin")
                 .parse::<u64>()
                 .is_ok_and(|seq| seq <= bound)
             {
-                folder.remove(&format!("devices/{me}/{name}"));
+                store.remove(&format!("devices/{me}/{name}"))?;
             }
         }
         Ok(())
@@ -406,7 +366,7 @@ impl Vault {
     /// Uploads new local images, downloads unknown blobs, removes blobs of collected images.
     fn sync_images(
         &mut self,
-        folder: &Folder,
+        store: &dyn SyncStore,
         key: &Key,
         state: &mut SyncState,
         report: &mut SyncReport,
@@ -424,10 +384,10 @@ impl Vault {
             vec![]
         } {
             let id = blob_id(&hash);
-            folder.remove(&format!("blobs/{id}.bin"));
+            store.remove(&format!("blobs/{id}.bin"))?;
             state.blobs.remove(&id);
         }
-        let present: std::collections::HashSet<String> = folder.list("blobs").into_iter().collect();
+        let present: std::collections::HashSet<String> = store.list("blobs")?.into_iter().collect();
         for hash in self.image_hashes() {
             let id = blob_id(&hash);
             if present.contains(&format!("{id}.bin")) {
@@ -441,20 +401,25 @@ impl Vault {
                     report.skipped += 1;
                     continue;
                 };
-                folder.write(&rel, &seal(key, rel.as_bytes(), &bytes))?;
+                store.write(&rel, &seal(key, rel.as_bytes(), &bytes))?;
                 state.blobs.insert(id);
             }
         }
-        for name in folder.list("blobs") {
+        for name in store.list("blobs")? {
             let id = name.trim_end_matches(".bin").to_string();
             if state.blobs.contains(&id) {
                 continue;
             }
             let rel = format!("blobs/{name}");
-            match folder
-                .read(&rel)
-                .and_then(|b| open(key, rel.as_bytes(), &b))
-            {
+            let sealed = match store.read(&rel) {
+                Ok(sealed) => sealed,
+                Err(StoreError::NotFound) => {
+                    report.skipped += 1; // gone since the listing: retried next round
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            match open(key, rel.as_bytes(), &sealed) {
                 // A blob that isn't an image or doesn't match its name is skipped, never fatal.
                 Ok(bytes) => match self.add_image(&bytes) {
                     Ok(hash) if blob_id(&hash) == id => {

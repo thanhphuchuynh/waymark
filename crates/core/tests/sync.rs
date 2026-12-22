@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::result::Result;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use waymark_core::SNAPSHOT_EVERY;
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
 use waymark_core::*;
@@ -49,7 +51,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 
 struct Two {
     _d: Vec<tempfile::TempDir>,
-    folder: Folder,
+    folder: FolderStore,
     key: Key,
     a: Vault,
     b: Vault,
@@ -61,7 +63,7 @@ fn two() -> Two {
         Vault::open(d[1].path()).unwrap(),
     );
     Two {
-        folder: Folder::new(d[2].path()),
+        folder: FolderStore::new(d[2].path()),
         key: key(),
         a,
         b,
@@ -195,14 +197,14 @@ fn folder_holds_no_plaintext() {
 }
 
 /// `n` rounds on `v`, each with one new note, so each writes a change file.
-fn rounds(v: &mut Vault, f: &Folder, k: &Key, name: &str, n: usize) {
+fn rounds(v: &mut Vault, f: &FolderStore, k: &Key, name: &str, n: usize) {
     for i in 0..n {
         let id = v.create_note(None).unwrap().id;
         v.set_title(&id, &format!("{name}{i:02}")).unwrap();
         v.sync(f, k, name).unwrap();
     }
 }
-fn change_files(f: &Folder) -> usize {
+fn change_files(f: &FolderStore) -> usize {
     walk(&f.root().join("devices")).len()
 }
 fn device_id(data: &Path) -> String {
@@ -441,4 +443,84 @@ fn undo_reverts_agent_edits_made_on_two_devices() {
         "a\nb\nc\nd\n",
         "both agents' edits are reverted"
     );
+}
+
+/// A folder store whose `list` or `read` can be made to fail like an unreachable server.
+struct Flaky {
+    inner: FolderStore,
+    fail_list: AtomicBool,
+    fail_read: AtomicBool,
+}
+impl Flaky {
+    fn new(root: &Path) -> Flaky {
+        Flaky {
+            inner: FolderStore::new(root),
+            fail_list: AtomicBool::new(false),
+            fail_read: AtomicBool::new(false),
+        }
+    }
+    fn check(flag: &AtomicBool) -> Result<(), StoreError> {
+        match flag.load(Relaxed) {
+            true => Err(StoreError::Other("offline".into())),
+            false => Ok(()),
+        }
+    }
+}
+impl SyncStore for Flaky {
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(rel, bytes)
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
+        Flaky::check(&self.fail_read)?;
+        self.inner.read(rel)
+    }
+    fn remove(&self, rel: &str) -> Result<(), StoreError> {
+        self.inner.remove(rel)
+    }
+    fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
+        Flaky::check(&self.fail_list)?;
+        self.inner.list(dir)
+    }
+    fn devices(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.devices()
+    }
+    fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.inner.remove_device(id)
+    }
+}
+
+#[test]
+fn a_failed_list_stops_the_round_and_prunes_nothing() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    t.a.add_image(b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap(); // B is known and has read nothing: A keeps its files
+    for i in 0..SNAPSHOT_EVERY + 5 {
+        let id = t.a.create_note(None).unwrap().id;
+        t.a.set_title(&id, &format!("a{i:02}")).unwrap();
+        t.a.sync(&store, &t.key, "A").unwrap();
+    }
+    t.b.sync(&store, &t.key, "B").unwrap(); // now A could prune
+    let devices = t.folder.root().join("devices");
+    let blobs = t.folder.root().join("blobs");
+    let (n, before) = (files(&devices), mtimes(&blobs));
+    assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 5, 1));
+    store.fail_list.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    assert_eq!(files(&devices), n);
+    assert_eq!(mtimes(&blobs), before);
+}
+
+#[test]
+fn a_failed_read_is_not_mistaken_for_a_pruned_file() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&store, &t.key, "A").unwrap();
+    store.fail_read.store(true, Relaxed);
+    assert!(t.b.sync(&store, &t.key, "B").is_err());
+    let s: SyncState =
+        serde_json::from_slice(&std::fs::read(t._d[1].path().join("sync.json")).unwrap()).unwrap();
+    assert!(!s.read_upto.contains_key(&device_id(t._d[0].path())));
 }

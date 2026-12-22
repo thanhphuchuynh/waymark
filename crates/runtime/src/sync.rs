@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
-use waymark_core::{DeviceInfo, Folder, SyncReport, now_ms};
+use waymark_core::{DeviceInfo, FolderStore, SyncReport, now_ms};
 
 use crate::Runtime;
 
@@ -13,7 +13,7 @@ const INTERVAL_MS: i64 = 30_000;
 const AFTER_EDIT_MS: i64 = 5_000;
 
 struct Active {
-    folder: Folder,
+    folder: FolderStore,
     key: Key,
 }
 
@@ -96,7 +96,7 @@ impl SyncCtl {
             st.locked = key.is_none();
             if let Some(k) = key {
                 *ctl.active.lock().unwrap() = Some(Active {
-                    folder: Folder::new(Path::new(&cfg.folder)),
+                    folder: FolderStore::new(Path::new(&cfg.folder)),
                     key: Key(k),
                 });
             }
@@ -120,7 +120,7 @@ impl SyncCtl {
             eprintln!("waymark: keychain unavailable: {e}");
         }
         *self.active.lock().unwrap() = Some(Active {
-            folder: Folder::new(Path::new(folder)),
+            folder: FolderStore::new(Path::new(folder)),
             key,
         });
         *self.status.lock().unwrap() = SyncStatus {
