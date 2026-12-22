@@ -5,9 +5,11 @@ pub mod auth;
 pub mod blobs;
 pub mod config;
 pub mod db;
+pub mod events;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -16,15 +18,9 @@ use axum::routing::{delete, get, post};
 pub use auth::Authed;
 use config::Config;
 use db::Db;
+use events::Events;
 
 const JSON_LIMIT: usize = 64 * 1024;
-
-/// Tells a user's other devices what changed. A no-op until `/v1/events` exists.
-pub struct Events;
-
-impl Events {
-    pub fn notify(&self, _user_id: i64, _from_device: &str, _path: &str, _counter: i64) {}
-}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +32,8 @@ pub struct AppState {
     max_file: u64,
     quota: Option<u64>,
     fail_writes_after: Option<u64>,
+    /// How often an event socket is pinged and its token re-checked.
+    ping: Duration,
 }
 
 impl AppState {
@@ -47,9 +45,10 @@ impl AppState {
             max_file: cfg.max_file_mb.saturating_mul(1 << 20),
             quota: cfg.quota_gb.map(|gb| gb.saturating_mul(1 << 30)),
             cfg: Arc::new(cfg),
-            events: Arc::new(Events),
+            events: Arc::new(Events::default()),
             clock: Arc::new(db::now),
             fail_writes_after: None,
+            ping: Duration::from_secs(30),
         })
     }
 
@@ -71,6 +70,12 @@ impl AppState {
         self
     }
 
+    /// Test hook: a ping interval shorter than 30 s.
+    pub fn with_ping(mut self, every: Duration) -> AppState {
+        self.ping = every;
+        self
+    }
+
     pub fn now(&self) -> i64 {
         (self.clock)()
     }
@@ -87,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/list/{*dir}", get(blobs::list))
         .route("/v1/devices-dirs", get(blobs::devices_dirs))
+        .route("/v1/events", get(events::events))
         .route("/v1/devices", get(auth::devices))
         .route("/v1/devices/{id}", delete(auth::revoke_device))
         .route("/v1/session", delete(auth::sign_out))

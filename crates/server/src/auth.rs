@@ -197,6 +197,8 @@ fn bearer(headers: &HeaderMap) -> Option<Vec<u8>> {
 pub struct Authed {
     pub user_id: i64,
     pub device_id: String,
+    /// SHA-256 of the token that signed in.
+    pub(crate) token_hash: [u8; 32],
 }
 
 impl FromRequestParts<AppState> for Authed {
@@ -221,7 +223,11 @@ impl FromRequestParts<AppState> for Authed {
                 "UPDATE devices SET last_seen = ?1 WHERE token_hash = ?2 AND last_seen <= ?1 - 60",
                 params![now, hash],
             )?;
-            Ok(Authed { user_id, device_id })
+            Ok(Authed {
+                user_id,
+                device_id,
+                token_hash: hash,
+            })
         })
         .await
     }
@@ -520,6 +526,7 @@ pub async fn login(
         let token = device.sign_in(&tx, id, now)?;
         clear_pair(&tx, &req.user, &ip)?;
         tx.commit()?;
+        state.events.disconnect(id, device.id);
         Ok(Json(json!({"token": token})))
     })
     .await
@@ -571,6 +578,7 @@ pub async fn revoke_device(
     })
     .await?
     .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({"error": "no such device"})))?;
+    state.events.disconnect(who.user_id, &id);
     let path = format!("devices/{id}");
     state
         .events
@@ -585,6 +593,7 @@ pub async fn sign_out(State(state): State<AppState>, who: Authed) -> Result<Stat
             "DELETE FROM devices WHERE user_id = ?1 AND id = ?2",
             params![who.user_id, who.device_id],
         )?;
+        state.events.disconnect(who.user_id, &who.device_id);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -698,7 +707,7 @@ pub async fn change_password(
     )?;
     let ip = ip.to_string();
     let (state2, who2) = (state.clone(), who.clone());
-    let counter = blocking(move || {
+    let (counter, signed_out) = blocking(move || {
         let now = state2.now();
         let mut conn = state2.db.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -721,15 +730,19 @@ pub async fn change_password(
             return Err(wrong());
         }
         clear_pair(&tx, &name, &ip)?;
+        let mut signed_out: Vec<String> = vec![];
         if req.sign_out_others {
-            tx.execute(
-                "DELETE FROM devices WHERE user_id = ?1 AND id != ?2",
-                params![who2.user_id, who2.device_id],
-            )?;
+            signed_out = tx
+                .prepare("DELETE FROM devices WHERE user_id = ?1 AND id != ?2 RETURNING id")?
+                .query_map(params![who2.user_id, who2.device_id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
         }
-        new.swap(&state2, tx, who2.user_id)
+        Ok((new.swap(&state2, tx, who2.user_id)?, signed_out))
     })
     .await?;
+    for device in &signed_out {
+        state.events.disconnect(who.user_id, device);
+    }
     state
         .events
         .notify(who.user_id, &who.device_id, "vault.json", counter);
