@@ -1,6 +1,7 @@
 # Waymark for iPhone: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup canvas, board iOSApp ("Waymark for iPhone" row), approved 2026-12-22.
 
 ## Intent and why
@@ -14,7 +15,7 @@ The user wants their Waymark notes on their own iPhone, with full editing like t
 3. The styled Markdown editor (headings, bold, faded marks, checkboxes, `[[links]]` with completion, code, images), with a formatting bar above the keyboard (heading, bold, italic, list, checkbox, `[[`, code, indent, hide keyboard).
 4. Agent edits that arrive by sync show the agent bar; Review opens the Keep / Undo agent edit screen.
 5. Sync through the user's self-hosted Waymark sync server (see `2026-12-22-sync-server-design.md`): sign in with server, username and one password; the device token and master key are kept in the iPhone Keychain. The user's Macs use Syncthing, which has no real iPhone support, so the server replaces folder sync on the phone.
-6. Features from the approved designs (backlinks, version history, templates, tables, rename links) come to iPhone when they're built, through the shared core and WaymarkKit.
+6. Features from the other designs come to iPhone when they're built, through the shared core and WaymarkKit. To replace Apple Notes the phone needs images with Live Text, recording with transcription, reminders and due dates with notifications, locked notes with Face ID, and Personal (shared rules §8).
 
 ## Non-goals
 

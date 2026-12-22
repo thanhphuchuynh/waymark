@@ -1,6 +1,7 @@
 # Waymark for Mac — design
 
 Status: approved 2026-12-20
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Date: 2026-12-20
 Mockups: https://claude.ai/artifact/QZThPjza898MaK3phnrQCj (boards MacMain, MacCapture, MacShare, MacStates)
 

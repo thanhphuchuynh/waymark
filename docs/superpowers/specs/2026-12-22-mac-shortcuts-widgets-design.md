@@ -1,6 +1,7 @@
 # Shortcuts actions and desktop widgets (Mac): design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup canvas, board MacWidgets, approved 2026-12-22.
 
 ## Intent and why

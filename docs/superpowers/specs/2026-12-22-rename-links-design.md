@@ -1,6 +1,7 @@
 # Update links on rename: design (short)
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 
 **Why:** backlinks match by title, so renaming a note silently breaks every `[[Old title]]` pointing at it.
 

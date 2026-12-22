@@ -1,6 +1,7 @@
 # Vim mode for the Mac app: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup canvas, board MacVim ("Vim mode, Shortcuts and widgets" row), approved 2026-12-22.
 
 ## Intent and why

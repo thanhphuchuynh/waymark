@@ -1,6 +1,7 @@
 # Reminders on notes: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup artifact, row "Reminders" (board MacReminders: Set reminder, Reminders list, Notification).
 
 ## Why
@@ -56,7 +57,7 @@ The user wants Waymark to tell them when to come back to a note, the way Apple N
 
 ### Mac app
 
-- **Setting** (mockup "Set reminder"): ⏰ Remind Me in the toolbar, Note › Remind Me… (⌥⌘D), and the note list's context menu. The panel has quick choices (Later today 18:00 or in 3 hours if it's past 15:00; Tomorrow 09:00; This weekend Sat 09:00; Next week Mon 09:00), a date and time field, Repeat, Message, Cancel and Set Reminder. A note that already has a reminder opens the same panel with Remove Reminder.
+- **Setting** (mockup "Set reminder"): ⏰ Remind Me in the toolbar, Note › Remind Me… (⇧⌘R), and the note list's context menu. The panel has quick choices (Later today 18:00 or in 3 hours if it's past 15:00; Tomorrow 09:00; This weekend Sat 09:00; Next week Mon 09:00), a date and time field, Repeat, Message, Cancel and Set Reminder. A note that already has a reminder opens the same panel with Remove Reminder.
 - **Chip** under the title: "⏰ Fri 26 Dec, 18:00 · every week"; amber when due today, red when overdue, × removes. Clicking it opens the panel.
 - **Reminders list** (mockup "Reminders list"): a Library item with a count of overdue plus today's reminders, red when anything is overdue. Groups: Overdue (oldest first), Today, Upcoming (soonest first), then nothing further than that. Each row shows the title, the chip, the repeat and the notebook. Right-click: Done, Snooze, Edit, Remove.
 - **Notifications** (mockup "Notification"): `UNUserNotificationCenter`, one scheduled request per note with a reminder, identified by note id, rescheduled whenever the reminder changes or a sync brings a change. Title = note title, body = message (or the first line of the note if no message; neither for locked notes), subtitle = notebook and repeat. Actions: Open, Done, Snooze 10 Minutes, Snooze 1 Hour, Tomorrow 09:00 (the system shows them under a menu). Personal notes notify like any other; they're the user's own.

@@ -1,6 +1,7 @@
 # Study mode (flashcards and listening cards): design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup artifact, row "Reminders and study mode" (board MacStudy: Cards in a note, Review, Listening card).
 
 ## Why

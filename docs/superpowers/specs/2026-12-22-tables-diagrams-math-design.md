@@ -1,6 +1,7 @@
 # Tables, Mermaid diagrams and math: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup canvas, board MacTables, approved 2026-12-22.
 
 ## Intent and why
@@ -69,7 +70,7 @@ Mermaid and math (both apps): render in a web context (a hidden, offline `WKWebV
 ### Rendering service (Mac)
 
 - One `Renderer` actor owning a hidden `WKWebView` with bundled mermaid.min.js and katex (+fonts), loaded from the app bundle; no network (content rules block all requests). API: `render(kind, source, dark) async -> NSImage | error`. LRU cache of 200 renders by (kind, source, dark).
-- Export (Markdown) is unchanged; PDF/HTML export is out of scope.
+- Export (Markdown) is unchanged. PDF/HTML export has its own design and reuses this Renderer.
 
 ## Calls made after the builder check
 

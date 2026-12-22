@@ -1,6 +1,7 @@
 # Backlinks and version history: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockups: Waymark mockup canvas, row "Backlinks and version history" (boards MacBacklinks, MacHistory), approved 2026-12-22.
 
 ## Intent and why

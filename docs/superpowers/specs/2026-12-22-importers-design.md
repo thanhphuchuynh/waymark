@@ -1,6 +1,7 @@
 # Importers (Inkdrop, Obsidian, Markdown): design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup canvas, board MacImport ("Import, templates and tables" row), approved 2026-12-22.
 
 ## Intent and why
@@ -17,10 +18,10 @@ Win Inkdrop and Obsidian users at launch. Switching cost is the main thing stopp
 
 ## Non-goals
 
-- Notion, Evernote, Bear, Apple Notes (after launch).
+- Notion, Evernote, Bear (later). Apple Notes has its own design and comes first (shared rules, build order).
 - Two-way sync with Inkdrop or Obsidian, or watching a vault for changes.
 - Obsidian plugins' syntax (Dataview, Templater): kept as plain text.
-- Non-image attachments (PDF, audio): listed under "things to check", not imported.
+- Non-image attachments: audio files are imported as recordings once the media store accepts audio (personal/locked/audio design); PDFs and other files are listed under "things to check", not imported.
 
 ## Anti-goals
 

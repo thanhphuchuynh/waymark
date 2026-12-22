@@ -1,6 +1,7 @@
 # Personal space, locked notes, audio recordings and text in images: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockups: Waymark mockup artifact, row "Personal space, locked notes, audio and images" (boards MacLocked, MacAudio, MacImages).
 
 ## Why

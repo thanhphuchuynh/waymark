@@ -1,6 +1,7 @@
 # Export to PDF and HTML: design
 
 Status: approved 2026-12-22
+Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: Waymark mockup artifact, row "Reminders, study mode and export" (board MacExport, format PDF / HTML).
 
 ## Why
