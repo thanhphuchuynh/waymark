@@ -1,6 +1,6 @@
 # Waymark for iPhone: design
 
-Status: draft, awaiting approval (revised after the user chose a sync server)
+Status: approved 2026-12-22
 Mockup: Waymark mockup canvas, board iOSApp ("Waymark for iPhone" row), approved 2026-12-22.
 
 ## Intent and why

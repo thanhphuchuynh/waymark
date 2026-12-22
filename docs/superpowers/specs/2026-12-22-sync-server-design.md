@@ -1,6 +1,6 @@
 # Waymark sync server (self-hosted): design
 
-Status: draft, awaiting approval (builder-check points settled)
+Status: approved 2026-12-22
 Mockup: Waymark mockup canvas, board ServerSync ("Waymark for iPhone and the sync server" row), approved 2026-12-22.
 
 ## Intent and why
