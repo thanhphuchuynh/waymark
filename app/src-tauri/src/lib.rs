@@ -39,7 +39,8 @@ impl<R: Runtime> waymark_runtime::Listener for Refresh<R> {
 }
 
 /// Note files that couldn't be read when the app opened the vault.
-#[tauri::command]
+/// Async: a sync round holds the vault lock while it talks to the server.
+#[tauri::command(async)]
 fn vault_problems(v: tauri::State<commands::VaultState>) -> Vec<String> {
     v.lock()
         .map(|v| v.unreadable().to_vec())
@@ -98,8 +99,12 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         app.state::<Rt>().start();
         Ok(())
     });
-    let b = b.register_uri_scheme_protocol("wm-img", |ctx, req| {
-        serve_image(ctx.app_handle(), req.uri().path())
+    // Off the main thread: reading an image waits for the vault lock, held during sync rounds.
+    let b = b.register_asynchronous_uri_scheme_protocol("wm-img", |ctx, req, responder| {
+        let app = ctx.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            responder.respond(serve_image(&app, req.uri().path()));
+        });
     });
     b.invoke_handler(tauri::generate_handler![
         commands::add_image,

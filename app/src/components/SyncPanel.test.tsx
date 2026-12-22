@@ -79,6 +79,17 @@ const signInForm = async () => {
 }
 const signedIn = () => { vault.sync.status = { ...vault.sync.status, server: 'https://notes.example.com', user: 'alice', lastSync: Date.now() } }
 
+test('cancelling the confirmation keeps the folder device', async () => {
+  vault.sync.status = { ...vault.sync.status, folder: '/shared' }
+  vault.sync.devices = [{ id: 'old', name: 'Old-PC', lastSeen: Date.now(), thisDevice: false }]
+  // The dialog plugin's confirm() is async in the real app.
+  vi.spyOn(window, 'confirm').mockResolvedValue(false as never)
+  render(() => <SyncPanel onClose={() => {}} />)
+  fireEvent.click(await screen.findByLabelText('Forget Old-PC'))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(calls('sync_forget_device')).toHaveLength(0)
+})
+
 test('signing_in_to_a_server_with_a_setup_code_shows_the_recovery_key_once', async () => {
   let closed = false
   render(() => <SyncPanel onClose={() => (closed = true)} />)

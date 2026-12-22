@@ -105,8 +105,11 @@ export default function SyncPanel(props: { onClose: () => void }) {
                     <span style={{ flex: 1 }}>{d.name}{d.thisDevice ? ' (this computer)' : ''} <span style={{ color: 'var(--muted)' }}>· {ago(d.lastSeen)}</span></span>
                     <Show when={!d.thisDevice}>
                       <button class="icon-btn" aria-label={`Forget ${d.name}`} title="Remove its files from the sync folder"
-                        onClick={() => window.confirm(`Forget ${d.name}? Its sync files are removed; if it syncs again it starts over from a snapshot.`)
-                          && act(async () => { await api.syncForgetDevice(d.id); await refetchDevices() })}>×</button>
+                        onClick={async () => {
+                          // The dialog plugin makes confirm() async in the app: always await it.
+                          if (await window.confirm(`Forget ${d.name}? Its sync files are removed; if it syncs again it starts over from a snapshot.`))
+                            act(async () => { await api.syncForgetDevice(d.id); await refetchDevices() })
+                        }}>×</button>
                     </Show>
                   </div>
                 )}</For>
