@@ -32,7 +32,8 @@ Waymark notes already link to each other with `[[Title]]`, but a note can't tell
 - Core in Rust (`crates/core`), exposed to Swift through `crates/ffi` (UniFFI) and to the Tauri app through its commands. Same rules as before: UTF-16 offsets, the `vault.lock` single writer, tests never touch the real vault.
 - Loro 1.21 is the note format. Notes written before this change have no timestamps in their history.
 - Mac: macOS 15+, SwiftUI/AppKit, the styled TextKit 2 editor from Mac Plan 3. Tauri: SolidJS + CodeMirror.
-- Agent edits are already recorded per note (`AgentEdit`, last 20).
+- Agent edits are already recorded per note (`AgentEdit`, last 20); history does not depend on them.
+- Devices still on an older Waymark keep writing undated changes after this ships.
 
 ## Approaches
 
@@ -54,15 +55,21 @@ Picked 1: the data is already there; only the core needs to learn to read it.
 
 ### History (core)
 
-- New notes and every note loaded for writing call `set_record_timestamp(true)` and a change merge interval of 5 minutes, so one "version" is a run of edits by one device with no gap over 5 minutes.
-- Each device writes with a stable Loro peer id derived from its device id (already in the vault), so a change can be traced to a device name. The `vault.lock` guarantees only one writer per device at a time.
-- `history(id) -> Vec<Version>`, newest first, at most 200: `Version { version, at: Option<i64>, device: Option<String>, agent: Option<String>, added: u32, removed: u32 }`.
-  - `version` is the existing version token (frontiers), so `body_at(version)` already returns its text.
-  - `at` is the change's timestamp; `None` for history from before this change, which is shown as one "Earlier" entry.
-  - `device` is the device name for that peer (from the vault's device list); `None` if unknown.
-  - `agent` is set when an `AgentEdit` record of this note falls inside that version's time span.
-  - `added/removed` are line counts against the version before it.
-- `restore(id, version)`: sets the body to `body_at(version)` as a new edit (today's text stays as the version before it). Title, tags and status are untouched. Restoring clears no agent marks by itself; if the restored text drops an agent's lines, their tints go away as with any edit.
+Facts this design has to live with (checked against Loro 1.21 and the current code):
+- Every load of a note gets a random Loro peer id, and edits typed against an older base go through a `fork_at` copy with yet another random peer. Reusing a peer id across sessions is unsafe (a restored backup or a copied data folder would reuse op ids), so peers stay random.
+- A merged Loro change keeps only its first timestamp, in seconds. Loro never merges changes whose commit messages differ.
+- The device id lives in `sync.json` and is empty until the first sync; device names come from sealed sync files.
+
+So:
+- **Timestamps:** every note doc (new, loaded, or forked for an edit) calls `set_record_timestamp(true)`. Loro's merge interval stays at its default; grouping is done when history is read.
+- **Who:** each note doc gets a `peers` map (peer id → this computer's name, e.g. "MacBook Pro"), written by the core the first time a doc, or a fork of it, writes in a session. It syncs with the note. A few bytes per session per note. Unknown peers (older clients, pre-change history) have no name.
+- **Agents:** edits made for an agent (the tool path, and `apply_changes` from the agent endpoint) are committed with the commit message `agent:<name>`, so they never merge with the user's typing and are attributed exactly. `AgentEdit` records are not used for this.
+- **Grouping into versions** happens in `history(id)`: all changes, from any peer, sorted by time; a new version starts when the gap to the previous change is over 5 minutes, when the author changes (device or agent), or at a day boundary. Undated changes (older clients) join the next dated change in causal order; undated changes before any dated one form a single "Earlier" version.
+- **What a version's text is:** the note as it stood at the end of that version, meaning all changes from any device up to that point (the version vector of every change in it and before it). That is what "the note at 10:15" means to a person, including edits other devices had made by then.
+- `history(id) -> Vec<Version>`, newest first, at most 200 (older ones are reached with a `before` cursor: "Show older versions"): `Version { version, at: Option<i64>, device: Option<String>, agent: Option<String>, added: u32, removed: u32 }`.
+  - `version` is a version token `body_at(version)` accepts.
+  - `added/removed` are line counts against the previous version in the list (the one just older).
+- `restore(id, version)`: sets the body to `body_at(version)` as one new edit by this device. Today's text stays as the version before it; edits made since (on any device) are dropped from the current text but stay in history. Title, tags and status are untouched.
 - Diff for the right pane: `diff_lines(old, new) -> Vec<DiffLine { kind: same|added|removed, text }>`, line-based, in the core so both apps show the same thing. "Highlight changes since this version" compares the chosen version with the current text.
 
 ### Mac app
@@ -82,6 +89,14 @@ Picked 1: the data is already there; only the core needs to learn to read it.
 - History with only one version: the list shows it and Restore is disabled.
 - Pre-change notes: an "Earlier" entry with no time or device.
 - The note changes (sync or agent) while the history sheet is open: the list refreshes; the chosen version stays chosen.
+
+## Calls made after the builder check
+
+- Peers stay random; device names travel in a per-note `peers` map instead (no device id needed, works in vaults that never synced).
+- Agent versions are marked by commit message, not by matching `AgentEdit` times.
+- Versions are grouped when history is read (5-minute gap, author change, day boundary), not by Loro's merge interval, so the editor's fork path doesn't fragment the list.
+- A version's text includes every device's edits up to that time; restoring drops later edits from the current text only.
+- Undated changes from older clients fold into the next dated version.
 
 ## Left to the builder
 
