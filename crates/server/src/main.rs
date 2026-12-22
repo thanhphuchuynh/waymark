@@ -23,8 +23,18 @@ fn run(args: &[&str]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
     match *args {
         [] | ["serve"] => {
-            Config::from_env()?;
-            return Err("serving is not built yet".into());
+            let cfg = Config::from_env()?;
+            if cfg.domain.is_some() {
+                return Err("HTTPS (WAYMARK_DOMAIN) is not built yet; \
+                            run behind a proxy with WAYMARK_BEHIND_PROXY=1"
+                    .into());
+            }
+            let addr = std::net::SocketAddr::new(cfg.bind, cfg.port);
+            tokio::runtime::Runtime::new()?.block_on(async {
+                let listener = tokio::net::TcpListener::bind(addr).await?;
+                eprintln!("waymark-server: listening on http://{addr}");
+                waymark_server::serve(listener, cfg).await
+            })?;
         }
         ["add-user", name] => {
             let code = open()?.add_user(name)?;

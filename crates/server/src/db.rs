@@ -97,13 +97,13 @@ pub struct Db {
     secret: [u8; 32],
 }
 
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("the system's random source failed");
     bytes
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -151,24 +151,33 @@ impl Db {
         self.data_dir.join("users").join(id.to_string())
     }
 
-    /// What is stored instead of a setup code. Case and dashes don't matter.
+    /// What is stored instead of a setup code. Typed codes are read the
+    /// Crockford way: case, spaces and dashes don't matter, O is 0, I and L are 1.
     pub fn setup_code_hash(&self, code: &str) -> [u8; 32] {
+        let code: String = code
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| match c.to_ascii_uppercase() {
+                'O' => '0',
+                'I' | 'L' => '1',
+                c => c,
+            })
+            .collect();
         Sha256::new()
             .chain_update(self.secret)
-            .chain_update(code.replace('-', "").to_ascii_uppercase())
+            .chain_update(code)
             .finalize()
             .into()
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic mid-call rolled its transaction back; the connection is fine.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Returns the one-time setup code; only its hash is kept.
     pub fn add_user(&self, name: &str) -> Result<String> {
-        let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-';
-        if !(1..=32).contains(&name.len()) || !name.bytes().all(ok) {
+        if !valid_name(name) {
             return Err(Error::BadName);
         }
         let code = new_setup_code();
@@ -245,6 +254,11 @@ impl Db {
         let id = user_id(&conn, name)?;
         Ok(conn.execute("DELETE FROM devices WHERE user_id = ?1", [id])?)
     }
+}
+
+pub fn valid_name(name: &str) -> bool {
+    let ok = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-';
+    (1..=32).contains(&name.len()) && name.bytes().all(ok)
 }
 
 fn user_id(conn: &Connection, name: &str) -> Result<i64> {
