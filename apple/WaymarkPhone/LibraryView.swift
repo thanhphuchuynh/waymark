@@ -74,7 +74,7 @@ struct LibraryView: View {
             .navigationDestination(for: Route.self) { r in
                 switch r {
                 case .list(let item): NoteListView(browser: browser, item: item, path: $path)
-                case .note(let id): NoteView(browser: browser, id: id)
+                case .note(let id): NoteView(browser: browser, id: id) { path.append(.note($0)) }
                 }
             }
             .alert("New Notebook", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {

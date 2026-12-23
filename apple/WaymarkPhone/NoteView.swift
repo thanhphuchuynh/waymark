@@ -1,15 +1,21 @@
 import SwiftUI
 import WaymarkKit
 
-/// One note: its title and a plain body editor, saved through the browser as the Mac does.
+/// One note: its title and the styled body editor, saved through the browser as the Mac does.
 struct NoteView: View {
     let browser: Browser
     let id: String
+    /// Shows another note (a tapped wiki link).
+    var open: (String) -> Void = { _ in }
 
     var body: some View {
         Group {
             if let note = browser.openNote, note.meta.id == id {
-                NoteEditor(note: note, browser: browser)
+                VStack(alignment: .leading, spacing: 0) {
+                    TitleField(note: note, browser: browser)
+                    PhoneEditor(browser: browser, noteId: id, onOpenNote: open)
+                }
+                .toolbar { NoteToolbar(note: note.meta, browser: browser) }
             } else {
                 ProgressView()
             }
@@ -19,37 +25,129 @@ struct NoteView: View {
     }
 }
 
-private struct NoteEditor: View {
+/// The note's title, saved as you type. Seeded once: a second appear (a cancelled swipe back)
+/// mustn't put an older title over typing.
+private struct TitleField: View {
     let note: NoteWithVersion
     let browser: Browser
     @State private var title = ""
-    @State private var text = ""
     @State private var seeded = false
-    @FocusState private var titleFocused: Bool
+    @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            TextField("Untitled", text: $title)
-                .font(.title.bold())
-                .focused($titleFocused)
-                .accessibilityIdentifier("title")
-                .padding(.horizontal)
-                .onChange(of: title) { _, t in
-                    if titleFocused, t != note.meta.title { browser.queueTitle(t, for: note.meta.id) }
+        TextField("Untitled", text: $title)
+            .font(.title.bold())
+            .focused($focused)
+            .accessibilityIdentifier("title")
+            .padding(.horizontal)
+            .onChange(of: title) { _, t in
+                if focused, t != note.meta.title { browser.queueTitle(t, for: note.meta.id) }
+            }
+            .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
+            .onAppear {
+                guard !seeded else { return }
+                seeded = true
+                title = note.meta.title
+                if note.meta.title.isEmpty && note.body.isEmpty { focused = true }
+            }
+    }
+}
+
+/// Status, and a More menu with tags, notebook, pin, info and trash (the Mac's toolbar).
+private struct NoteToolbar: ToolbarContent {
+    let note: NoteMeta
+    let browser: Browser
+    @Environment(\.dismiss) private var dismiss
+    @State private var tagsOpen = false
+    @State private var infoOpen = false
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Menu {
+                Picker("Status", selection: Binding(get: { note.status }, set: { s in Task { await browser.setStatus(s) } })) {
+                    Text("None").tag(NoteStatus?.none)
+                    ForEach(noteStatuses, id: \.self) { s in Label(s.label, systemImage: s.icon).tag(NoteStatus?.some(s)) }
                 }
-            TextEditor(text: $text)
-                .accessibilityIdentifier("body")
-                .padding(.horizontal, 12)
-                // The first change is loading the note's own text: no edit to send.
-                .onChange(of: text) { _, t in browser.type(text: t, in: note.meta.id) }
+            } label: {
+                Label(note.status?.label ?? "No status", systemImage: note.status?.icon ?? "circle")
+                    .foregroundStyle(note.status?.color ?? .secondary)
+            }
+            .accessibilityLabel("Status")
+
+            Menu {
+                Button(note.pinned ? "Unpin" : "Pin", systemImage: note.pinned ? "pin.slash" : "pin") {
+                    Task { await browser.setPinned(!note.pinned) }
+                }
+                Button("Tags…", systemImage: "number") { tagsOpen = true }
+                Menu("Move to Notebook", systemImage: "folder") {
+                    Button("Inbox") { Task { await browser.move(toNotebook: nil) } }
+                    ForEach(flatNotebooks(browser.library.notebooks), id: \.0.id) { book, depth in
+                        Button(String(repeating: "   ", count: depth) + book.name) { Task { await browser.move(toNotebook: book.id) } }
+                    }
+                }
+                Button("Note Info", systemImage: "info.circle") { infoOpen = true }
+                Divider()
+                if note.trashed {
+                    Button("Restore", systemImage: "arrow.uturn.backward") { Task { await browser.restore() } }
+                } else {
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                        Task { await browser.trash(); dismiss() }
+                    }
+                }
+            } label: { Label("More", systemImage: "ellipsis.circle") }
+            .sheet(isPresented: $tagsOpen) { TagEditor(tags: note.tags) { t in Task { await browser.setTags(t) } } }
+            .sheet(isPresented: $infoOpen) { NoteInfo(note: note, books: browser.library.notebooks) }
         }
-        .onAppear {
-            // Only once: a second appear (a cancelled swipe back) mustn't put older text over typing.
-            guard !seeded else { return }
-            seeded = true
-            title = note.meta.title
-            text = note.body
-            if note.meta.title.isEmpty && note.body.isEmpty { titleFocused = true }
+    }
+}
+
+private struct TagEditor: View {
+    @State var tags: [String]
+    let save: ([String]) -> Void
+    @State private var new = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(tags, id: \.self) { Text("#\($0)") }
+                    .onDelete { tags.remove(atOffsets: $0); save(tags) }
+                TextField("Add tag", text: $new)
+                    .textInputAutocapitalization(.never)
+                    .onSubmit {
+                        let t = new.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                        if !t.isEmpty, !tags.contains(t) { tags.append(t); save(tags) }
+                        new = ""
+                    }
+            }
+            .navigationTitle("Tags")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
         }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct NoteInfo: View {
+    let note: NoteMeta
+    let books: [Notebook]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LabeledContent("Created", value: date(note.createdAt))
+                LabeledContent("Edited", value: date(note.updatedAt))
+                LabeledContent("Notebook", value: flatNotebooks(books).first { $0.0.id == note.notebookId }?.0.name ?? "Inbox")
+            }
+            .navigationTitle("Note Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func date(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
     }
 }
