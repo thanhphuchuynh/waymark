@@ -20,7 +20,7 @@ The user lives in Apple Notes on iPhone and Mac and is switching to Waymark. Swi
 ## Non-goals
 
 - Two-way sync with Apple Notes, or keeping them in step after the import.
-- Notes locked with a password in Apple Notes (skipped and listed; unlock them in Notes first).
+- Notes locked with a password in Apple Notes (skipped and listed; remove the lock in Notes first, unlocking isn't enough).
 - Notes that exist only on an iPhone ("On My iPhone"): the Mac doesn't have them; move them to iCloud first (the Connect step says so).
 - Importing on Windows, Linux or iPhone. Imported notes reach the phone by sync.
 - Apple Notes' own audio transcripts (Waymark transcribes the recording again on the Mac).
@@ -92,7 +92,7 @@ The user chose (a) with (b) as the fallback.
 ## Constraints
 
 - macOS only, in the Mac app.
-- Tests use synthetic fixture databases built from the community schema (committed, small, no personal data) and never read the real Notes container. They prove the code follows that schema, not what Notes writes.
+- Tests use synthetic fixture databases built from the community schema (small, no personal data; see Calls made while building) and never read the real Notes container. They prove the code follows that schema, not what Notes writes.
 - So the import isn't done until a manual check on the user's own Mac (my call): a "Preview only" run against their real Notes, which reads and counts but creates nothing, compared with what Notes shows (note and folder counts, a few notes with checklists, tables, scans, recordings). Mismatches become fixtures (rebuilt synthetically, never copied from personal notes).
 - Reading must work on macOS 15 and later (the Mac app's minimum; the user's Mac runs a newer version). File › Export as › Markdown exists only on macOS 26 and later, so on 15 the fallback link is hidden.
 
@@ -112,3 +112,4 @@ The user chose (a) with (b) as the fallback.
 - Importing takes about 30 ms a note (around 40 seconds for 1,300 notes), with a progress bar and Cancel.
 - Things to check about notes that were never created (locked, unreadable) have no "Open" button.
 - An import with anything to check saves the import log note by itself, so opening one item doesn't lose the list.
+- Test databases are synthetic but mostly not committed: the Rust tests build them at test time, and the Swift tests use one small committed `Fixtures/NoteStore.sqlite`.

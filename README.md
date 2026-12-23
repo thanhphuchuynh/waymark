@@ -31,7 +31,7 @@ Builds are **not code-signed yet**. Signing costs money every year, and we'll ad
 
 On a Mac, choose **File › Import…** (⇧⌘I). The **Apple Notes** tab goes Connect, Preview, Done; nothing is created until you press Import. It only reads: Apple Notes' data is never changed.
 
-**Before you start.** Notes that are only on your iPhone ("On My iPhone") aren't on the Mac: move them to iCloud first. Unlock password-protected notes in Notes, or they are skipped.
+**Before you start.** Notes that are only on your iPhone ("On My iPhone") aren't on the Mac: move them to iCloud first. Password-protected notes are skipped, even while unlocked: remove the lock first (in Notes, the note's lock menu › Remove Lock).
 
 **Permission.** macOS protects Notes' data, and may ask to let Waymark "access data from other apps". If it refuses, open **System Settings › Privacy & Security › Full Disk Access**, turn on **Waymark**, and choose **Try Again**. Because the app isn't signed, you may be asked again after an update.
 
