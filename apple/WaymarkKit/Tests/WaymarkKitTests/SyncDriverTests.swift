@@ -39,19 +39,58 @@ import Testing
 
 // MARK: The library's side
 
-/// Going to the background: typing still queued in a window reaches the disk before iOS may
-/// end the app (dropping the library without `shutdown` stands in for that).
+/// Going to the background: typing still queued in a window reaches the note's file on disk
+/// before iOS may end the app. Read while the library is open: closing it would save anyway.
 @MainActor @Test func backgroundSaveWritesQueuedTyping() async throws {
     let dir = tempVault()
-    var lib: Library? = await openLibrary(dir)
-    var b: Browser? = Browser(library: lib!)
-    await b!.createNote()
-    let id = try #require(b!.selectedNoteId)
-    b!.type(text: "last words", in: id)  // queued, not sent yet
-    await lib!.saveNow()
-    b = nil; lib = nil
-    let again = await openLibrary(dir)
-    #expect(try await body(again, id) == "last words")
+    let lib = await openLibrary(dir)
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: "first")
+    try await Task.sleep(for: .milliseconds(700))  // the 500 ms autosave has written "first"
+    b.type(text: "last words", in: id)  // queued, not sent yet
+    await lib.saveNow()
+    #expect(try noteFile(dir, id).contains("last words"))
+}
+
+/// The note's file as the core wrote it (a Loro snapshot: the text is in it as UTF-8).
+func noteFile(_ dir: URL, _ id: String) throws -> String {
+    let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)!
+    let url = try #require(files.compactMap { $0 as? URL }.first { $0.lastPathComponent == "\(id).loro" })
+    return String(decoding: try Data(contentsOf: url), as: UTF8.self)
+}
+
+/// Going to the background while a phase still waits on the network (here a slow round): the
+/// save starts at once, not after that phase.
+@MainActor @Test func backgroundSaveDoesNotWaitForAPhaseOnTheNetwork() async throws {
+    let dir = tempVault()
+    let lib = await openLibrary(dir)
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    let slow = Task { await lib.round { _ in Thread.sleep(forTimeInterval: 3) } }
+    try await Task.sleep(for: .milliseconds(50))
+    let runner = SyncRunner(library: lib)
+    runner.phase(.launch)  // its round waits for the slow one
+    try await Task.sleep(for: .milliseconds(50))
+    b.type(text: "last words", in: id)
+    let started = Date.now
+    runner.phase(.background)
+    let save = try #require(runner.saving, "the save waits behind the launch phase")
+    await save.value
+    #expect(Date.now.timeIntervalSince(started) < 1)
+    #expect(try noteFile(dir, id).contains("last words"))
+    await slow.value
+}
+
+/// Once the app is going to the background, the 1 s tick can't start another round.
+@MainActor @Test func backgroundStopsTheTickAtOnce() async throws {
+    let runner = SyncRunner(library: await openLibrary())
+    await runner.phase(.launch).value
+    #expect(runner.ticking)
+    runner.phase(.background)
+    #expect(!runner.ticking)
 }
 
 /// Two Macs-in-a-test syncing through one folder (keychain off).
@@ -134,8 +173,11 @@ private func waitForReload(_ b: Browser) async -> Browser.Reload? {
     try await Task.sleep(for: .milliseconds(50))
     let reopen = Task { try await lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "iPhone")) }
     try await Task.sleep(for: .milliseconds(50))
-    await lib.syncTick()  // skipped while reopening, not queued on the old session
+    // Skipped while reopening, not queued on the old session.
+    #expect(await lib.round { _ in Issue.record("a round ran while the vault reopened") } == nil)
+    await lib.syncNow()
     await round.value
     try await reopen.value
     #expect(lib.phase != .vaultInUse)
+    #expect(lib.lastError == nil)
 }

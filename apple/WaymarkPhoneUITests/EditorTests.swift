@@ -51,12 +51,12 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(body.value as? String, typed)
     }
 
-    /// Mid-typing to the Home Screen, then iOS ends the app: the text is still there.
+    /// Mid-typing to the Home Screen, then iOS ends the app at once: the text is still there.
+    /// (The 500 ms autosave may also have written it: `backgroundSaveWritesQueuedTyping` is the exact check.)
     func testTypingSurvivesGoingToTheBackground() {
         newNote("Away", body: "last words")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
-        sleep(1)
         app.terminate()
         launch()
         app.staticTexts["Inbox"].tap()

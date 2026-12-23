@@ -30,7 +30,7 @@ public final class Library {
     @ObservationIgnored private var store: VaultStore?
     @ObservationIgnored private var location: (URL, Bool, SessionOptions?)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
-    @ObservationIgnored private var inFlight: Task<Void, Never>?
+    @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
     @ObservationIgnored private var reopening = false
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
 
@@ -142,7 +142,8 @@ public final class Library {
 
     public func syncNow() async {
         syncing = true
-        do { _ = try await runNetwork { try $0.syncNow() } } catch { lastError = String(describing: error) }
+        await inFlight?.value  // a timer's round already running: this one after it
+        if case .failure(let e) = await round({ _ = try $0.syncNow() }) { lastError = String(describing: e) }
         await refresh()
         syncing = false
     }
@@ -157,15 +158,21 @@ public final class Library {
     }
 
     /// A round if one is due: 5 s after an edit pause, every 30 s, or when the server said so.
-    public func syncTick() async { await round { $0.syncTick() } }
+    public func syncTick() async {
+        guard canSync else { return }  // every second: not even a hop to the core without a target
+        await round { $0.syncTick() }
+    }
+
+    /// Set up, with its key (none if the phone was locked as the vault opened).
+    private var canSync: Bool { sync.map { ($0.folder != nil || $0.server != nil) && !$0.locked } ?? false }
 
     /// A round now, for launch, foreground, background and refresh. Errors show in the sync
     /// line as usual, never as an alert; with no key (the phone was locked as the vault
     /// opened) there's nothing to do.
     public func syncRound() async {
         await inFlight?.value  // a tick's round may have started before the last save
-        guard let s = sync, s.folder != nil || s.server != nil, !s.locked else { return }
-        await round { _ = try? $0.syncNow() }
+        guard canSync else { return }
+        await round { _ = try $0.syncNow() }
     }
 
     /// Opens (`true`) or closes the server events connection.
@@ -173,12 +180,17 @@ public final class Library {
 
     /// One round at a time, and none while the vault reopens: a round holds the session it
     /// started on, so reopening waits for it (`reopen`) rather than find the vault in use.
-    func round(_ body: @escaping @Sendable (Session) -> Void) async {
-        guard !reopening, inFlight == nil else { return }
-        let t = Task { _ = try? await runNetwork(body) }
+    /// Nil when skipped.
+    @discardableResult
+    func round(_ body: @escaping @Sendable (Session) throws -> Void) async -> Result<Void, Error>? {
+        guard !reopening, inFlight == nil else { return nil }
+        let t = Task { () -> Result<Void, Error> in
+            do { try await runNetwork(body); return .success(()) } catch { return .failure(error) }
+        }
         inFlight = t
-        await t.value
+        let r = await t.value
         inFlight = nil
+        return r
     }
 
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {

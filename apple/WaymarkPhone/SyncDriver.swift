@@ -3,20 +3,27 @@ import UIKit
 import WaymarkKit
 
 /// Saves and syncs as the app opens, comes back and goes to the background, and when iOS
-/// wakes it for a refresh (`SyncSchedule` decides what; this does it).
+/// wakes it for a refresh. `SyncRunner` does the work; this adds what only iOS has.
 @MainActor
 final class SyncDriver {
     static let refreshTask = "app.waymark.ios.sync"
 
     let library = Library()
-    private var schedule = SyncSchedule()
+    private var runner: SyncRunner!
     private var opening: Task<Void, Never>?
-    /// Phases run one after another: a quick return must not undo what it just started.
-    private var queue: Task<Void, Never>?
-    private var ticker: Task<Void, Never>?
     /// The vault opened while the phone was locked: its sync key couldn't be read.
     private var openedLocked = false
     private var background = UIBackgroundTaskIdentifier.invalid
+    /// The refresh task was reported finished (its expiry and its end can race).
+    private var refreshDone = true
+
+    init() {
+        runner = SyncRunner(library: library, prepare: { [unowned self] p in await self.prepare(p) }, scheduleRefresh: {
+            let r = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
+            r.earliestBeginDate = .now.addingTimeInterval(15 * 60)
+            try? BGTaskScheduler.shared.submit(r)  // fails on the simulator
+        })
+    }
 
     /// Call before launch ends (iOS wants refresh handlers registered by then).
     func registerRefresh() {
@@ -47,46 +54,18 @@ final class SyncDriver {
                 MainActor.assumeIsolated { self.endBackground() }
             }
         }
-        let previous = queue
-        let task = Task {
-            await previous?.value
-            await open()
-            await perform(p)
-        }
-        queue = task
+        let task = runner.phase(p)
+        if p == .background { Task { await task.value; endBackground() } }
         return task
     }
 
-    private func perform(_ p: SyncSchedule.Phase) async {
+    private func prepare(_ p: SyncSchedule.Phase) async -> Bool {
+        await open()
+        guard p == .launch || p == .foreground else { return true }
         // iOS can build the window during a background launch: not a reason to go online.
-        if p == .launch || p == .foreground, UIApplication.shared.applicationState == .background { return }
-        let actions = schedule.phase(p)
-        if actions.contains(.eventsOn) { await readKeyAgain() }
-        for a in actions {
-            // An expired refresh: stop before the next step (a round already running finishes).
-            if Task.isCancelled { break }
-            switch a {
-            case .saveNow: await library.saveNow()
-            case .syncNow: await library.syncRound()
-            case .eventsOn: await library.setForeground(true)
-            case .eventsOff: await library.setForeground(false)
-            case .startTicking:
-                ticker?.cancel()
-                ticker = Task {
-                    // The runtime's rules decide whether a round is due (30 s, 5 s after typing).
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(1))
-                        await library.syncTick()
-                    }
-                }
-            case .stopTicking: ticker?.cancel(); ticker = nil
-            case .scheduleRefresh:
-                let r = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
-                r.earliestBeginDate = .now.addingTimeInterval(15 * 60)
-                try? BGTaskScheduler.shared.submit(r)  // fails on the simulator
-            }
-        }
-        if p == .background { endBackground() }
+        if UIApplication.shared.applicationState == .background { return false }
+        await readKeyAgain()
+        return true
     }
 
     private func endBackground() {
@@ -105,14 +84,20 @@ final class SyncDriver {
 
     private func refresh(_ task: BGTask) {
         let work = phase(.refresh)
+        refreshDone = false
+        let finish = { @MainActor [unowned self] (ok: Bool) in
+            guard !refreshDone else { return }
+            refreshDone = true
+            task.setTaskCompleted(success: ok)
+        }
         // Out of time: tell iOS now, without waiting for a round still on the network.
         task.expirationHandler = { @Sendable in
             work.cancel()
-            task.setTaskCompleted(success: false)
+            Task { @MainActor in finish(false) }
         }
         Task {
             await work.value
-            if !work.isCancelled { task.setTaskCompleted(success: true) }
+            finish(!work.isCancelled)
         }
     }
 }
