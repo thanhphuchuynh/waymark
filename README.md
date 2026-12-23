@@ -27,6 +27,30 @@ Builds are **not code-signed yet**. Signing costs money every year, and we'll ad
 - **Windows (`.msi` or `.exe`):** if SmartScreen appears, click **More info**, then **Run anyway**.
 - **Linux:** use the AppImage (`chmod +x` it) or the `.deb`.
 
+## Import from Apple Notes
+
+On a Mac, choose **File › Import…** (⇧⌘I). The **Apple Notes** tab goes Connect, Preview, Done; nothing is created until you press Import. It only reads: Apple Notes' data is never changed.
+
+**Before you start.** Notes that are only on your iPhone ("On My iPhone") aren't on the Mac: move them to iCloud first. Unlock password-protected notes in Notes, or they are skipped.
+
+**Permission.** macOS protects Notes' data, and may ask to let Waymark "access data from other apps". If it refuses, open **System Settings › Privacy & Security › Full Disk Access**, turn on **Waymark**, and choose **Try Again**. Because the app isn't signed, you may be asked again after an update.
+
+**Preview** shows the counts, what is already imported and how many locked notes will be skipped. Choose whether notebooks go inside "From Apple Notes" or at the top level, whether to **Keep dates**, and whether to **Include Recently Deleted** (those go to Waymark's Trash).
+
+**What comes across:**
+
+- Folders become notebooks with the same nesting (one per account if you have more than one). Pins, dates and `#tags` are kept.
+- Formatting becomes Markdown, including checklists with their ticks. Tables become Markdown tables.
+- Photos, scans and drawings become images; HEIC and TIFF become JPEG. Images over 20 MB are skipped.
+- Recordings become cards you can play on the Mac and iPhone.
+- PDFs and other files are **not** imported. They are listed under **Things to check** with the note's name, as is anything else that couldn't be converted. When there is something to check, an import log note is saved in Inbox.
+
+Running it again adds only new notes; notes you already imported aren't updated. In the Tauri app's preview (Windows, Linux), lines typed one under another show merged into one paragraph; the text itself keeps the line breaks.
+
+**If reading fails,** or if you'd rather not give permission: on macOS 26 or later, export from Notes with **File › Export as › Markdown** and import that folder on the **Markdown files** tab. Folders and checklist ticks may be lost on the way, and the two routes don't recognise each other's notes, so using both can duplicate them.
+
+**Check against your own notes.** The reader follows an undocumented format, so check it once: open **File › Import… › Apple Notes**, stop at Preview, and compare the note and folder counts with Notes. Then import and spot-check a checklist, a table, a scan and a recording.
+
 ## Use it from Claude Code (or any MCP client)
 
 Download `waymark-mcp` for your OS from the same release and put it on your `PATH`. Then:

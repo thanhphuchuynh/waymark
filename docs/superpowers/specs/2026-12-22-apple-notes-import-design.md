@@ -101,3 +101,14 @@ The user chose (a) with (b) as the fallback.
 - The exact protobuf message definitions (start from the published community schemas Obsidian's Importer uses, checked against the fixtures).
 - How consecutive monospaced lines and nested lists are joined.
 - Progress reporting granularity.
+
+## Calls made while building
+
+- A top-level notebook already named "From Apple Notes" is reused, even if you made it by hand, so a second run doesn't create a twin.
+- If Notes keeps changing its database while Waymark copies it, the copy is retried, then the import stops and asks you to try again rather than risk dropping recent edits.
+- Nested items under a numbered item are indented three spaces, and a blank line separates a list or quote from the plain line after it.
+- `#tags`, mentions and inline links that Notes stores as attachments become their text; hashtags also become tags.
+- Line breaks are kept as typed, so the Tauri preview (and any note there) shows consecutive lines as one paragraph.
+- Importing takes about 30 ms a note (around 40 seconds for 1,300 notes), with a progress bar and Cancel.
+- Things to check about notes that were never created (locked, unreadable) have no "Open" button.
+- An import with anything to check saves the import log note by itself, so opening one item doesn't lose the list.
