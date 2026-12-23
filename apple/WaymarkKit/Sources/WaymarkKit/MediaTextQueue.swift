@@ -90,11 +90,20 @@ public actor MediaTextQueue {
         case .audio:
             // A language that can't be transcribed here throws: no entry, and the card's Transcribe stays.
             guard transcriber.permitted else { return }
-            let file = FileManager.default.temporaryDirectory.appending(path: "transcribe-\(UUID().uuidString)")
+            let file = FileManager.default.temporaryDirectory.appending(path: "transcribe-\(UUID().uuidString).\(audioExtension(bytes))")
             defer { try? FileManager.default.removeItem(at: file) }
             try bytes.write(to: file)
             text = try await transcriber.file(file, language: RecordingSettings.language)
         }
         try await library?.run { try $0.setMediaText(noteId: noteId, hash: hash, text: text) }
     }
+}
+
+/// The file extension for audio the media store accepts: AVAsset (and so SFSpeech) finds no
+/// track in a file without one.
+func audioExtension(_ b: Data) -> String {
+    let h = [UInt8](b.prefix(12))
+    if h.count >= 12, h[4...7].elementsEqual("ftyp".utf8) { return "m4a" }
+    if h.count >= 12, h[0...3].elementsEqual("RIFF".utf8), h[8...11].elementsEqual("WAVE".utf8) { return "wav" }
+    return "mp3"   // the only other kind the store takes (ID3 or an MPEG frame)
 }

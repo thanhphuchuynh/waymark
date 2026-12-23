@@ -117,6 +117,41 @@ private func noteWithAudio(_ lib: Library) async throws -> (id: String, hash: St
     #expect(try await lib.run { try $0.missingMediaText() }.contains { $0.hash == hash })
 }
 
+/// Records whether the file the queue hands over has an audio track as AVAsset (and so
+/// SFSpeechURLRecognitionRequest) reads it.
+private final class TrackCheck: Transcriber, @unchecked Sendable {
+    let lock = NSLock()
+    var tracks: [Int] = []
+    var permitted: Bool { true }
+    func available(language: String) async -> Availability { .ready }
+    func live(language: String) -> LiveTranscription { FakeTranscriber().live(language: language) }
+    func file(_ url: URL, language: String) async throws -> MediaTextRecord {
+        let n = (try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count) ?? 0
+        lock.withLock { tracks.append(n) }
+        return .transcript(language: language, text: "x", words: [])
+    }
+}
+
+@MainActor @Test func queueHandsOverAReadableFile() async throws {
+    let lib = await openLibrary()
+    let b = Browser(library: lib)
+    await b.createNote()
+    let m4a = FileManager.default.temporaryDirectory.appending(path: "q-\(UUID().uuidString).m4a")
+    defer { try? FileManager.default.removeItem(at: m4a) }
+    try tone(m4a, settings: Recorder.m4aSettings(16000))
+    var text = ""
+    for data in [try Data(contentsOf: m4a), wav(seconds: 0.5)] {
+        let hash = try await lib.run { try $0.addMedia(bytes: data).hash }
+        text += "![](wm-audio://\(hash))\n"
+    }
+    await b.edit(text: text)
+    let check = TrackCheck()
+    let q = MediaTextQueue(library: lib, transcriber: check)
+    await q.backfill()
+    await q.idle()
+    #expect(check.lock.withLock { check.tracks } == [1, 1])
+}
+
 /// Real on-device speech: only where it's allowed and installed, never prompting.
 private let onDeviceSpeech = SFSpeechRecognizer.authorizationStatus() == .authorized
     && SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition == true
