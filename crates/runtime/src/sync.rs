@@ -713,10 +713,16 @@ impl Runtime {
     /// Copies this device's folder files to the server, then one round there so images upload.
     fn move_to_server(&self, folder: &str, url: &str, token: &str, master: &Key) -> Res<()> {
         let store = self.sync.store(url, token);
+        // Held for the whole move: a folder round during the image upload would send an edit
+        // to the folder only and leave a gap in this device's files on the server.
+        let mut active = self.sync.active.lock().unwrap();
         self.lock_vault()
             .move_sync(&FolderStore::new(Path::new(folder)), &store, master)
             .map_err(err)?;
         self.round(&store, master).map_err(err)?;
+        // Moved: no folder round may run before the caller activates the server.
+        // ponytail: if activation then fails, sync stays off until restart restores the config.
+        *active = None;
         Ok(())
     }
 

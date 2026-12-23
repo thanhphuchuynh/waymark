@@ -1192,3 +1192,32 @@ fn editing_goes_on_while_an_image_uploads() {
     assert_eq!(c.vault().lock().unwrap().image(&h).unwrap().0, png(5));
     assert_eq!(rt_titles(&c), ["typed meanwhile", "with image"]);
 }
+
+#[test]
+fn an_edit_during_the_moves_image_upload_reaches_the_server() {
+    let s = Server::spawn();
+    let (_f, _d, a, _ida) = folder_device();
+    s.slow_blobs.store(2000, Ordering::SeqCst);
+    let (a2, url, code) = (a.clone(), s.url(), s.code.clone());
+    let sign_in = std::thread::spawn(move || a2.server_sign_in(&url, USER, PASSWORD, Some(&code)));
+    let start = std::time::Instant::now();
+    while s.blob_puts.0.load(Ordering::SeqCst) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "no upload began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    note(&a, None, "typed meanwhile");
+    // What the background tick does 5 s after the edit.
+    let a3 = a.clone();
+    let tick = std::thread::spawn(move || a3.sync_now());
+    sign_in.join().unwrap().unwrap();
+    let _ = tick.join().unwrap();
+    s.slow_blobs.store(0, Ordering::SeqCst);
+    a.sync_now().unwrap();
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert!(
+        rt_titles(&c).contains(&"typed meanwhile".to_string()),
+        "{:?}",
+        rt_titles(&c)
+    );
+}
