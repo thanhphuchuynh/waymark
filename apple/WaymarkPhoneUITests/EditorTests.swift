@@ -107,4 +107,21 @@ final class EditorTests: XCTestCase {
         suggestion.tap()
         XCTAssertEqual(body.value as? String, "see [[Sync protocol]]")
     }
+
+    /// The suggestion row makes the keyboard's bar taller: the line being typed stays above it.
+    func testSuggestionsDoNotCoverTheTypedLine() {
+        newNote("Sync protocol")
+        back()
+        // Enough lines that the last one sits at the bottom. Its wiki link gives the line a frame.
+        newNote("A", body: String(repeating: "line\n", count: 25) + "[[Sync protocol]] [[syn")
+        let suggestion = app.buttons["Sync protocol"]
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
+        let line = body.links.firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        let above = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { line.frame.maxY <= suggestion.frame.minY }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [above], timeout: 5), .completed,
+                       "line \(line.frame) is under the suggestions \(suggestion.frame)")
+    }
 }

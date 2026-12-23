@@ -392,6 +392,20 @@ final class EditorHandle {
 final class EditorTextView: UITextView {
     var perform: (EditorAction) -> Void = { _ in }
     var pasteImages: ([Data]) -> Void = { _ in }
+    private var visibleHeight: CGFloat = 0
+
+    /// A taller keyboard bar (link suggestions) shrinks the view: keep the line being typed above it.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height - adjustedContentInset.bottom
+        defer { visibleHeight = h }
+        guard h < visibleHeight, isFirstResponder else { return }
+        DispatchQueue.main.async { [self] in
+            guard let end = selectedTextRange?.end else { return }
+            // The margin takes in the line's descenders, which reach past the caret.
+            scrollRectToVisible(caretRect(for: end).insetBy(dx: 0, dy: -8), animated: false)
+        }
+    }
 
     private static let keys: [(String, String, EditorAction)] = [
         ("b", "Bold", .bold), ("i", "Italic", .italic), ("k", "Link", .link),
