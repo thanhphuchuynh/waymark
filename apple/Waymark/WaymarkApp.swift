@@ -21,6 +21,7 @@ import WaymarkKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PreviewFile.clear()
         let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         Task {
             await library.open(dataDir: dir, keychain: keychain)
@@ -45,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let finish = {
             guard !replied else { return }
             replied = true
+            PreviewFile.clear()
             library.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }

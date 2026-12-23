@@ -6,6 +6,8 @@ extension NSAttributedString.Key {
     static let wmCheckbox = NSAttributedString.Key("wmCheckbox")
     /// `NSImage` (loaded) or `String` hash (loading) on a vault image reference.
     static let wmImage = NSAttributedString.Key("wmImage")
+    /// The `String` hash of a loaded image, next to its `wmImage`.
+    static let wmImageHash = NSAttributedString.Key("wmImageHash")
     /// `true` on a line an unreviewed agent edit wrote: tint plus a margin dot.
     /// `AudioCard` (loaded) or `String` hash (loading) on a recording reference.
     static let wmAudio = NSAttributedString.Key("wmAudio")

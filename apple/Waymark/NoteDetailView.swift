@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import WaymarkKit
 
@@ -9,6 +10,28 @@ struct NoteDetailView: View {
     @State private var editor = EditorController()
 
     var body: some View {
+        detail
+            .quickLookPreview($editor.preview)
+            .inspector(isPresented: Binding(get: { browser.panel != nil }, set: { if !$0 { browser.panel = nil } })) {
+                Group {
+                    switch browser.panel {
+                    case .image(let hash):
+                        if let id = browser.openNote?.meta.id {
+                            ImageViewerPanel(browser: browser, editor: editor, noteId: id, hash: hash).id(id + hash)
+                        }
+                    case .recording, nil:
+                        EmptyView()   // the recording's panel comes with playback
+                    }
+                }
+                .inspectorColumnWidth(min: 280, ideal: 340, max: 480)
+            }
+            // A removed reference takes its image off screen.
+            .onChange(of: browser.openNote?.body) { _, body in
+                if case .image(let hash) = browser.panel, imageRange(hash, in: body ?? "") == nil { browser.panel = nil }
+            }
+    }
+
+    @ViewBuilder private var detail: some View {
         if let note = browser.openNote {
             VStack(alignment: .leading, spacing: 0) {
                 TitleField(note: note, browser: browser)

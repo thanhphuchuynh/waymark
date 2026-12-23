@@ -16,6 +16,10 @@ public final class Browser {
     public let library: Library
     public var selection: SidebarItem = .allNotes
     public private(set) var query = ""
+    /// The search field's text (the list searches when it changes).
+    public var searchText = ""
+    /// The right panel: an image or a recording of the open note.
+    public var panel: SidePanel?
     public var searchAll = false
     public var sort: NoteSort {
         didSet { defaults.set(sort.rawValue, forKey: "sort") }
@@ -104,6 +108,7 @@ public final class Browser {
 
     public func selectNote(_ id: String?) async {
         await flush()
+        if id != selectedNoteId { panel = nil }
         selectedNoteId = id
         pendingReload = nil
         agentReview = nil
