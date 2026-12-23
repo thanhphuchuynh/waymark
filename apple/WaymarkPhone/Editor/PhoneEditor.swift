@@ -31,7 +31,8 @@ struct PhoneEditor: UIViewRepresentable {
         tv.linkTextAttributes = [:]   // the theme colours links; checkboxes stay clear under their box
         // Room on the left for the agent margin dot.
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 20, bottom: 24, right: 16)
-        tv.text = browser.openNote?.meta.id == noteId ? browser.openNote?.body ?? "" : ""
+        // The newest typed text, not the saved body: a rebuild while a save is queued keeps every keystroke.
+        tv.text = browser.latestText(for: noteId) ?? ""
         tv.delegate = context.coordinator
         tv.textLayoutManager?.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
@@ -72,6 +73,7 @@ struct PhoneEditor: UIViewRepresentable {
         var theme: PhoneTheme { PhoneTheme(fontSize: parent.fontSize) }
         private weak var tv: UITextView?
         private var lastText = ""
+        private var lastSent: String?           // the text last handed to the browser
         private var pending: NSRange?          // edited range (in the new text) waiting to restyle
         private var scheduled = false
         private var images: [String: UIImage] = [:]
@@ -83,8 +85,14 @@ struct PhoneEditor: UIViewRepresentable {
         func attach(_ tv: UITextView) {
             self.tv = tv
             lastText = tv.text
+            lastSent = tv.text
             let flush: @Sendable (Notification) -> Void = { [weak self] _ in
-                Task { @MainActor in await self?.parent.browser.flush() }
+                Task { @MainActor in
+                    // A word still being composed is committed and queued before the flush.
+                    self?.tv?.unmarkText()
+                    self?.changed()
+                    await self?.parent.browser.flush()
+                }
             }
             observers = [NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification,
                                                                 object: nil, queue: .main, using: flush)]
@@ -106,15 +114,20 @@ struct PhoneEditor: UIViewRepresentable {
 
         func textViewDidChange(_ tv: UITextView) { changed() }
 
+        /// Queues the text if it changed since it was last sent. Also runs on selection changes:
+        /// committing marked text (IME) can leave the text as it was, with no change callback.
         private func changed() {
-            guard let tv, tv.markedTextRange == nil else { return }
+            guard let tv, tv.markedTextRange == nil, tv.text != lastSent else { return }
+            lastSent = tv.text
             parent.browser.type(text: tv.text, in: parent.noteId)
             scheduleRestyle()
         }
 
         func textViewDidChangeSelection(_ tv: UITextView) {
+            guard tv.markedTextRange == nil else { return }
+            changed()
             // New typing starts plain: the restyle gives it its Markdown look.
-            if tv.markedTextRange == nil { tv.typingAttributes = theme.base }
+            tv.typingAttributes = theme.base
         }
 
         /// A text command as a normal, undoable edit that reaches the save queue like typing.
@@ -126,7 +139,7 @@ struct PhoneEditor: UIViewRepresentable {
             note(r, (e.insert as NSString).length)
             tv.replace(range, withText: e.insert)
             if let selection { tv.selectedRange = selection }
-            changed()   // sends nothing new if the text view already reported it
+            changed()   // nothing to send if the text view already reported it
         }
 
         // MARK: Links (wiki links, task boxes, URLs)

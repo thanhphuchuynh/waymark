@@ -33,6 +33,8 @@ public final class Browser {
     /// Per note: the text the core has from this window, and its version.
     @ObservationIgnored private var sent: [String: String] = [:]
     @ObservationIgnored private var versions: [String: String] = [:]
+    /// Per note: the newest text typed here, saved or still queued.
+    @ObservationIgnored private var typed: [String: String] = [:]
     /// Notes changed elsewhere while this window was typing in them: offer a reload after the next save.
     @ObservationIgnored private var stale: Set<String> = []
     @ObservationIgnored private var lastTyped = Date.distantPast
@@ -108,6 +110,7 @@ public final class Browser {
         guard id == selectedNoteId else { return }
         openNote = n
         sent[id] = n.body
+        typed[id] = nil
         versions[id] = n.version
         stale.remove(id)
         await loadReview(id)
@@ -144,6 +147,7 @@ public final class Browser {
     /// keystroke is never behind a note switch or a quit.
     public func type(text: String, in id: String) {
         lastTyped = .now
+        typed[id] = text
         enqueue { await self.send(id: id, text: text) }
     }
 
@@ -152,6 +156,12 @@ public final class Browser {
         guard let id = noteId ?? selectedNoteId else { return }
         type(text: text, in: id)
         await flush()
+    }
+
+    /// What an editor built now should show for note `id`: the newest text typed here (even if
+    /// its save is still queued), else the open note's body.
+    public func latestText(for id: String) -> String? {
+        typed[id] ?? (openNote?.meta.id == id ? openNote?.body : nil)
     }
 
     /// Waits until everything queued in this window is saved.
@@ -218,6 +228,7 @@ public final class Browser {
         guard pendingReload == r, sent[r.id] == r.from else { declineReload(r); return false }
         pendingReload = nil
         sent[r.id] = r.text
+        typed[r.id] = r.text
         versions[r.id] = r.version
         if openNote?.meta.id == r.id { openNote?.body = r.text; openNote?.version = r.version }
         return true

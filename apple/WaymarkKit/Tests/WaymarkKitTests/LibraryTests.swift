@@ -129,3 +129,16 @@ func body(_ lib: Library, _ id: String) async throws -> String {
 
 /// `wait` is off limits in async code; this never blocks.
 private func signalled(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now()) == .success }
+
+@MainActor @Test func latestTextIncludesQueuedTyping() async throws {
+    let lib = await openLibrary()
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    #expect(b.latestText(for: id) == "")
+    b.type(text: "milk", in: id)   // queued, not saved yet
+    #expect(b.latestText(for: id) == "milk")
+    await b.flush()
+    await b.selectNote(id)
+    #expect(b.latestText(for: id) == "milk")
+}
