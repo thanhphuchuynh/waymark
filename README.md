@@ -47,14 +47,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ```
 
 1. On the iPhone, turn on **Settings › Privacy & Security › Developer Mode** (the phone restarts). If the switch isn't there yet, connect the phone to your Mac with Xcode open.
-2. Make your signing file (git ignores it):
-
-   ```sh
-   cp apple/WaymarkPhone/Local.xcconfig.example apple/WaymarkPhone/Local.xcconfig
-   ```
-
-   In it, set `PRODUCT_BUNDLE_IDENTIFIER` to an id of your own (for example `com.yourname.waymark`) and `DEVELOPMENT_TEAM` to your personal team id. Add your Apple ID in **Xcode › Settings › Accounts** first. To find the team id, pick your team once in the WaymarkPhone target's **Signing & Capabilities** tab, run `grep DEVELOPMENT_TEAM apple/Waymark.xcodeproj/project.pbxproj`, and copy the value into the file (`xcodegen` overwrites what you pick in Xcode).
-3. Build the Rust core and generate the project:
+2. Build the Rust core, generate the project and open it:
 
    ```sh
    apple/scripts/build-core.sh --ios
@@ -63,6 +56,19 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
    ```
 
    Run `build-core.sh --ios` again after a fresh clone, and after building the Mac app (a Mac build removes the iPhone libraries). Xcode compiles the Swift package before the app's own build step, so skipping this fails the build.
+3. Set up signing. Make your signing file (git ignores it):
+
+   ```sh
+   cp apple/WaymarkPhone/Local.xcconfig.example apple/WaymarkPhone/Local.xcconfig
+   ```
+
+   Add your Apple ID in **Xcode › Settings › Accounts**. To find your personal team id, pick your team in the WaymarkPhone target's **Signing & Capabilities** tab, then run:
+
+   ```sh
+   grep DEVELOPMENT_TEAM apple/Waymark.xcodeproj/project.pbxproj
+   ```
+
+   In `Local.xcconfig`, set `DEVELOPMENT_TEAM` to that id and `PRODUCT_BUNDLE_IDENTIFIER` to an id of your own (for example `com.yourname.waymark`). Then run `xcodegen --spec apple/project.yml` again: it replaces what you picked in Xcode, so the file is what counts from now on.
 4. Choose the **WaymarkPhone** scheme and your iPhone, then press **Run**.
 5. The first time, iOS refuses to open the app. On the phone, go to **Settings › General › VPN & Device Management**, tap your developer profile and trust it.
 
