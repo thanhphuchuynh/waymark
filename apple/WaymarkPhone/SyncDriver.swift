@@ -39,6 +39,8 @@ final class SyncDriver {
                 let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
                 openedLocked = !UIApplication.shared.isProtectedDataAvailable
                 await library.open(dataDir: dir, keychain: keychain, options: phoneOptions())
+                // Images imported or synced without text; not waited for.
+                Task(priority: .utility) { await library.mediaText.backfill() }
                 // Opening a signed-in vault connects to the server's events; not in the background.
                 if UIApplication.shared.applicationState == .background { await library.setForeground(false) }
             }

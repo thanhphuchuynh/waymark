@@ -22,7 +22,10 @@ import WaymarkKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
-        Task { await library.open(dataDir: dir, keychain: keychain) }
+        Task {
+            await library.open(dataDir: dir, keychain: keychain)
+            await library.mediaText.backfill()  // images imported or synced without text
+        }
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
         SpotlightService.start()
     }

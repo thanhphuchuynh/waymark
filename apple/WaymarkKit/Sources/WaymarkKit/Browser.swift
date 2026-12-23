@@ -276,8 +276,10 @@ public final class Browser {
 
     /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
     public func addImage(_ data: Data) async throws -> String {
+        let note = selectedNoteId
         let hash = try await library.run { try $0.addImage(bytes: data) }
         library.imageCache.setObject(data as NSData, forKey: hash as NSString)
+        if let note { await library.mediaText.enqueue(noteId: note, hash: hash, kind: .image) }
         return "![](wm-img://\(hash))"
     }
 

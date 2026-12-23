@@ -36,6 +36,8 @@ public final class Library {
     @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
     @ObservationIgnored public private(set) lazy var audio = AudioPlayer { [weak self] in await self?.recording($0) }
+    /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
+    @ObservationIgnored public private(set) lazy var mediaText = MediaTextQueue(library: self)
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -235,6 +237,8 @@ public final class Library {
     fileprivate func changed(id: String?, source: ChangeSource) async {
         await refresh()
         for w in browsers { await w.browser?.externalChange(id) }
+        // Notes from another device may hold images nobody has read yet.
+        if source == .sync { Task(priority: .utility) { await mediaText.backfill() } }
     }
 
     fileprivate func statusChanged(_ s: SyncState) { sync = s }
