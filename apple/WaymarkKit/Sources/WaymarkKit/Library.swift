@@ -32,6 +32,8 @@ public final class Library {
     @ObservationIgnored private var browsers: [WeakBrowser] = []
     @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
     @ObservationIgnored private var reopening = false
+    /// Background saves under way (`SyncRunner`): no round starts, it would hold the save up.
+    @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
 
     public init(defaults: UserDefaults = .standard) {
@@ -189,7 +191,7 @@ public final class Library {
     /// Nil when skipped.
     @discardableResult
     func round(_ body: @escaping @Sendable (Session) throws -> Void) async -> Result<Void, Error>? {
-        guard !reopening, inFlight == nil else { return nil }
+        guard !reopening, inFlight == nil, goingToBackground == 0 else { return nil }
         let t = Task { () -> Result<Void, Error> in
             do { try await runNetwork(body); return .success(()) } catch { return .failure(error) }
         }

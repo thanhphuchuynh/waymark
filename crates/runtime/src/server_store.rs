@@ -1,7 +1,8 @@
 //! Sync storage on a `waymark-server` over HTTPS, and the account calls (sign-in, password).
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -97,6 +98,24 @@ pub struct Net {
     pub cancel: Arc<AtomicBool>,
     pub abort: Arc<AtomicBool>,
     pub stall: Duration,
+    /// Requests `abort` gave up on that may still be writing (they end at their timeout).
+    pub abandoned: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Net {
+    /// Waits until every abandoned request is over, so a late upload can't land on top of a
+    /// newer one; gives up at once while `abort` is set (the next request then fails).
+    pub fn settle(&self) {
+        loop {
+            let mut left = self.abandoned.lock().unwrap();
+            left.retain(|t| !t.is_finished());
+            if left.is_empty() || self.abort.load(Ordering::SeqCst) {
+                return;
+            }
+            drop(left);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Default for Net {
@@ -105,6 +124,7 @@ impl Default for Net {
             cancel: Arc::default(),
             abort: Arc::default(),
             stall: STALL_TIMEOUT,
+            abandoned: Arc::default(),
         }
     }
 }
@@ -138,6 +158,7 @@ pub struct ServerClient {
     max_body: u64,
     cancel: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
+    abandoned: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 pub struct SetupRequest {
@@ -194,6 +215,7 @@ impl ServerClient {
             max_body: DEFAULT_MAX_UPLOAD,
             cancel: net.cancel.clone(),
             abort: net.abort.clone(),
+            abandoned: net.abandoned.clone(),
         }
     }
 
@@ -260,7 +282,7 @@ impl ServerClient {
         let (agent, max_body) = (self.agent.clone(), self.max_body);
         let req = req.map(<[u8]>::to_vec);
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let answer = agent.run(req).and_then(|mut res| {
                 let bytes = res.body_mut().with_config().limit(max_body).read_to_vec()?;
                 Ok((res.status().as_u16(), bytes))
@@ -271,7 +293,10 @@ impl ServerClient {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(answer) => break answer.map_err(fail)?,
                 Err(RecvTimeoutError::Timeout) if !self.abort.load(Ordering::SeqCst) => {}
-                Err(_) => return Err(Fail::Transport("the request was cancelled".into())),
+                Err(_) => {
+                    self.abandoned.lock().unwrap().push(thread);
+                    return Err(Fail::Transport("the request was cancelled".into()));
+                }
             }
         };
         if (200..300).contains(&status) {

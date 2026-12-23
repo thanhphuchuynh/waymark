@@ -84,6 +84,17 @@ func noteFile(_ dir: URL, _ id: String) throws -> String {
     await slow.value
 }
 
+/// From going to the background until the save is done, no round starts (a Sync Now or a
+/// foreground round waiting on a cancelled one would hold the save up again); then rounds run.
+@MainActor @Test func noRoundStartsBeforeTheBackgroundSave() async throws {
+    let lib = await openLibrary()
+    let runner = SyncRunner(library: lib)
+    runner.phase(.background)
+    #expect(await lib.round { _ in Issue.record("a round started before the save") } == nil)
+    await runner.saving?.value
+    #expect(await lib.round { _ in } != nil)
+}
+
 /// Once the app is going to the background, the 1 s tick can't start another round.
 @MainActor @Test func backgroundStopsTheTickAtOnce() async throws {
     let runner = SyncRunner(library: await openLibrary())

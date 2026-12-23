@@ -29,9 +29,11 @@ public final class SyncRunner {
             // Now, not after a phase still waiting on the network (a stalled round takes up to
             // 30 s, about all the time iOS gives): no new round, and the save starts.
             ticker?.cancel(); ticker = nil
+            library.goingToBackground += 1  // before the cancel: no round may start after it
             saving = Task {
                 await library.cancelSyncRound()  // a stalled round would hold the save up
                 await library.saveNow()
+                library.goingToBackground -= 1
             }
         }
         // The background phase's own round must not start before that cancel, which would end it.

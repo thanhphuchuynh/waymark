@@ -61,6 +61,9 @@ struct Server {
     slow_blobs: Arc<AtomicI64>,
     /// Image uploads begun and finished.
     blob_puts: Arc<(AtomicI64, AtomicI64)>,
+    /// The next change-file upload (PUT blob/devices/…) waits this many ms first; and how
+    /// many such uploads began.
+    slow_change: Arc<(AtomicI64, AtomicI64)>,
 }
 
 impl Server {
@@ -77,6 +80,7 @@ impl Server {
             fail_login: Arc::new(AtomicBool::new(false)),
             slow_blobs: Arc::new(AtomicI64::new(0)),
             blob_puts: Arc::default(),
+            slow_change: Arc::default(),
         };
         s.start();
         s
@@ -104,6 +108,7 @@ impl Server {
         let drop_setup = self.drop_setup_reply.clone();
         let fail_login = self.fail_login.clone();
         let (slow_blobs, blob_puts) = (self.slow_blobs.clone(), self.blob_puts.clone());
+        let slow_change = self.slow_change.clone();
         let t = std::thread::spawn(move || {
             rt.block_on(async {
                 let limit = axum::middleware::from_fn(
@@ -117,7 +122,16 @@ impl Server {
                         let image = req.method() == axum::http::Method::PUT
                             && req.uri().path().starts_with("/v1/blob/blobs/");
                         let (slow, puts) = (slow_blobs.load(Ordering::SeqCst), blob_puts.clone());
+                        let change_wait = if req.method() == axum::http::Method::PUT
+                            && req.uri().path().starts_with("/v1/blob/devices/")
+                        {
+                            slow_change.1.fetch_add(1, Ordering::SeqCst);
+                            slow_change.0.swap(0, Ordering::SeqCst)
+                        } else {
+                            0
+                        };
                         async move {
+                            tokio::time::sleep(Duration::from_millis(change_wait as u64)).await;
                             if refuse {
                                 return axum::http::StatusCode::INTERNAL_SERVER_ERROR
                                     .into_response();
@@ -1199,6 +1213,38 @@ fn a_cancelled_round_lets_the_vault_be_saved_at_once() {
     assert_eq!(a.save_error(), None);
     stall.store(false, Ordering::SeqCst);
     a.sync_now().expect("the next round isn't cancelled");
+}
+
+#[test]
+fn a_late_upload_from_a_cancelled_round_cannot_overwrite_a_newer_one() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    note(&a, None, "first");
+    a.sync_now().unwrap();
+    s.slow_change.0.store(3000, Ordering::SeqCst);
+    let begun = s.slow_change.1.load(Ordering::SeqCst);
+    note(&a, None, "during the stall");
+    let a2 = a.clone();
+    let round = std::thread::spawn(move || a2.sync_now());
+    let start = std::time::Instant::now();
+    while s.slow_change.1.load(Ordering::SeqCst) == begun {
+        assert!(start.elapsed() < Duration::from_secs(10), "no upload began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    a.cancel_sync_round();
+    assert!(round.join().unwrap().is_err());
+    note(&a, None, "after the cancel");
+    a.sync_now().unwrap();
+    std::thread::sleep(Duration::from_secs(4)); // the late upload has landed by now
+    a.sync_now().unwrap();
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(
+        rt_titles(&c),
+        ["after the cancel", "during the stall", "first"]
+    );
 }
 
 #[test]

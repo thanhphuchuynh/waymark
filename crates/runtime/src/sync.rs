@@ -383,6 +383,9 @@ impl Runtime {
     /// One round on `store`: notes under the vault lock, then images without it (taken per
     /// image only to record it), so editing goes on during a long upload.
     fn round(&self, store: &dyn SyncStore, key: &Key) -> waymark_core::Result<SyncReport> {
+        // Before the vault lock: a save mustn't wait out a cancelled round's last upload.
+        let net = self.sync.net.lock().unwrap().clone();
+        net.settle();
         let (mut report, images) =
             self.lock_vault()
                 .sync_round(store, key, &self.sync.device_name)?;
