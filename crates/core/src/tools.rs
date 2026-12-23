@@ -274,7 +274,16 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             if let Some(t) = arg(a, "title") {
                 v.set_title(&id, t)?;
             }
-            if let Some(body) = arg(a, "body") {
+            if let Some(mut body) = arg(a, "body") {
+                // An agent may send back what read_note showed: its sections aren't body text.
+                let current = v.note(&id)?.1;
+                let media = v.media_sections(&id, &current)?;
+                if !media.is_empty() {
+                    body = body
+                        .trim_end()
+                        .strip_suffix(media.trim_end())
+                        .unwrap_or(body);
+                }
                 v.doc(&id)?.set_body(body, crate::now_ms());
             }
             if let Some(extra) = arg(a, "append") {

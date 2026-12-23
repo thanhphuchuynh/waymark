@@ -408,3 +408,45 @@ fn read_note_appends_transcript_and_image_text() {
     assert!(out.ends_with(&want), "{out}");
     assert!(!out.contains("removed"), "{out}");
 }
+
+fn note_with_image_text(v: &mut Vault) -> (String, String) {
+    let hash = "c".repeat(64);
+    let body = format!("intro\n![Board](wm-img://{hash})\n");
+    let id = create(v, "Plan", &body);
+    let line = TextLine {
+        text: "seen".into(),
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 0.1,
+    };
+    v.set_media_text(&id, &hash, &MediaText::Image { lines: vec![line] })
+        .unwrap();
+    (id, body)
+}
+
+#[test]
+fn update_note_drops_appended_media_sections() {
+    let (_d, mut v) = vault();
+    let (id, body) = note_with_image_text(&mut v);
+    let out = call(&mut v, "read_note", json!({ "id": id })).unwrap();
+    let read = out.split_once("\n---\n").unwrap().1;
+    assert_ne!(read, body);
+    for sent in [read.to_string(), format!("{read}\n\n")] {
+        call(&mut v, "update_note", json!({ "id": id, "body": sent })).unwrap();
+        assert_eq!(v.note(&id).unwrap().1, body);
+    }
+    // An edit above the sections is kept; only the sections go.
+    let edited = read.replace("intro", "changed");
+    call(&mut v, "update_note", json!({ "id": id, "body": edited })).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, body.replace("intro", "changed"));
+}
+
+#[test]
+fn update_note_keeps_text_that_only_looks_like_a_section() {
+    let (_d, mut v) = vault();
+    let (id, body) = note_with_image_text(&mut v);
+    let mine = format!("{body}\n\n## Transcript: x\nmy own words");
+    call(&mut v, "update_note", json!({ "id": id, "body": mine })).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, mine);
+}
