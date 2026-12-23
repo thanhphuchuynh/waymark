@@ -26,13 +26,22 @@ public struct SyncLine: Equatable, Sendable {
     public var action: Action?
 }
 
+/// A server account this Mac can no longer use until the user signs in again.
+public func isSignedOut(_ s: SyncState?) -> Bool {
+    guard let s, s.server != nil else { return false }
+    return s.locked || s.error?.contains("signed out of the server") == true
+}
+
 /// The sidebar's sync status, worded as on the MacStates board.
 public func syncLine(_ s: SyncState?, folderExists: Bool, syncing: Bool, now: Date) -> SyncLine {
-    guard let s, let folder = s.folder else {
+    guard let s, let target = s.folder ?? s.server else {
         return SyncLine(title: "Not syncing", detail: "Notes stay on this Mac.", tone: .off, action: .setUp)
     }
-    let name = URL(filePath: folder).lastPathComponent
+    let name = s.folder.map { URL(filePath: $0).lastPathComponent } ?? URL(string: target)?.host() ?? target
     if syncing { return SyncLine(title: "Syncing…", detail: name, tone: .busy, action: nil) }
+    if isSignedOut(s) {
+        return SyncLine(title: "Signed out — sign in again", detail: "Your notes on this Mac are safe.", tone: .warning, action: .details)
+    }
     if s.locked { return SyncLine(title: "Sync is locked", detail: "Enter your passphrase to sync.", tone: .warning, action: .unlock) }
     if !folderExists {
         return SyncLine(title: "Sync folder not found",
@@ -51,5 +60,5 @@ public func syncLine(_ s: SyncState?, folderExists: Bool, syncing: Bool, now: Da
         if secs < 3600 { return "\(Int(secs / 60)) min ago" }
         return noteDate(ms, now: now)
     } ?? "never"
-    return SyncLine(title: "Synced \(when)", detail: name, tone: .ok, action: nil)
+    return SyncLine(title: "Synced \(when)", detail: s.server == nil ? name : "changes arrive instantly", tone: .ok, action: nil)
 }

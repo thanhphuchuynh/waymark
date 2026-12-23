@@ -1,0 +1,7 @@
+# Used by `docker build -f crates/server/Dockerfile .` (BuildKit reads <Dockerfile>.dockerignore).
+.git
+target
+**/node_modules
+.superpowers
+app/dist
+apple/**/.build

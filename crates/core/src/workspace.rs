@@ -124,10 +124,10 @@ impl WorkspaceDoc {
         };
         let n = tree.children_num(p).unwrap_or(0);
         let id = tree.create_at(p, n).map_err(loro_err)?;
-        tree.get_meta(id)
-            .map_err(loro_err)?
-            .insert("name", name)
-            .map_err(loro_err)?;
+        let meta = tree.get_meta(id).map_err(loro_err)?;
+        meta.insert("name", name).map_err(loro_err)?;
+        // For merging same-name notebooks (the older stays); missing on older notebooks = 0.
+        meta.insert("created", crate::now_ms()).map_err(loro_err)?;
         self.doc.commit();
         Ok(id.to_string())
     }
@@ -168,6 +168,45 @@ impl WorkspaceDoc {
         self.tree().delete(t).map_err(loro_err)?;
         self.doc.commit();
         Ok(gone)
+    }
+
+    fn created(&self, id: TreeID) -> i64 {
+        match self.tree().get_meta(id).map(|m| m.get_value()) {
+            Ok(LoroValue::Map(m)) => match m.get("created") {
+                Some(LoroValue::I64(n)) => *n,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    /// Two sibling notebooks whose names differ only in case: `(older, newer)`.
+    pub fn same_name_pair(&self) -> Option<(String, String)> {
+        let mut levels = vec![TreeParentId::Root];
+        while let Some(parent) = levels.pop() {
+            let mut kids: Vec<(String, i64, String)> = self
+                .children_of(parent)
+                .into_iter()
+                .map(|c| {
+                    levels.push(TreeParentId::Node(c));
+                    let name = self.name(&c.to_string()).unwrap_or_default();
+                    (name.to_lowercase(), self.created(c), c.to_string())
+                })
+                .collect();
+            kids.sort();
+            if let Some(w) = kids.windows(2).find(|w| w[0].0 == w[1].0) {
+                return Some((w[0].2.clone(), w[1].2.clone()));
+            }
+        }
+        None
+    }
+
+    pub fn children(&self, id: &str) -> Vec<String> {
+        let Ok(t) = self.live(id) else { return vec![] };
+        self.children_of(TreeParentId::Node(t))
+            .iter()
+            .map(|c| c.to_string())
+            .collect()
     }
 
     /// `id` plus every notebook below it.

@@ -57,7 +57,7 @@ test('exporting to a folder can keep it mirrored, and the mirror can be stopped'
 })
 
 test('the sync panel lists devices and can forget another one', async () => {
-  vault.sync.status = { folder: '/shared', locked: false, lastSync: 1, error: null }
+  vault.sync.status = { server: null, user: null, folder: '/shared', locked: false, lastSync: 1, error: null }
   vault.sync.devices = [
     { id: 'me', name: 'Alices-MacBook', lastSeen: Date.now(), thisDevice: true },
     { id: 'old', name: 'Old-PC', lastSeen: Date.now() - 200 * 864e5, thisDevice: false },
@@ -68,4 +68,121 @@ test('the sync panel lists devices and can forget another one', async () => {
   expect(screen.getByText(/\(this computer\)/)).toBeTruthy()
   fireEvent.click(screen.getByLabelText('Forget Old-PC'))
   await waitFor(() => expect(screen.queryByText(/Old-PC/)).toBeNull())
+})
+
+const type = (label: string | RegExp, value: string) => fireEvent.input(screen.getByLabelText(label), { target: { value } })
+const calls = (cmd: string) => vault.sync.calls.filter((c) => c.cmd === cmd)
+const signInForm = async () => {
+  fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
+  fireEvent.input(await screen.findByLabelText('Server'), { target: { value: 'https://notes.example.com' } })
+  type('Username', 'alice')
+}
+const signedIn = () => { vault.sync.status = { ...vault.sync.status, server: 'https://notes.example.com', user: 'alice', lastSync: Date.now() } }
+
+test('cancelling the confirmation keeps the folder device', async () => {
+  vault.sync.status = { ...vault.sync.status, folder: '/shared' }
+  vault.sync.devices = [{ id: 'old', name: 'Old-PC', lastSeen: Date.now(), thisDevice: false }]
+  // The dialog plugin's confirm() is async in the real app.
+  vi.spyOn(window, 'confirm').mockResolvedValue(false as never)
+  render(() => <SyncPanel onClose={() => {}} />)
+  fireEvent.click(await screen.findByLabelText('Forget Old-PC'))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(calls('sync_forget_device')).toHaveLength(0)
+})
+
+test('signing_in_to_a_server_with_a_setup_code_shows_the_recovery_key_once', async () => {
+  let closed = false
+  render(() => <SyncPanel onClose={() => (closed = true)} />)
+  await signInForm()
+  type('Password', 'correct horse battery')
+  type('Setup code', 'code-1')
+  type('Confirm password', 'correct horse batterY')
+  expect(screen.getByText("Passwords don't match")).toBeTruthy()
+  expect((screen.getByText('Sign In') as HTMLButtonElement).disabled).toBe(true)
+  type('Confirm password', 'correct horse battery')
+  fireEvent.click(screen.getByText('Sign In'))
+  // Closing now would lose the key.
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(closed).toBe(false)
+  expect(await screen.findByText('WXYZ-2345-6789-ABCD')).toBeTruthy()
+  expect(screen.getByText("Save this recovery key. Waymark can't show it again.")).toBeTruthy()
+  expect(screen.getByText('Copy')).toBeTruthy()
+  expect(screen.queryByLabelText('Close')).toBeNull()
+  fireEvent.click(screen.getByRole('dialog'))
+  expect(closed).toBe(false)
+  fireEvent.click(screen.getByText('I’ve saved it'))
+  expect(await screen.findByText('Synced just now · changes arrive instantly')).toBeTruthy()
+  expect(screen.queryByText('WXYZ-2345-6789-ABCD')).toBeNull()
+  expect(calls('server_sign_in')[0].args).toMatchObject({ setupCode: 'code-1', user: 'alice' })
+})
+
+test('a_short_password_is_refused_before_calling_the_server', async () => {
+  render(() => <SyncPanel onClose={() => {}} />)
+  await signInForm()
+  type('Password', 'short')
+  type('Setup code', 'code-1')
+  type('Confirm password', 'short')
+  fireEvent.click(screen.getByText('Sign In'))
+  fireEvent.keyDown(screen.getByLabelText('Password'), { key: 'Enter' })
+  expect((screen.getByText('Sign In') as HTMLButtonElement).disabled).toBe(true)
+  expect(calls('server_sign_in')).toHaveLength(0)
+})
+
+test('server_devices_can_be_signed_out', async () => {
+  signedIn()
+  vault.sync.devices = [
+    { id: 'me', name: 'Alices-MacBook', lastSeen: Date.now(), thisDevice: true },
+    { id: 'old', name: 'Old-PC', lastSeen: Date.now(), thisDevice: false },
+  ]
+  // The dialog plugin's confirm() is async in the real app.
+  const confirm = vi.spyOn(window, 'confirm').mockResolvedValue(false as never)
+  render(() => <SyncPanel onClose={() => {}} />)
+  fireEvent.click(await screen.findByLabelText('Sign out Old-PC'))
+  await new Promise((r) => setTimeout(r, 20))
+  expect(calls('server_revoke_device')).toHaveLength(0)
+  confirm.mockResolvedValue(true as never)
+  fireEvent.click(screen.getByLabelText('Sign out Old-PC'))
+  await waitFor(() => expect(screen.queryByText(/Old-PC/)).toBeNull())
+})
+
+test('a wrong password is shown, and a folder vault is offered to move', async () => {
+  vault.sync.status = { ...vault.sync.status, folder: '/shared' }
+  render(() => <SyncPanel onClose={() => {}} />)
+  await signInForm()
+  type('Password', 'nope')
+  fireEvent.click(screen.getByText('Sign In and Move Vault'))
+  expect((await screen.findByRole('alert')).textContent).toBe('wrong username or password')
+})
+
+test('a revoked device is asked to sign in again, and the password is cleared after signing in', async () => {
+  signedIn()
+  vault.sync.status = { ...vault.sync.status, error: 'signed out of the server' }
+  render(() => <SyncPanel onClose={() => {}} />)
+  expect(await screen.findByText('Signed out — sign in again')).toBeTruthy()
+  type('Password', 'correct horse battery')
+  fireEvent.click(screen.getByText('Sign In'))
+  expect(await screen.findByText('Sync now')).toBeTruthy()
+  expect(screen.queryByLabelText('Password')).toBeNull()
+})
+
+test('the password can be changed, and reset with the recovery key', async () => {
+  signedIn()
+  render(() => <SyncPanel onClose={() => {}} />)
+  fireEvent.click(await screen.findByText('Change password'))
+  type('Current password', 'correct horse battery')
+  type('New password (at least 12 characters)', 'another long password')
+  type('Confirm new password', 'another long password')
+  fireEvent.click(screen.getByLabelText('Sign out my other devices'))
+  fireEvent.click(screen.getByText('Change'))
+  expect(await screen.findByText('Password changed. Use the new one from now on.')).toBeTruthy()
+  expect(calls('server_change_password')[0].args).toMatchObject({ signOutOthers: true })
+  expect((screen.getByLabelText('Current password') as HTMLInputElement).value).toBe('')
+
+  fireEvent.click(screen.getByText('Forgot password?'))
+  type('Recovery key', 'WXYZ-2345-6789-ABCD')
+  type('New password (at least 12 characters)', 'yet another password')
+  type('Confirm new password', 'yet another password')
+  fireEvent.click(screen.getByText('Set Password'))
+  await waitFor(() => expect(screen.queryByLabelText('Recovery key')).toBeNull())
+  expect(calls('server_reset_password')[0].args).toMatchObject({ user: 'alice', code: null })
 })

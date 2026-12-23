@@ -13,6 +13,9 @@ public final class Library {
     public private(set) var allNotes: [NoteSummary] = []
     public private(set) var sync: SyncState?
     public private(set) var syncing = false
+    /// A new account's recovery key, until the user confirms they saved it. Kept here, not in
+    /// the Settings window, so closing the window mid-sign-in doesn't lose it.
+    public var pendingRecoveryKey: String?
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
@@ -71,6 +74,12 @@ public final class Library {
         return try await store.run(body)
     }
 
+    /// `run` for calls that may wait on the network (see `VaultStore.network`).
+    public func runNetwork<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
+        guard let store else { throw WaymarkError.Invalid(message: "The vault isn't open.") }
+        return try await store.network(body)
+    }
+
     public func refresh() async {
         let all = NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: false)
         let trashed = NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: true)
@@ -110,8 +119,17 @@ public final class Library {
 
     public func syncNow() async {
         syncing = true
-        await act { _ = try $0.syncNow() }
+        do { _ = try await runNetwork { try $0.syncNow() } } catch { lastError = String(describing: error) }
+        await refresh()
         syncing = false
+    }
+
+    public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
+        if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
+            pendingRecoveryKey = key
+        }
+        markStarted()
+        await refresh()
     }
 
     /// Flushes unsaved text. Call on quit.

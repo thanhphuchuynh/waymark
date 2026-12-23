@@ -1,35 +1,118 @@
 //! Sync settings and scheduling. The engine lives in `waymark_core::sync`.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use waymark_core::crypto::{KdfParams, Key, VaultFile};
-use waymark_core::{DeviceInfo, Folder, SyncReport, now_ms};
+use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
+use waymark_core::{DeviceInfo, FolderStore, SyncReport, SyncStore, now_ms};
 
-use crate::Runtime;
+use crate::{Net, NewPassword, Runtime, ServerClient, ServerStore, SetupRequest, events};
 
 type Res<T> = Result<T, String>;
 const INTERVAL_MS: i64 = 30_000;
 const AFTER_EDIT_MS: i64 = 5_000;
 
+enum Target {
+    Folder(FolderStore),
+    Server {
+        store: ServerStore,
+        url: String,
+        user: String,
+        token: String,
+    },
+}
+
 struct Active {
-    folder: Folder,
+    target: Target,
     key: Key,
+}
+
+impl Active {
+    fn store(&self) -> &dyn SyncStore {
+        match &self.target {
+            Target::Folder(f) => f,
+            Target::Server { store, .. } => store,
+        }
+    }
+}
+
+/// An account vault made on this device for /setup.
+#[derive(Clone)]
+struct NewAccount {
+    vf: VaultFile,
+    master: [u8; 32],
+    /// Only for a brand-new master key (a moved folder keeps its recovery key).
+    recovery: Option<String>,
+    auth_key: [u8; 32],
+}
+
+/// A sign-in that worked: the account's vault.json, unlocked, and a token for this device's id.
+struct Auth {
+    vf: VaultFile,
+    master: Key,
+    token: String,
+    auth_key: [u8; 32],
+}
+
+/// What a signed-in server target needs outside the lock.
+struct Signed {
+    url: String,
+    user: String,
+    token: String,
+    master: [u8; 32],
 }
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
     pub folder: Option<String>,
-    /// A folder is configured but its key isn't available (keychain empty): ask for the passphrase.
+    /// Server target: its address and the account's username.
+    pub server: Option<String>,
+    pub user: Option<String>,
+    /// A target is configured but its key isn't available (keychain empty): ask for the
+    /// passphrase (folder) or sign in again (server).
     pub locked: bool,
     pub last_sync: Option<i64>,
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// `sync-config.json`: `{"folder": …}` or `{"server": …, "user": …}`.
+#[derive(Default, Serialize, Deserialize)]
 struct Config {
-    folder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+}
+
+/// Per account in `sync-target.json`: the highest `vault.json` generation seen (rollback guard).
+#[derive(Default, Serialize, Deserialize)]
+struct Seen {
+    generation: u64,
+}
+
+/// Keychain account and secret: the master key, then the device token.
+fn account(url: &str, user: &str) -> String {
+    format!("{url}|{user}")
+}
+
+fn keychain_account_of(st: &SyncStatus) -> Option<String> {
+    match (&st.folder, &st.server, &st.user) {
+        (Some(f), _, _) => Some(f.clone()),
+        (None, Some(url), Some(user)) => Some(account(url, user)),
+        _ => None,
+    }
+}
+
+fn check_new_password(p: &str) -> Res<()> {
+    if p.chars().count() < 12 {
+        return Err("use a password of at least 12 characters".into());
+    }
+    Ok(())
 }
 
 pub(crate) struct SyncCtl {
@@ -40,6 +123,16 @@ pub(crate) struct SyncCtl {
     config_path: PathBuf,
     /// `None` for tests and WAYMARK_DATA_DIR libraries: never touch the user's real keychain there.
     keychain: Option<String>,
+    seen_path: PathBuf,
+    /// Set by the events listener: run a round at the next tick.
+    wake: Arc<AtomicBool>,
+    events: Mutex<Option<events::Listener>>,
+    events_started: AtomicUsize,
+    /// `url|user` and the new account vault last sent to its /setup, until its recovery key
+    /// has been returned: a /setup that landed unseen is retried with the same master key.
+    pending: Mutex<Option<(String, NewAccount)>>,
+    /// Given to every server client this runtime makes.
+    net: Mutex<Net>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -76,58 +169,167 @@ impl SyncCtl {
             attempted: Mutex::new(0),
             config_path: data_dir.join("sync-config.json"),
             keychain,
+            seen_path: data_dir.join("sync-target.json"),
+            wake: Arc::new(AtomicBool::new(false)),
+            events: Mutex::new(None),
+            events_started: AtomicUsize::new(0),
+            pending: Mutex::new(None),
+            net: Mutex::default(),
         };
-        if let Some(cfg) = std::fs::read(&ctl.config_path)
+        let Some(cfg) = std::fs::read(&ctl.config_path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Config>(&b).ok())
-        {
-            let key = ctl
-                .keychain
+        else {
+            return ctl;
+        };
+        let secret = |acct: &str| {
+            ctl.keychain
                 .as_deref()
-                .and_then(|svc| {
-                    keyring::Entry::new(svc, &cfg.folder)
-                        .ok()?
-                        .get_secret()
-                        .ok()
-                })
-                .and_then(|b| <[u8; 32]>::try_from(b).ok());
-            let mut st = ctl.status.lock().unwrap();
-            st.folder = Some(cfg.folder.clone());
-            st.locked = key.is_none();
-            if let Some(k) = key {
-                *ctl.active.lock().unwrap() = Some(Active {
-                    folder: Folder::new(Path::new(&cfg.folder)),
+                .and_then(|svc| keyring::Entry::new(svc, acct).ok()?.get_secret().ok())
+        };
+        let mut active = None;
+        if let Some(folder) = &cfg.folder {
+            if let Some(k) = secret(folder).and_then(|b| <[u8; 32]>::try_from(b).ok()) {
+                active = Some(Active {
+                    target: Target::Folder(FolderStore::new(Path::new(folder))),
                     key: Key(k),
                 });
             }
+        } else if let (Some(url), Some(user)) = (&cfg.server, &cfg.user)
+            && let Some(b) = secret(&account(url, user)).filter(|b| b.len() > 32)
+            && let Ok(token) = String::from_utf8(b[32..].to_vec())
+        {
+            let master: [u8; 32] = b[..32].try_into().expect("32 bytes");
+            active = Some(Active {
+                target: ctl.server_target(url, user, &token),
+                key: Key(master),
+            });
         }
+        *ctl.status.lock().unwrap() = SyncStatus {
+            locked: active.is_none(),
+            ..ctl.status_for(&cfg)
+        };
+        *ctl.active.lock().unwrap() = active;
         ctl
     }
 
-    fn activate(&self, folder: &str, key: Key) -> Res<()> {
-        std::fs::write(
-            &self.config_path,
-            serde_json::to_vec(&Config {
-                folder: folder.into(),
-            })
-            .expect("json"),
-        )
-        .map_err(err)?;
-        if let Some(svc) = &self.keychain
-            && let Err(e) = keyring::Entry::new(svc, folder).and_then(|en| en.set_secret(&key.0))
-        {
-            // Still works this session; the passphrase will be asked for again next launch.
-            eprintln!("waymark: keychain unavailable: {e}");
+    fn status_for(&self, cfg: &Config) -> SyncStatus {
+        SyncStatus {
+            folder: cfg.folder.clone(),
+            server: cfg.server.clone(),
+            user: cfg.user.clone(),
+            ..Default::default()
         }
-        *self.active.lock().unwrap() = Some(Active {
-            folder: Folder::new(Path::new(folder)),
-            key,
-        });
-        *self.status.lock().unwrap() = SyncStatus {
+    }
+
+    fn client(&self, url: &str) -> ServerClient {
+        ServerClient::with_net(url, &self.net.lock().unwrap())
+    }
+
+    fn store(&self, url: &str, token: &str) -> ServerStore {
+        ServerStore::with_net(url, token, &self.net.lock().unwrap())
+    }
+
+    /// Stops new server requests and retries: a round stuck on the network ends at the
+    /// current request's stall timeout.
+    pub(crate) fn cancel(&self) {
+        self.net
+            .lock()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// A server target, with its events listener running.
+    fn server_target(&self, url: &str, user: &str, token: &str) -> Target {
+        *self.events.lock().unwrap() = Some(events::listen(url, token, self.wake.clone()));
+        self.events_started.fetch_add(1, Ordering::SeqCst);
+        Target::Server {
+            store: self.store(url, token),
+            url: url.into(),
+            user: user.into(),
+            token: token.into(),
+        }
+    }
+
+    fn activate_folder(&self, folder: &str, key: Key) -> Res<()> {
+        let cfg = Config {
             folder: Some(folder.into()),
             ..Default::default()
         };
+        self.activate(
+            cfg,
+            folder,
+            key.0.to_vec(),
+            |_| Target::Folder(FolderStore::new(Path::new(folder))),
+            key,
+        )
+    }
+
+    fn activate_server(&self, url: &str, user: &str, token: &str, master: Key) -> Res<()> {
+        let cfg = Config {
+            server: Some(url.into()),
+            user: Some(user.into()),
+            ..Default::default()
+        };
+        let secret = [&master.0[..], token.as_bytes()].concat();
+        self.activate(
+            cfg,
+            &account(url, user),
+            secret,
+            |ctl| ctl.server_target(url, user, token),
+            master,
+        )
+    }
+
+    fn activate(
+        &self,
+        cfg: Config,
+        keychain_account: &str,
+        secret: Vec<u8>,
+        target: impl FnOnce(&SyncCtl) -> Target,
+        key: Key,
+    ) -> Res<()> {
+        std::fs::write(&self.config_path, serde_json::to_vec(&cfg).expect("json")).map_err(err)?;
+        if let Some(svc) = &self.keychain
+            && let Err(e) =
+                keyring::Entry::new(svc, keychain_account).and_then(|en| en.set_secret(&secret))
+        {
+            // Still works this session; the secret will be asked for again next launch.
+            eprintln!("waymark: keychain unavailable: {e}");
+        }
+        let before = std::mem::take(&mut *self.status.lock().unwrap());
+        if let Some(svc) = &self.keychain
+            && let Some(old) = keychain_account_of(&before).filter(|a| a != keychain_account)
+        {
+            let _ = keyring::Entry::new(svc, &old).and_then(|e| e.delete_credential());
+        }
+        *self.events.lock().unwrap() = None;
+        let target = target(self);
+        *self.active.lock().unwrap() = Some(Active { target, key });
+        *self.status.lock().unwrap() = self.status_for(&cfg);
         Ok(())
+    }
+
+    fn seen(&self) -> BTreeMap<String, Seen> {
+        std::fs::read(&self.seen_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn seen_generation(&self, acct: &str) -> u64 {
+        self.seen().get(acct).map_or(0, |s| s.generation)
+    }
+
+    /// Keeps the highest generation seen for `acct`.
+    fn remember(&self, acct: &str, vf: &VaultFile) -> Res<()> {
+        let mut all = self.seen();
+        let s = all.entry(acct.into()).or_default();
+        s.generation = s.generation.max(vf.generation);
+        let tmp = self.seen_path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&all).expect("json")).map_err(err)?;
+        std::fs::rename(&tmp, &self.seen_path).map_err(err)
     }
 }
 
@@ -141,17 +343,13 @@ impl Runtime {
             };
             let started = now_ms();
             *self.sync.attempted.lock().unwrap() = started;
-            let result = self.lock_vault().sync(&a.folder, &a.key, &device_name());
+            let result = self.round(a.store(), &a.key);
             let mut st = self.sync.status.lock().unwrap();
             match &result {
                 Ok(r) => {
                     st.last_sync = Some(started);
-                    st.error = (r.skipped > 0).then(|| {
-                        format!(
-                            "{} file(s) in the sync folder could not be read yet",
-                            r.skipped
-                        )
-                    });
+                    st.error = (r.skipped > 0)
+                        .then(|| format!("{} synced file(s) could not be read yet", r.skipped));
                 }
                 Err(e) => st.error = Some(e.to_string()),
             }
@@ -164,9 +362,23 @@ impl Runtime {
         result.map_err(err)
     }
 
+    /// One round on `store`: notes under the vault lock, then images without it (taken per
+    /// image only to record it), so editing goes on during a long upload.
+    fn round(&self, store: &dyn SyncStore, key: &Key) -> waymark_core::Result<SyncReport> {
+        let (mut report, images) = self.lock_vault().sync_round(store, key, &device_name())?;
+        images.run(store, key, &mut report, |dev, id| {
+            self.lock_vault().image_synced(dev, id)
+        })?;
+        Ok(report)
+    }
+
     /// Called by the background loop: sync 5 s after an edit pause, and every 30 s.
     pub(crate) fn sync_tick(&self) {
         if self.sync.active.lock().unwrap().is_none() {
+            return;
+        }
+        if self.sync.wake.swap(false, Ordering::SeqCst) {
+            let _ = self.sync_now();
             return;
         }
         let last = self
@@ -211,7 +423,7 @@ impl Runtime {
         }
         let (vf, key, recovery) = VaultFile::create(passphrase, KdfParams::default());
         write_vault_json(folder, &vf)?;
-        self.sync.activate(folder, key)?;
+        self.sync.activate_folder(folder, key)?;
         self.sync_now()?;
         Ok(recovery)
     }
@@ -225,19 +437,28 @@ impl Runtime {
             .unlock(secret)
             .or_else(|_| vf.unlock_recovery(secret))
             .map_err(|_| "wrong passphrase or recovery key".to_string())?;
-        self.sync.activate(folder, key)?;
+        self.sync.activate_folder(folder, key)?;
         self.sync_now().map(|_| ())
     }
 
-    /// Stops syncing on this device. Local notes and the folder are left as they are.
+    /// Stops syncing on this device: a server target signs this device out (its files stay).
+    /// Local notes and the folder are left as they are.
     pub fn sync_disconnect(&self) -> Res<()> {
         let ctl = &self.sync;
-        let folder = ctl.status.lock().unwrap().folder.take();
-        *ctl.active.lock().unwrap() = None;
-        *ctl.status.lock().unwrap() = SyncStatus::default();
+        let active = ctl.active.lock().unwrap().take();
+        *ctl.events.lock().unwrap() = None;
+        let st = std::mem::take(&mut *ctl.status.lock().unwrap());
         let _ = std::fs::remove_file(&ctl.config_path);
-        if let (Some(svc), Some(f)) = (&ctl.keychain, folder) {
-            let _ = keyring::Entry::new(svc, &f).and_then(|e| e.delete_credential());
+        if let Some(Active {
+            target: Target::Server { store, .. },
+            ..
+        }) = &active
+        {
+            // Offline: the token stays valid on the server; revoke it from another device.
+            let _ = store.sign_out();
+        }
+        if let (Some(svc), Some(acct)) = (&ctl.keychain, keychain_account_of(&st)) {
+            let _ = keyring::Entry::new(svc, &acct).and_then(|e| e.delete_credential());
         }
         self.listener.sync_status_changed(&self.sync_status());
         Ok(())
@@ -271,7 +492,7 @@ impl Runtime {
         let active = self.sync.active.lock().unwrap();
         let a = active.as_ref().ok_or("sync is not set up")?;
         self.lock_vault()
-            .sync_devices(&a.folder, &a.key)
+            .sync_devices(a.store(), &a.key)
             .map_err(err)
     }
 
@@ -279,6 +500,450 @@ impl Runtime {
     pub fn sync_forget_device(&self, id: &str) -> Res<()> {
         let active = self.sync.active.lock().unwrap();
         let a = active.as_ref().ok_or("sync is not set up")?;
-        self.lock_vault().forget_device(&a.folder, id).map_err(err)
+        self.lock_vault().forget_device(a.store(), id).map_err(err)
+    }
+}
+
+/// The account's `vault.json` from the server, refused if older than one seen before.
+fn fetch_vault(store: &ServerStore, seen: u64) -> Res<VaultFile> {
+    let vf: VaultFile = serde_json::from_str(&store.vault_json().map_err(err)?)
+        .map_err(|_| "the server's vault.json is damaged".to_string())?;
+    vf.check_newer_than(seen).map_err(err)?;
+    Ok(vf)
+}
+
+fn new_password(vf: &VaultFile, auth_key: [u8; 32]) -> NewPassword {
+    NewPassword {
+        auth_key,
+        salt: vf.salt.clone(),
+        kdf: vf.kdf,
+        vault_json: serde_json::to_string(vf).expect("json"),
+    }
+}
+
+impl Runtime {
+    /// The folder this device syncs with now, and its key.
+    fn folder_target(&self) -> Option<(String, [u8; 32])> {
+        match self.sync.active.lock().unwrap().as_ref()? {
+            Active {
+                target: Target::Folder(f),
+                key,
+            } => Some((f.root().to_string_lossy().into_owned(), key.0)),
+            _ => None,
+        }
+    }
+
+    fn signed_in(&self) -> Res<Signed> {
+        match self.sync.active.lock().unwrap().as_ref() {
+            Some(Active {
+                target: Target::Server {
+                    url, user, token, ..
+                },
+                key,
+            }) => Ok(Signed {
+                url: url.clone(),
+                user: user.clone(),
+                token: token.clone(),
+                master: key.0,
+            }),
+            _ => Err("not signed in to a Waymark server".into()),
+        }
+    }
+
+    /// Signs in to a Waymark server and syncs through it from now on. With `setup_code`
+    /// (first device of a new account) the password is set: this device's folder vault moves
+    /// to the server, or a new account vault is made (its recovery key is returned, show it
+    /// once). Without, the account exists: a folder vault with the same master key moves,
+    /// anything else joins as a new device and its local notes are merged in.
+    pub fn server_sign_in(
+        &self,
+        url: &str,
+        user: &str,
+        password: &str,
+        setup_code: Option<&str>,
+    ) -> Res<Option<String>> {
+        let url = url.trim().trim_end_matches('/');
+        // Server names are lowercase.
+        let user = user.trim().to_lowercase();
+        let user = user.as_str();
+        let folder = self.folder_target();
+        if let Some(code) = setup_code.map(str::trim).filter(|c| !c.is_empty()) {
+            check_new_password(password)?;
+            let acct = account(url, user);
+            let new = match self.pending_account(&acct, password) {
+                Some(new) => new,
+                None => self.new_account(password, folder.as_ref())?,
+            };
+            if new.recovery.is_some() {
+                *self.sync.pending.lock().unwrap() = Some((acct, new.clone()));
+            }
+            let out = match self.server_setup(url, user, code, &new, folder.as_ref()) {
+                Ok(recovery) => Ok(recovery),
+                // /setup may have landed with its reply lost, or a move broke off after it:
+                // sign in and resume. The same verifier means the vault made here, so its
+                // recovery key is the account's.
+                Err(e) => {
+                    let Ok(auth) = self.server_auth(url, user, password) else {
+                        return Err(e);
+                    };
+                    match &new.recovery {
+                        // From here the key must reach the user whatever fails next.
+                        Some(r) if auth.vf.verifier == new.vf.verifier => {
+                            if let Err(e) = self.server_join(url, user, auth, folder.as_ref()) {
+                                self.sync.status.lock().unwrap().error = Some(e);
+                            }
+                            Ok(Some(r.clone()))
+                        }
+                        _ => self
+                            .server_join(url, user, auth, folder.as_ref())
+                            .map(|_| None),
+                    }
+                }
+            };
+            if out.is_ok() {
+                *self.sync.pending.lock().unwrap() = None;
+            }
+            return out;
+        }
+        let auth = self.server_auth(url, user, password)?;
+        self.server_join(url, user, auth, folder.as_ref())
+    }
+
+    /// The new account vault an earlier /setup for `acct` sent, if made with this password.
+    fn pending_account(&self, acct: &str, password: &str) -> Option<NewAccount> {
+        let (a, new) = self.sync.pending.lock().unwrap().clone()?;
+        let keys = AccountKeys::derive(password, &new.vf.salt, new.vf.kdf).ok()?;
+        (a == acct && keys.auth_key == new.auth_key).then_some(new)
+    }
+
+    /// The account vault a setup uploads: the folder's master key rewrapped, or a new one.
+    fn new_account(&self, password: &str, folder: Option<&(String, [u8; 32])>) -> Res<NewAccount> {
+        Ok(match folder {
+            Some((path, key)) => {
+                self.sync_now()?; // one last folder round
+                let old: VaultFile =
+                    serde_json::from_slice(&std::fs::read(vault_json(path)).map_err(err)?)
+                        .map_err(err)?;
+                let (vf, auth_key) = old.to_account(&Key(*key), password);
+                NewAccount {
+                    vf,
+                    master: *key,
+                    recovery: None,
+                    auth_key,
+                }
+            }
+            None => {
+                let (vf, master, recovery, auth_key) = VaultFile::create_account(password);
+                NewAccount {
+                    vf,
+                    master: master.0,
+                    recovery: Some(recovery),
+                    auth_key,
+                }
+            }
+        })
+    }
+
+    /// Leaves the current target (signing out of a server) before the sync identity changes,
+    /// so no round runs on the old target under the new device id.
+    fn leave_current_target(&self) -> Res<()> {
+        let st = self.sync_status();
+        if st.folder.is_some() || st.server.is_some() {
+            self.sync_disconnect()?;
+        }
+        Ok(())
+    }
+
+    fn server_setup(
+        &self,
+        url: &str,
+        user: &str,
+        code: &str,
+        new: &NewAccount,
+        folder: Option<&(String, [u8; 32])>,
+    ) -> Res<Option<String>> {
+        // A vault with history elsewhere starts over under a new id, written only once /setup worked.
+        let fresh = folder.is_none() && self.lock_vault().has_sync_history().map_err(err)?;
+        let id = match fresh {
+            true => waymark_core::new_id(),
+            false => self.lock_vault().sync_device_id().map_err(err)?,
+        };
+        let master = Key(new.master);
+        let token = self.sync.client(url).setup(&SetupRequest {
+            user: user.into(),
+            code: code.into(),
+            salt: new.vf.salt.clone(),
+            kdf: new.vf.kdf,
+            auth_key: new.auth_key,
+            verifier: new.vf.verifier.clone(),
+            reset_proof: VaultFile::reset_proof_for(&master),
+            vault_json: serde_json::to_string(&new.vf).expect("json"),
+            device_name: device_name(),
+            sync_device_id: id.clone(),
+        })?;
+        let finish = || -> Res<()> {
+            if fresh {
+                self.leave_current_target()?;
+                self.lock_vault().reset_sync_identity(&id).map_err(err)?;
+            }
+            if let Some((path, _)) = folder {
+                self.move_to_server(path, url, &token, &master)?;
+            }
+            self.sync.remember(&account(url, user), &new.vf)?;
+            self.sync
+                .activate_server(url, user, &token, Key(new.master))
+        };
+        match &new.recovery {
+            // The account exists now: never lose its recovery key over a later failure.
+            Some(r) => {
+                match finish() {
+                    Ok(()) => drop(self.sync_now()),
+                    Err(e) => self.sync.status.lock().unwrap().error = Some(e),
+                }
+                Ok(Some(r.clone()))
+            }
+            None => {
+                finish()?;
+                self.sync_now()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Copies this device's folder files to the server, then one round there so images upload.
+    fn move_to_server(&self, folder: &str, url: &str, token: &str, master: &Key) -> Res<()> {
+        let store = self.sync.store(url, token);
+        // Held for the whole move: a folder round during the image upload would send an edit
+        // to the folder only and leave a gap in this device's files on the server.
+        let mut active = self.sync.active.lock().unwrap();
+        self.lock_vault()
+            .move_sync(&FolderStore::new(Path::new(folder)), &store, master)
+            .map_err(err)?;
+        self.round(&store, master).map_err(err)?;
+        // Moved: no folder round may run before the caller activates the server.
+        // ponytail: if activation then fails, sync stays off until restart restores the config.
+        *active = None;
+        Ok(())
+    }
+
+    /// Signs in and unlocks the account's `vault.json`; changes nothing on this device.
+    fn server_auth(&self, url: &str, user: &str, password: &str) -> Res<Auth> {
+        let client = self.sync.client(url);
+        let (salt, kdf, _) = client.prelogin(user)?;
+        // Refuses weak key settings: a server must not make `auth_key` cheap to guess.
+        let keys = AccountKeys::derive(password, &salt, kdf).map_err(err)?;
+        let id = self.lock_vault().sync_device_id().map_err(err)?;
+        let token = client.login(user, &keys.auth_key, &device_name(), &id)?;
+        let store = self.sync.store(url, &token);
+        let vf = fetch_vault(&store, self.sync.seen_generation(&account(url, user)))?;
+        if vf.salt != salt || (vf.kdf.m_kib, vf.kdf.t, vf.kdf.p) != (kdf.m_kib, kdf.t, kdf.p) {
+            return Err("the server's vault.json doesn't match its sign-in settings".into());
+        }
+        let master = vf
+            .unlock_account(&keys.wrap_key)
+            .map_err(|_| "the server's vault.json doesn't open with this password".to_string())?;
+        Ok(Auth {
+            vf,
+            master,
+            token,
+            auth_key: keys.auth_key,
+        })
+    }
+
+    /// After `server_auth`: moves this device's folder vault or joins as a device, then switches.
+    fn server_join(
+        &self,
+        url: &str,
+        user: &str,
+        auth: Auth,
+        folder: Option<&(String, [u8; 32])>,
+    ) -> Res<Option<String>> {
+        let Auth {
+            vf,
+            master,
+            mut token,
+            auth_key,
+        } = auth;
+        let acct = account(url, user);
+        let store = self.sync.store(url, &token);
+        let login = |id: &str| {
+            self.sync
+                .client(url)
+                .login(user, &auth_key, &device_name(), id)
+        };
+        // Signed in and unlocked: only now may the current target or the sync identity change.
+        let st = self.sync_status();
+        let same_account = st.server.as_deref() == Some(url) && st.user.as_deref() == Some(user);
+        let moving = folder.is_some_and(|(_, key)| *key == master.0);
+        if folder.is_some() {
+            self.sync_now()?; // one last folder round
+        }
+        if let (true, Some((path, _))) = (moving, folder) {
+            self.move_to_server(path, url, &token, &master)?;
+        } else if !same_account && self.lock_vault().has_sync_history().map_err(err)? {
+            // This device's sync history belongs to another vault or account: join as a new device.
+            let id = waymark_core::new_id();
+            let again = login(&id)?; // before leaving: a failure here changes nothing
+            let _ = store.sign_out();
+            self.leave_current_target()?;
+            self.lock_vault().reset_sync_identity(&id).map_err(err)?;
+            token = again;
+        }
+        self.sync.remember(&acct, &vf)?;
+        self.sync.activate_server(url, user, &token, master)?;
+        if !moving {
+            self.sync_now()?;
+            // Its files may have been deleted while it was signed out (revoked): publish
+            // everything again so devices behind on them, and new ones, still get it all.
+            self.snapshot_now()?;
+            // ponytail: merged once, after the first round; if that round fails the merge is skipped.
+            if self.lock_vault().merge_same_name_notebooks().map_err(err)? > 0 {
+                self.sync_now()?;
+                self.listener.notes_changed();
+            }
+        }
+        Ok(None)
+    }
+
+    /// Signed-in devices, merged with the names devices write into their sync state.
+    pub fn server_devices(&self) -> Res<Vec<DeviceInfo>> {
+        let active = self.sync.active.lock().unwrap();
+        let Some(Active {
+            target: Target::Server { store, .. },
+            key,
+        }) = active.as_ref()
+        else {
+            return Err("not signed in to a Waymark server".into());
+        };
+        // Asked first, without the vault lock: an unreachable server must not hold up editing.
+        let signed_in = store.signed_in_devices().map_err(err)?;
+        let mut out = self.lock_vault().sync_devices(store, key).map_err(err)?;
+        for d in signed_in {
+            let seen = d.last_seen.saturating_mul(1000);
+            match out.iter_mut().find(|o| o.id == d.id) {
+                Some(o) => {
+                    o.this_device |= d.this_device;
+                    if o.last_seen == 0 {
+                        o.name = d.name;
+                    }
+                    o.last_seen = o.last_seen.max(seen);
+                }
+                None => out.push(DeviceInfo {
+                    id: d.id,
+                    name: d.name,
+                    last_seen: seen,
+                    this_device: d.this_device,
+                }),
+            }
+        }
+        out.sort_by_key(|d| std::cmp::Reverse(d.last_seen));
+        Ok(out)
+    }
+
+    /// Signs another device out and deletes its files on the server. Reads them first and
+    /// writes a snapshot: its notes stay for devices that haven't read them, and new ones.
+    pub fn server_revoke_device(&self, id: &str) -> Res<()> {
+        self.signed_in()?;
+        self.sync_now()?;
+        self.snapshot_now()?;
+        self.sync_forget_device(id)
+    }
+
+    /// A snapshot of everything on the current target now.
+    fn snapshot_now(&self) -> Res<()> {
+        let active = self.sync.active.lock().unwrap();
+        let a = active.as_ref().ok_or("sync is not set up")?;
+        self.lock_vault()
+            .write_snapshot_now(a.store(), &a.key)
+            .map_err(err)
+    }
+
+    /// New account password; the master key and every device token stay.
+    pub fn server_change_password(&self, old: &str, new: &str, sign_out_others: bool) -> Res<()> {
+        check_new_password(new)?;
+        let s = self.signed_in()?;
+        let acct = account(&s.url, &s.user);
+        let store = self.sync.store(&s.url, &s.token);
+        let vf = fetch_vault(&store, self.sync.seen_generation(&acct))?;
+        let old_keys = AccountKeys::derive(old, &vf.salt, vf.kdf).map_err(err)?;
+        match vf.unlock_account(&old_keys.wrap_key) {
+            Ok(m) if m.0 == s.master => {}
+            _ => return Err("the current password is wrong".into()),
+        }
+        let mut next = vf.clone();
+        let auth = next.rewrap_account(&Key(s.master), new);
+        store.change_password(
+            &old_keys.auth_key,
+            &new_password(&next, auth),
+            sign_out_others,
+        )?;
+        self.sync.remember(&acct, &next)
+    }
+
+    /// Forgot password: the recovery key opens the master key, then a new password is set.
+    /// The second proof is the admin's `reset-login` code (which also fetches the account's
+    /// `vault.json`) when one is given, else this device's token if it is signed in to that
+    /// account. The code wins: a revoked device still holds its dead token.
+    pub fn server_reset_password(
+        &self,
+        url: &str,
+        user: &str,
+        recovery_key: &str,
+        new: &str,
+        code: Option<&str>,
+    ) -> Res<()> {
+        check_new_password(new)?;
+        let url = url.trim().trim_end_matches('/');
+        // Server names are lowercase.
+        let user = user.trim().to_lowercase();
+        let user = user.as_str();
+        let acct = account(url, user);
+        let seen = self.sync.seen_generation(&acct);
+        let token = self
+            .signed_in()
+            .ok()
+            .filter(|s| s.url == url && s.user == user)
+            .map(|s| s.token);
+        let code = code.map(str::trim).filter(|c| !c.is_empty());
+        let vf = match (&token, code) {
+            (_, Some(c)) => {
+                let vf: VaultFile =
+                    serde_json::from_str(&self.sync.client(url).reset_vault(user, c)?)
+                        .map_err(|_| "the server's vault.json is damaged".to_string())?;
+                vf.check_newer_than(seen).map_err(err)?;
+                vf
+            }
+            (Some(t), None) => fetch_vault(&self.sync.store(url, t), seen)?,
+            (None, None) => {
+                return Err(
+                    "ask the server's admin for a reset code (waymark-server reset-login)".into(),
+                );
+            }
+        };
+        let master = vf
+            .unlock_recovery(recovery_key)
+            .map_err(|_| "wrong recovery key".to_string())?;
+        let proof = VaultFile::reset_proof_for(&master);
+        let mut next = vf.clone();
+        let auth = next.rewrap_account(&master, new);
+        let np = new_password(&next, auth);
+        match (&token, code) {
+            (_, Some(c)) => self.sync.client(url).reset_password(user, &proof, c, &np)?,
+            (Some(t), None) => self.sync.store(url, t).reset_password(user, &proof, &np)?,
+            (None, None) => unreachable!("returned above"),
+        }
+        self.sync.remember(&acct, &next)
+    }
+
+    /// Tests: a short stall timeout for the server clients made from now on.
+    #[doc(hidden)]
+    pub fn set_server_stall_timeout(&self, stall: std::time::Duration) {
+        self.sync.net.lock().unwrap().stall = stall;
+    }
+
+    /// Event-listener threads started so far (tests: reconnects reuse the thread).
+    #[doc(hidden)]
+    pub fn server_events_started(&self) -> usize {
+        self.sync.events_started.load(Ordering::SeqCst)
     }
 }

@@ -82,3 +82,17 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" "$dmg" waymark-mcp-macos-universal waymark.rb --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  server-image:
+    # Builds the sync server image on every tag, so a broken Dockerfile shows up here.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the server image
+        run: docker build -f crates/server/Dockerfile -t "ghcr.io/waymark-notes/server:${GITHUB_REF_NAME#v}" .
+      # ponytail: build only, no push, until the waymark-notes GitHub org exists. Then give this
+      # job `permissions: packages: write`, log in with docker/login-action (registry ghcr.io,
+      # GITHUB_TOKEN), and push:
+      # - run: |
+      #     docker tag "ghcr.io/waymark-notes/server:${GITHUB_REF_NAME#v}" ghcr.io/waymark-notes/server:latest
+      #     docker push --all-tags ghcr.io/waymark-notes/server

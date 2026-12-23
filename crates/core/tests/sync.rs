@@ -1,4 +1,7 @@
 use std::path::Path;
+use std::result::Result;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use waymark_core::SNAPSHOT_EVERY;
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
 use waymark_core::*;
@@ -49,7 +52,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 
 struct Two {
     _d: Vec<tempfile::TempDir>,
-    folder: Folder,
+    folder: FolderStore,
     key: Key,
     a: Vault,
     b: Vault,
@@ -61,7 +64,7 @@ fn two() -> Two {
         Vault::open(d[1].path()).unwrap(),
     );
     Two {
-        folder: Folder::new(d[2].path()),
+        folder: FolderStore::new(d[2].path()),
         key: key(),
         a,
         b,
@@ -195,14 +198,14 @@ fn folder_holds_no_plaintext() {
 }
 
 /// `n` rounds on `v`, each with one new note, so each writes a change file.
-fn rounds(v: &mut Vault, f: &Folder, k: &Key, name: &str, n: usize) {
+fn rounds(v: &mut Vault, f: &FolderStore, k: &Key, name: &str, n: usize) {
     for i in 0..n {
         let id = v.create_note(None).unwrap().id;
         v.set_title(&id, &format!("{name}{i:02}")).unwrap();
         v.sync(f, k, name).unwrap();
     }
 }
-fn change_files(f: &Folder) -> usize {
+fn change_files(f: &FolderStore) -> usize {
     walk(&f.root().join("devices")).len()
 }
 fn device_id(data: &Path) -> String {
@@ -441,4 +444,202 @@ fn undo_reverts_agent_edits_made_on_two_devices() {
         "a\nb\nc\nd\n",
         "both agents' edits are reverted"
     );
+}
+
+/// A folder store whose `list` or `read` can be made to fail like an unreachable server.
+struct Flaky {
+    inner: FolderStore,
+    /// `(dir, n)`: listing `dir` fails after `n` more successes.
+    fail_list: Mutex<Option<(String, usize)>>,
+    fail_read: AtomicBool,
+    /// The next write lands, but its reply is lost.
+    lose_reply: AtomicBool,
+}
+impl Flaky {
+    fn new(root: &Path) -> Flaky {
+        Flaky {
+            inner: FolderStore::new(root),
+            fail_list: Mutex::new(None),
+            fail_read: AtomicBool::new(false),
+            lose_reply: AtomicBool::new(false),
+        }
+    }
+    fn check(flag: &AtomicBool) -> Result<(), StoreError> {
+        match flag.load(Relaxed) {
+            true => Err(StoreError::Other("offline".into())),
+            false => Ok(()),
+        }
+    }
+}
+impl SyncStore for Flaky {
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(rel, bytes)?;
+        match self.lose_reply.swap(false, Relaxed) {
+            true => Err(StoreError::Other("connection dropped".into())),
+            false => Ok(()),
+        }
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
+        Flaky::check(&self.fail_read)?;
+        self.inner.read(rel)
+    }
+    fn remove(&self, rel: &str) -> Result<(), StoreError> {
+        self.inner.remove(rel)
+    }
+    fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
+        if let Some((d, left)) = self.fail_list.lock().unwrap().as_mut()
+            && d == dir
+        {
+            match *left {
+                0 => return Err(StoreError::Other("offline".into())),
+                _ => *left -= 1,
+            }
+        }
+        self.inner.list(dir)
+    }
+    fn devices(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.devices()
+    }
+    fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.inner.remove_device(id)
+    }
+}
+
+#[test]
+fn a_failed_list_stops_the_round_and_prunes_nothing() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    t.a.add_image(b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    // A has read a file of B's, so A's receive loop never needs the snapshots.
+    let id = t.b.create_note(None).unwrap().id;
+    t.b.set_title(&id, "from b").unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap();
+    for i in 0..SNAPSHOT_EVERY + 5 {
+        let id = t.a.create_note(None).unwrap().id;
+        t.a.set_title(&id, &format!("a{i:02}")).unwrap();
+        t.a.sync(&store, &t.key, "A").unwrap();
+    }
+    t.b.sync(&store, &t.key, "B").unwrap(); // now A could prune
+    let devices = t.folder.root().join("devices");
+    let blobs = t.folder.root().join("blobs");
+    let (n, before) = (files(&devices), mtimes(&blobs));
+    assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 6, 1));
+    let own = format!("devices/{}", device_id(t._d[0].path()));
+    // The image listing (upload and download), then prune's two listings.
+    for (dir, skip) in [("blobs", 0), ("snapshots", 0), (&own, 0)] {
+        *store.fail_list.lock().unwrap() = Some((dir.to_string(), skip));
+        assert!(t.a.sync(&store, &t.key, "A").is_err(), "{dir} {skip}");
+        assert_eq!(files(&devices), n, "{dir} {skip}");
+        assert_eq!(mtimes(&blobs), before, "{dir} {skip}");
+    }
+}
+
+#[test]
+fn a_write_that_landed_but_errored_is_not_overwritten() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "one").unwrap();
+    store.lose_reply.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    let own = t
+        .folder
+        .root()
+        .join("devices")
+        .join(device_id(t._d[0].path()));
+    let first = std::fs::read(own.join("000000000001.bin")).unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap(); // B reads file 1 and never will again
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "two").unwrap();
+    t.a.sync(&store, &t.key, "A").unwrap();
+    assert_eq!(std::fs::read(own.join("000000000001.bin")).unwrap(), first);
+    assert!(own.join("000000000002.bin").exists());
+    t.b.sync(&store, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["one", "two"]);
+}
+
+#[test]
+fn a_failed_read_is_not_mistaken_for_a_pruned_file() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&store, &t.key, "A").unwrap();
+    store.fail_read.store(true, Relaxed);
+    assert!(t.b.sync(&store, &t.key, "B").is_err());
+    let s: SyncState =
+        serde_json::from_slice(&std::fs::read(t._d[1].path().join("sync.json")).unwrap()).unwrap();
+    assert!(!s.read_upto.contains_key(&device_id(t._d[0].path())));
+}
+
+fn own_id(v: &Vault, store: &FolderStore, key: &Key) -> String {
+    let devices = v.sync_devices(store, key).unwrap();
+    devices.into_iter().find(|d| d.this_device).unwrap().id
+}
+
+#[test]
+fn moving_to_a_new_store_lets_a_fresh_device_catch_up() {
+    let mut t = two();
+    for title in ["one", "two"] {
+        let id = t.a.create_note(None).unwrap().id;
+        t.a.set_title(&id, title).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let id = t.b.create_note(None).unwrap().id;
+    t.b.set_title(&id, "three").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // A's change files are pruned: only its snapshot on the new store can carry "one" and "two".
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let a_dir = format!("devices/{}", own_id(&t.a, &t.folder, &t.key));
+    assert!(
+        t.folder.list(&a_dir).unwrap().is_empty(),
+        "A's files pruned"
+    );
+
+    let (d2, dc) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let to = FolderStore::new(d2.path());
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    t.b.move_sync(&t.folder, &to, &t.key).unwrap();
+    let mut c = Vault::open(dc.path()).unwrap();
+    c.sync(&to, &t.key, "C").unwrap();
+    assert_eq!(titles(&c), titles(&t.a));
+    assert_eq!(titles(&c), vec!["one", "three", "two"]);
+}
+
+#[test]
+fn move_sync_twice_copies_nothing_new() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    let to = FolderStore::new(d2.path());
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    let mtimes = || {
+        let mut m: Vec<_> = walk(d2.path())
+            .into_iter()
+            .chain(to.devices().unwrap().iter().map(|id| {
+                d2.path().join(format!("devices/{id}/state")) // no .bin: `walk` misses it
+            }))
+            .map(|p| (p.clone(), std::fs::metadata(p).unwrap().modified().unwrap()))
+            .collect();
+        m.sort();
+        m
+    };
+    let before = mtimes();
+    assert_eq!(before.len(), 3, "change file, snapshot, state");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    assert_eq!(mtimes(), before);
+}
+
+#[test]
+fn a_vault_that_never_synced_keeps_other_snapshots() {
+    let mut t = two();
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.b.write_snapshot_now(&t.folder, &t.key).unwrap();
+    assert_eq!(t.folder.list("snapshots").unwrap().len(), 2);
 }

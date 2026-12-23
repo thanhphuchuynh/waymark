@@ -19,7 +19,7 @@ struct MenuBarMenu: View {
         Divider()
         Button("Open Waymark") { openMain() }
         Button("Sync Now") { Task { await library.syncNow() } }
-            .disabled(library.sync?.folder == nil || library.sync?.locked == true)
+            .disabled((library.sync?.folder == nil && library.sync?.server == nil) || library.sync?.locked == true)
         Button("Settings…") { NSApp.activate(); openSettings() }
         Divider()
         Button("Quit Waymark") { NSApp.terminate(nil) }

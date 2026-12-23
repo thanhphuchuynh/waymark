@@ -79,7 +79,10 @@ struct EditorPane: View {
     }
 }
 
+private enum SyncMode { case folder, server }
+
 struct SyncPane: View {
+    @State private var mode = SyncMode.folder
     @State private var devices: [DeviceInfo] = []
     @State private var choosing: String?
     @State private var joining = false
@@ -93,7 +96,19 @@ struct SyncPane: View {
 
     var body: some View {
         Form {
-            if let folder = library.sync?.folder {
+            Picker("Sync with", selection: $mode) {
+                Text("Folder").tag(SyncMode.folder)
+                Text("Waymark server").tag(SyncMode.server)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            if mode == .server {
+                ServerSyncSections()
+            } else if library.sync?.server != nil {
+                Section {
+                    Text("This Mac syncs with a Waymark server. Sign out of this Mac first to sync with a folder.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let folder = library.sync?.folder {
                 Section {
                     LabeledContent("Folder", value: folder)
                     LabeledContent("Status") { SyncStatusView() }
@@ -140,6 +155,11 @@ struct SyncPane: View {
         }
         .formStyle(.grouped)
         .task(id: library.sync?.folder) { await loadDevices() }
+        .onChange(of: library.sync?.server, initial: true) { _, server in if server != nil { mode = .server } }
+        .sheet(item: Binding(get: { library.pendingRecoveryKey.map(Key.init) }, set: { if $0 == nil { library.pendingRecoveryKey = nil } })) {
+            RecoveryKeySheet(key: $0.value, note: "Save this recovery key. Waymark can't show it again.")
+                .interactiveDismissDisabled()
+        }
         .sheet(item: Binding(get: { recoveryKey.map(Key.init) }, set: { if $0 == nil { recoveryKey = nil } })) { RecoveryKeySheet(key: $0.value) }
         .sheet(isPresented: $unlocking) { UnlockView(folder: choosing ?? "") { choosing = nil } }
         .sheet(isPresented: $changing) { ChangePassphraseSheet() }
@@ -219,6 +239,241 @@ struct ChangePassphraseSheet: View {
             }
         }
         .textFieldStyle(.roundedBorder).padding(20).frame(width: 380)
+    }
+}
+
+/// The "Waymark server" half of the Sync pane: the sign-in form, or the signed-in account.
+private struct ServerSyncSections: View {
+    @State private var server = ""
+    @State private var user = ""
+    @State private var password = ""
+    @State private var setupCode = ""
+    @State private var confirmation = ""
+    @State private var firstSignIn = false
+    @State private var devices: [DeviceInfo] = []
+    @State private var error: String?
+    @State private var notice: String?
+    @State private var busy = false
+    @State private var revoking: DeviceInfo?
+    @State private var leaving = false
+    @State private var changing = false
+    @State private var forgot = false
+
+    private var signedOut: Bool { isSignedOut(library.sync) }
+    /// A locked folder can't be moved: signing in would leave it behind.
+    private var folderLocked: Bool { library.sync?.folder != nil && library.sync?.locked == true }
+
+    var body: some View {
+        Group {
+            if library.sync?.server != nil, !signedOut { account } else { signIn }
+            if let notice { Text(notice).foregroundStyle(.secondary) }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .onChange(of: library.sync?.server, initial: true) {
+            server = library.sync?.server ?? server
+            user = library.sync?.user ?? user
+        }
+        .task(id: library.sync?.server) { await loadDevices() }
+        .sheet(isPresented: $changing) { ChangePasswordSheet() }
+        .sheet(isPresented: $forgot) {
+            ForgotPasswordSheet(server: server, user: user) { notice = "Password changed. Use the new one from now on." }
+        }
+        .confirmationDialog(revoking.map { "Sign out “\($0.name)”?" } ?? "", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } })) {
+            Button("Sign Out", role: .destructive) {
+                if let d = revoking { act { try $0.serverRevokeDevice(id: d.id) } }
+            }
+        } message: { Text("It stops syncing and its files are removed from the server; its notes stay.") }
+        .confirmationDialog("Sign out of this Mac?", isPresented: $leaving) {
+            Button("Sign Out", role: .destructive) { act { try $0.syncDisconnect() } }
+        } message: { Text("Your notes stay on this Mac. The server and your other devices aren’t changed.") }
+    }
+
+    @ViewBuilder private var account: some View {
+        Section {
+            LabeledContent("Server", value: library.sync?.server ?? "")
+            LabeledContent("Username", value: library.sync?.user ?? "")
+            LabeledContent("Status") {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    let line = syncLine(library.sync, folderExists: true, syncing: library.syncing, now: context.date)
+                    Text("\(line.title) · \(line.detail)")
+                }
+            }
+            HStack {
+                Button("Sync Now") { Task { await library.syncNow(); await loadDevices() } }.disabled(library.syncing)
+                Button("Change Password…") { notice = nil; changing = true }
+                // ponytail: no "Show Recovery Key…": the key is made once at setup and never stored.
+                // It would need the key kept (wrapped by the password) in vault.json.
+                Spacer()
+                Button("Sign Out of This Mac", role: .destructive) { leaving = true }
+            }
+            Button("Forgot password?") { notice = nil; forgot = true }.buttonStyle(.link)
+        }
+        Section("Devices") {
+            ForEach(devices, id: \.id) { d in
+                HStack {
+                    Text(d.name)
+                    if d.thisDevice { Text("This Mac").font(.caption).padding(.horizontal, 6).background(.quaternary, in: Capsule()) }
+                    Spacer()
+                    Text(noteDate(d.lastSeen, now: .now)).foregroundStyle(.secondary)
+                    if !d.thisDevice { Button("Sign Out") { revoking = d } }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var signIn: some View {
+        Section {
+            if signedOut { Text("This Mac was signed out. Sign in again to keep syncing.") }
+            TextField("Server", text: $server, prompt: Text("https://notes.example.com"))
+            TextField("Username", text: $user)
+            SecureField("Password", text: $password).onSubmit(submit)
+            DisclosureGroup("First sign-in on a new account?", isExpanded: $firstSignIn) {
+                TextField("Setup code", text: $setupCode)
+                if !setupCode.isEmpty {
+                    SecureField("Confirm password", text: $confirmation).onSubmit(submit)
+                    if !confirmation.isEmpty, confirmation != password {
+                        Text("Passwords don't match").font(.caption).foregroundStyle(.red)
+                    }
+                }
+                Text("The password you enter becomes the account’s password: use at least 12 characters.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("One password signs you in and unlocks your notes. The server never receives it and can't read your notes.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Section {
+            if folderLocked {
+                Text("Unlock your sync folder first (choose Folder), so it can move to the server.")
+                    .foregroundStyle(.secondary)
+            } else if library.sync?.folder != nil {
+                Text("This Mac syncs through a folder now. Signing in moves your vault to the server and leaves the folder as it is. Your other computers move when they sign in.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button(library.sync?.folder == nil ? "Sign In" : "Sign In and Move Vault", action: submit).disabled(!canSignIn)
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Forgot password?") { notice = nil; forgot = true }.buttonStyle(.link)
+                    .disabled(server.isEmpty || user.isEmpty)
+                if signedOut { Button("Sign Out of This Mac", role: .destructive) { leaving = true } }
+            }
+        }
+    }
+
+    private var canSignIn: Bool {
+        !busy && !folderLocked && !server.isEmpty && !user.isEmpty && !password.isEmpty
+            && (setupCode.isEmpty || password.unicodeScalars.count >= 12 && password == confirmation)
+    }
+
+    private func submit() {
+        guard canSignIn else { return }
+        let (url, name, pass, code) = (server, user, password, setupCode.isEmpty ? nil : setupCode)
+        busy = true; error = nil; notice = nil
+        Task {
+            do {
+                try await library.signInToServer(url: url, user: name, password: pass, setupCode: code)
+                password = ""; setupCode = ""; confirmation = ""
+                await loadDevices()
+            } catch { self.error = describe(error) }
+            busy = false
+        }
+    }
+
+    private func act(_ body: @escaping @Sendable (Session) throws -> Void) {
+        error = nil
+        Task {
+            do { try await library.runNetwork(body) } catch { self.error = describe(error) }
+            await library.refresh()
+            await loadDevices()
+        }
+    }
+
+    private func loadDevices() async {
+        guard library.sync?.server != nil, !signedOut else { devices = []; return }
+        do { devices = try await library.runNetwork { try $0.serverDevices() } } catch { self.error = describe(error) }
+    }
+}
+
+private struct ChangePasswordSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var old = ""
+    @State private var new = ""
+    @State private var confirm = ""
+    @State private var signOutOthers = false
+    @State private var error: String?
+    @State private var busy = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Change password").font(.title3.weight(.semibold))
+            SecureField("Current password", text: $old)
+            SecureField("New password (at least 12 characters)", text: $new)
+            SecureField("Confirm new password", text: $confirm)
+            Toggle("Sign out my other devices", isOn: $signOutOthers)
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+                Button("Change") {
+                    let (o, n, out) = (old, new, signOutOthers)
+                    busy = true; error = nil
+                    Task {
+                        do { try await library.runNetwork { try $0.serverChangePassword(old: o, new: n, signOutOthers: out) }; dismiss() }
+                        catch { self.error = describe(error) }
+                        busy = false
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || old.isEmpty || new.unicodeScalars.count < 12 || new != confirm)
+            }
+        }
+        .textFieldStyle(.roundedBorder).padding(20).frame(width: 380)
+    }
+}
+
+private struct ForgotPasswordSheet: View {
+    let server: String
+    let user: String
+    let done: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var recoveryKey = ""
+    @State private var new = ""
+    @State private var confirm = ""
+    @State private var code = ""
+    @State private var error: String?
+    @State private var busy = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Forgot password").font(.title3.weight(.semibold))
+            Text("Set a new password for \(user) with your recovery key.").foregroundStyle(.secondary)
+            TextField("Recovery key", text: $recoveryKey)
+            SecureField("New password (at least 12 characters)", text: $new)
+            SecureField("Confirm new password", text: $confirm)
+            TextField("Admin code (optional)", text: $code)
+            Text("A Mac that isn’t signed in needs a code from the server’s admin.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+                Button("Set Password") {
+                    let (url, name, key, pass, c) = (server, user, recoveryKey, new, code.isEmpty ? nil : code)
+                    busy = true; error = nil
+                    Task {
+                        do {
+                            try await library.runNetwork { try $0.serverResetPassword(url: url, user: name, recoveryKey: key, new: pass, code: c) }
+                            done()
+                            dismiss()
+                        } catch { self.error = describe(error) }
+                        busy = false
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || recoveryKey.isEmpty || new.unicodeScalars.count < 12 || new != confirm)
+            }
+        }
+        .textFieldStyle(.roundedBorder).padding(20).frame(width: 400)
     }
 }
 

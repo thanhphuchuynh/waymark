@@ -4,18 +4,7 @@ use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
 
 fn invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: Value) -> Value {
-    let req = InvokeRequest {
-        cmd: cmd.into(),
-        callback: tauri::ipc::CallbackFn(0),
-        error: tauri::ipc::CallbackFn(1),
-        url: "tauri://localhost".parse().unwrap(),
-        body: tauri::ipc::InvokeBody::Json(args),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-    };
-    get_ipc_response(w, req)
-        .map(|b| b.deserialize::<Value>().unwrap())
-        .unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+    try_invoke(w, cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"))
 }
 
 type App = (
@@ -421,4 +410,35 @@ fn in_this_app_the_users_own_edit_clears_the_agent_dot() {
         )["agent"],
         false
     );
+}
+
+#[test]
+fn server_commands_accept_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let url = "http://127.0.0.1:9";
+    // Each error comes from the runtime, before any network call: the args arrived.
+    let fails = |cmd: &str, args: Value, with: &str| {
+        let e = try_invoke(&w, cmd, args).unwrap_err();
+        assert!(e.contains(with), "{cmd}: {e}");
+    };
+    let short = "use a password of at least 12 characters";
+    fails(
+        "server_sign_in",
+        json!({ "url": url, "user": "a", "password": "short", "setupCode": "c" }),
+        short,
+    );
+    fails(
+        "server_change_password",
+        json!({ "old": "o", "new": "short", "signOutOthers": true }),
+        short,
+    );
+    fails(
+        "server_reset_password",
+        json!({ "url": url, "user": "a", "recoveryKey": "k", "new": "short", "code": null }),
+        short,
+    );
+    let signed_out = "not signed in to a Waymark server";
+    fails("server_devices", json!({}), signed_out);
+    fails("server_revoke_device", json!({ "id": "x" }), signed_out);
 }

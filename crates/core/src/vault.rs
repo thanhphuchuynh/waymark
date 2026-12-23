@@ -363,6 +363,34 @@ impl Vault {
         self.save_workspace()
     }
 
+    /// Sibling notebooks named alike (any case) become one: notes and sub-notebooks move to
+    /// the older, the newer is deleted. Run after local notes joined an account. Returns merges.
+    pub fn merge_same_name_notebooks(&mut self) -> Result<usize> {
+        let mut merged = 0;
+        while let Some((keep, gone)) = self.workspace.same_name_pair() {
+            let into = MetaPatch {
+                notebook_id: Some(Some(keep.clone())),
+                ..Default::default()
+            };
+            for trashed in [false, true] {
+                let f = NoteFilter {
+                    trashed,
+                    ..Default::default()
+                };
+                for s in self.index.list(&f, Some(std::slice::from_ref(&gone)))? {
+                    self.update_meta(&s.meta.id, &into)?;
+                }
+            }
+            for kid in self.workspace.children(&gone) {
+                self.workspace.move_notebook(&kid, Some(&keep))?;
+            }
+            self.workspace.delete_notebook(&gone)?;
+            self.save_workspace()?;
+            merged += 1;
+        }
+        Ok(merged)
+    }
+
     pub fn tags(&self) -> Vec<TagDef> {
         self.workspace.tags()
     }

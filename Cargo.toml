@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/mcp", "crates/runtime", "crates/ffi", "app/src-tauri"]
+members = ["crates/core", "crates/mcp", "crates/runtime", "crates/ffi", "crates/server", "app/src-tauri"]
 resolver = "3"
 
 [workspace.package]
@@ -12,3 +12,9 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Argon2 at the real 64 MiB settings takes seconds unoptimized: keep debug builds and tests usable.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

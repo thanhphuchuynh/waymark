@@ -66,7 +66,7 @@ fn non_images_and_huge_files_are_rejected() {
 
 struct Two {
     _d: Vec<tempfile::TempDir>,
-    folder: Folder,
+    folder: FolderStore,
     key: Key,
     a: Vault,
     b: Vault,
@@ -78,7 +78,7 @@ fn two() -> Two {
         Vault::open(d[1].path()).unwrap(),
     );
     Two {
-        folder: Folder::new(d[2].path()),
+        folder: FolderStore::new(d[2].path()),
         key: key(),
         a,
         b,
@@ -208,7 +208,7 @@ fn the_same_image_pasted_on_two_devices_is_uploaded_once() {
         Vault::open(d[0].path()).unwrap(),
         Vault::open(d[1].path()).unwrap(),
     );
-    let f = Folder::new(d[2].path());
+    let f = FolderStore::new(d[2].path());
     a.add_image(&png(9)).unwrap();
     b.add_image(&png(9)).unwrap();
     let k = key();

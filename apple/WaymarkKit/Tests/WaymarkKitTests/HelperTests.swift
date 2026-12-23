@@ -58,10 +58,10 @@ let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), m
 @Test func syncLineCopy() {
     let now = Date()
     let at = Int64(now.timeIntervalSince1970 * 1000) - 120_000
-    let ok = SyncState(folder: "/Users/x/iCloud/Waymark", locked: false, lastSync: at, error: nil)
+    let ok = SyncState(folder: "/Users/x/iCloud/Waymark", server: nil, user: nil, locked: false, lastSync: at, error: nil)
     #expect(syncLine(nil, folderExists: true, syncing: false, now: now)
             == SyncLine(title: "Not syncing", detail: "Notes stay on this Mac.", tone: .off, action: .setUp))
-    #expect(syncLine(SyncState(folder: nil, locked: false, lastSync: nil, error: nil), folderExists: true, syncing: false, now: now).title == "Not syncing")
+    #expect(syncLine(SyncState(folder: nil, server: nil, user: nil, locked: false, lastSync: nil, error: nil), folderExists: true, syncing: false, now: now).title == "Not syncing")
     #expect(syncLine(ok, folderExists: true, syncing: true, now: now) == SyncLine(title: "Syncing…", detail: "Waymark", tone: .busy, action: nil))
     #expect(syncLine(ok, folderExists: true, syncing: false, now: now) == SyncLine(title: "Synced 2 min ago", detail: "Waymark", tone: .ok, action: nil))
     var locked = ok; locked.locked = true
