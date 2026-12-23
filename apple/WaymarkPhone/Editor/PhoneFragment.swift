@@ -10,7 +10,8 @@ final class PhoneFragment: NSTextLayoutFragment {
     private var lineWidth: CGFloat { container?.size.width ?? 360 }
 
     private var imageRect: (UIImage, CGRect)? {
-        guard let p = paragraph, let last = textLineFragments.last else { return nil }
+        // The note's last paragraph also holds the empty line after its final newline: skip it.
+        guard let p = paragraph, let last = textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
         var found: UIImage?
         p.enumerateAttribute(.wmImage, in: NSRange(location: 0, length: p.length)) { v, _, stop in
             if let i = v as? UIImage { found = i; stop.pointee = true }
