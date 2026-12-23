@@ -4,7 +4,8 @@ use std::path::Path;
 use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
     NoteMeta, NoteSummary, Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc,
-    images::typed_references, new_id, now_ms, parse_query,
+    images::{references, typed_references},
+    new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -31,6 +32,30 @@ fn open_index(store: &Store) -> Result<Index> {
             Index::open(&path)
         }
     }
+}
+
+/// Writes the note's index row, with the text of the images and recordings its body still references.
+// ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
+fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
+    let body = doc.body();
+    let (mut image_text, mut transcript) = (vec![], vec![]);
+    let mut hashes = references(&body).peekable();
+    if hashes.peek().is_some() {
+        let mut texts: HashMap<_, _> = doc.media_texts().into_iter().collect();
+        // `remove`: a file referenced twice is indexed once.
+        for t in hashes.filter_map(|h| texts.remove(h)) {
+            match t {
+                MediaText::Image { lines } => image_text.extend(lines.into_iter().map(|l| l.text)),
+                MediaText::Transcript { text, .. } => transcript.push(text),
+            }
+        }
+    }
+    index.upsert(
+        &doc.meta(),
+        &body,
+        &image_text.join("\n"),
+        &transcript.join("\n"),
+    )
 }
 
 fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
@@ -74,7 +99,7 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
+                Ok(doc) => index_note(&self.index, &doc)?,
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
@@ -103,7 +128,7 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
+                Ok(doc) => index_note(&self.index, &doc)?,
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
@@ -129,7 +154,7 @@ impl Vault {
         let meta = doc.meta();
         self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
-        self.index.upsert(&meta, &doc.body())?;
+        index_note(&self.index, doc)?;
         self.index.clear_dirty(id)?;
         Ok(meta)
     }
@@ -158,11 +183,11 @@ impl Vault {
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
     fn touch(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.insert(id.to_string());
-        let doc = self.doc(id)?;
-        let (meta, body) = (doc.meta(), doc.body());
+        self.doc(id)?;
+        let doc = &self.notes[id];
         self.index.mark_dirty(id)?;
-        self.index.upsert(&meta, &body)?;
-        Ok(meta)
+        index_note(&self.index, doc)?;
+        Ok(doc.meta())
     }
 
     pub(crate) fn save_workspace(&self) -> Result<()> {

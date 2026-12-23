@@ -119,6 +119,15 @@ pub struct NewNote {
 pub struct NoteSummary {
     pub meta: NoteMeta,
     pub snippet: String,
+    /// Set when a search matched no title or body text, only text made from an image or recording.
+    pub found_in: Option<FoundIn>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FoundIn {
+    Image,
+    Recording,
 }
 
 /// UTF-16 code-unit offsets into the body as it was BEFORE this batch.

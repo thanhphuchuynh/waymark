@@ -208,6 +208,8 @@ fn edit_written_but_not_indexed_is_reindexed() {
             ..meta.clone()
         },
         "",
+        "",
+        "",
     )
     .unwrap();
     ix.mark_dirty(&meta.id).unwrap();
