@@ -339,3 +339,129 @@ fn folder_preview_warns_about_possible_duplicates() {
     let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
     created(s.write(&mut v, items[0].clone()).unwrap());
 }
+
+/// Reads one note `n.md` next to `files/{p.png,m.m4a,Lease.pdf,other.md}`.
+fn read_note(body: &str) -> (tempfile::TempDir, ImportItem) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("files")).unwrap();
+    for (name, bytes) in [
+        ("p.png", PNG),
+        ("m.m4a", M4A),
+        ("Lease.pdf", b"%PDF"),
+        ("other.md", b""),
+    ] {
+        fs::write(dir.path().join("files").join(name), bytes).unwrap();
+    }
+    fs::write(dir.path().join("n.md"), body).unwrap();
+    let (items, issues) = read_markdown_folder(dir.path(), "F").unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    let n = items.into_iter().find(|i| i.title == "n").unwrap();
+    (dir, n)
+}
+
+fn kinds(i: &ImportItem) -> Vec<(AttachmentKind, &str)> {
+    let kind = |a: &ImportAttachment| a.kind.clone();
+    i.attachments
+        .iter()
+        .map(|a| (kind(a), a.name.as_str()))
+        .collect()
+}
+
+fn pdf() -> AttachmentKind {
+    AttachmentKind::Unsupported("PDF".into())
+}
+
+#[test]
+fn folder_reader_plain_links_to_local_files() {
+    let (_d, n) = read_note(
+        "[photo](files/p.png) [memo](<files/m.m4a> \"t\")\n\
+         [the [signed] lease](files/Lease.pdf#page=2) [n](files/other.md) [gone](gone.pdf)\n\
+         [[files/p.png]] `[c](files/p.png)`",
+    );
+    assert_eq!(
+        n.body,
+        "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC}\n\
+         [the [signed] lease](files/Lease.pdf#page=2) [n](files/other.md) [gone](gone.pdf)\n\
+         [[files/p.png]] `[c](files/p.png)`"
+    );
+    assert_eq!(
+        kinds(&n),
+        [
+            (AttachmentKind::Image, "p.png"),
+            (AttachmentKind::Audio, "m.m4a"),
+            (pdf(), "Lease.pdf"),
+        ]
+    );
+    // The kept link still reports its file once written.
+    let (_v, mut v) = vault();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    created(s.write(&mut v, n).unwrap());
+    let messages: Vec<_> = s.issues.iter().map(|i| i.message.as_str()).collect();
+    assert_eq!(messages, ["PDF not imported: Lease.pdf"]);
+}
+
+#[test]
+fn folder_reader_link_around_an_image_keeps_both_visible() {
+    let (_d, n) = read_note("[![t](files/p.png)](files/p.png)");
+    assert_eq!(n.body, "[\u{FFFC}1\u{FFFC}](files/p.png)");
+    assert_eq!(
+        kinds(&n),
+        [
+            (AttachmentKind::Unsupported("Image".into()), "p.png"),
+            (AttachmentKind::Image, "p.png"),
+        ]
+    );
+}
+
+#[test]
+fn folder_reader_html_images() {
+    let (_d, n) = read_note(
+        "<img alt=\"a>b\" src=\"files/p.png\" width=3> <IMG\n  src='gone.png'/>\n\
+         <img src=\"https://e.com/p.png\"> <imgx src=\"files/p.png\">",
+    );
+    assert_eq!(
+        n.body,
+        "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC}\n\
+         <img src=\"https://e.com/p.png\"> <imgx src=\"files/p.png\">"
+    );
+    assert_eq!(n.attachments[0].kind, AttachmentKind::Image);
+    assert!(n.attachments[0].path.is_some());
+    assert_eq!(n.attachments[1].path, None);
+}
+
+#[test]
+fn folder_reader_reference_style() {
+    let (_d, n) = read_note(
+        "![a][Pic] ![pic][] ![pic] [lease][l] ![w][web] ![x][nope]\n\n\
+         [pic]: files/p.png \"t\"\n  [l]: <files/Lease.pdf>\n[web]: https://e.com/p.png\n",
+    );
+    assert_eq!(
+        n.body,
+        "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC} \u{FFFC}2\u{FFFC} [lease][l] ![w][web] ![x][nope]\n\n\
+         [pic]: files/p.png \"t\"\n  [l]: <files/Lease.pdf>\n[web]: https://e.com/p.png\n"
+    );
+    assert_eq!(kinds(&n).len(), 4);
+    assert_eq!(kinds(&n)[3], (pdf(), "Lease.pdf"));
+}
+
+#[test]
+fn folder_reader_leaves_urls_alone() {
+    let body = "[m](mailto:p.png) [n](applenotes:note/p.png) [h](HTTPS://e.com/Lease.pdf) \
+                ![f](file:///p.png)";
+    let (_d, n) = read_note(body);
+    assert_eq!(n.body, body);
+    assert!(n.attachments.is_empty());
+}
+
+#[test]
+fn folder_reader_bangs_and_bracketed_prose() {
+    // `!` before ordinary text, and a `[x]: …` line that is prose rather than a definition.
+    let (_d, n) =
+        read_note("Wow! Xin chào!é !]\n\n[Note]: see [the lease](files/Lease.pdf) #todo\n");
+    assert_eq!(
+        n.body,
+        "Wow! Xin chào!é !]\n\n[Note]: see [the lease](files/Lease.pdf) #todo\n"
+    );
+    assert_eq!(kinds(&n), [(pdf(), "Lease.pdf")]);
+    assert_eq!(n.tags, ["todo"]);
+}

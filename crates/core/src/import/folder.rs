@@ -202,29 +202,98 @@ fn destination(s: &str) -> Option<(&str, usize)> {
     None
 }
 
-/// What an embed or image link at the start of `s` turns into, and the bytes it used.
-/// `Err` is replacement text; `Ok` is an attachment.
-type Embed = (std::result::Result<ImportAttachment, String>, usize);
+/// A link target that names a file here: not empty and not a URL with a scheme.
+fn local(dest: &str) -> Option<String> {
+    let scheme = dest.split_once(':').is_some_and(|(s, _)| {
+        s.len() > 1
+            && s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
+    (!dest.is_empty() && !scheme).then(|| percent_decode(dest))
+}
 
-fn embed(s: &str, dir: &Path, note_dir: &str, files: &Files) -> Option<Embed> {
-    // Links don't span lines; searching one line keeps this linear.
-    let line = &s[..s.find('\n').unwrap_or(s.len())];
-    let (target, used, wiki) = if let Some(rest) = line.strip_prefix("![[") {
-        let end = rest.find("]]")?;
-        let inner = &rest[..end];
-        (inner.split('|').next()?.trim().to_string(), end + 5, true)
-    } else {
-        let rest = line.strip_prefix("![")?;
-        let close = rest.find("](")?;
-        let (dest, n) = destination(&rest[close + 2..])?;
-        if dest.is_empty() || dest.contains("://") || dest.starts_with("data:") {
-            return None;
+/// `[label]: destination` lines, by lowercased label.
+fn definition(line: &str) -> Option<(String, &str)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let (label, rest) = t.strip_prefix('[')?.split_once("]:")?;
+    let rest = rest.trim();
+    let dest = match rest.strip_prefix('<') {
+        Some(angled) => angled.split('>').next()?,
+        None => {
+            // Only a title may follow, else this is prose that looks like a definition.
+            let (dest, title) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
+            if !title.is_empty() && !title.trim_start().starts_with(['"', '\'', '(']) {
+                return None;
+            }
+            dest
         }
-        (percent_decode(dest), close + 4 + n, false)
     };
-    let found = files.resolve(note_dir, &target);
-    let ext = extension(found.map_or(target.as_str(), String::as_str));
-    let kind = match ext.as_str() {
+    Some((label.to_lowercase(), dest))
+}
+
+type Definitions<'a> = HashMap<String, &'a str>;
+
+/// `[label](dest)`, `[label][ref]`, `[label][]` or `[label]` at the start of `s`: the label,
+/// the destination and the bytes used.
+fn link<'a>(s: &'a str, defs: &Definitions<'a>) -> Option<(&'a str, &'a str, usize)> {
+    s.strip_prefix('[')?;
+    let mut depth = 0;
+    let (close, _) = s.char_indices().find(|&(_, c)| {
+        depth += i32::from(c == '[') - i32::from(c == ']');
+        depth == 0
+    })?;
+    let (label, after) = (&s[1..close], &s[close + 1..]);
+    if let Some(inline) = after.strip_prefix('(') {
+        let (dest, n) = destination(inline)?;
+        return Some((label, dest, close + 2 + n));
+    }
+    let (name, used) = match after.strip_prefix('[').and_then(|a| a.split_once(']')) {
+        Some(("", _)) => (label, close + 3),
+        Some((name, _)) => (name, close + 3 + name.len()),
+        None => (label, close + 1),
+    };
+    Some((label, *defs.get(&name.to_lowercase())?, used))
+}
+
+/// The `src` of an `<img …>` tag at the start of `s`, and the bytes used.
+fn img_tag(s: &str) -> Option<(String, usize)> {
+    let space = |c: char| c.is_ascii_whitespace() || c == '/';
+    if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s[4..].starts_with(space) {
+        return None;
+    }
+    let mut rest = &s[4..];
+    let mut src = None;
+    loop {
+        rest = rest.trim_start_matches(space);
+        if let Some(after) = rest.strip_prefix('>') {
+            return Some((src?, s.len() - after.len()));
+        }
+        let end = rest.find(|c| space(c) || c == '=' || c == '>')?;
+        let name = &rest[..end];
+        rest = rest[end..].trim_start();
+        let Some(value) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim_start();
+        let (value, after) = match value.chars().next()? {
+            q @ ('"' | '\'') => value[1..].split_once(q)?,
+            _ => value.split_at(value.find(|c: char| c.is_ascii_whitespace() || c == '>')?),
+        };
+        if name.eq_ignore_ascii_case("src") {
+            src = Some(value.replace("&amp;", "&"));
+        }
+        rest = after;
+    }
+}
+
+/// What a link to `target` attaches. None: a note, or nothing we know of.
+fn kind_of(target: &str, found: Option<&String>) -> Option<AttachmentKind> {
+    let ext = extension(found.map_or(target, String::as_str));
+    Some(match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "tif" | "tiff" | "bmp" | "svg" => {
             AttachmentKind::Image
         }
@@ -232,27 +301,89 @@ fn embed(s: &str, dir: &Path, note_dir: &str, files: &Files) -> Option<Embed> {
         "pdf" | "mp4" | "mov" | "zip" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => {
             AttachmentKind::Unsupported(ext.to_uppercase())
         }
-        // An embedded note becomes a link to it.
-        _ if wiki && (found.is_none() || is_note(&ext) || ext.is_empty()) => {
-            return Some((Err(s[1..used].to_string()), used));
-        }
         _ if found.is_some_and(|p| !is_note(p)) => AttachmentKind::Unsupported("File".into()),
         _ => return None,
-    };
-    let attachment = ImportAttachment {
+    })
+}
+
+fn attachment(
+    kind: AttachmentKind,
+    target: &str,
+    found: Option<&String>,
+    dir: &Path,
+) -> ImportAttachment {
+    ImportAttachment {
         kind,
-        name: target.rsplit('/').next().unwrap_or(&target).to_string(),
+        name: target.rsplit('/').next().unwrap_or(target).to_string(),
         path: found.map(|p| dir.join(p)),
         bytes: None,
+    }
+}
+
+/// What an embed or image at the start of `s` turns into, and the bytes it used.
+/// `Err` is replacement text; `Ok` is an attachment.
+type Embed = (std::result::Result<ImportAttachment, String>, usize);
+
+fn embed(s: &str, dir: &Path, note_dir: &str, files: &Files, defs: &Definitions) -> Option<Embed> {
+    // Links don't span lines; searching one line keeps this linear.
+    let line = &s[..s.find('\n').unwrap_or(s.len())];
+    let (target, used, wiki) = if let Some(rest) = line.strip_prefix("![[") {
+        let end = rest.find("]]")?;
+        let inner = &rest[..end];
+        (inner.split('|').next()?.trim().to_string(), end + 5, true)
+    } else if let Some((src, used)) = img_tag(s) {
+        (local(&src)?, used, false)
+    } else {
+        let (_, dest, used) = link(line.strip_prefix('!')?, defs)?;
+        (local(dest)?, used + 1, false)
     };
-    Some((Ok(attachment), used))
+    let found = files.resolve(note_dir, &target);
+    let ext = extension(found.map_or(target.as_str(), String::as_str));
+    let kind = kind_of(&target, found);
+    // An embedded note becomes a link to it.
+    if wiki && kind.is_none() && (found.is_none() || is_note(&ext) || ext.is_empty()) {
+        return Some((Err(s[1..used].to_string()), used));
+    }
+    Some((Ok(attachment(kind?, &target, found, dir)), used))
+}
+
+/// A plain link at the start of `s` to a local file that isn't a note: the attachment, and the
+/// bytes to replace with it (None = keep the text; the attachment only reports the file).
+fn linked_file(
+    s: &str,
+    dir: &Path,
+    note_dir: &str,
+    files: &Files,
+    defs: &Definitions,
+) -> Option<(ImportAttachment, Option<usize>)> {
+    let line = &s[..s.find('\n').unwrap_or(s.len())];
+    let (label, dest, used) = link(line, defs)?;
+    let mut target = local(dest)?;
+    let mut found = files.resolve(note_dir, &target);
+    if found.is_none() {
+        target.truncate(target.find('#').unwrap_or(target.len()));
+        found = files.resolve(note_dir, &target);
+    }
+    found?;
+    let what = match kind_of(&target, found)? {
+        // A link around a picture stays: replacing it would drop the picture inside.
+        k @ (AttachmentKind::Image | AttachmentKind::Audio) if !label.contains("![") => {
+            return Some((attachment(k, &target, found, dir), Some(used)));
+        }
+        AttachmentKind::Image => "Image".into(),
+        AttachmentKind::Audio => "Recording".into(),
+        AttachmentKind::Unsupported(what) => what,
+        AttachmentKind::Link(_) => return None,
+    };
+    let kind = AttachmentKind::Unsupported(what);
+    Some((attachment(kind, &target, found, dir), None))
 }
 
 fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || "_-/".contains(c) || ('\u{300}'..='\u{36f}').contains(&c)
 }
 
-/// Swaps embeds for placeholders and collects inline `#tags`, both outside code.
+/// Swaps embeds and file links for placeholders and collects inline `#tags`, both outside code.
 fn scan_body(
     text: &str,
     dir: &Path,
@@ -261,6 +392,16 @@ fn scan_body(
     tags: &mut Vec<String>,
 ) -> (String, Vec<ImportAttachment>) {
     let code = code_ranges(text);
+    let mut defs = Definitions::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if !code.iter().any(|r| r.contains(&at))
+            && let Some((label, dest)) = definition(line)
+        {
+            defs.entry(label).or_insert(dest);
+        }
+        at += line.len();
+    }
     let (mut body, mut attachments) = (String::new(), vec![]);
     let mut i = 0;
     let mut prev = ' ';
@@ -274,9 +415,19 @@ fn scan_body(
         }
         let rest = &text[i..];
         let c = rest.chars().next().expect("on a char boundary");
-        if c == '!'
+        // A definition line stays as written: its `[label]` isn't a use.
+        if c == '[' && (i == 0 || text[..i].trim_end_matches(' ').ends_with('\n')) {
+            let line = rest.split_inclusive('\n').next().unwrap_or(rest);
+            if definition(line).is_some() {
+                body.push_str(line);
+                i += line.len();
+                prev = '\n';
+                continue;
+            }
+        }
+        if (c == '!' || c == '<')
             && prev != '\\'
-            && let Some((found, used)) = embed(rest, dir, note_dir, files)
+            && let Some((found, used)) = embed(rest, dir, note_dir, files, &defs)
         {
             match found {
                 Ok(a) => {
@@ -288,6 +439,21 @@ fn scan_body(
             i += used;
             prev = ')';
             continue;
+        }
+        // Not `![`, `[[`, the `[ref]` of `[text][ref]` or an escaped bracket.
+        if c == '['
+            && !matches!(prev, '!' | '[' | ']' | '\\')
+            && !rest.starts_with("[[")
+            && let Some((a, used)) = linked_file(rest, dir, note_dir, files, &defs)
+        {
+            let n = attachments.len();
+            attachments.push(a);
+            if let Some(used) = used {
+                body.push_str(&format!("\u{FFFC}{n}\u{FFFC}"));
+                i += used;
+                prev = ')';
+                continue;
+            }
         }
         if c == '#' && prev.is_whitespace() {
             let tag: String = rest[1..].chars().take_while(|&c| is_tag_char(c)).collect();
