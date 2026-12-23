@@ -39,6 +39,17 @@ func body(_ lib: Library, _ id: String) async throws -> String {
     #expect(try await body(lib, c) == "two")
 }
 
+@MainActor @Test func openNoteBodyFollowsSavedEdits() async throws {
+    let lib = await openLibrary()
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: "milk")
+    #expect(b.openNote?.body == "milk")
+    let saved = try await lib.run { try $0.note(id: id).version }
+    #expect(b.openNote?.version == saved)
+}
+
 @MainActor @Test func searchIsScopedToTheSelection() async throws {
     let lib = await openLibrary()
     let b = Browser(library: lib)

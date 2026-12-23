@@ -161,8 +161,11 @@ public final class Browser {
         guard let e = singleEdit(from: sent[id] ?? "", to: text) else { return }
         let base = versions[id]
         do {
-            versions[id] = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            versions[id] = v
             sent[id] = text
+            // Keep the open note current: a view built again from it (the phone reopening it) shows what was saved.
+            if openNote?.meta.id == id { openNote?.body = text; openNote?.version = v }
             library.noteEdited(id, by: self)
             if id == selectedNoteId {
                 scheduleListRefresh()

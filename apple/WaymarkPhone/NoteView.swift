@@ -24,6 +24,7 @@ private struct NoteEditor: View {
     let browser: Browser
     @State private var title = ""
     @State private var text = ""
+    @State private var seeded = false
     @FocusState private var titleFocused: Bool
 
     var body: some View {
@@ -43,6 +44,9 @@ private struct NoteEditor: View {
                 .onChange(of: text) { _, t in browser.type(text: t, in: note.meta.id) }
         }
         .onAppear {
+            // Only once: a second appear (a cancelled swipe back) mustn't put older text over typing.
+            guard !seeded else { return }
+            seeded = true
             title = note.meta.title
             text = note.body
             if note.meta.title.isEmpty && note.body.isEmpty { titleFocused = true }

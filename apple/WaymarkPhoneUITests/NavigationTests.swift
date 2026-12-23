@@ -38,6 +38,21 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(row("Groceries").waitForExistence(timeout: 5))
     }
 
+    func testReopenedNoteKeepsItsBody() {
+        newNote("Milk", body: "milk")
+        let body = app.textViews["body"]
+        row("Milk").tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertEqual(body.value as? String, "milk")
+        // Below the text: the caret goes to the end.
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)).tap()
+        body.typeText(" and eggs")
+        back()
+        row("Milk").tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertEqual(body.value as? String, "milk and eggs")
+    }
+
     func testSwipeToTrashAndRestore() {
         newNote("Old")
         XCTAssertTrue(row("Old").waitForExistence(timeout: 5))

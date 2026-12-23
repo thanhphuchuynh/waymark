@@ -17,7 +17,11 @@ struct NoteListView: View {
             .searchable(text: $search, prompt: "Search \(name)")
             .onChange(of: search) { _, q in Task { await browser.setQuery(q) } }
             // Also on the way back from a note or the Library, which share this browser.
-            .onAppear { Task { browser.searchAll = false; await browser.select(item); await browser.setQuery(search) } }
+            .onAppear {
+                // Coming back from this list's own note keeps a "Search all notebooks" widening.
+                if browser.selection != item { browser.searchAll = false }
+                Task { await browser.select(item); await browser.setQuery(search) }
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .bottomBar) {
                     Spacer()
