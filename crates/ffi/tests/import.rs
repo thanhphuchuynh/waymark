@@ -2,12 +2,19 @@
 #[allow(dead_code)]
 mod notestore;
 
+use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use notestore::{Builder, Note, rich};
 use waymark_core::import::apple_notes::proto::{AttachmentInfo, AttributeRun};
 use waymark_ffi::*;
+
+/// Held while scanning, so one test doesn't see another's temp copy of the store.
+static SCANNING: Mutex<()> = Mutex::new(());
 
 struct Quiet;
 impl SessionListener for Quiet {
@@ -44,19 +51,32 @@ fn fill(b: &Builder) {
     b.set(later, "ZMARKEDFORDELETION", 1);
 }
 
-#[test]
-fn scan_and_import_one_through_ffi() {
-    let (container, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let b = Builder::new(container.path());
-    fill(&b);
+fn session(vault: &Path) -> Arc<Session> {
     let options = SessionOptions {
         agent_endpoint: false,
         auto_sync: false,
         device_name: None,
     };
-    let dir = vault.path().to_string_lossy().into_owned();
-    let s = Session::open_with(dir, false, options, Arc::new(Quiet)).unwrap();
+    let dir = vault.to_string_lossy().into_owned();
+    Session::open_with(dir, false, options, Arc::new(Quiet)).unwrap()
+}
 
+fn options() -> ImportOptionsRecord {
+    ImportOptionsRecord {
+        root_name: Some("From Apple Notes".into()),
+        keep_dates: true,
+        include_trashed: false,
+    }
+}
+
+#[test]
+fn scan_and_import_one_through_ffi() {
+    let (container, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let b = Builder::new(container.path());
+    fill(&b);
+    let s = session(vault.path());
+
+    let scanning = SCANNING.lock().unwrap_or_else(|p| p.into_inner());
     let found = s
         .scan_apple_notes(container.path().to_string_lossy().into_owned(), false)
         .unwrap();
@@ -66,6 +86,7 @@ fn scan_and_import_one_through_ffi() {
     let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
     let left = left.filter(|e| e.file_name().to_string_lossy().starts_with(&ours));
     assert_eq!(left.count(), 0, "the copy of the store was left behind");
+    drop(scanning);
     assert_eq!(found.locked, ["Secret"]);
     assert!(!found.unsupported_version);
     let p = s.import_preview(id).unwrap();
@@ -78,11 +99,7 @@ fn scan_and_import_one_through_ffi() {
     assert!(attachments[0].is_image);
     let path = attachments[0].path.clone();
     assert!(path.is_none_or(|p| !Path::new(&p).exists()));
-    let opts = ImportOptionsRecord {
-        root_name: Some("From Apple Notes".into()),
-        keep_dates: true,
-        include_trashed: false,
-    };
+    let opts = options();
     let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
     let WriteOutcomeRecord::Created { note_id, issues } =
         s.import_one(id, 0, opts.clone(), vec![Some(png)]).unwrap()
@@ -103,6 +120,58 @@ fn scan_and_import_one_through_ffi() {
         s.import_one(id, 1, opts, vec![]),
         Err(WaymarkError::NotFound { .. })
     ));
+    s.shutdown();
+}
+
+/// A FIFO stands in for a slow, large attachment: the import sits in its read until the test
+/// writes, and the vault must answer meanwhile.
+#[test]
+fn attachment_files_are_read_without_the_vault_lock() {
+    let (container, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let b = Builder::new(container.path());
+    fill(&b);
+    let photo = b.file("Media/MEDIA-4/1_0/photo.heic", Some(b"x"));
+    let s = session(vault.path());
+    let scanning = SCANNING.lock().unwrap_or_else(|p| p.into_inner());
+    let id = s
+        .scan_apple_notes(container.path().to_string_lossy().into_owned(), false)
+        .unwrap()
+        .scan
+        .scan_id;
+    drop(scanning);
+    let found = s.scan_attachments(id, 0).unwrap()[0].path.clone();
+    assert_eq!(found.as_deref(), photo.to_str());
+    std::fs::remove_file(&photo).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&photo)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let importer = {
+        let s = s.clone();
+        thread::spawn(move || s.import_one(id, 0, options(), vec![None]).unwrap())
+    };
+    // Returns once the importer has the file open for reading.
+    let mut pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&photo)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let other = s.clone();
+    thread::spawn(move || tx.send(other.notebooks()));
+    let answered = rx.recv_timeout(Duration::from_secs(5));
+    pipe.write_all(b"\x89PNG\r\n\x1a\n rest").unwrap();
+    drop(pipe);
+    let outcome = importer.join().unwrap();
+    assert!(answered.is_ok(), "the vault was locked during the read");
+    let WriteOutcomeRecord::Created { note_id, issues } = outcome else {
+        panic!("not created")
+    };
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(s.note(note_id).unwrap().body.contains("wm-img://"));
     s.shutdown();
 }
 

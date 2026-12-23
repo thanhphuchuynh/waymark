@@ -888,10 +888,13 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> std::io::Result<Self> {
+        // The clock only ticks in microseconds here: two scans at once need the count.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let name = format!("waymark-notes-{}-{nanos}", std::process::id());
+        let name = format!("waymark-notes-{}-{nanos}-{n}", std::process::id());
         let path = std::env::temp_dir().join(name);
         // Not recursive: fails if something is already there.
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
@@ -1033,6 +1036,21 @@ impl Session {
             .ok_or_else(no_scan)?;
         for (a, bytes) in item.attachments.iter_mut().zip(attachment_bytes) {
             a.bytes = bytes.or(a.bytes.take());
+        }
+        // Files are read before the vault is locked: saves, sync and agents mustn't wait on a
+        // large attachment. One that's too big or unreadable keeps its path for the core to report.
+        if !self.v().was_imported(&item.source) {
+            for a in &mut item.attachments {
+                use import::AttachmentKind::{Audio, Image};
+                if a.bytes.is_none()
+                    && matches!(a.kind, Image | Audio)
+                    && let Some(path) = &a.path
+                    && std::fs::metadata(path)
+                        .is_ok_and(|m| m.len() <= waymark_core::MAX_AUDIO_BYTES as u64)
+                {
+                    a.bytes = std::fs::read(path).ok();
+                }
+            }
         }
         let title = item.title.clone();
         let mut v = self.v();
