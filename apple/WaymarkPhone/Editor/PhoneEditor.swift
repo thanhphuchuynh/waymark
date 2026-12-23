@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WaymarkKit
 
 /// The Mac `StyledEditor` in UIKit: Markdown styled as you type, over TextKit 2. Styling only
@@ -10,6 +11,8 @@ struct PhoneEditor: UIViewRepresentable {
     let noteId: String
     /// Called with the id of a note a tapped `[[wiki link]]` opened.
     var onOpenNote: (String) -> Void = { _ in }
+    /// Lets the note's More menu insert photos at the cursor.
+    var handle: EditorHandle? = nil
     @AppStorage("editorFontSize") private var fontSize = 17.0
     @AppStorage("spellcheck") private var spellcheck = true
 
@@ -20,7 +23,7 @@ struct PhoneEditor: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView(usingTextLayoutManager: true)
+        let tv = EditorTextView(usingTextLayoutManager: true)
         tv.accessibilityIdentifier = "body"
         tv.backgroundColor = .clear
         tv.alwaysBounceVertical = true
@@ -28,6 +31,7 @@ struct PhoneEditor: UIViewRepresentable {
         tv.smartQuotesType = .no
         tv.smartDashesType = .no
         tv.smartInsertDeleteType = .no
+        tv.isFindInteractionEnabled = true
         tv.linkTextAttributes = [:]   // the theme colours links; checkboxes stay clear under their box
         // Room on the left for the agent margin dot.
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 20, bottom: 24, right: 16)
@@ -39,7 +43,14 @@ struct PhoneEditor: UIViewRepresentable {
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
         let c = context.coordinator
-        c.attach(tv)
+        let bar = FormattingBar()
+        bar.onAction = { [weak c] in c?.perform($0) }
+        bar.suggestions.onPick = { [weak c] in c?.complete($0) }
+        tv.inputAccessoryView = bar
+        tv.perform = { [weak c] in c?.perform($0) }
+        tv.pasteImages = { [weak c] in c?.insertImages($0) }
+        handle?.insertImages = { [weak c] in c?.insertImages($0) }
+        c.attach(tv, bar: bar)
         apply(tv, c)
         c.restyleAll()
         return tv
@@ -72,6 +83,7 @@ struct PhoneEditor: UIViewRepresentable {
         var handled: Browser.Reload?
         var theme: PhoneTheme { PhoneTheme(fontSize: parent.fontSize) }
         private weak var tv: UITextView?
+        private weak var bar: FormattingBar?
         private var lastText = ""
         private var lastSent: String?           // the text last handed to the browser
         private var pending: NSRange?          // edited range (in the new text) waiting to restyle
@@ -82,8 +94,9 @@ struct PhoneEditor: UIViewRepresentable {
 
         init(_ p: PhoneEditor) { parent = p }
 
-        func attach(_ tv: UITextView) {
+        func attach(_ tv: UITextView, bar: FormattingBar) {
             self.tv = tv
+            self.bar = bar
             lastText = tv.text
             lastSent = tv.text
             let flush: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -123,15 +136,25 @@ struct PhoneEditor: UIViewRepresentable {
             scheduleRestyle()
         }
 
+        /// A word committed as the keyboard goes away is saved too.
+        func textViewDidEndEditing(_ tv: UITextView) { changed() }
+
         func textViewDidChangeSelection(_ tv: UITextView) {
             guard tv.markedTextRange == nil else { return }
             changed()
+            suggest()
             // New typing starts plain: the restyle gives it its Markdown look.
             tv.typingAttributes = theme.base
         }
 
-        /// A text command as a normal, undoable edit that reaches the save queue like typing.
-        private func apply(_ e: TextEdit, selection: NSRange?, in tv: UITextView) {
+        /// A text command as a normal, undoable edit that reaches the save queue like typing,
+        /// leaving the selection the command gives.
+        private func apply(_ c: TextCommand) {
+            guard let tv else { return }
+            replace(c.edit, selection: c.selection, in: tv)
+        }
+
+        private func replace(_ e: TextEdit, selection: NSRange?, in tv: UITextView) {
             let r = NSRange(location: Int(e.from), length: Int(e.to - e.from))
             guard let start = tv.position(from: tv.beginningOfDocument, offset: r.location),
                   let end = tv.position(from: start, offset: r.length),
@@ -140,6 +163,73 @@ struct PhoneEditor: UIViewRepresentable {
             tv.replace(range, withText: e.insert)
             if let selection { tv.selectedRange = selection }
             changed()   // nothing to send if the text view already reported it
+        }
+
+        // MARK: Formatting bar and shortcuts
+
+        func perform(_ a: EditorAction) {
+            guard let tv else { return }
+            if tv.markedTextRange != nil { tv.unmarkText() }   // commands work on committed text
+            let t = tv.text ?? "", sel = tv.selectedRange
+            switch a {
+            case .heading(let n): apply(setHeading(t, selection: sel, level: n))
+            case .bold: apply(wrap(t, selection: sel, marker: "**"))
+            case .italic: apply(wrap(t, selection: sel, marker: "_"))
+            case .code: apply(wrap(t, selection: sel, marker: "`"))
+            case .link: apply(makeLink(t, selection: sel))
+            case .list: apply(toggleList(t, selection: sel))
+            case .checkbox: apply(toggleTask(t, selection: sel))
+            case .indent, .outdent: if let c = indentList(t, selection: sel, outdent: a == .outdent) { apply(c) }
+            case .wikiLink:
+                // "[[" before the selection, caret after it: the selection becomes the title typed so far.
+                replace(TextEdit(from: UInt32(sel.location), to: UInt32(sel.location), insert: "[["),
+                        selection: NSRange(location: NSMaxRange(sel) + 2, length: 0), in: tv)
+            case .hideKeyboard: tv.resignFirstResponder()
+            case .find: tv.findInteraction?.presentFindNavigator(showingReplace: false)
+            case .newNote:
+                let browser = parent.browser, open = parent.onOpenNote
+                Task {
+                    await browser.createNote()
+                    if let id = browser.selectedNoteId { open(id) }
+                }
+            }
+        }
+
+        /// Titles for the `[[` being typed at the caret, above the formatting bar.
+        private func suggest() {
+            guard let tv, let bar else { return }
+            let sel = tv.selectedRange
+            guard sel.length == 0, let r = wikiPrefix(tv.text, cursor: sel.location) else { bar.suggest([]); return }
+            bar.suggest(linkSuggestions(parent.browser.library.noteTitles, typed: (tv.text as NSString).substring(with: r)))
+        }
+
+        /// A picked title replaces what was typed after `[[` and closes the link.
+        func complete(_ title: String) {
+            guard let tv, tv.markedTextRange == nil, let r = wikiPrefix(tv.text, cursor: tv.selectedRange.location) else { return }
+            let s = tv.text as NSString
+            let closed = NSMaxRange(r) + 2 <= s.length && s.substring(with: NSRange(location: NSMaxRange(r), length: 2)) == "]]"
+            let insert = closed ? title : title + "]]"
+            replace(TextEdit(from: UInt32(r.location), to: UInt32(NSMaxRange(r)), insert: insert),
+                    selection: NSRange(location: r.location + (title as NSString).length + 2, length: 0), in: tv)
+        }
+
+        /// Stores images in the vault and puts their references on their own lines at the caret.
+        func insertImages(_ data: [Data]) {
+            let browser = parent.browser
+            Task { @MainActor [weak self] in
+                var refs: [String] = []
+                for d in data { if let r = try? await browser.addImage(d) { refs.append(r) } }
+                guard let self, let tv = self.tv, !refs.isEmpty else {
+                    if !data.isEmpty { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+                    return
+                }
+                if tv.markedTextRange != nil { tv.unmarkText() }
+                let s = tv.text as NSString, at = min(tv.selectedRange.location, s.length)
+                let lead = at > 0 && s.character(at: at - 1) != 10 ? "\n" : ""
+                let text = lead + refs.joined(separator: "\n") + "\n"
+                self.replace(TextEdit(from: UInt32(at), to: UInt32(at), insert: text),
+                             selection: NSRange(location: at + (text as NSString).length, length: 0), in: tv)
+            }
         }
 
         // MARK: Links (wiki links, task boxes, URLs)
@@ -161,6 +251,12 @@ struct PhoneEditor: UIViewRepresentable {
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
+        /// A tap on a link is only ours: the text view's own taps would move the caret.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let tv, let v = other.view else { return false }
+            return other is UITapGestureRecognizer && v.isDescendant(of: tv)
+        }
+
         @objc func tapped(_ g: UITapGestureRecognizer) {
             guard let tv, let (url, index) = link(at: g.location(in: tv)) else { return }
             open(url, at: index)
@@ -174,7 +270,9 @@ struct PhoneEditor: UIViewRepresentable {
             guard let tv else { return }
             switch url.scheme {
             case "waymark-check":
-                if let c = toggleCheckbox(tv.text, at: index) { apply(c.edit, selection: c.selection, in: tv) }
+                // The caret and keyboard stay put; mid-composition offsets aren't the text's.
+                guard tv.markedTextRange == nil, let c = toggleCheckbox(tv.text, at: index) else { return }
+                replace(c.edit, selection: tv.selectedRange, in: tv)
             case "waymark-note":
                 let title = url.absoluteString.dropFirst("waymark-note:".count).removingPercentEncoding ?? ""
                 let browser = parent.browser, done = parent.onOpenNote
@@ -197,7 +295,7 @@ struct PhoneEditor: UIViewRepresentable {
             defer { restyleAll() }   // tints follow the note's current lines either way
             guard tv.text == r.from, browser.acceptReload(r) else { browser.declineReload(r); return }
             guard let e = singleEdit(from: r.from, to: r.text) else { return }
-            apply(e, selection: nil, in: tv)   // sends the same text back: no edit
+            replace(e, selection: nil, in: tv)   // sends the same text back: no edit
         }
 
         // MARK: Styling
@@ -277,5 +375,54 @@ struct PhoneEditor: UIViewRepresentable {
                                            in element: NSTextElement) -> NSTextLayoutFragment {
             PhoneFragment(textElement: element, range: element.elementRange)
         }
+    }
+}
+
+/// Hands photos picked in the note's More menu to its editor.
+@MainActor
+final class EditorHandle {
+    var insertImages: ([Data]) -> Void = { _ in }
+}
+
+/// The editor's text view: ⌘ shortcuts as on the Mac, and pasted images become vault images.
+final class EditorTextView: UITextView {
+    var perform: (EditorAction) -> Void = { _ in }
+    var pasteImages: ([Data]) -> Void = { _ in }
+
+    private static let keys: [(String, String, EditorAction)] = [
+        ("b", "Bold", .bold), ("i", "Italic", .italic), ("k", "Link", .link),
+        ("1", "Heading 1", .heading(1)), ("2", "Heading 2", .heading(2)), ("3", "Heading 3", .heading(3)),
+        ("n", "New Note", .newNote), ("f", "Find", .find),
+    ]
+
+    override var keyCommands: [UIKeyCommand]? {
+        Self.keys.enumerated().map { i, k in
+            let c = UIKeyCommand(title: k.1, action: #selector(key), input: k.0, modifierFlags: .command, propertyList: i)
+            c.wantsPriorityOverSystemBehavior = true
+            return c
+        }
+    }
+
+    @objc private func key(_ c: UIKeyCommand) {
+        if let i = c.propertyList as? Int { perform(Self.keys[i].2) }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    /// Text wins, as on the Mac: only a pasteboard of images alone inserts images.
+    override func paste(_ sender: Any?) {
+        let pb = UIPasteboard.general
+        guard pb.hasImages, !pb.hasStrings else { super.paste(sender); return }
+        let data = pb.items.compactMap { item -> Data? in
+            for (type, v) in item where UTType(type)?.conforms(to: .image) == true {
+                if let d = v as? Data { return d }
+                if let img = v as? UIImage { return img.pngData() }
+            }
+            return nil
+        }
+        pasteImages(data)
     }
 }

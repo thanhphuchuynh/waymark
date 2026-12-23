@@ -62,4 +62,35 @@ final class EditorTests: XCTestCase {
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'B'"), object: title)
         XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 5), .completed)
     }
+
+    func testBoldButtonWrapsSelection() {
+        newNote("Bold", body: "hello")
+        // Double-tap the word (the text starts inside a 20 pt left, 8 pt top inset).
+        body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 34, dy: 22)).doubleTap()
+        app.buttons["Bold"].tap()
+        XCTAssertEqual(body.value as? String, "**hello**")
+    }
+
+    func testTapCheckboxTicksOnlyThatTask() {
+        newNote("Tasks", body: "- [ ] a\n- [ ] b")
+        let box = body.links.element(boundBy: 1)
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        box.tap()
+        let ticked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "- [ ] a\n- [x] b"), object: body)
+        XCTAssertEqual(XCTWaiter().wait(for: [ticked], timeout: 5), .completed)
+        // Still editing, caret where it was: the next keystroke lands at the end.
+        XCTAssertTrue(app.buttons["Hide Keyboard"].exists)
+        body.typeText("!")
+        XCTAssertEqual(body.value as? String, "- [ ] a\n- [x] b!")
+    }
+
+    func testLinkSuggestionCompletesTitle() {
+        newNote("Sync protocol")
+        back()
+        newNote("A", body: "see [[syn")
+        let suggestion = app.buttons["Sync protocol"]
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
+        suggestion.tap()
+        XCTAssertEqual(body.value as? String, "see [[Sync protocol]]")
+    }
 }

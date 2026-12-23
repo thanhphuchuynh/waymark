@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import WaymarkKit
 
@@ -7,15 +8,16 @@ struct NoteView: View {
     let id: String
     /// Shows another note (a tapped wiki link).
     var open: (String) -> Void = { _ in }
+    @State private var editor = EditorHandle()
 
     var body: some View {
         Group {
             if let note = browser.openNote, note.meta.id == id {
                 VStack(alignment: .leading, spacing: 0) {
                     TitleField(note: note, browser: browser)
-                    PhoneEditor(browser: browser, noteId: id, onOpenNote: open)
+                    PhoneEditor(browser: browser, noteId: id, onOpenNote: open, handle: editor)
                 }
-                .toolbar { NoteToolbar(note: note.meta, browser: browser) }
+                .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
             } else {
                 ProgressView()
             }
@@ -57,7 +59,10 @@ private struct TitleField: View {
 private struct NoteToolbar: ToolbarContent {
     let note: NoteMeta
     let browser: Browser
+    let editor: EditorHandle
     @Environment(\.dismiss) private var dismiss
+    @State private var photosOpen = false
+    @State private var photos: [PhotosPickerItem] = []
     @State private var tagsOpen = false
     @State private var infoOpen = false
 
@@ -79,6 +84,7 @@ private struct NoteToolbar: ToolbarContent {
                     Task { await browser.setPinned(!note.pinned) }
                 }
                 Button("Tags…", systemImage: "number") { tagsOpen = true }
+                Button("Add Photo", systemImage: "photo") { photosOpen = true }
                 Menu("Move to Notebook", systemImage: "folder") {
                     Button("Inbox") { Task { await browser.move(toNotebook: nil) } }
                     ForEach(flatNotebooks(browser.library.notebooks), id: \.0.id) { book, depth in
@@ -97,6 +103,17 @@ private struct NoteToolbar: ToolbarContent {
             } label: { Label("More", systemImage: "ellipsis.circle") }
             .sheet(isPresented: $tagsOpen) { TagEditor(tags: note.tags) { t in Task { await browser.setTags(t) } } }
             .sheet(isPresented: $infoOpen) { NoteInfo(note: note, books: browser.library.notebooks) }
+            // JPEG rather than HEIC: every Waymark app can show it.
+            .photosPicker(isPresented: $photosOpen, selection: $photos, matching: .images, preferredItemEncoding: .compatible)
+            .onChange(of: photos) { _, items in
+                guard !items.isEmpty else { return }
+                photos = []
+                Task {
+                    var data: [Data] = []
+                    for i in items { if let d = try? await i.loadTransferable(type: Data.self) { data.append(d) } }
+                    editor.insertImages(data)
+                }
+            }
         }
     }
 }
