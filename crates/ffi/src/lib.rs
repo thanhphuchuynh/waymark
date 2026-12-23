@@ -149,6 +149,134 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
 pub struct NoteSummary {
     pub meta: NoteMeta,
     pub snippet: String,
+    /// Set when a search matched only text made from an image or recording.
+    #[uniffi(default = None)]
+    pub found_in: Option<FoundIn>,
+}
+
+impl From<waymark_core::NoteSummary> for NoteSummary {
+    fn from(s: waymark_core::NoteSummary) -> Self {
+        NoteSummary {
+            meta: s.meta.into(),
+            snippet: s.snippet,
+            found_in: s.found_in.map(|f| match f {
+                waymark_core::FoundIn::Image => FoundIn::Image,
+                waymark_core::FoundIn::Recording => FoundIn::Recording,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FoundIn {
+    Image,
+    Recording,
+}
+
+/// Machine-made text for an image or recording.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum MediaTextRecord {
+    Image {
+        lines: Vec<TextLine>,
+    },
+    Transcript {
+        language: String,
+        text: String,
+        words: Vec<Word>,
+    },
+}
+
+/// A recognised line and its box, normalised to 0–1 with a top-left origin.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TextLine {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// When a word is spoken; `from`/`to` are UTF-16 offsets into the transcript's `text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Word {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub from: u32,
+    pub to: u32,
+}
+
+impl From<waymark_core::MediaText> for MediaTextRecord {
+    fn from(t: waymark_core::MediaText) -> Self {
+        use waymark_core::MediaText as T;
+        match t {
+            T::Image { lines } => MediaTextRecord::Image {
+                lines: lines
+                    .into_iter()
+                    .map(|l| TextLine {
+                        text: l.text,
+                        x: l.x,
+                        y: l.y,
+                        w: l.w,
+                        h: l.h,
+                    })
+                    .collect(),
+            },
+            T::Transcript {
+                language,
+                text,
+                words,
+            } => MediaTextRecord::Transcript {
+                language,
+                text,
+                words: words
+                    .into_iter()
+                    .map(|w| Word {
+                        start_ms: w.start_ms,
+                        end_ms: w.end_ms,
+                        from: w.from,
+                        to: w.to,
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl From<MediaTextRecord> for waymark_core::MediaText {
+    fn from(t: MediaTextRecord) -> Self {
+        use waymark_core::MediaText as T;
+        match t {
+            MediaTextRecord::Image { lines } => T::Image {
+                lines: lines
+                    .into_iter()
+                    .map(|l| waymark_core::TextLine {
+                        text: l.text,
+                        x: l.x,
+                        y: l.y,
+                        w: l.w,
+                        h: l.h,
+                    })
+                    .collect(),
+            },
+            MediaTextRecord::Transcript {
+                language,
+                text,
+                words,
+            } => T::Transcript {
+                language,
+                text,
+                words: words
+                    .into_iter()
+                    .map(|w| waymark_core::Word {
+                        start_ms: w.start_ms,
+                        end_ms: w.end_ms,
+                        from: w.from,
+                        to: w.to,
+                    })
+                    .collect(),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -220,6 +348,23 @@ pub struct ImageData {
 pub enum MediaKind {
     Image,
     Audio,
+}
+
+impl From<waymark_core::MediaKind> for MediaKind {
+    fn from(k: waymark_core::MediaKind) -> Self {
+        match k {
+            waymark_core::MediaKind::Image => MediaKind::Image,
+            waymark_core::MediaKind::Audio => MediaKind::Audio,
+        }
+    }
+}
+
+/// An image or recording referenced by a note that has no text yet.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MissingMedia {
+    pub note_id: String,
+    pub hash: String,
+    pub kind: MediaKind,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -402,10 +547,7 @@ impl Session {
             .v()
             .list_notes(&f)?
             .into_iter()
-            .map(|s| NoteSummary {
-                meta: s.meta.into(),
-                snippet: s.snippet,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -414,10 +556,7 @@ impl Session {
             .v()
             .search(&query)?
             .into_iter()
-            .map(|s| NoteSummary {
-                meta: s.meta.into(),
-                snippet: s.snippet,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -559,11 +698,10 @@ impl Session {
     /// An image or a recording (M4A, MP3, WAV).
     pub fn add_media(&self, bytes: Vec<u8>) -> Res<MediaRef> {
         let (hash, kind) = self.v().add_media(&bytes)?;
-        let kind = match kind {
-            waymark_core::MediaKind::Image => MediaKind::Image,
-            waymark_core::MediaKind::Audio => MediaKind::Audio,
-        };
-        Ok(MediaRef { hash, kind })
+        Ok(MediaRef {
+            hash,
+            kind: kind.into(),
+        })
     }
 
     pub fn media(&self, hash: String) -> Res<ImageData> {
@@ -572,6 +710,29 @@ impl Session {
             bytes,
             mime: mime.into(),
         })
+    }
+
+    // Recognised text and transcripts
+    pub fn media_text(&self, note_id: String, hash: String) -> Res<Option<MediaTextRecord>> {
+        Ok(self.v().media_text(&note_id, &hash)?.map(Into::into))
+    }
+
+    pub fn set_media_text(&self, note_id: String, hash: String, text: MediaTextRecord) -> Res<()> {
+        Ok(self.v().set_media_text(&note_id, &hash, &text.into())?)
+    }
+
+    /// Images and recordings in notes outside Trash that have no text yet.
+    pub fn missing_media_text(&self) -> Res<Vec<MissingMedia>> {
+        Ok(self
+            .v()
+            .missing_media_text()?
+            .into_iter()
+            .map(|m| MissingMedia {
+                note_id: m.note_id,
+                hash: m.hash,
+                kind: m.kind.into(),
+            })
+            .collect())
     }
 
     // Agent review

@@ -362,3 +362,49 @@ fn a_request_without_a_name_is_an_agent() {
         "An agent"
     );
 }
+
+#[test]
+fn read_note_appends_transcript_and_image_text() {
+    let (_d, mut v) = vault();
+    let (audio, unnamed, named, gone) = (
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64),
+        "d".repeat(64),
+    );
+    // A recording before the images: body order, not one kind after the other.
+    let body = format!(
+        "![Standup](wm-audio://{audio})\n![](wm-img://{unnamed})\n![Whiteboard](wm-img://{named})\n![again](wm-img://{named})"
+    );
+    let id = create(&mut v, "Plan", &body);
+    let image = |lines: &[&str]| MediaText::Image {
+        lines: lines
+            .iter()
+            .map(|t| TextLine {
+                text: t.to_string(),
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 0.1,
+            })
+            .collect(),
+    };
+    v.set_media_text(&id, &named, &image(&["one", "two"]))
+        .unwrap();
+    v.set_media_text(&id, &unnamed, &image(&["receipt"]))
+        .unwrap();
+    v.set_media_text(&id, &gone, &image(&["removed"])).unwrap();
+    let spoken = MediaText::Transcript {
+        language: "en-US".into(),
+        text: "hello there".into(),
+        words: vec![],
+    };
+    v.set_media_text(&id, &audio, &spoken).unwrap();
+
+    let out = call(&mut v, "read_note", json!({ "id": id })).unwrap();
+    let want = format!(
+        "{body}\n\n## Transcript: Standup\nhello there\n\n## Text in image: image bbbbbbbb\nreceipt\n\n## Text in image: Whiteboard\none\ntwo"
+    );
+    assert!(out.ends_with(&want), "{out}");
+    assert!(!out.contains("removed"), "{out}");
+}

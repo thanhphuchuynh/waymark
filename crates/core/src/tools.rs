@@ -1,7 +1,12 @@
 //! The tools an agent gets through MCP. Shared by the `waymark-mcp` binary and the app's agent endpoint.
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
-use crate::{AgentEdit, Error, MetaPatch, Notebook, Result, Status, TextChange, Vault};
+use crate::{
+    AgentEdit, Error, MediaKind, MediaText, MetaPatch, Notebook, Result, Status, TextChange, Vault,
+    images::typed_references,
+};
 
 /// MCP `tools/list` entries.
 pub fn definitions() -> Value {
@@ -9,7 +14,7 @@ pub fn definitions() -> Value {
     json!([
         { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, -word.",
           "inputSchema": s(json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
-        { "name": "read_note", "description": "Read a note as Markdown with its metadata.",
+        { "name": "read_note", "description": "Read a note as Markdown with its metadata. `## Transcript:` and `## Text in image:` sections after the text are machine-made, not part of the body: leave them out of update_note.",
           "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "create_note", "description": "Create a note. `notebook` is a path like Work/infra; missing notebooks are created.",
           "inputSchema": s(json!({ "title": { "type": "string" }, "body": { "type": "string" }, "notebook": { "type": "string" },
@@ -88,6 +93,49 @@ impl Vault {
             .unwrap_or_else(|| "(unfiled)".into())
     }
 
+    /// The transcripts and recognised text of what the body still references, in body order.
+    fn media_sections(&mut self, id: &str, body: &str) -> Result<String> {
+        let mut refs: Vec<_> = typed_references(body)
+            // Where the hash starts in the body (it is a slice of it).
+            .map(|(kind, hash)| (hash.as_ptr() as usize - body.as_ptr() as usize, kind, hash))
+            .collect();
+        refs.sort_unstable_by_key(|r| r.0);
+        let mut seen = HashSet::new();
+        let mut out = String::new();
+        for (at, kind, hash) in refs {
+            if !seen.insert(hash) {
+                continue;
+            }
+            let Some(text) = self.media_text(id, hash)? else {
+                continue;
+            };
+            let (heading, text) = match text {
+                MediaText::Transcript { text, .. } => ("Transcript", text),
+                MediaText::Image { lines } => (
+                    "Text in image",
+                    lines
+                        .into_iter()
+                        .map(|l| l.text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let fallback = match kind {
+                MediaKind::Image => "image",
+                MediaKind::Audio => "recording",
+            };
+            let name = match alt(&body[..at]) {
+                Some(a) => a.to_string(),
+                None => format!("{fallback} {}", &hash[..8]),
+            };
+            out.push_str(&format!("\n\n## {heading}: {name}\n{text}"));
+        }
+        Ok(out)
+    }
+
     fn mark_agent(&mut self, id: &str, agent: &str, before: &str) -> Result<()> {
         let doc = self.doc(id)?;
         let after = doc.version();
@@ -102,6 +150,13 @@ impl Vault {
         });
         self.save(id).map(|_| ())
     }
+}
+
+/// The alt text of the `![alt](wm-…://` that `before` ends with.
+fn alt(before: &str) -> Option<&str> {
+    let link = &before[..before.rfind("](")?];
+    let alt = &link[link.rfind("![")? + 2..];
+    (!alt.is_empty() && !alt.contains(['\n', ']'])).then_some(alt)
 }
 
 fn find(books: &[Notebook], id: &str) -> Option<Notebook> {
@@ -170,15 +225,17 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         "read_note" => {
             let id = need(a, "id")?;
             let (m, body) = v.note(id)?;
+            let media = v.media_sections(id, &body)?;
             Ok(format!(
-                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}",
+                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}{}",
                 m.id,
                 m.title,
                 v.notebook_path(m.notebook_id.as_deref()),
                 m.tags.join(", "),
                 m.status.map(|s| s.as_str()).unwrap_or("none"),
                 m.trashed,
-                body
+                body,
+                media
             ))
         }
         "create_note" => {
