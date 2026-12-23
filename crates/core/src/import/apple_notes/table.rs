@@ -1,0 +1,115 @@
+//! A table attachment's mergeable data (gzipped CRDT protobuf, community schema) → GFM.
+use std::collections::HashMap;
+use std::io::Read;
+
+use flate2::read::GzDecoder;
+use prost::Message;
+
+use super::body;
+use super::proto::{
+    MergableDataProto, MergeableDataObjectData, MergeableDataObjectEntry, ObjectId,
+};
+
+/// The table as GFM, its first row the header. `Err` holds the cells' text as lines, for
+/// when the table can't be rebuilt.
+pub fn to_gfm(gz: &[u8]) -> Result<String, String> {
+    let mut raw = Vec::new();
+    if GzDecoder::new(gz).read_to_end(&mut raw).is_err() {
+        return Err(String::new());
+    }
+    let Some(data) = MergableDataProto::decode(raw.as_slice())
+        .ok()
+        .and_then(|p| p.mergable_data_object?.data)
+    else {
+        return Err(String::new());
+    };
+    match grid(&data) {
+        Some(rows) => Ok(gfm(&rows)),
+        None => Err(data
+            .entry
+            .iter()
+            .filter_map(|e| e.note.as_ref())
+            .flat_map(body::cell_lines)
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+fn gfm(rows: &[Vec<String>]) -> String {
+    let line = |cells: &[String]| format!("| {} |", cells.join(" | "));
+    let mut out = vec![line(&rows[0]), line(&vec!["---".into(); rows[0].len()])];
+    out.extend(rows[1..].iter().map(|r| line(r)));
+    out.join("\n")
+}
+
+/// Cells by row then column; None when the structure isn't what we know.
+fn grid(d: &MergeableDataObjectData) -> Option<Vec<Vec<String>>> {
+    let obj = |id: &Option<ObjectId>| {
+        d.entry
+            .get(usize::try_from(id.as_ref()?.object_index?).ok()?)
+    };
+    let uuid = |id: &Option<ObjectId>| -> Option<&[u8]> {
+        let map = obj(id)?.custom_map.as_ref()?;
+        let index = map
+            .map_entry
+            .first()?
+            .value
+            .as_ref()?
+            .unsigned_integer_value?;
+        d.uuid_item
+            .get(usize::try_from(index).ok()?)
+            .map(Vec::as_slice)
+    };
+    let root = d.entry.iter().find_map(|e| {
+        let map = e.custom_map.as_ref()?;
+        let kind = d.type_item.get(usize::try_from(map.kind?).ok()?)?;
+        (kind == "com.apple.notes.ICTable").then_some(map)
+    })?;
+    let field = |name: &str| {
+        root.map_entry.iter().find_map(|m| {
+            let key = d.key_item.get(usize::try_from(m.key?).ok()?)?;
+            if key == name { obj(&m.value) } else { None }
+        })
+    };
+    let (rows, nr) = order(field("crRows")?, &uuid)?;
+    let (cols, nc) = order(field("crColumns")?, &uuid)?;
+    if nr == 0 || nc == 0 {
+        return None;
+    }
+    let mut grid = vec![vec![String::new(); nc]; nr];
+    for column in &field("cellColumns")?.dictionary.as_ref()?.element {
+        // A row or column not in the ordering was deleted; its cells stay in the CRDT.
+        let Some(&c) = cols.get(uuid(&column.key)?) else {
+            continue;
+        };
+        for cell in &obj(&column.value)?.dictionary.as_ref()?.element {
+            let Some(&r) = rows.get(uuid(&cell.key)?) else {
+                continue;
+            };
+            let note = obj(&cell.value)?.note.as_ref()?;
+            grid[r][c] = body::cell_lines(note).join("<br>").replace('|', "\\|");
+        }
+    }
+    Some(grid)
+}
+
+type Uuid<'d> = dyn Fn(&Option<ObjectId>) -> Option<&'d [u8]> + 'd;
+
+/// Position of each row (column) by the UUID its cells use, and how many there are.
+fn order<'d>(
+    e: &'d MergeableDataObjectEntry,
+    uuid: &Uuid<'d>,
+) -> Option<(HashMap<&'d [u8], usize>, usize)> {
+    let ordering = e.ordered_set.as_ref()?.ordering.as_ref()?;
+    let array = &ordering.array.as_ref()?.attachment;
+    let mut at: HashMap<&[u8], usize> = array
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| Some((a.uuid.as_deref()?, i)))
+        .collect();
+    for el in &ordering.contents.as_ref()?.element {
+        let i = *at.get(uuid(&el.key)?)?;
+        at.insert(uuid(&el.value)?, i);
+    }
+    Some((at, array.len()))
+}

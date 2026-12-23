@@ -45,6 +45,28 @@ pub fn open(path: &Path) -> Result<Connection> {
     )?)
 }
 
+/// The columns of `ZICCLOUDSYNCINGOBJECT`.
+pub fn columns(conn: &Connection) -> Result<HashSet<String>> {
+    Ok(conn
+        .prepare("SELECT name FROM pragma_table_info('ZICCLOUDSYNCINGOBJECT')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The first present of the known names (on table `alias`), else NULL.
+pub fn col(cols: &HashSet<String>, alias: &str, names: &[&str]) -> String {
+    let have: Vec<String> = names
+        .iter()
+        .filter(|n| cols.contains(**n))
+        .map(|n| format!("{alias}.{n}"))
+        .collect();
+    match have.len() {
+        0 => "NULL".into(),
+        1 => have[0].clone(),
+        _ => format!("COALESCE({})", have.join(", ")),
+    }
+}
+
 /// None when the store doesn't have the entities we know.
 pub fn read(conn: &Connection) -> Result<Option<Store>> {
     let mut ents = HashMap::new();
@@ -62,23 +84,8 @@ pub fn read(conn: &Connection) -> Result<Option<Store>> {
     ) else {
         return Ok(None);
     };
-    let cols: HashSet<String> = conn
-        .prepare("SELECT name FROM pragma_table_info('ZICCLOUDSYNCINGOBJECT')")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    // The first present of the known names, else NULL.
-    let col = |names: &[&str]| -> String {
-        let have: Vec<String> = names
-            .iter()
-            .filter(|n| cols.contains(**n))
-            .map(|n| format!("o.{n}"))
-            .collect();
-        match have.len() {
-            0 => "NULL".into(),
-            1 => have[0].clone(),
-            _ => format!("COALESCE({})", have.join(", ")),
-        }
-    };
+    let cols = columns(conn)?;
+    let col = |names: &[&str]| col(&cols, "o", names);
 
     let accounts = conn
         .prepare(&format!(

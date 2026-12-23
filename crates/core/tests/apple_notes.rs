@@ -4,13 +4,15 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use support::notestore::{Builder, Note, body, rich};
+use support::notestore::{Builder, Note, body, gz, note_text, rich, table_data};
 use waymark_core::Error;
 use waymark_core::import::apple_notes::proto::{
-    AttachmentInfo, AttributeRun, Checklist, ParagraphStyle,
+    self, AttachmentInfo, AttributeRun, Checklist, ParagraphStyle,
 };
 use waymark_core::import::apple_notes::*;
-use waymark_core::import::{AttachmentKind, ImportItem};
+use waymark_core::import::{
+    AttachmentKind, ImportItem, ImportOptions, ImportSession, WriteOutcome,
+};
 
 fn scan_of(container: &Path, include_trashed: bool) -> AppleNotesScan {
     let tmp = tempfile::tempdir().unwrap();
@@ -456,15 +458,19 @@ fn markdown_special_chars_escaped() {
     );
 }
 
-#[test]
-fn attachments_become_placeholders() {
-    let att = |id: &str, uti: &str| AttributeRun {
+fn att(id: &str, uti: &str) -> AttributeRun {
+    AttributeRun {
         attachment_info: Some(AttachmentInfo {
             attachment_identifier: Some(id.into()),
             type_uti: Some(uti.into()),
         }),
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn attachments_become_placeholders() {
+    // No attachment rows: each is still reported, by its identifier.
     let n = import(&[
         ("Pics ", plain()),
         ("\u{FFFC}", att("A-1", "public.jpeg")),
@@ -475,16 +481,409 @@ fn attachments_become_placeholders() {
     ]);
     assert_eq!(n.title, "Pics");
     assert_eq!(n.body, "\u{FFFC}0\u{FFFC}\nlook \u{FFFC}1\u{FFFC} stray ");
-    let got: Vec<_> = n
-        .attachments
+    assert_eq!(
+        kinds(&n),
+        [
+            ("A-1".into(), AttachmentKind::Image, None),
+            (
+                "A-2".into(),
+                AttachmentKind::Unsupported("PDF".into()),
+                None
+            ),
+        ]
+    );
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
+const JPEG: &[u8] = b"\xff\xd8\xff\xe0fixture";
+const M4A: &[u8] = b"\0\0\0\x18ftypM4A fixture";
+
+/// Scans one note "N-ATT" made of `parts`, after `setup` added rows and files. The temp
+/// container is returned so attachment paths stay valid.
+fn scan_with<T>(
+    parts: &[(&str, AttributeRun)],
+    setup: impl FnOnce(&Builder) -> T,
+) -> (tempfile::TempDir, AppleNotesScan, T) {
+    let dir = tempfile::tempdir().unwrap();
+    let b = Builder::new(dir.path());
+    let a = b.account("iCloud", 1);
+    let notes = b.folder(a, None, "Notes", 0);
+    let mut n = Note::new("N-ATT", "Stale title", "");
+    n.data = rich(parts);
+    b.note(notes, n);
+    let t = setup(&b);
+    let s = scan_of(dir.path(), false);
+    (dir, s, t)
+}
+
+fn kinds(i: &ImportItem) -> Vec<(String, AttachmentKind, Option<std::path::PathBuf>)> {
+    i.attachments
         .iter()
-        .map(|a| (a.name.as_str(), &a.kind))
+        .map(|a| (a.name.clone(), a.kind.clone(), a.path.clone()))
+        .collect()
+}
+
+/// A note "Note" whose second line is the attachments `ids` (with `uti`).
+fn objects(ids: &[(&'static str, &'static str)]) -> Vec<(&'static str, AttributeRun)> {
+    let mut parts = vec![("Note\n", plain())];
+    parts.extend(ids.iter().map(|(id, uti)| ("\u{FFFC}", att(id, uti))));
+    parts
+}
+
+#[test]
+fn photo_attachment_resolves_to_file() {
+    let parts = objects(&[("IMG-1", "public.png"), ("IMG-2", "public.heic")]);
+    let (_d, s, paths) = scan_with(&parts, |b| {
+        let png = b.attachment("IMG-1", "public.png");
+        let heic = b.attachment("IMG-2", "public.heic");
+        [
+            b.media(png, "photo.png", Some(PNG)),
+            b.media(heic, "IMG_0001.HEIC", Some(b"heic")),
+        ]
+    });
+    let n = &s.items[0];
+    assert_eq!(n.body, "\u{FFFC}0\u{FFFC}\u{FFFC}1\u{FFFC}");
+    assert_eq!(
+        kinds(n),
+        [
+            (
+                "photo.png".into(),
+                AttachmentKind::Image,
+                Some(paths[0].clone())
+            ),
+            (
+                "IMG_0001.HEIC".into(),
+                AttachmentKind::Image,
+                Some(paths[1].clone())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn scan_gives_one_image_per_page_in_order() {
+    let parts = objects(&[("SCAN-1", "com.apple.paper.doc.scan")]);
+    let (_d, s, paths) = scan_with(&parts, |b| {
+        let scan = b.attachment("SCAN-1", "com.apple.paper.doc.scan");
+        let mut paths = Vec::new();
+        for id in ["P-1", "P-2", "P-3"] {
+            let page = b.attachment(id, "public.jpeg");
+            b.set(page, "ZPARENTATTACHMENT", scan);
+            // The uncropped original; the cropped page is the fallback image.
+            let original = b.media(page, "original.jpg", Some(JPEG));
+            paths.push(if id == "P-3" {
+                original
+            } else {
+                b.file(&format!("FallbackImages/{id}.jpg"), Some(JPEG))
+            });
+        }
+        paths
+    });
+    let n = &s.items[0];
+    assert_eq!(
+        n.body,
+        "\u{FFFC}0\u{FFFC}\n\u{FFFC}1\u{FFFC}\n\u{FFFC}2\u{FFFC}"
+    );
+    let got: Vec<_> = kinds(n).into_iter().map(|k| (k.1, k.2)).collect();
+    let want: Vec<_> = paths
+        .into_iter()
+        .map(|p| (AttachmentKind::Image, Some(p)))
         .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn drawing_uses_fallback_image() {
+    let parts = objects(&[
+        ("DRAW-1", "com.apple.drawing.2"),
+        ("DRAW-2", "com.apple.paper"),
+    ]);
+    let (_d, s, paths) = scan_with(&parts, |b| {
+        b.attachment("DRAW-1", "com.apple.drawing.2");
+        b.attachment("DRAW-2", "com.apple.paper");
+        [
+            b.file("FallbackImages/DRAW-1.png", Some(PNG)),
+            b.file("FallbackImages/DRAW-2/3/FallbackImage.png", Some(PNG)),
+        ]
+    });
+    let got: Vec<_> = kinds(&s.items[0]).into_iter().map(|k| (k.1, k.2)).collect();
     assert_eq!(
         got,
         [
-            ("A-1", &AttachmentKind::Unsupported("public.jpeg".into())),
-            ("A-2", &AttachmentKind::Unsupported("com.adobe.pdf".into())),
+            (AttachmentKind::Image, Some(paths[0].clone())),
+            (AttachmentKind::Image, Some(paths[1].clone())),
         ]
     );
+}
+
+#[test]
+fn recording_is_audio() {
+    let parts = objects(&[
+        ("REC-1", "com.apple.m4a-audio"),
+        ("REC-2", "public.mpeg-4-audio"),
+    ]);
+    let (_d, s, paths) = scan_with(&parts, |b| {
+        let titled = b.attachment("REC-1", "com.apple.m4a-audio");
+        b.set(titled, "ZTITLE", "Lecture");
+        let untitled = b.attachment("REC-2", "public.mpeg-4-audio");
+        [
+            b.media(titled, "Audio.m4a", Some(M4A)),
+            b.media(untitled, "Audio 2.m4a", Some(M4A)),
+        ]
+    });
+    assert_eq!(
+        kinds(&s.items[0]),
+        [
+            (
+                "Lecture".into(),
+                AttachmentKind::Audio,
+                Some(paths[0].clone())
+            ),
+            (
+                "Recording".into(),
+                AttachmentKind::Audio,
+                Some(paths[1].clone())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn pdf_is_unsupported_with_name() {
+    let parts = objects(&[("PDF-1", "com.adobe.pdf"), ("ZIP-1", "public.zip-archive")]);
+    let (_d, s, _) = scan_with(&parts, |b| {
+        let pdf = b.attachment("PDF-1", "com.adobe.pdf");
+        b.media(pdf, "report.pdf", Some(b"%PDF-1.4"));
+        let zip = b.attachment("ZIP-1", "public.zip-archive");
+        b.media(zip, "a.zip", Some(b"PK"));
+    });
+    let got: Vec<_> = kinds(&s.items[0]).into_iter().map(|k| (k.0, k.1)).collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "report.pdf".into(),
+                AttachmentKind::Unsupported("PDF".into())
+            ),
+            ("a.zip".into(), AttachmentKind::Unsupported("File".into())),
+        ]
+    );
+}
+
+#[test]
+fn url_preview_is_link() {
+    let parts = objects(&[("URL-1", "public.url")]);
+    let (_d, s, _) = scan_with(&parts, |b| {
+        let url = b.attachment("URL-1", "public.url");
+        b.set(url, "ZURLSTRING", "https://example.com/a");
+        b.set(url, "ZTITLE", "Example");
+    });
+    let got: Vec<_> = kinds(&s.items[0]).into_iter().map(|k| (k.0, k.1)).collect();
+    assert_eq!(
+        got,
+        [(
+            "Example".into(),
+            AttachmentKind::Link("https://example.com/a".into())
+        )]
+    );
+}
+
+fn vault() -> (tempfile::TempDir, waymark_core::Vault) {
+    let dir = tempfile::tempdir().unwrap();
+    let v = waymark_core::Vault::open(dir.path()).unwrap();
+    (dir, v)
+}
+
+fn session(v: &mut waymark_core::Vault) -> ImportSession {
+    ImportSession::new(
+        v,
+        ImportOptions {
+            root_name: Some("From Apple Notes".into()),
+            keep_dates: true,
+            include_trashed: false,
+            commit_message: "import:applenotes".into(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn missing_media_file_is_issue() {
+    let parts = objects(&[("IMG-1", "public.jpeg")]);
+    let (_d, s, _) = scan_with(&parts, |b| {
+        let pk = b.attachment("IMG-1", "public.jpeg");
+        b.media(pk, "gone.jpg", None);
+    });
+    assert_eq!(
+        kinds(&s.items[0]),
+        [("gone.jpg".into(), AttachmentKind::Image, None)]
+    );
+    let (_v, mut v) = vault();
+    let mut session = session(&mut v);
+    let outcome = session.write(&mut v, s.items[0].clone()).unwrap();
+    assert!(matches!(outcome, WriteOutcome::Created(_)), "{outcome:?}");
+    let issues: Vec<_> = session.issues.iter().map(|i| i.message.as_str()).collect();
+    assert_eq!(issues, ["Image not found: gone.jpg"]);
+}
+
+fn cells() -> [[proto::Note; 3]; 2] {
+    [
+        [
+            note_text(&[("Name", plain())]),
+            note_text(&[("Qty", plain())]),
+            note_text(&[("Note", plain())]),
+        ],
+        [
+            note_text(&[("Apple", plain())]),
+            note_text(&[("2", weight(1))]),
+            note_text(&[("a|b\nc", plain())]),
+        ],
+    ]
+}
+
+fn table_note() -> Vec<(&'static str, AttributeRun)> {
+    vec![
+        ("Groceries\n", plain()),
+        ("before\n", plain()),
+        ("\u{FFFC}", att("TBL-1", "com.apple.notes.table")),
+        ("\nafter", plain()),
+    ]
+}
+
+#[test]
+fn table_to_gfm() {
+    let [a, b] = cells();
+    let data = gz(&table_data(&[&a, &b]));
+    let (_d, s, _) = scan_with(&table_note(), |b| {
+        let t = b.attachment("TBL-1", "com.apple.notes.table");
+        b.set(t, "ZMERGEABLEDATA1", data);
+    });
+    assert!(s.issues.is_empty(), "{:?}", s.issues);
+    let n = &s.items[0];
+    assert!(n.attachments.is_empty());
+    assert_eq!(
+        n.body,
+        "before\n\n| Name | Qty | Note |\n| --- | --- | --- |\n| Apple | **2** | a\\|b<br>c |\n\nafter"
+    );
+}
+
+#[test]
+fn broken_table_falls_back_to_text_and_issue() {
+    let [a, b] = cells();
+    let mut t = table_data(&[&a, &b]);
+    // No crRows: the rows' order is lost.
+    let root = &mut t
+        .mergable_data_object
+        .as_mut()
+        .unwrap()
+        .data
+        .as_mut()
+        .unwrap()
+        .entry[0];
+    root.custom_map.as_mut().unwrap().map_entry.remove(0);
+    let data = gz(&t);
+    let (_d, s, _) = scan_with(&table_note(), |b| {
+        let t = b.attachment("TBL-1", "com.apple.notes.table");
+        b.set(t, "ZMERGEABLEDATA1", data);
+    });
+    assert_eq!(
+        s.items[0].body,
+        "before\n\nName\nApple\nQty\n**2**\nNote\na|b\nc\n\nafter"
+    );
+    let issue = |m: &str| waymark_core::import::ImportIssue {
+        note_title: "Groceries".into(),
+        message: m.into(),
+        note_id: None,
+    };
+    assert_eq!(s.issues, [issue("Table couldn't be converted")]);
+
+    // Not even gzip: nothing to show, still an issue.
+    let (_d, s, _) = scan_with(&table_note(), |b| {
+        let t = b.attachment("TBL-1", "com.apple.notes.table");
+        b.set(t, "ZMERGEABLEDATA1", b"junk".to_vec());
+    });
+    assert_eq!(s.items[0].body, "before\nafter");
+    assert_eq!(s.issues, [issue("Table couldn't be converted")]);
+}
+
+#[test]
+fn inline_attachments_become_text_and_hashtags_become_tags() {
+    const TAG: &str = "com.apple.notes.inlinetextattachment.hashtag";
+    let parts = [
+        ("Trip ", plain()),
+        ("\u{FFFC}", att("H-1", TAG)),
+        ("\n", plain()),
+        ("with ", plain()),
+        (
+            "\u{FFFC}",
+            att("M-1", "com.apple.notes.inlinetextattachment.mention"),
+        ),
+        (" see ", plain()),
+        (
+            "\u{FFFC}",
+            att("L-1", "com.apple.notes.inlinetextattachment.link"),
+        ),
+        (" ", plain()),
+        ("\u{FFFC}", att("H-2", TAG)),
+    ];
+    let (_d, s, _) = scan_with(&parts, |b| {
+        for (id, text) in [
+            ("H-1", "#Travel"),
+            ("M-1", "@Ann"),
+            ("L-1", "Packing *list*"),
+            ("H-2", "#gear_2026"),
+        ] {
+            let pk = b.attachment(id, "");
+            b.set(pk, "ZALTTEXT", text);
+        }
+    });
+    let n = &s.items[0];
+    assert_eq!(n.title, "Trip #Travel");
+    assert_eq!(n.body, "with @Ann see Packing \\*list\\* #gear_2026");
+    assert_eq!(n.tags, ["Travel", "gear_2026"]);
+    assert!(n.attachments.is_empty());
+}
+
+#[test]
+fn scan_then_write_imports_everything() {
+    let parts = [
+        ("Trip\n", plain()),
+        ("\u{FFFC}", att("IMG-1", "public.png")),
+        ("\n", plain()),
+        ("\u{FFFC}", att("REC-1", "com.apple.m4a-audio")),
+        ("\n", plain()),
+        ("passport\n", check(true, 0)),
+        ("\u{FFFC}", att("TBL-1", "com.apple.notes.table")),
+    ];
+    let [a, c] = cells();
+    let data = gz(&table_data(&[&a, &c]));
+    let (_d, s, _) = scan_with(&parts, |b| {
+        let img = b.attachment("IMG-1", "public.png");
+        b.media(img, "photo.png", Some(PNG));
+        let rec = b.attachment("REC-1", "com.apple.m4a-audio");
+        b.media(rec, "Audio.m4a", Some(M4A));
+        let t = b.attachment("TBL-1", "com.apple.notes.table");
+        b.set(t, "ZMERGEABLEDATA1", data);
+    });
+    assert!(s.issues.is_empty(), "{:?}", s.issues);
+    let (_v, mut v) = vault();
+    let mut first = session(&mut v);
+    let WriteOutcome::Created(meta) = first.write(&mut v, s.items[0].clone()).unwrap() else {
+        panic!("not created");
+    };
+    assert!(first.issues.is_empty(), "{:?}", first.issues);
+    let body = v.note(&meta.id).unwrap().1;
+    for want in [
+        "![](wm-img://",
+        "![Recording](wm-audio://",
+        "- [x] passport",
+        "| --- | --- | --- |",
+    ] {
+        assert!(body.contains(want), "{want} missing from {body}");
+    }
+    let mut again = session(&mut v);
+    assert!(matches!(
+        again.write(&mut v, s.items[0].clone()).unwrap(),
+        WriteOutcome::AlreadyImported
+    ));
 }

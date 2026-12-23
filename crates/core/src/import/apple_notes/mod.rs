@@ -9,9 +9,13 @@ use std::time::{Duration, SystemTime};
 use super::{ImportIssue, ImportItem};
 use crate::{Error, Result};
 
+mod attachments;
 mod body;
 mod db;
 pub mod proto;
+mod table;
+
+use attachments::Resolved;
 
 const STORE: &str = "NoteStore.sqlite";
 /// 2001-01-01 (Core Data's epoch) in Unix seconds.
@@ -113,7 +117,7 @@ fn title_or(first_line: String, note: &db::NoteRow) -> String {
 }
 
 /// Reads the copy made by `copy_store`. `container` is where attachment files live.
-pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<AppleNotesScan> {
+pub fn scan(db_copy: &Path, container: &Path, opts: &ScanOptions) -> Result<AppleNotesScan> {
     let conn = db::open(db_copy)?;
     let Some(store) = db::read(&conn)? else {
         return Ok(AppleNotesScan {
@@ -151,7 +155,8 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
         .iter()
         .filter(|n| !n.deleted && !n.locked && (opts.include_trashed || !in_trash(n)))
         .filter_map(|n| {
-            let first = body::title(n.data.as_deref()?).ok()?;
+            let mut inline = |id: &str, uti: &str| attachments::resolve(&conn, container, id, uti);
+            let first = body::title(n.data.as_deref()?, &mut inline).ok()?;
             Some((n.identifier.clone(), title_or(first, n)))
         })
         .collect();
@@ -172,11 +177,19 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
             continue;
         }
         attempted += 1;
+        let mut problems = Vec::new();
+        let mut resolve = |id: &str, uti: &str| {
+            let r = attachments::resolve(&conn, container, id, uti);
+            if let Resolved::Block(_, Some(issue)) = &r {
+                problems.push(issue.clone());
+            }
+            r
+        };
         let decoded = note
             .data
             .as_deref()
             .ok_or_else(|| Error::Invalid("no body".into()))
-            .and_then(|gz| body::to_markdown(gz, &titles));
+            .and_then(|gz| body::to_markdown(gz, &titles, &mut resolve));
         let Ok((title, body, tags, attachments)) = decoded else {
             failed += 1;
             scan.issues.push(ImportIssue {
@@ -187,6 +200,13 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
             continue;
         };
 
+        let title = title_or(title, note);
+        scan.issues
+            .extend(problems.into_iter().map(|message| ImportIssue {
+                note_title: title.clone(),
+                message,
+                note_id: None,
+            }));
         let account = folder
             .and_then(|f| f.owner)
             .and_then(|o| account_of.get(&o).copied());
@@ -211,7 +231,7 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
         }
         scan.items.push(ImportItem {
             source: format!("applenotes:{}", note.identifier),
-            title: title_or(title, note),
+            title,
             body,
             folder_path,
             tags,

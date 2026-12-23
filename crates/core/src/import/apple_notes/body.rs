@@ -5,9 +5,10 @@ use std::io::Read;
 use flate2::read::GzDecoder;
 use prost::Message;
 
-use super::proto::{AttributeRun, NoteStoreProto, ParagraphStyle};
+use super::attachments::{HASHTAG, INLINE, Resolved};
+use super::proto::{self, AttributeRun, NoteStoreProto, ParagraphStyle};
+use crate::import::ImportAttachment;
 use crate::import::folder::is_tag_char;
-use crate::import::{AttachmentKind, ImportAttachment};
 use crate::{Error, Result};
 
 const TITLE: i32 = 0;
@@ -20,6 +21,19 @@ const NUMBERED: i32 = 102;
 const CHECKLIST: i32 = 103;
 /// U+FFFC: where an attachment sits in the text.
 const OBJECT: char = '\u{FFFC}';
+/// Around a table's Markdown while its line is built.
+const BLOCK: char = '\u{0}';
+
+/// What an attachment (identifier, UTI) becomes.
+pub type Resolve<'a> = &'a mut dyn FnMut(&str, &str) -> Resolved;
+
+/// What rendering a note gathers.
+struct Cx<'a> {
+    titles: &'a HashMap<String, String>,
+    resolve: Resolve<'a>,
+    atts: Vec<ImportAttachment>,
+    tags: Vec<String>,
+}
 
 type Piece<'a> = (&'a str, &'a AttributeRun);
 
@@ -49,46 +63,123 @@ fn decode(gz: &[u8]) -> Result<(String, Vec<AttributeRun>)> {
     Ok((text, note.attribute_run))
 }
 
-fn title_of(first_line: &str) -> String {
-    first_line.replace(OBJECT, "").trim().into()
+fn is_inline(run: &AttributeRun) -> bool {
+    run.attachment_info
+        .as_ref()
+        .and_then(|i| i.type_uti.as_deref())
+        .is_some_and(|u| u.starts_with(INLINE))
 }
 
-/// The title `to_markdown` gives: the first line's text.
-pub fn title(gz: &[u8]) -> Result<String> {
-    let (text, _) = decode(gz)?;
-    Ok(title_of(text.split('\n').next().unwrap_or("")))
+/// The first line's text, with inline attachments as their text, and (when `others`) the
+/// placeholders of its other attachments.
+fn first_line(line: &Line, cx: &mut Cx, others: bool) -> (String, String) {
+    let (mut title, mut objects) = (String::new(), String::new());
+    for (t, run) in &line.pieces {
+        for (i, part) in t.split(OBJECT).enumerate() {
+            if i > 0 && is_inline(run) {
+                title.push_str(&attach(run, cx, false));
+            } else if i > 0 && others {
+                objects.push_str(&attach(run, cx, false));
+            }
+            title.push_str(part);
+        }
+    }
+    (title.trim().into(), objects)
+}
+
+/// The title `to_markdown` gives: the first line's text. Only inline attachments are resolved.
+pub fn title(gz: &[u8], resolve: Resolve) -> Result<String> {
+    let (text, runs) = decode(gz)?;
+    let plain = AttributeRun::default();
+    let lines = lines(&pieces(&text, &runs, &plain));
+    let titles = HashMap::new();
+    let mut cx = Cx {
+        titles: &titles,
+        resolve,
+        atts: Vec::new(),
+        tags: Vec::new(),
+    };
+    Ok(lines
+        .first()
+        .map(|l| first_line(l, &mut cx, false).0)
+        .unwrap_or_default())
+}
+
+/// A table cell's lines, as inline Markdown (note links stay text, attachments are dropped).
+pub fn cell_lines(note: &proto::Note) -> Vec<String> {
+    let plain = AttributeRun::default();
+    let text = note.note_text.as_deref().unwrap_or("");
+    let titles = HashMap::new();
+    let mut none = |_: &str, _: &str| Resolved::Text(String::new());
+    let mut cx = Cx {
+        titles: &titles,
+        resolve: &mut none,
+        atts: Vec::new(),
+        tags: Vec::new(),
+    };
+    lines(&pieces(text, &note.attribute_run, &plain))
+        .iter()
+        .map(|l| escape_line_start(inline(&l.pieces, &mut cx)))
+        .collect()
+}
+
+/// Adds a rendered line to `out`. A table in it (between `BLOCK`s) gets lines of its own
+/// with a blank line on each side; `gap` asks for the blank line after it.
+fn push(out: &mut Vec<String>, s: String, gap: &mut bool) {
+    if !s.contains(BLOCK) {
+        if *gap && !s.is_empty() {
+            out.push(String::new());
+        }
+        *gap = false;
+        out.push(s);
+        return;
+    }
+    for (i, part) in s.split(BLOCK).enumerate() {
+        if i % 2 == 0 {
+            if !part.trim().is_empty() {
+                push(out, part.into(), gap);
+            }
+        } else if !part.is_empty() {
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            out.push(part.into());
+            *gap = true;
+        }
+    }
 }
 
 /// `(title, body, tags, attachments)` from a gzipped `NoteStoreProto`. `titles` maps note
-/// UUIDs to titles, for note links.
+/// UUIDs to titles, for note links; `resolve` says what each attachment becomes.
 pub fn to_markdown(
     gz: &[u8],
     titles: &HashMap<String, String>,
+    resolve: Resolve,
 ) -> Result<(String, String, Vec<String>, Vec<ImportAttachment>)> {
     let (text, runs) = decode(gz)?;
     let plain = AttributeRun::default();
     let lines = lines(&pieces(&text, &runs, &plain));
-    let mut atts = Vec::new();
-    let mut tags = Vec::new();
+    let mut cx = Cx {
+        titles,
+        resolve,
+        atts: Vec::new(),
+        tags: Vec::new(),
+    };
     for l in &lines {
         if style_type(l) != Some(MONOSPACED) {
-            collect_tags(&l.raw(), &mut tags);
+            collect_tags(&l.raw(), &mut cx.tags);
         }
     }
     let Some((first, rest)) = lines.split_first() else {
-        return Ok((String::new(), String::new(), tags, atts));
+        return Ok((String::new(), String::new(), cx.tags, cx.atts));
     };
 
     let mut out: Vec<String> = Vec::new();
+    let mut gap = false;
     // Attachments on the title line go at the top of the body.
-    let mut objects = String::new();
-    for (t, run) in &first.pieces {
-        for _ in t.matches(OBJECT) {
-            objects.push_str(&attach(run, &mut atts));
-        }
-    }
+    let (title, objects) = first_line(first, &mut cx, true);
     if !objects.is_empty() {
-        out.push(objects);
+        push(&mut out, objects, &mut gap);
     }
     let mut code: Vec<String> = Vec::new();
     // Marker width of the latest list item at each indent level.
@@ -97,16 +188,16 @@ pub fn to_markdown(
     for line in rest {
         let st = style_type(line);
         if st == Some(MONOSPACED) {
-            code.push(
-                line.pieces
-                    .iter()
-                    .map(|(t, run)| text_of(t, run, &mut atts, false))
-                    .collect(),
-            );
+            let s: String = line
+                .pieces
+                .iter()
+                .map(|(t, run)| text_of(t, run, &mut cx, false))
+                .collect();
+            code.push(s.replace(BLOCK, "\n"));
             continue;
         }
         if !code.is_empty() {
-            out.push(fence(&code));
+            push(&mut out, fence(&code), &mut gap);
             code.clear();
             after_block = false;
         }
@@ -128,7 +219,7 @@ pub fn to_markdown(
             Some(SUBHEADING) => "### ",
             _ => "",
         };
-        let content = escape_line_start(inline(&line.pieces, titles, &mut atts));
+        let content = escape_line_start(inline(&line.pieces, &mut cx));
         let mut s = String::new();
         if quote {
             s.push_str("> ");
@@ -149,13 +240,13 @@ pub fn to_markdown(
         after_block = quote || !widths.is_empty();
         s.push_str(marker);
         s.push_str(&content);
-        out.push(s);
+        push(&mut out, s, &mut gap);
     }
     if !code.is_empty() {
-        out.push(fence(&code));
+        push(&mut out, fence(&code), &mut gap);
     }
     let body = out.join("\n").trim_matches('\n').to_string();
-    Ok((title_of(&first.raw()), body, tags, atts))
+    Ok((title, body, cx.tags, cx.atts))
 }
 
 /// `text` cut by the runs' UTF-16 lengths; text past the last run is unformatted.
@@ -242,29 +333,39 @@ fn collect_tags(text: &str, tags: &mut Vec<String>) {
     }
 }
 
-/// The placeholder for an attachment run's U+FFFC; nothing when the run has no attachment.
-fn attach(run: &AttributeRun, atts: &mut Vec<ImportAttachment>) -> String {
+/// What an attachment run's U+FFFC becomes: placeholders (one per file, a line each), its
+/// text (escaped when `esc`), or a table between `BLOCK`s. Nothing without an attachment.
+fn attach(run: &AttributeRun, cx: &mut Cx, esc: bool) -> String {
     let Some(info) = &run.attachment_info else {
         return String::new();
     };
-    let n = atts.len();
-    atts.push(ImportAttachment {
-        kind: AttachmentKind::Unsupported(
-            info.type_uti.clone().unwrap_or_else(|| "Attachment".into()),
-        ),
-        name: info.attachment_identifier.clone().unwrap_or_default(),
-        path: None,
-        bytes: None,
-    });
-    format!("{OBJECT}{n}{OBJECT}")
+    let id = info.attachment_identifier.as_deref().unwrap_or("");
+    let uti = info.type_uti.as_deref().unwrap_or("");
+    match (cx.resolve)(id, uti) {
+        Resolved::Text(t) => {
+            if uti == HASHTAG {
+                collect_tags(&t, &mut cx.tags);
+            }
+            if esc { escape(&t) } else { t }
+        }
+        Resolved::Block(md, _) => format!("{BLOCK}{md}{BLOCK}"),
+        Resolved::Files(files) => {
+            let mut refs = Vec::new();
+            for f in files {
+                refs.push(format!("{OBJECT}{}{OBJECT}", cx.atts.len()));
+                cx.atts.push(f);
+            }
+            refs.join("\n")
+        }
+    }
 }
 
-/// A piece's text, escaped when `escape`, with its U+FFFCs made placeholders.
-fn text_of(text: &str, run: &AttributeRun, atts: &mut Vec<ImportAttachment>, esc: bool) -> String {
+/// A piece's text, escaped when `escape`, with its U+FFFCs resolved.
+fn text_of(text: &str, run: &AttributeRun, cx: &mut Cx, esc: bool) -> String {
     let mut out = String::new();
     for (i, part) in text.split(OBJECT).enumerate() {
         if i > 0 {
-            out.push_str(&attach(run, atts));
+            out.push_str(&attach(run, cx, esc));
         }
         out.push_str(&if esc { escape(part) } else { part.into() });
     }
@@ -308,11 +409,7 @@ fn escape_line_start(mut s: String) -> String {
 }
 
 /// Runs with the same link become one link; inside, runs with the same style are joined.
-fn inline(
-    pieces: &[Piece],
-    titles: &HashMap<String, String>,
-    atts: &mut Vec<ImportAttachment>,
-) -> String {
+fn inline(pieces: &[Piece], cx: &mut Cx) -> String {
     fn link_of<'a>(p: &Piece<'a>) -> Option<&'a str> {
         p.1.link.as_deref().filter(|l| !l.is_empty())
     }
@@ -327,18 +424,22 @@ fn inline(
         let group = &pieces[i..i + n];
         i += n;
         let Some(url) = link else {
-            out.push_str(&styled(group, atts));
+            out.push_str(&styled(group, cx));
             continue;
         };
         if let Some(id) = url.strip_prefix("applenotes:note/") {
             let id = id.split(['?', '#', '/']).next().unwrap_or(id);
-            match titles.get(id).or_else(|| titles.get(&id.to_uppercase())) {
+            match cx
+                .titles
+                .get(id)
+                .or_else(|| cx.titles.get(&id.to_uppercase()))
+            {
                 Some(t) => out.push_str(&format!("[[{}]]", t.replace(['[', ']'], ""))),
-                None => out.push_str(&styled(group, atts)),
+                None => out.push_str(&styled(group, cx)),
             }
             continue;
         }
-        let text = styled(group, atts);
+        let text = styled(group, cx);
         if text.trim().is_empty() {
             out.push_str(&text);
         } else if url.contains([' ', '(', ')']) {
@@ -360,13 +461,13 @@ fn markers(run: &AttributeRun) -> (&'static str, bool) {
     (weight, run.strikethrough.unwrap_or(0) != 0)
 }
 
-fn styled(pieces: &[Piece], atts: &mut Vec<ImportAttachment>) -> String {
+fn styled(pieces: &[Piece], cx: &mut Cx) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < pieces.len() {
         let run = pieces[i].1;
         if run.attachment_info.is_some() {
-            out.push_str(&text_of(pieces[i].0, run, atts, true));
+            out.push_str(&text_of(pieces[i].0, run, cx, true));
             i += 1;
             continue;
         }
@@ -380,7 +481,7 @@ fn styled(pieces: &[Piece], atts: &mut Vec<ImportAttachment>) -> String {
         let (weight, strike) = key;
         let core = raw.trim();
         if core.is_empty() || (weight.is_empty() && !strike) {
-            out.push_str(&text_of(&raw, run, atts, true));
+            out.push_str(&text_of(&raw, run, cx, true));
             continue;
         }
         // Delimiters must touch the text: `** x **` isn't bold.
@@ -389,7 +490,7 @@ fn styled(pieces: &[Piece], atts: &mut Vec<ImportAttachment>) -> String {
         out.push_str(&raw[..start]);
         out.push_str(&format!(
             "{s}{weight}{}{weight}{s}",
-            text_of(core, run, atts, true)
+            text_of(core, run, cx, true)
         ));
         out.push_str(&raw[start + core.len()..]);
     }
