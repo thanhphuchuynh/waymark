@@ -42,7 +42,7 @@ public func describe(_ error: Error) -> String {
     }
 }
 
-/// A server account this Mac can no longer use until the user signs in again.
+/// A server account this device can no longer use until the user signs in again.
 public func isSignedOut(_ s: SyncState?) -> Bool {
     guard let s, s.server != nil else { return false }
     return s.locked || s.error?.contains("signed out of the server") == true

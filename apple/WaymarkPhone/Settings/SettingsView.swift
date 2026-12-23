@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WaymarkKit
 
 struct SettingsView: View {
@@ -61,7 +62,11 @@ struct RecoveryKeySheet: View {
             Form {
                 Section {
                     Text(key).font(.body.monospaced()).textSelection(.enabled)
-                    Button("Copy") { UIPasteboard.general.string = key }
+                    Button("Copy") {
+                        // This iPhone only, not Universal Clipboard, and gone after 2 minutes.
+                        UIPasteboard.general.setItems([[UTType.plainText.identifier: key]],
+                                                      options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)])
+                    }
                 } footer: {
                     Text("Save this recovery key. Waymark can't show it again.")
                 }

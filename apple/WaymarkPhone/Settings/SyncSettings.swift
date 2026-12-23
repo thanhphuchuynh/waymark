@@ -28,7 +28,8 @@ struct SyncSettings: View {
             if let error { Section { Text(error).foregroundStyle(.red) } }
         }
         .navigationTitle("Sync")
-        .task(id: library.sync?.server) { await loadDevices() }
+        // Signing in again keeps the server URL: key on the signed-out state too, or the list stays empty.
+        .task(id: "\(library.sync?.server ?? "")|\(signedOut)") { await loadDevices() }
         .sheet(isPresented: $changing) { ChangePasswordSheet(library: library) }
         .sheet(isPresented: $forgot) {
             ForgotPasswordSheet(library: library, server: library.sync?.server ?? "", user: library.sync?.user ?? "") {
@@ -112,11 +113,11 @@ struct ServerSignInForm: View {
                 .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             TextField("Username", text: $user)
                 .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-            SecureField("Password", text: $password).textContentType(.password).onSubmit(submit)
+            SecureField("Password", text: $password).textContentType(setupCode.isEmpty ? .password : .newPassword).onSubmit(submit)
             DisclosureGroup("First sign-in on a new account?", isExpanded: $firstSignIn) {
                 TextField("Setup code", text: $setupCode).textInputAutocapitalization(.never).autocorrectionDisabled()
                 if !setupCode.isEmpty {
-                    SecureField("Confirm password", text: $confirmation).onSubmit(submit)
+                    SecureField("Confirm password", text: $confirmation).textContentType(.newPassword).onSubmit(submit)
                     if !confirmation.isEmpty, confirmation != password {
                         Text("Passwords don't match").font(.caption).foregroundStyle(.red)
                     }
@@ -189,8 +190,8 @@ private struct ChangePasswordSheet: View {
         NavigationStack {
             Form {
                 SecureField("Current password", text: $old)
-                SecureField("New password (at least 12 characters)", text: $new)
-                SecureField("Confirm new password", text: $confirm)
+                SecureField("New password (at least 12 characters)", text: $new).textContentType(.newPassword)
+                SecureField("Confirm new password", text: $confirm).textContentType(.newPassword)
                 Toggle("Sign out my other devices", isOn: $signOutOthers)
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -235,8 +236,8 @@ private struct ForgotPasswordSheet: View {
             Form {
                 Section {
                     TextField("Recovery key", text: $recoveryKey).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("New password (at least 12 characters)", text: $new)
-                    SecureField("Confirm new password", text: $confirm)
+                    SecureField("New password (at least 12 characters)", text: $new).textContentType(.newPassword)
+                    SecureField("Confirm new password", text: $confirm).textContentType(.newPassword)
                 } header: {
                     Text("Set a new password for \(user) with your recovery key.").textCase(nil)
                 }
