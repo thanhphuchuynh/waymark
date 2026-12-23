@@ -24,11 +24,23 @@ public final class ImportModel: ObservableObject {
     private var scan: ScanRecord?
     private var locked: [String] = []
     private var cancelled = false
+    /// Notes' own "Export as Markdown", offered as the other way in, arrived with macOS 26.
+    public let offersMarkdownExport: Bool
 
     public init(library: Library, container: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: "Library/Group Containers/group.com.apple.notes")) {
+        .appending(path: "Library/Group Containers/group.com.apple.notes"),
+        osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) {
         self.library = library
         self.container = container
+        offersMarkdownExport = osMajor >= 26
+    }
+
+    /// Back to the start, letting go of what was scanned. Not while importing.
+    public func reset() async {
+        if case .running = step { return }
+        await drop()
+        error = nil
+        step = .connect
     }
 
     public func connectAppleNotes() async { await load(.appleNotes(includeTrashed: false)) }
@@ -71,7 +83,8 @@ public final class ImportModel: ObservableObject {
     }
 
     private func fail(_ e: Error) {
-        if case WaymarkError.PermissionDenied = e { step = .permissionNeeded; return }
+        // Full Disk Access is only the way in for Apple Notes; a chosen folder just shows the error.
+        if case WaymarkError.PermissionDenied = e, case .appleNotes = source { step = .permissionNeeded; return }
         step = .connect
         error = describe(e)
     }

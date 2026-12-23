@@ -77,6 +77,54 @@ private func container() throws -> URL {
     #expect(model.step == .permissionNeeded)
 }
 
+@MainActor @Test func fallbackHiddenBelowMacOS26() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    #expect(!ImportModel(library: lib, container: dir, osMajor: 15).offersMarkdownExport)
+    #expect(ImportModel(library: lib, container: dir, osMajor: 26).offersMarkdownExport)
+    #expect(ImportModel(library: lib, container: dir, osMajor: 27).offersMarkdownExport)
+}
+
+@MainActor @Test func doneListsIssuesWithNoteIds() async throws {
+    let lib = await openLibrary(), dir = try container()
+    try FileManager.default.removeItem(at: dir.appending(path: "Accounts"))  // the photo is gone
+    let model = ImportModel(library: lib, container: dir)
+    await model.connectAppleNotes()
+    await model.run(options: ImportOptionsRecord())
+    let issues = try done(model).issues
+    let photo = try #require(issues.first { $0.noteTitle == "Photo" })
+    #expect(photo.noteId == lib.allNotes.first { $0.meta.title == "Photo" }?.meta.id && photo.noteId != nil)
+    #expect(try #require(issues.first { $0.noteTitle == "Secret" }).noteId == nil)
+}
+
+@MainActor @Test func showImportLogCreatesInboxNote() async throws {
+    let lib = await openLibrary()
+    let model = ImportModel(library: lib, container: try container())
+    #expect(await model.saveLog() == "")  // nothing to log yet
+    await model.connectAppleNotes()
+    await model.run(options: ImportOptionsRecord())
+    let id = await model.saveLog()
+    let log = try #require(lib.allNotes.first { $0.meta.id == id })
+    #expect(log.meta.notebookId == nil && log.meta.title.hasPrefix("Import log "))
+}
+
+@MainActor @Test func resetReturnsToConnectAndDropsTheScan() async throws {
+    let model = ImportModel(library: await openLibrary(), container: try container())
+    await model.connectAppleNotes()
+    await model.reset()
+    #expect(model.step == .connect && model.error == nil)
+    await model.run(options: ImportOptionsRecord())  // nothing previewed: nothing happens
+    #expect(model.step == .connect)
+}
+
+@MainActor @Test func unreadableMarkdownFolderDoesNotAskForFullDiskAccess() async throws {
+    let dir = try tempDir()
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+    let model = ImportModel(library: await openLibrary(), container: try tempDir())
+    await model.chooseMarkdownFolder(dir)
+    #expect(model.step == .connect && model.error != nil)
+}
+
 @MainActor @Test func cancelStopsBeforeNextNote() async throws {
     let lib = await openLibrary()
     let model = ImportModel(library: lib, container: try container())

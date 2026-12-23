@@ -3,6 +3,19 @@ import AppKit
 import SwiftUI
 import WaymarkKit
 
+/// The importer on the real Apple Notes. A DEBUG build can be pointed at a synthetic container
+/// with `--apple-notes-container <dir>`.
+@MainActor func makeImportModel() -> ImportModel {
+    #if DEBUG
+    let args = CommandLine.arguments
+    if let i = args.firstIndex(of: "--apple-notes-container") {
+        // A missing value must not fall back to the real container.
+        return ImportModel(library: library, container: URL(filePath: i + 1 < args.count ? args[i + 1] : "/nonexistent"))
+    }
+    #endif
+    return ImportModel(library: library)
+}
+
 /// The app's one vault, shared by every window.
 @MainActor let library = Library()
 
