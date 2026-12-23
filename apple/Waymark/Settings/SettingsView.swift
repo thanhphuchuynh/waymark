@@ -3,15 +3,6 @@ import WaymarkKit
 
 enum SettingsTab: String { case general, editor, sync, spotlight, agents, export }
 
-/// The error's own words: the core's messages are written for people.
-func describe(_ error: Error) -> String {
-    switch error as? WaymarkError {
-    case .VaultInUse: "Waymark is open in another app."
-    case .NotFound(let m), .Invalid(let m), .Sync(let m), .Io(let m): m.prefix(1).uppercased() + m.dropFirst()
-    case nil: error.localizedDescription
-    }
-}
-
 struct SettingsView: View {
     @AppStorage("settingsTab") private var tab = SettingsTab.general.rawValue
 

@@ -1,0 +1,45 @@
+import SwiftUI
+import WaymarkKit
+
+@main
+struct WaymarkPhoneApp: App {
+    private let driver = SyncDriver()
+    @Environment(\.scenePhase) private var scenePhase
+    private var library: Library { driver.library }
+
+    init() { driver.registerRefresh() }
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                switch library.phase {
+                case .opening: ProgressView("Opening your notes…")
+                case .firstLaunch: FirstLaunchView(library: library)
+                case .vaultInUse: VaultInUseView(library: library)
+                case .failed(let message): FailedView(library: library, message: message)
+                case .ready: LibraryView(library: library)
+                }
+            }
+            .task { await driver.phase(.launch).value }
+        }
+        .onChange(of: scenePhase) { _, p in
+            switch p {
+            case .active: driver.phase(.foreground)
+            case .background: driver.phase(.background)
+            default: break
+            }
+        }
+    }
+}
+
+func savedDeviceName() -> String { UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone" }
+
+/// No agent endpoint on a phone, and the app decides when to sync.
+/// Debug builds take `--agent-endpoint`, so UI tests can edit a note as an agent does.
+func phoneOptions(deviceName: String = savedDeviceName()) -> SessionOptions {
+    var endpoint = false
+    #if DEBUG
+    endpoint = CommandLine.arguments.contains("--agent-endpoint")
+    #endif
+    return SessionOptions(agentEndpoint: endpoint, autoSync: false, deviceName: deviceName)
+}

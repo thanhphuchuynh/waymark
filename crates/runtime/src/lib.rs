@@ -24,6 +24,24 @@ pub struct Options {
     pub keychain_service: Option<String>,
     /// How long to wait for `waymark-mcp` to finish a call that holds the vault lock.
     pub lock_wait: Duration,
+    /// Serve `waymark-mcp` tool calls while open (desktop only).
+    pub agent_endpoint: bool,
+    /// The background loop runs sync rounds; `false` when the app calls `sync_tick` itself.
+    pub auto_sync: bool,
+    /// Name in the devices list; `None` uses the hostname.
+    pub device_name: Option<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            keychain_service: None,
+            lock_wait: Duration::from_secs(5),
+            agent_endpoint: true,
+            auto_sync: true,
+            device_name: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +85,7 @@ pub struct Runtime {
     export: export::ExportCtl,
     save_error: Mutex<Option<String>>,
     started: AtomicBool,
+    auto_sync: bool,
     _lock: File,
 }
 
@@ -88,31 +107,38 @@ impl Runtime {
         ));
         let (v, l) = (vault.clone(), listener.clone());
         // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
-        if let Err(e) = waymark_core::agent::serve(dir, move |agent, tool, args| {
-            let out = waymark_core::tools::call_as(
-                &mut v.lock().unwrap_or_else(|p| p.into_inner()),
-                agent,
-                tool,
-                args,
-            );
-            if !READ_ONLY_TOOLS.contains(&tool) {
-                let id = args["id"].as_str().map(String::from).or_else(|| {
-                    out.as_ref()
-                        .ok()
-                        .and_then(|s| s.strip_prefix("Created note "))
-                        .map(String::from)
-                });
-                match id {
-                    Some(id) => l.note_changed(&id, Source::Agent),
-                    None => l.notes_changed(),
+        if opts.agent_endpoint
+            && let Err(e) = waymark_core::agent::serve(dir, move |agent, tool, args| {
+                let out = waymark_core::tools::call_as(
+                    &mut v.lock().unwrap_or_else(|p| p.into_inner()),
+                    agent,
+                    tool,
+                    args,
+                );
+                if !READ_ONLY_TOOLS.contains(&tool) {
+                    let id = args["id"].as_str().map(String::from).or_else(|| {
+                        out.as_ref()
+                            .ok()
+                            .and_then(|s| s.strip_prefix("Created note "))
+                            .map(String::from)
+                    });
+                    match id {
+                        Some(id) => l.note_changed(&id, Source::Agent),
+                        None => l.notes_changed(),
+                    }
                 }
-            }
-            out
-        }) {
+                out
+            })
+        {
             eprintln!("waymark: agent endpoint unavailable: {e}");
         }
         Ok(Runtime {
-            sync: sync::SyncCtl::load(dir, opts.keychain_service),
+            sync: sync::SyncCtl::load(
+                dir,
+                opts.keychain_service,
+                opts.device_name.unwrap_or_else(sync::device_name),
+            ),
+            auto_sync: opts.auto_sync,
             export: export::ExportCtl::load(dir),
             vault,
             listener,
@@ -131,7 +157,7 @@ impl Runtime {
     }
 
     /// Every 500 ms: save in-memory edits (a crash loses at most that much typing), run sync
-    /// when due, refresh the export mirror when edits settled. Runs until the process ends.
+    /// when due (with `auto_sync`), refresh the export mirror when edits settled. Runs until the process ends.
     pub fn start(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
@@ -142,7 +168,9 @@ impl Runtime {
                 std::thread::sleep(Duration::from_millis(500));
                 let Some(rt) = rt.upgrade() else { return };
                 rt.autosave();
-                rt.sync_tick();
+                if rt.auto_sync {
+                    rt.sync_tick();
+                }
                 rt.export_tick(false);
             }
         });

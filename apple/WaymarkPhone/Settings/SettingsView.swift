@@ -1,0 +1,80 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import WaymarkKit
+
+struct SettingsView: View {
+    let library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                NavigationLink { SyncSettings(library: library) } label: {
+                    LabeledContent {
+                        Text(syncLine(library.sync, folderExists: true, syncing: library.syncing, now: .now).title)
+                    } label: {
+                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                NavigationLink { EditorSettings() } label: { Label("Editor", systemImage: "textformat") }
+                NavigationLink { AboutView() } label: { Label("About", systemImage: "info.circle") }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .recoveryKeySheet(library)
+    }
+}
+
+struct AboutView: View {
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
+    }
+    var body: some View {
+        Form {
+            LabeledContent("Version", value: version)
+            Text("Licensed under either of MIT or Apache-2.0, at your option.").foregroundStyle(.secondary)
+        }
+        .navigationTitle("About")
+    }
+}
+
+extension View {
+    /// A new account's recovery key, shown once until the user says they saved it. `shown` false
+    /// while another sheet is up, which presents it itself.
+    func recoveryKeySheet(_ library: Library, shown: Bool = true) -> some View {
+        sheet(item: Binding(get: { shown ? library.pendingRecoveryKey.map(RecoveryKey.init) : nil },
+                            set: { if $0 == nil { library.pendingRecoveryKey = nil } })) {
+            RecoveryKeySheet(key: $0.value)
+        }
+    }
+}
+
+private struct RecoveryKey: Identifiable { let value: String; var id: String { value } }
+
+struct RecoveryKeySheet: View {
+    let key: String
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(key).font(.body.monospaced()).textSelection(.enabled)
+                    Button("Copy") {
+                        // This iPhone only, not Universal Clipboard, and gone after 2 minutes.
+                        UIPasteboard.general.setItems([[UTType.plainText.identifier: key]],
+                                                      options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)])
+                    }
+                } footer: {
+                    Text("Save this recovery key. Waymark can't show it again.")
+                }
+            }
+            .navigationTitle("Save your recovery key")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("I’ve saved it") { dismiss() } } }
+        }
+        .interactiveDismissDisabled()
+    }
+}

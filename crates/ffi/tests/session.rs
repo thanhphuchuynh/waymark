@@ -110,3 +110,26 @@ fn undo_agent_edit_round_trips_through_the_ffi_types() {
     assert_eq!(s.note(id.clone()).unwrap().body, "a\nb\n");
     assert_eq!(s.can_undo_agent_edit(id).unwrap(), UndoCheck::NothingToUndo);
 }
+
+#[test]
+fn open_with_options_and_save_now() {
+    let d = tempfile::tempdir().unwrap();
+    let options = SessionOptions {
+        agent_endpoint: false,
+        auto_sync: false,
+        device_name: Some("Test iPhone".into()),
+    };
+    let s = Session::open_with(
+        d.path().to_string_lossy().into(),
+        false,
+        options,
+        Arc::new(Rec::default()),
+    )
+    .unwrap();
+    assert!(!d.path().join("app-endpoint.json").exists());
+    s.create_note(None).unwrap();
+    assert_eq!(s.save_now(), None);
+    s.sync_tick();
+    s.set_foreground(false);
+    s.set_foreground(true);
+}

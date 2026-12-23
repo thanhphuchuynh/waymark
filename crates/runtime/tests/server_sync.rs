@@ -61,6 +61,9 @@ struct Server {
     slow_blobs: Arc<AtomicI64>,
     /// Image uploads begun and finished.
     blob_puts: Arc<(AtomicI64, AtomicI64)>,
+    /// The next change-file upload (PUT blob/devices/…) waits this many ms first; and how
+    /// many such uploads began.
+    slow_change: Arc<(AtomicI64, AtomicI64)>,
 }
 
 impl Server {
@@ -77,6 +80,7 @@ impl Server {
             fail_login: Arc::new(AtomicBool::new(false)),
             slow_blobs: Arc::new(AtomicI64::new(0)),
             blob_puts: Arc::default(),
+            slow_change: Arc::default(),
         };
         s.start();
         s
@@ -104,6 +108,7 @@ impl Server {
         let drop_setup = self.drop_setup_reply.clone();
         let fail_login = self.fail_login.clone();
         let (slow_blobs, blob_puts) = (self.slow_blobs.clone(), self.blob_puts.clone());
+        let slow_change = self.slow_change.clone();
         let t = std::thread::spawn(move || {
             rt.block_on(async {
                 let limit = axum::middleware::from_fn(
@@ -117,7 +122,16 @@ impl Server {
                         let image = req.method() == axum::http::Method::PUT
                             && req.uri().path().starts_with("/v1/blob/blobs/");
                         let (slow, puts) = (slow_blobs.load(Ordering::SeqCst), blob_puts.clone());
+                        let change_wait = if req.method() == axum::http::Method::PUT
+                            && req.uri().path().starts_with("/v1/blob/devices/")
+                        {
+                            slow_change.1.fetch_add(1, Ordering::SeqCst);
+                            slow_change.0.swap(0, Ordering::SeqCst)
+                        } else {
+                            0
+                        };
                         async move {
+                            tokio::time::sleep(Duration::from_millis(change_wait as u64)).await;
                             if refuse {
                                 return axum::http::StatusCode::INTERNAL_SERVER_ERROR
                                     .into_response();
@@ -488,10 +502,15 @@ impl Listener for Quiet {
 
 /// A device: its own data dir, never the keychain.
 fn device() -> (TempDir, Arc<Runtime>) {
+    device_with(Options::default())
+}
+
+fn device_with(opts: Options) -> (TempDir, Arc<Runtime>) {
     let d = tempfile::tempdir().unwrap();
     let opts = Options {
         keychain_service: None,
         lock_wait: Duration::from_millis(200),
+        ..opts
     };
     let rt = Arc::new(Runtime::open(d.path(), opts, Arc::new(Quiet)).unwrap());
     (d, rt)
@@ -1157,6 +1176,77 @@ fn shutdown_does_not_wait_out_a_stuck_round() {
     );
 }
 
+/// The iPhone going to the background: a round stalled on the network holds the vault lock,
+/// and the save must not wait out its stall timeout. Later rounds work as before.
+#[test]
+fn a_cancelled_round_lets_the_vault_be_saved_at_once() {
+    let s = Server::spawn();
+    let (proxy, stall) = stalling_proxy(*s.addr.lock().unwrap());
+    let (_da, a) = device();
+    a.server_sign_in(&proxy, USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let id = note(&a, None, "typed");
+    a.sync_now().unwrap();
+    stall.store(true, Ordering::SeqCst);
+    let a2 = a.clone();
+    let round = std::thread::spawn(move || a2.sync_now());
+    std::thread::sleep(Duration::from_millis(500)); // the round is waiting on the server
+    assert!(a.vault().try_lock().is_err(), "the round holds the vault");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a3 = a.clone();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        a3.cancel_sync_round();
+        a3.vault()
+            .lock()
+            .unwrap()
+            .apply_edit(&id, &ins(0, "last words"))
+            .unwrap();
+        a3.autosave();
+        tx.send(start.elapsed()).unwrap();
+    });
+    let took = rx
+        .recv_timeout(Duration::from_secs(90))
+        .expect("the save finished");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(round.join().unwrap().is_err());
+    assert_eq!(a.save_error(), None);
+    stall.store(false, Ordering::SeqCst);
+    a.sync_now().expect("the next round isn't cancelled");
+}
+
+#[test]
+fn a_late_upload_from_a_cancelled_round_cannot_overwrite_a_newer_one() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    note(&a, None, "first");
+    a.sync_now().unwrap();
+    s.slow_change.0.store(3000, Ordering::SeqCst);
+    let begun = s.slow_change.1.load(Ordering::SeqCst);
+    note(&a, None, "during the stall");
+    let a2 = a.clone();
+    let round = std::thread::spawn(move || a2.sync_now());
+    let start = std::time::Instant::now();
+    while s.slow_change.1.load(Ordering::SeqCst) == begun {
+        assert!(start.elapsed() < Duration::from_secs(10), "no upload began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    a.cancel_sync_round();
+    assert!(round.join().unwrap().is_err());
+    note(&a, None, "after the cancel");
+    a.sync_now().unwrap();
+    std::thread::sleep(Duration::from_secs(4)); // the late upload has landed by now
+    a.sync_now().unwrap();
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert_eq!(
+        rt_titles(&c),
+        ["after the cancel", "during the stall", "first"]
+    );
+}
+
 #[test]
 fn editing_goes_on_while_an_image_uploads() {
     let s = Server::spawn();
@@ -1220,4 +1310,64 @@ fn an_edit_during_the_moves_image_upload_reaches_the_server() {
         "{:?}",
         rt_titles(&c)
     );
+}
+
+#[test]
+fn auto_sync_off_never_syncs_by_itself() {
+    let s = Server::spawn();
+    let (_da, a) = device_with(Options {
+        auto_sync: false,
+        ..Options::default()
+    });
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    a.start();
+    note(&a, None, "held back");
+    std::thread::sleep(Duration::from_secs(7));
+    let (_db, b) = device();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert!(!rt_titles(&b).contains(&"held back".to_string()));
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    assert!(rt_titles(&b).contains(&"held back".to_string()));
+}
+
+#[test]
+fn the_given_device_name_reaches_the_server() {
+    let s = Server::spawn();
+    let (_da, a) = device_with(Options {
+        device_name: Some("Test iPhone".into()),
+        ..Options::default()
+    });
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let devices = a.server_devices().unwrap();
+    let this = devices.iter().find(|d| d.this_device).unwrap();
+    assert_eq!(this.name, "Test iPhone");
+}
+
+#[test]
+fn events_off_then_on_reconnects() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    a.set_events(true); // no server target: nothing to do
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    a.set_events(true); // already listening
+    assert_eq!(a.server_events_started(), 1);
+    a.set_events(false);
+    // The listener thread notices within its 1 s poll; then run any round it had asked for.
+    std::thread::sleep(Duration::from_millis(1500));
+    a.sync_tick();
+    note(&b, None, "while away");
+    b.sync_now().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    a.sync_tick();
+    assert_eq!(a.server_events_started(), 1);
+    assert!(!rt_titles(&a).contains(&"while away".to_string()));
+    a.set_events(true);
+    assert_eq!(a.server_events_started(), 2);
+    a.sync_tick();
+    assert!(rt_titles(&a).contains(&"while away".to_string()));
 }

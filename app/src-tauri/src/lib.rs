@@ -85,6 +85,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
                         keychain_service: keychain.then(|| "app.waymark.desktop".to_string()),
                         // One writer per vault: waymark-mcp holding it mid-call is waited for briefly.
                         lock_wait: Duration::from_secs(5),
+                        ..Default::default()
                     },
                     Arc::new(Refresh(app.clone())),
                 )?);

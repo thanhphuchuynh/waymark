@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "WaymarkKit",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [.library(name: "WaymarkKit", targets: ["WaymarkKit"])],
     targets: [
         // Built by ../scripts/build-core.sh from crates/ffi.

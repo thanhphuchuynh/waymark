@@ -6,7 +6,8 @@ final class MarkdownFragment: NSTextLayoutFragment {
     private var paragraph: NSAttributedString? { (textElement as? NSTextParagraph)?.attributedString }
 
     private var imageRect: (NSImage, CGRect)? {
-        guard let p = paragraph, let last = textLineFragments.last else { return nil }
+        // The note's last paragraph also holds the empty line after its final newline: skip it.
+        guard let p = paragraph, let last = textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
         var found: NSImage?
         p.enumerateAttribute(.wmImage, in: NSRange(location: 0, length: p.length)) { v, _, stop in
             if let i = v as? NSImage { found = i; stop.pointee = true }

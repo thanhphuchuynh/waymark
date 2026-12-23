@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import Foundation
 import Testing
 @testable import WaymarkKit
@@ -53,6 +55,7 @@ func suite() -> UserDefaults { UserDefaults(suiteName: "waymark-test-\(UUID().uu
     #expect(QuickCapture(defaults: d).isEmpty)
 }
 
+#if os(macOS)
 @Test func shortcutDisplayAndStorage() {
     #expect(KeyCombo.quickCaptureDefault.display == "⌃⌥Space")
     let d = suite()
@@ -61,6 +64,8 @@ func suite() -> UserDefaults { UserDefaults(suiteName: "waymark-test-\(UUID().uu
     k.save(d)
     #expect(KeyCombo.load(d) == k && k.display == "⇧⌘K")
 }
+
+#endif
 
 @MainActor @Test func recentNotesAreTheNewestThree() async throws {
     let lib = await openLibrary(); let b = Browser(library: lib)

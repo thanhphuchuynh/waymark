@@ -17,6 +17,11 @@ import Testing
         #expect(line().action == .details)
         #expect(isSignedOut(s))
     }
+    #if os(iOS)
+    #expect(line().detail == "Your notes on this iPhone are safe.")
+    #else
+    #expect(line().detail == "Your notes on this Mac are safe.")
+    #endif
     s.error = "can't reach the server: timed out"
     #expect(line().title == "Sync failed")
     #expect(!isSignedOut(s))

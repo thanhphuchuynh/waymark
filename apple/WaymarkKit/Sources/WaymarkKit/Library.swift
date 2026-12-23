@@ -28,8 +28,12 @@ public final class Library {
     @ObservationIgnored private let relay: Relay
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var store: VaultStore?
-    @ObservationIgnored private var location: (URL, Bool)?
+    @ObservationIgnored private var location: (URL, Bool, SessionOptions?)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
+    @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
+    @ObservationIgnored private var reopening = false
+    /// Background saves under way (`SyncRunner`): no round starts, it would hold the save up.
+    @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
 
     public init(defaults: UserDefaults = .standard) {
@@ -39,14 +43,11 @@ public final class Library {
         relay.library = self
     }
 
-    public func open(dataDir: URL, keychain: Bool) async {
-        location = (dataDir, keychain)
+    public func open(dataDir: URL, keychain: Bool, options: SessionOptions? = nil) async {
+        location = (dataDir, keychain, options)
         phase = .opening
-        let listener = self.listener
         do {
-            // Opening can wait up to 5 s for the vault lock: never on the main thread.
-            store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, listener: listener) }.value
-            await refresh()
+            try await load(dataDir, keychain, options)
             let empty = allNotes.isEmpty && notebooks.isEmpty
             phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
         } catch WaymarkError.VaultInUse {
@@ -56,9 +57,33 @@ public final class Library {
         }
     }
 
+    private func load(_ dataDir: URL, _ keychain: Bool, _ options: SessionOptions?) async throws {
+        let listener = self.listener
+        // Opening can wait up to 5 s for the vault lock: never on the main thread.
+        store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
+        await refresh()
+    }
+
+    /// Opens the vault again with new options, keeping the phase: the iPhone saves a new device
+    /// name just before signing in, and the runtime reads it only when the vault opens.
+    public func reopen(options: SessionOptions) async throws {
+        guard let (dir, keychain, _) = location else { return }
+        reopening = true
+        defer { reopening = false }
+        await inFlight?.value
+        store?.shutdown()
+        store = nil  // the last reference: the old session lets go of the vault lock
+        location = (dir, keychain, options)
+        do { try await load(dir, keychain, options) } catch {
+            // No vault open now: the open-phase screens offer Retry.
+            phase = if case WaymarkError.VaultInUse = error { .vaultInUse } else { .failed(String(describing: error)) }
+            throw error
+        }
+    }
+
     public func retryOpen() async {
-        guard let (dir, keychain) = location else { return }
-        await open(dataDir: dir, keychain: keychain)
+        guard let (dir, keychain, options) = location else { return }
+        await open(dataDir: dir, keychain: keychain, options: options)
     }
 
     /// Whether the sync key is remembered in the Keychain (only for the shared notes folder).
@@ -119,9 +144,61 @@ public final class Library {
 
     public func syncNow() async {
         syncing = true
-        do { _ = try await runNetwork { try $0.syncNow() } } catch { lastError = String(describing: error) }
+        await inFlight?.value  // a timer's round already running: this one after it
+        if case .failure(let e) = await round({ _ = try $0.syncNow() }) { lastError = String(describing: e) }
         await refresh()
         syncing = false
+    }
+
+    // MARK: The phone's sync life cycle (`autoSync` off: the app says when)
+
+    /// Saves typed text now (going to the background): the windows' queued typing first, so
+    /// it reaches the core before the core writes to disk.
+    public func saveNow() async {
+        await drain()
+        if let e = try? await run({ $0.saveNow() }) { saveError = e }
+    }
+
+    /// Ends a round in flight: it holds the core's vault lock while it talks to the server,
+    /// and a save would wait behind it.
+    public func cancelSyncRound() async {
+        try? await runNetwork { $0.cancelSyncRound() }  // off the actor: a queued save may be holding it
+    }
+
+    /// A round if one is due: 5 s after an edit pause, every 30 s, or when the server said so.
+    public func syncTick() async {
+        guard canSync else { return }  // every second: not even a hop to the core without a target
+        await round { $0.syncTick() }
+    }
+
+    /// Set up, with its key (none if the phone was locked as the vault opened).
+    private var canSync: Bool { sync.map { ($0.folder != nil || $0.server != nil) && !$0.locked } ?? false }
+
+    /// A round now, for launch, foreground, background and refresh. Errors show in the sync
+    /// line as usual, never as an alert; with no key (the phone was locked as the vault
+    /// opened) there's nothing to do.
+    public func syncRound() async {
+        await inFlight?.value  // a tick's round may have started before the last save
+        guard canSync else { return }
+        await round { _ = try $0.syncNow() }
+    }
+
+    /// Opens (`true`) or closes the server events connection.
+    public func setForeground(_ on: Bool) async { try? await run { $0.setForeground(on: on) } }
+
+    /// One round at a time, and none while the vault reopens: a round holds the session it
+    /// started on, so reopening waits for it (`reopen`) rather than find the vault in use.
+    /// Nil when skipped.
+    @discardableResult
+    func round(_ body: @escaping @Sendable (Session) throws -> Void) async -> Result<Void, Error>? {
+        guard !reopening, inFlight == nil, goingToBackground == 0 else { return nil }
+        let t = Task { () -> Result<Void, Error> in
+            do { try await runNetwork(body); return .success(()) } catch { return .failure(error) }
+        }
+        inFlight = t
+        let r = await t.value
+        inFlight = nil
+        return r
     }
 
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {

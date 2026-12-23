@@ -1,6 +1,8 @@
 //! Sync storage on a `waymark-server` over HTTPS, and the account calls (sign-in, password).
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -90,18 +92,39 @@ fn fail(e: ureq::Error) -> Fail {
 }
 
 /// Shared by every client of one app: `cancel` stops new attempts and retries (the app is
-/// quitting); `stall` is the longest a connection may make no progress.
+/// quitting); `abort` also gives up on requests in flight, until it is cleared; `stall` is the longest a connection may make no progress.
 #[derive(Clone)]
 pub struct Net {
     pub cancel: Arc<AtomicBool>,
+    pub abort: Arc<AtomicBool>,
     pub stall: Duration,
+    /// Requests `abort` gave up on that may still be writing (they end at their timeout).
+    pub abandoned: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Net {
+    /// Waits until every abandoned request is over, so a late upload can't land on top of a
+    /// newer one; gives up at once while `abort` is set (the next request then fails).
+    pub fn settle(&self) {
+        loop {
+            let mut left = self.abandoned.lock().unwrap();
+            left.retain(|t| !t.is_finished());
+            if left.is_empty() || self.abort.load(Ordering::SeqCst) {
+                return;
+            }
+            drop(left);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Default for Net {
     fn default() -> Net {
         Net {
             cancel: Arc::default(),
+            abort: Arc::default(),
             stall: STALL_TIMEOUT,
+            abandoned: Arc::default(),
         }
     }
 }
@@ -134,6 +157,8 @@ pub struct ServerClient {
     /// Largest reply body read.
     max_body: u64,
     cancel: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+    abandoned: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 pub struct SetupRequest {
@@ -189,13 +214,15 @@ impl ServerClient {
             agent,
             max_body: DEFAULT_MAX_UPLOAD,
             cancel: net.cancel.clone(),
+            abort: net.abort.clone(),
+            abandoned: net.abandoned.clone(),
         }
     }
 
     /// One request. GET, PUT (same bytes) and DELETE are retried on no answer and
     /// 5xx except 507; never on 4xx. POST is never retried: a setup or password
     /// change that landed but lost its reply would fail the second time. Nothing is
-    /// sent or retried once `cancel` is set.
+    /// sent or retried once `cancel` or `abort` is set.
     fn call(
         &self,
         method: Method,
@@ -207,11 +234,12 @@ impl ServerClient {
         let url = format!("{}/v1/{path}", self.base);
         check_url(&url).map_err(|m| Fail::Status(0, m))?;
         let retry = method != Method::POST;
-        let cancelled = || self.cancel.load(Ordering::SeqCst);
+        let aborted = || self.abort.load(Ordering::SeqCst);
+        let cancelled = || self.cancel.load(Ordering::SeqCst) || aborted();
         let mut attempt = 0;
         loop {
             if cancelled() {
-                return Err(Fail::Transport("the app is quitting".into()));
+                return Err(Fail::Transport("the request was cancelled".into()));
             }
             let out = self.once(&method, &url, token, body, timeout);
             let again = match &out {
@@ -222,6 +250,7 @@ impl ServerClient {
             if !(retry && again && attempt < BACKOFF.len()) || cancelled() {
                 return out;
             }
+            // ponytail: an abort during a backoff waits it out (4 s at most).
             std::thread::sleep(BACKOFF[attempt]);
             attempt += 1;
         }
@@ -248,14 +277,28 @@ impl ServerClient {
             .configure_request(req)
             .timeout_global(Some(timeout))
             .build();
-        let mut res = self.agent.run(req).map_err(fail)?;
-        let status = res.status().as_u16();
-        let bytes = res
-            .body_mut()
-            .with_config()
-            .limit(self.max_body)
-            .read_to_vec()
-            .map_err(fail)?;
+        // On its own thread, so `abort` can give up on it: a blocked read can't be
+        // interrupted, and the thread ends by itself at the stall timeout.
+        let (agent, max_body) = (self.agent.clone(), self.max_body);
+        let req = req.map(<[u8]>::to_vec);
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let answer = agent.run(req).and_then(|mut res| {
+                let bytes = res.body_mut().with_config().limit(max_body).read_to_vec()?;
+                Ok((res.status().as_u16(), bytes))
+            });
+            let _ = tx.send(answer);
+        });
+        let (status, bytes) = loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(answer) => break answer.map_err(fail)?,
+                Err(RecvTimeoutError::Timeout) if !self.abort.load(Ordering::SeqCst) => {}
+                Err(_) => {
+                    self.abandoned.lock().unwrap().push(thread);
+                    return Err(Fail::Transport("the request was cancelled".into()));
+                }
+            }
+        };
         if (200..300).contains(&status) {
             return Ok(bytes);
         }
