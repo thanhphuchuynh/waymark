@@ -105,5 +105,7 @@ func audioExtension(_ b: Data) -> String {
     let h = [UInt8](b.prefix(12))
     if h.count >= 12, h[4...7].elementsEqual("ftyp".utf8) { return "m4a" }
     if h.count >= 12, h[0...3].elementsEqual("RIFF".utf8), h[8...11].elementsEqual("WAVE".utf8) { return "wav" }
+    // ADTS AAC (layer bits 00, e.g. Apple Notes' .aac): read as MP3 it gives only a few frames.
+    if h.count >= 2, h[0] == 0xFF, h[1] & 0xF6 == 0xF0 { return "aac" }
     return "mp3"   // the only other kind the store takes (ID3 or an MPEG frame)
 }

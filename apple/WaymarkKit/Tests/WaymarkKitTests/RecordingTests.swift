@@ -152,6 +152,25 @@ private final class TrackCheck: Transcriber, @unchecked Sendable {
     #expect(check.lock.withLock { check.tracks } == [1, 1])
 }
 
+/// Raw ADTS AAC (Apple Notes' public.aac-audio) is read whole, not as a few frames of "MP3".
+@Test func adtsAudioKeepsEveryFrame() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "adts-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let source = dir.appending(path: "source.aac")   // AVAudioFile writes ADTS for .aac
+    try tone(source, settings: Recorder.m4aSettings(16000))
+    let bytes = try Data(contentsOf: source)
+    let whole = try AVAudioFile(forReading: source).length
+    #expect(bytes[0] == 0xFF && bytes[1] & 0xF6 == 0xF0, "an ADTS sync word")
+    let ext = audioExtension(bytes)
+    #expect(ext == "aac")
+    let named = dir.appending(path: "queued.\(ext)")
+    try bytes.write(to: named)
+    #expect(try AVAudioFile(forReading: named).length == whole)
+    #expect(audioExtension(Data([0xFF, 0xFB, 0x90, 0, 0, 0, 0, 0, 0, 0, 0, 0])) == "mp3")   // MPEG-1 layer III
+    #expect(audioExtension(Data("ID3".utf8) + Data(count: 9)) == "mp3")
+}
+
 /// Real on-device speech: only where it's allowed and installed, never prompting.
 private let onDeviceSpeech = SFSpeechRecognizer.authorizationStatus() == .authorized
     && SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition == true
