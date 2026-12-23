@@ -15,11 +15,23 @@ const NOTE: i64 = 12;
 
 /// Gzipped `NoteStoreProto` holding `text`.
 pub fn body(text: &str) -> Vec<u8> {
+    rich(&[(text, proto::AttributeRun::default())])
+}
+
+/// Gzipped `NoteStoreProto`: the pieces' text in order, each with its run (length filled in).
+pub fn rich(parts: &[(&str, proto::AttributeRun)]) -> Vec<u8> {
     let msg = proto::NoteStoreProto {
         document: Some(proto::Document {
             version: Some(0),
             note: Some(proto::Note {
-                note_text: Some(text.into()),
+                note_text: Some(parts.iter().map(|p| p.0).collect()),
+                attribute_run: parts
+                    .iter()
+                    .map(|(text, run)| proto::AttributeRun {
+                        length: Some(text.encode_utf16().count() as i32),
+                        ..run.clone()
+                    })
+                    .collect(),
             }),
         }),
     };

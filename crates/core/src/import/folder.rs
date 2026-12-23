@@ -381,7 +381,7 @@ fn linked_file<'a>(
     Some((attachment(kind, &target, found, dir), None))
 }
 
-fn is_tag_char(c: char) -> bool {
+pub(crate) fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || "_-/".contains(c) || ('\u{300}'..='\u{36f}').contains(&c)
 }
 

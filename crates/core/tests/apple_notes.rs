@@ -4,9 +4,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use support::notestore::{Builder, Note};
+use support::notestore::{Builder, Note, body, rich};
 use waymark_core::Error;
+use waymark_core::import::apple_notes::proto::{
+    AttachmentInfo, AttributeRun, Checklist, ParagraphStyle,
+};
 use waymark_core::import::apple_notes::*;
+use waymark_core::import::{AttachmentKind, ImportItem};
 
 fn scan_of(container: &Path, include_trashed: bool) -> AppleNotesScan {
     let tmp = tempfile::tempdir().unwrap();
@@ -224,4 +228,263 @@ fn undecodable_bodies_mark_unsupported_version() {
     let s = scan_of(dir.path(), false);
     assert!(!s.unsupported_version);
     assert_eq!(s.issues.len(), 1);
+}
+
+/// The note made of `parts`, imported next to `others` (identifier, raw body text).
+fn import_with(parts: &[(&str, AttributeRun)], others: &[(&str, &str)]) -> ImportItem {
+    let dir = tempfile::tempdir().unwrap();
+    let b = Builder::new(dir.path());
+    let a = b.account("iCloud", 1);
+    let notes = b.folder(a, None, "Notes", 0);
+    let mut n = Note::new("N-RICH", "Stale title", "");
+    n.data = rich(parts);
+    b.note(notes, n);
+    for (id, text) in others {
+        let mut n = Note::new(id, "Stale title", "");
+        n.data = body(text);
+        b.note(notes, n);
+    }
+    let s = scan_of(dir.path(), false);
+    assert!(s.issues.is_empty(), "{:?}", s.issues);
+    s.items
+        .into_iter()
+        .find(|i| i.source == "applenotes:N-RICH")
+        .unwrap()
+}
+
+fn import(parts: &[(&str, AttributeRun)]) -> ImportItem {
+    import_with(parts, &[])
+}
+
+fn plain() -> AttributeRun {
+    AttributeRun::default()
+}
+
+fn para(style_type: i32, indent: i32) -> AttributeRun {
+    AttributeRun {
+        paragraph_style: Some(ParagraphStyle {
+            style_type: Some(style_type),
+            indent_amount: Some(indent),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn weight(w: i32) -> AttributeRun {
+    AttributeRun {
+        font_weight: Some(w),
+        ..Default::default()
+    }
+}
+
+fn link(url: &str) -> AttributeRun {
+    AttributeRun {
+        link: Some(url.into()),
+        ..Default::default()
+    }
+}
+
+fn check(done: bool, indent: i32) -> AttributeRun {
+    let mut r = para(103, indent);
+    r.paragraph_style.as_mut().unwrap().checklist = Some(Checklist {
+        uuid: Some(vec![1; 16]),
+        done: Some(done as i32),
+    });
+    r
+}
+
+#[test]
+fn headings_and_inline_styles() {
+    let strike = AttributeRun {
+        strikethrough: Some(1),
+        ..Default::default()
+    };
+    let bold_link = AttributeRun {
+        font_weight: Some(1),
+        ..link("https://example.com/a b")
+    };
+    let n = import(&[
+        ("Title\n", para(0, 0)),
+        ("Big\n", para(0, 0)),
+        ("Head\n", para(1, 0)),
+        ("Sub\n", para(2, 0)),
+        ("plain ", plain()),
+        ("bo", weight(1)),
+        ("ld", weight(1)),
+        (" ", plain()),
+        ("it", weight(2)),
+        (" ", plain()),
+        ("both", weight(3)),
+        (" ", plain()),
+        ("gone", strike),
+        (" x", plain()),
+        (" y ", weight(1)),
+        ("z\n", plain()),
+        ("see ", plain()),
+        ("the ", link("https://example.com/a b")),
+        ("site", bold_link),
+        (" or ", plain()),
+        ("this", link("https://example.com")),
+    ]);
+    assert_eq!(n.title, "Title");
+    assert_eq!(
+        n.body,
+        "# Big\n## Head\n### Sub\n\
+         plain **bold** *it* ***both*** ~~gone~~ x **y** z\n\
+         see [the **site**](<https://example.com/a b>) or [this](https://example.com)"
+    );
+}
+
+#[test]
+fn checklist_nesting_and_ticks() {
+    let n = import(&[
+        ("Todo\n", plain()),
+        ("a\n", check(false, 0)),
+        ("b\n", check(true, 1)),
+        ("c", check(false, 0)),
+    ]);
+    assert_eq!(n.body, "- [ ] a\n  - [x] b\n- [ ] c");
+}
+
+#[test]
+fn monospaced_lines_are_one_block() {
+    let n = import(&[
+        ("Code\n", plain()),
+        ("before\n", plain()),
+        ("let a = 1;\n", para(4, 0)),
+        ("let *b* = ``` 2;\n", para(4, 0)),
+        ("after\n", plain()),
+        ("x = 1\n", para(4, 0)),
+    ]);
+    assert_eq!(
+        n.body,
+        "before\n````\nlet a = 1;\nlet *b* = ``` 2;\n````\nafter\n```\nx = 1\n```"
+    );
+}
+
+#[test]
+fn numbered_and_quote() {
+    let quote = AttributeRun {
+        paragraph_style: Some(ParagraphStyle {
+            block_quote: Some(1),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let n = import(&[
+        ("Lists\n", plain()),
+        ("one\n", para(102, 0)),
+        ("two\n", para(102, 0)),
+        ("sub\n", para(100, 1)),
+        ("dash\n", para(101, 0)),
+        ("quoted\n", quote),
+        ("after", plain()),
+    ]);
+    assert_eq!(
+        n.body,
+        "1. one\n1. two\n   - sub\n- dash\n> quoted\n\nafter"
+    );
+}
+
+#[test]
+fn note_links_become_wiki_links_or_text() {
+    let n = import_with(
+        &[
+            ("Links\n", plain()),
+            ("see ", plain()),
+            (
+                "words",
+                link("applenotes:note/8a3f0c2e-1111-4222-8333-944455556666?ownerIdentifier=x"),
+            ),
+            (" and ", plain()),
+            (
+                "lost",
+                link("applenotes:note/00000000-0000-4000-8000-000000000000"),
+            ),
+        ],
+        &[("8A3F0C2E-1111-4222-8333-944455556666", "Other [note]\nbody")],
+    );
+    assert_eq!(n.body, "see [[Other note]] and lost");
+}
+
+#[test]
+fn hashtags_become_tags() {
+    let n = import(&[
+        ("Trip #travel\n", plain()),
+        ("pack #gear, #gear again; not#this, #123, ", plain()),
+        ("#bold", weight(1)),
+        ("\n", plain()),
+        ("#incode\n", para(4, 0)),
+        ("#tag at start", plain()),
+    ]);
+    assert_eq!(n.title, "Trip #travel");
+    assert_eq!(n.tags, ["travel", "gear", "bold", "tag"]);
+    assert_eq!(
+        n.body,
+        "pack #gear, #gear again; not#this, #123, **#bold**\n```\n#incode\n```\n#tag at start"
+    );
+}
+
+#[test]
+fn utf16_lengths_with_emoji_and_vietnamese() {
+    let n = import(&[
+        ("Tiếng 🇻🇳\n", para(0, 0)),
+        ("Việt 🎉 ", plain()),
+        ("đậm", weight(1)),
+        ("\n", plain()),
+        ("👩‍💻", weight(2)),
+        (" ở đây", plain()),
+    ]);
+    assert_eq!(n.title, "Tiếng 🇻🇳");
+    assert_eq!(n.body, "Việt 🎉 **đậm**\n*👩‍💻* ở đây");
+}
+
+#[test]
+fn markdown_special_chars_escaped() {
+    let n = import(&[(
+        "Odd\n*not bold* and _not it_ 2*3 snake_case\n# not heading\n## nor this\n\
+         - not list\n+ nor\n> no quote\n1. not numbered\n[x](y) <b> `c` a\\b ~~s~~\n\
+         ---\n#tag stays",
+        plain(),
+    )]);
+    assert_eq!(
+        n.body,
+        "\\*not bold\\* and \\_not it\\_ 2\\*3 snake_case\n\\# not heading\n\\## nor this\n\
+         \\- not list\n\\+ nor\n\\> no quote\n1\\. not numbered\n\
+         \\[x\\](y) \\<b> \\`c\\` a\\\\b \\~\\~s\\~\\~\n\\---\n#tag stays"
+    );
+}
+
+#[test]
+fn attachments_become_placeholders() {
+    let att = |id: &str, uti: &str| AttributeRun {
+        attachment_info: Some(AttachmentInfo {
+            attachment_identifier: Some(id.into()),
+            type_uti: Some(uti.into()),
+        }),
+        ..Default::default()
+    };
+    let n = import(&[
+        ("Pics ", plain()),
+        ("\u{FFFC}", att("A-1", "public.jpeg")),
+        ("\n", plain()),
+        ("look ", plain()),
+        ("\u{FFFC}", att("A-2", "com.adobe.pdf")),
+        (" stray \u{FFFC}", plain()),
+    ]);
+    assert_eq!(n.title, "Pics");
+    assert_eq!(n.body, "\u{FFFC}0\u{FFFC}\nlook \u{FFFC}1\u{FFFC} stray ");
+    let got: Vec<_> = n
+        .attachments
+        .iter()
+        .map(|a| (a.name.as_str(), &a.kind))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("A-1", &AttachmentKind::Unsupported("public.jpeg".into())),
+            ("A-2", &AttachmentKind::Unsupported("com.adobe.pdf".into())),
+        ]
+    );
 }

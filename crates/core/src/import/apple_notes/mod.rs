@@ -104,6 +104,14 @@ fn to_ms(core_data_secs: f64) -> i64 {
     ((core_data_secs + CORE_DATA_EPOCH) * 1000.0).round() as i64
 }
 
+/// The body's first line, else `ZTITLE1`, else "Untitled".
+fn title_or(first_line: String, note: &db::NoteRow) -> String {
+    if !first_line.is_empty() {
+        return first_line;
+    }
+    note.title.clone().unwrap_or_else(|| "Untitled".into())
+}
+
 /// Reads the copy made by `copy_store`. `container` is where attachment files live.
 pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<AppleNotesScan> {
     let conn = db::open(db_copy)?;
@@ -132,17 +140,27 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
         .map(|(i, a)| (a.pk, i))
         .collect();
     let multi_account = store.accounts.len() > 1;
+    let in_trash = |n: &db::NoteRow| {
+        n.folder
+            .and_then(|f| store.folders.get(&f))
+            .is_some_and(|f| f.kind == FOLDER_TRASH)
+    };
+    // Titles of the notes that will be imported, for note links.
     let titles: HashMap<String, String> = store
         .notes
         .iter()
-        .filter_map(|n| Some((n.identifier.clone(), n.title.clone()?)))
+        .filter(|n| !n.deleted && !n.locked && (opts.include_trashed || !in_trash(n)))
+        .filter_map(|n| {
+            let first = body::title(n.data.as_deref()?).ok()?;
+            Some((n.identifier.clone(), title_or(first, n)))
+        })
         .collect();
     let (mut attempted, mut failed) = (0usize, 0usize);
 
     for note in store.notes.iter().filter(|n| !n.deleted) {
         let folder = note.folder.and_then(|f| store.folders.get(&f));
-        let trashed = folder.is_some_and(|f| f.kind == FOLDER_TRASH);
-        let fallback_title = note.title.clone().unwrap_or_else(|| "Untitled".into());
+        let trashed = in_trash(note);
+        let fallback_title = title_or(String::new(), note);
         if trashed {
             scan.trashed += 1;
             if !opts.include_trashed {
@@ -193,11 +211,7 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
         }
         scan.items.push(ImportItem {
             source: format!("applenotes:{}", note.identifier),
-            title: if title.is_empty() {
-                fallback_title
-            } else {
-                title
-            },
+            title: title_or(title, note),
             body,
             folder_path,
             tags,
