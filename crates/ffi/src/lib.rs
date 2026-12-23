@@ -110,6 +110,9 @@ pub struct NoteMeta {
     pub updated_at: i64,
     /// Has an agent edit the user hasn't reviewed (Keep / Undo agent edit) yet.
     pub agent: bool,
+    /// Where an imported note came from, e.g. `applenotes:<uuid>`.
+    #[uniffi(default = None)]
+    pub source: Option<String>,
 }
 
 impl From<waymark_core::NoteMeta> for NoteMeta {
@@ -125,6 +128,7 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
             created_at: m.created_at,
             updated_at: m.updated_at,
             agent: m.agent,
+            source: m.source,
         }
     }
 }

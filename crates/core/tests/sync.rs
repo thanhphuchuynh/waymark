@@ -643,3 +643,16 @@ fn a_vault_that_never_synced_keeps_other_snapshots() {
     t.b.write_snapshot_now(&t.folder, &t.key).unwrap();
     assert_eq!(t.folder.list("snapshots").unwrap().len(), 2);
 }
+
+#[test]
+fn imported_sources_sync() {
+    let mut t = two();
+    t.a.create_complete_note(&NewNote {
+        source: Some("applenotes:A1".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.was_imported("applenotes:A1"));
+}

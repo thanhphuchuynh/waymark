@@ -334,3 +334,101 @@ fn same_name_notebooks_merge_keeping_the_older() {
     }
     assert_eq!(v.merge_same_name_notebooks().unwrap(), 0);
 }
+
+fn imported(source: &str) -> NewNote {
+    NewNote {
+        source: Some(source.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn complete_note_is_one_save_with_given_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.create_complete_note(&NewNote {
+            title: "Groceries".into(),
+            body: "- [ ] milk".into(),
+            tags: vec!["Home".into(), "home".into()],
+            status: Some(Status::Active),
+            pinned: true,
+            created_at: Some(1_600_000_000_000),
+            updated_at: Some(1_600_000_500_000),
+            commit_message: Some("import:applenotes".into()),
+            ..imported("applenotes:A1")
+        })
+        .unwrap()
+        .id
+    };
+    let mut v = Vault::open(dir.path()).unwrap();
+    let (m, body) = v.note(&id).unwrap();
+    assert_eq!(body, "- [ ] milk");
+    assert_eq!(
+        m,
+        NoteMeta {
+            id: id.clone(),
+            title: "Groceries".into(),
+            notebook_id: None,
+            tags: vec!["home".into()],
+            status: Some(Status::Active),
+            pinned: true,
+            trashed: false,
+            created_at: 1_600_000_000_000,
+            updated_at: 1_600_000_500_000,
+            agent: false,
+            source: Some("applenotes:A1".into()),
+        }
+    );
+    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);
+    assert_eq!(v.tags()[0].name, "home");
+
+    let bytes = Store::open(dir.path()).unwrap().read_note(&id).unwrap();
+    let doc = loro::LoroDoc::from_snapshot(&bytes).unwrap();
+    assert_eq!(doc.len_changes(), 1);
+    let head = doc.oplog_frontiers().iter().next().unwrap();
+    assert_eq!(doc.get_change(head).unwrap().message(), "import:applenotes");
+}
+
+#[test]
+fn imported_source_survives_empty_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let m = v
+        .create_complete_note(&NewNote {
+            trashed: true,
+            ..imported("applenotes:A1")
+        })
+        .unwrap();
+    assert!(m.trashed);
+    assert_eq!(v.empty_trash().unwrap(), 1);
+    drop(v);
+    let v = Vault::open(dir.path()).unwrap();
+    assert!(v.was_imported("applenotes:A1"));
+    assert!(!v.was_imported("applenotes:B2"));
+    assert_eq!(
+        v.imported_sources().into_iter().collect::<Vec<_>>(),
+        ["applenotes:A1"]
+    );
+}
+
+#[test]
+fn unknown_notebook_is_refused_for_a_complete_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let r = v.create_complete_note(&NewNote {
+        notebook_id: Some("nope".into()),
+        tags: vec!["home".into()],
+        ..imported("applenotes:A1")
+    });
+    assert!(matches!(r, Err(Error::Invalid(_))));
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .note_ids()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!v.was_imported("applenotes:A1"));
+    assert!(v.tags().is_empty());
+}

@@ -1,6 +1,8 @@
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 
-use crate::{AGENT_EDITS_KEPT, AgentEdit, Error, MetaPatch, NoteMeta, Result, Status, TextChange};
+use crate::{
+    AGENT_EDITS_KEPT, AgentEdit, Error, MetaPatch, NewNote, NoteMeta, Result, Status, TextChange,
+};
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
 pub struct NoteDoc {
@@ -13,6 +15,40 @@ fn loro_err(e: impl std::fmt::Display) -> Error {
 
 impl NoteDoc {
     pub fn new(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
+        let n = NoteDoc::uncommitted(id, notebook_id, now);
+        n.doc.commit();
+        n
+    }
+
+    /// A note with all of `new`'s content as a single change.
+    pub(crate) fn complete(id: &str, new: &NewNote, now: i64) -> NoteDoc {
+        let created = new.created_at.unwrap_or(now);
+        let n = NoteDoc::uncommitted(id, new.notebook_id.as_deref(), created);
+        let meta = n.doc.get_map("meta");
+        if let Some(s) = new.status {
+            meta.insert("status", s.as_str()).unwrap();
+        }
+        meta.insert("pinned", new.pinned).unwrap();
+        meta.insert("trashed", new.trashed).unwrap();
+        meta.insert("updated_at", new.updated_at.unwrap_or(created))
+            .unwrap();
+        if let Some(source) = &new.source {
+            meta.insert("source", source.as_str()).unwrap();
+        }
+        n.doc.get_text("title").insert(0, &new.title).unwrap();
+        n.doc.get_text("body").insert(0, &new.body).unwrap();
+        let tags = n.doc.get_list("tags");
+        for t in &new.tags {
+            tags.push(t.as_str()).unwrap();
+        }
+        if let Some(msg) = &new.commit_message {
+            n.doc.set_next_commit_message(msg);
+        }
+        n.doc.commit();
+        n
+    }
+
+    fn uncommitted(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
         let n = NoteDoc {
             doc: LoroDoc::new(),
         };
@@ -24,7 +60,6 @@ impl NoteDoc {
         meta.insert("trashed", false).unwrap();
         meta.insert("created_at", now).unwrap();
         meta.insert("updated_at", now).unwrap();
-        n.doc.commit();
         n
     }
 
@@ -73,6 +108,7 @@ impl NoteDoc {
             created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
             agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
+            source: field(&m, "source").and_then(as_str),
         }
     }
 

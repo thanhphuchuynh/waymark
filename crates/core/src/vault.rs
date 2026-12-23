@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook,
-    Result, Store, TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+    AgentEdit, Error, Index, MetaPatch, NewNote, NoteDoc, NoteFilter, NoteMeta, NoteSummary,
+    Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -185,6 +185,33 @@ impl Vault {
         self.save(&id)
     }
 
+    /// Creates a note with all its content in one save, and records its `source` as imported.
+    pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
+        self.check_notebook(n.notebook_id.as_deref())?;
+        let (tags, new_tag) = self.clean_tags(&n.tags);
+        let n = NewNote { tags, ..n.clone() };
+        let id = new_id();
+        self.notes
+            .insert(id.clone(), NoteDoc::complete(&id, &n, now_ms()));
+        let meta = self.save(&id)?;
+        // After the note: a crash in between means a duplicate on re-import, never a lost note.
+        if let Some(source) = &n.source {
+            self.workspace.mark_imported(source);
+        }
+        if new_tag || n.source.is_some() {
+            self.save_workspace()?;
+        }
+        Ok(meta)
+    }
+
+    pub fn imported_sources(&self) -> BTreeSet<String> {
+        self.workspace.imported_sources()
+    }
+
+    pub fn was_imported(&self, source: &str) -> bool {
+        self.workspace.was_imported(source)
+    }
+
     pub fn note(&mut self, id: &str) -> Result<(NoteMeta, String)> {
         let doc = self.doc(id)?;
         Ok((doc.meta(), doc.body()))
@@ -229,27 +256,34 @@ impl Vault {
         self.touch(id)
     }
 
+    /// Trimmed, lowercased, deduplicated; unseen tags get a color. True = the workspace
+    /// changed and needs saving.
+    fn clean_tags(&mut self, tags: &[String]) -> (Vec<String>, bool) {
+        let mut clean: Vec<String> = vec![];
+        for t in tags {
+            let t = t.trim().to_lowercase();
+            if !t.is_empty() && !clean.contains(&t) {
+                clean.push(t);
+            }
+        }
+        let mut new_tag = false;
+        for t in &clean {
+            if !self.workspace.has_tag(t) {
+                let color = TAG_COLORS[self.workspace.tags().len() % TAG_COLORS.len()];
+                self.workspace.set_tag_color(t, color);
+                new_tag = true;
+            }
+        }
+        (clean, new_tag)
+    }
+
     pub fn update_meta(&mut self, id: &str, patch: &MetaPatch) -> Result<NoteMeta> {
         if let Some(nb) = &patch.notebook_id {
             self.check_notebook(nb.as_deref())?;
         }
         let mut patch = patch.clone();
         if let Some(tags) = &patch.tags {
-            let mut clean: Vec<String> = vec![];
-            for t in tags {
-                let t = t.trim().to_lowercase();
-                if !t.is_empty() && !clean.contains(&t) {
-                    clean.push(t);
-                }
-            }
-            let mut new_tag = false;
-            for t in &clean {
-                if !self.workspace.has_tag(t) {
-                    let color = TAG_COLORS[self.workspace.tags().len() % TAG_COLORS.len()];
-                    self.workspace.set_tag_color(t, color);
-                    new_tag = true;
-                }
-            }
+            let (clean, new_tag) = self.clean_tags(tags);
             if new_tag {
                 self.save_workspace()?;
             }

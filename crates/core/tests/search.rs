@@ -12,6 +12,7 @@ fn meta(id: &str, title: &str) -> NoteMeta {
         created_at: 1,
         updated_at: 1,
         agent: false,
+        source: None,
     }
 }
 
