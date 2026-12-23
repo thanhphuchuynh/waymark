@@ -22,9 +22,12 @@ const IMAGES: [&str; 10] = [
     "com.microsoft.bmp",
     "public.image",
 ];
-const AUDIO: [&str; 3] = [
+const AUDIO: [&str; 6] = [
     "com.apple.m4a-audio",
     "public.mpeg-4-audio",
+    "public.mp3",
+    "com.microsoft.waveform-audio",
+    "public.aac-audio",
     "com.apple.coreaudio-format",
 ];
 

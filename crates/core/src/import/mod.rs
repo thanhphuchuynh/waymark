@@ -22,6 +22,8 @@ pub struct ImportItem {
     pub created_at: Option<i64>,
     pub updated_at: Option<i64>,
     pub attachments: Vec<ImportAttachment>,
+    /// Problems the scan found in this note, reported only if it gets created.
+    pub issues: Vec<String>,
 }
 
 /// `bytes` wins over `path`; neither means the file wasn't found.
@@ -139,7 +141,7 @@ pub struct ImportSession {
     opts: ImportOptions,
     /// Notebook path (root included) → id.
     books: HashMap<Vec<String>, String>,
-    /// Attachment problems on notes that were created.
+    /// Problems on notes that were created.
     pub issues: Vec<ImportIssue>,
 }
 
@@ -194,7 +196,7 @@ impl ImportSession {
             return failed("Not imported: it is in Recently Deleted".into());
         }
         let mut body = item.body.clone();
-        let mut problems = vec![];
+        let mut problems = item.issues.clone();
         for (n, a) in item.attachments.iter().enumerate() {
             let text = markdown(vault, a).unwrap_or_else(|problem| {
                 problems.push(problem);

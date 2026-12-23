@@ -201,12 +201,6 @@ pub fn scan(db_copy: &Path, container: &Path, opts: &ScanOptions) -> Result<Appl
         };
 
         let title = title_or(title, note);
-        scan.issues
-            .extend(problems.into_iter().map(|message| ImportIssue {
-                note_title: title.clone(),
-                message,
-                note_id: None,
-            }));
         let account = folder
             .and_then(|f| f.owner)
             .and_then(|o| account_of.get(&o).copied());
@@ -240,6 +234,7 @@ pub fn scan(db_copy: &Path, container: &Path, opts: &ScanOptions) -> Result<Appl
             created_at: note.created.map(to_ms),
             updated_at: note.modified.map(to_ms),
             attachments,
+            issues: problems,
         });
     }
     scan.unsupported_version = failed * 2 > attempted;

@@ -790,12 +790,7 @@ fn broken_table_falls_back_to_text_and_issue() {
         s.items[0].body,
         "before\n\nName\nApple\nQty\n**2**\nNote\na|b\nc\n\nafter"
     );
-    let issue = |m: &str| waymark_core::import::ImportIssue {
-        note_title: "Groceries".into(),
-        message: m.into(),
-        note_id: None,
-    };
-    assert_eq!(s.issues, [issue("Table couldn't be converted")]);
+    assert_eq!(s.items[0].issues, ["Table couldn't be converted"]);
 
     // Not even gzip: nothing to show, still an issue.
     let (_d, s, _) = scan_with(&table_note(), |b| {
@@ -803,7 +798,7 @@ fn broken_table_falls_back_to_text_and_issue() {
         b.set(t, "ZMERGEABLEDATA1", b"junk".to_vec());
     });
     assert_eq!(s.items[0].body, "before\nafter");
-    assert_eq!(s.issues, [issue("Table couldn't be converted")]);
+    assert_eq!(s.items[0].issues, ["Table couldn't be converted"]);
 }
 
 #[test]
@@ -915,6 +910,83 @@ fn attachments_in_table_cells_keep_text_tags_and_issues() {
         "before\n\n| buy #shop | photo.png |\n| --- | --- |\n\nafter"
     );
     assert_eq!(n.tags, ["shop"]);
-    let issues: Vec<_> = s.issues.iter().map(|i| i.message.as_str()).collect();
-    assert_eq!(issues, ["Image in a table not imported: photo.png"]);
+    assert_eq!(n.issues, ["Image in a table not imported: photo.png"]);
+}
+
+#[test]
+fn per_note_problems_are_reported_only_when_the_note_is_created() {
+    let row = [note_text(&[("\u{FFFC}", att("IMG-1", "public.png"))])];
+    let data = gz(&table_data(&[&row]));
+    let mut parts = table_note();
+    parts.push(("\n", plain()));
+    parts.push(("\u{FFFC}", att("TBL-2", "com.apple.notes.table")));
+    let (_d, s, _) = scan_with(&parts, |b| {
+        let t = b.attachment("TBL-1", "com.apple.notes.table");
+        b.set(t, "ZMERGEABLEDATA1", data);
+        let img = b.attachment("IMG-1", "public.png");
+        b.media(img, "photo.png", Some(PNG));
+        let broken = b.attachment("TBL-2", "com.apple.notes.table");
+        b.set(broken, "ZMERGEABLEDATA1", b"junk".to_vec());
+    });
+    let (_v, mut v) = vault();
+    // What the app lists after a run: the scan's issues plus the writer's.
+    let mut run = || {
+        let mut session = session(&mut v);
+        let outcome = session.write(&mut v, s.items[0].clone()).unwrap();
+        let mut all = s.issues.clone();
+        all.append(&mut session.issues);
+        (outcome, all)
+    };
+
+    let (WriteOutcome::Created(meta), first) = run() else {
+        panic!("not created");
+    };
+    let issue = |m: &str| waymark_core::import::ImportIssue {
+        note_title: "Groceries".into(),
+        message: m.into(),
+        note_id: Some(meta.id.clone()),
+    };
+    assert_eq!(
+        first,
+        [
+            issue("Image in a table not imported: photo.png"),
+            issue("Table couldn't be converted"),
+        ]
+    );
+    let (again, second) = run();
+    assert!(matches!(again, WriteOutcome::AlreadyImported));
+    assert_eq!(second, []);
+}
+
+#[test]
+fn mp3_wav_and_aac_attachments_are_audio() {
+    // ID3-tagged MP3, RIFF/WAVE, and AAC in ADTS frames.
+    for (uti, file, bytes) in [
+        ("public.mp3", "a.mp3", &b"ID3\x04\0\0\0\0\0\0"[..]),
+        (
+            "com.microsoft.waveform-audio",
+            "a.wav",
+            b"RIFF\x24\0\0\0WAVEfmt ",
+        ),
+        ("public.aac-audio", "a.aac", b"\xff\xf1\x50\x80\x01\x3f\xfc"),
+    ] {
+        let parts = objects(&[("REC-1", uti)]);
+        let (_d, s, _) = scan_with(&parts, |b| {
+            let rec = b.attachment("REC-1", uti);
+            b.media(rec, file, Some(bytes));
+        });
+        assert_eq!(
+            s.items[0].attachments[0].kind,
+            AttachmentKind::Audio,
+            "{uti}"
+        );
+        let (_v, mut v) = vault();
+        let mut session = session(&mut v);
+        let WriteOutcome::Created(meta) = session.write(&mut v, s.items[0].clone()).unwrap() else {
+            panic!("not created");
+        };
+        assert_eq!(session.issues, [], "{uti}");
+        let body = v.note(&meta.id).unwrap().1;
+        assert!(body.contains("![Recording](wm-audio://"), "{uti}: {body}");
+    }
 }
