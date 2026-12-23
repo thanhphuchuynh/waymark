@@ -28,7 +28,7 @@ public final class Library {
     @ObservationIgnored private let relay: Relay
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var store: VaultStore?
-    @ObservationIgnored private var location: (URL, Bool)?
+    @ObservationIgnored private var location: (URL, Bool, SessionOptions?)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
 
@@ -39,13 +39,13 @@ public final class Library {
         relay.library = self
     }
 
-    public func open(dataDir: URL, keychain: Bool) async {
-        location = (dataDir, keychain)
+    public func open(dataDir: URL, keychain: Bool, options: SessionOptions? = nil) async {
+        location = (dataDir, keychain, options)
         phase = .opening
         let listener = self.listener
         do {
             // Opening can wait up to 5 s for the vault lock: never on the main thread.
-            store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, listener: listener) }.value
+            store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
             await refresh()
             let empty = allNotes.isEmpty && notebooks.isEmpty
             phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
@@ -57,8 +57,8 @@ public final class Library {
     }
 
     public func retryOpen() async {
-        guard let (dir, keychain) = location else { return }
-        await open(dataDir: dir, keychain: keychain)
+        guard let (dir, keychain, options) = location else { return }
+        await open(dataDir: dir, keychain: keychain, options: options)
     }
 
     /// Whether the sync key is remembered in the Keychain (only for the shared notes folder).

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Foundation
 import Testing
@@ -26,3 +27,4 @@ func pngData() -> Data {
     pb.setData(pngData(), forType: .png)   // an image together with text: still text
     #expect(pastedImages(pb).isEmpty)
 }
+#endif

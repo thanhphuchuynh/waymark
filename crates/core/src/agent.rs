@@ -13,9 +13,13 @@ use serde_json::{Value, json};
 use crate::{Error, Result};
 
 /// The desktop app's vault folder (Tauri's app data dir for `app.waymark.desktop`, plus `vault`).
+/// On iPhone: `Application Support/Waymark/vault` in the app's container.
 pub fn default_data_dir() -> std::path::PathBuf {
     use std::path::PathBuf;
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if cfg!(target_os = "ios") {
+        return home().join("Library/Application Support/Waymark/vault");
+    }
     let base = if cfg!(target_os = "macos") {
         home().join("Library/Application Support")
     } else if cfg!(windows) {
