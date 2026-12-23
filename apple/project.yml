@@ -90,7 +90,7 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           # A clean environment: Xcode's iPhone SDK variables break the Mac-host parts of the Rust build.
-          env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+          env -i HOME="$HOME" DEVELOPER_DIR="$DEVELOPER_DIR" PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
             "$SRCROOT/scripts/build-core.sh" --ios
     scheme:
       testTargets:
