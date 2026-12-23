@@ -26,6 +26,10 @@ struct NoteView: View {
                                             set: { browser.showingChanges = $0 })) {
                     if let r = browser.agentReview { AgentReviewView(review: r, browser: browser) }
                 }
+                .fullScreenCover(isPresented: Binding(get: { if case .image = browser.panel { true } else { false } },
+                                                      set: { if !$0 { browser.panel = nil } })) {
+                    if case .image(let hash) = browser.panel { ImageViewer(browser: browser, noteId: id, hash: hash) }
+                }
             } else {
                 ProgressView()
             }

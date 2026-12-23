@@ -11,6 +11,12 @@ struct NoteRow: View {
                 if note.meta.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                 Text(note.meta.title.isEmpty ? "Untitled" : note.meta.title).font(.headline).lineLimit(1)
             }
+            if let found = note.foundIn {
+                Text(found.label).font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .foregroundStyle(.blue)
+                    .background(.blue.opacity(0.15), in: .rect(cornerRadius: 4))
+            }
             if !note.snippet.isEmpty {
                 Text(note.snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
