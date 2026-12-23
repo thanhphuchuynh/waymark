@@ -11,8 +11,8 @@ struct NoteListView: View {
     var body: some View {
         let name = item.title(in: browser.library)
         let count = browser.visibleNotes.count
-        List { NotesSection(browser: browser, name: name) }
-            .overlay { NoteListState(browser: browser, name: name) }
+        List { NotesSection(browser: browser) }
+            .overlay { NoteListState(browser: browser, name: name, newNote: newNote) }
             .navigationTitle(name)
             .searchable(text: $search, prompt: "Search \(name)")
             .onChange(of: search) { _, q in Task { await browser.setQuery(q) } }
@@ -24,20 +24,21 @@ struct NoteListView: View {
                     Text(count == 1 ? "1 note" : "\(count) notes").font(.caption)
                     Spacer()
                     if item != .trash {
-                        NewNoteButton {
-                            await browser.createNote()
-                            if let id = browser.selectedNoteId { path.append(.note(id)) }
-                        }
+                        NewNoteButton(action: newNote)
                     }
                 }
             }
+    }
+
+    private func newNote() async {
+        await browser.createNote()
+        if let id = browser.selectedNoteId { path.append(.note(id)) }
     }
 }
 
 /// The rows of the browser's visible notes, opening the note on tap.
 struct NotesSection: View {
     let browser: Browser
-    let name: String
 
     var body: some View {
         ForEach(browser.visibleNotes, id: \.meta.id) { n in

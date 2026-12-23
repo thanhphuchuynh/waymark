@@ -5,6 +5,7 @@ import WaymarkKit
 struct NoteListState: View {
     let browser: Browser
     let name: String
+    var newNote: @MainActor () async -> Void = {}
 
     var body: some View {
         if browser.visibleNotes.isEmpty {
@@ -28,7 +29,7 @@ struct NoteListState: View {
                     // The Mac's line without "Or drop .md files here.": no dropping on the phone.
                     Text("In a note, type [[ to link another note.")
                 } actions: {
-                    Button("New note") { Task { await browser.createNote() } }
+                    Button("New note") { Task { await newNote() } }
                 }
             }
         }

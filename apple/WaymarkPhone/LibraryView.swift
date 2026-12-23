@@ -23,7 +23,7 @@ struct LibraryView: View {
         NavigationStack(path: $path) {
             List {
                 if !search.isEmpty {
-                    NotesSection(browser: browser, name: SidebarItem.allNotes.title(in: library))
+                    NotesSection(browser: browser)
                 } else {
                     Section("Library") {
                         row(.inbox, "Inbox", "tray")
@@ -47,6 +47,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Waymark")
+            .overlay { if !search.isEmpty { NoteListState(browser: browser, name: SidebarItem.allNotes.title(in: library)) } }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all notes")
             .onChange(of: search) { _, q in Task { await browser.select(.allNotes); await browser.setQuery(q) } }
             // Coming back from a list: search everything again.
