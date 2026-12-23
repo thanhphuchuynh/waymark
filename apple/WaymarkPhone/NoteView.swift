@@ -11,13 +11,21 @@ struct NoteView: View {
     @State private var editor = EditorHandle()
 
     var body: some View {
+        @Bindable var browser = browser
         Group {
             if let note = browser.openNote, note.meta.id == id {
                 VStack(alignment: .leading, spacing: 0) {
                     TitleField(note: note, browser: browser)
+                    if let r = browser.agentReview {
+                        AgentBar(review: r) { browser.showingChanges = true }
+                    }
                     PhoneEditor(browser: browser, noteId: id, onOpenNote: open, handle: editor)
                 }
                 .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
+                .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
+                                            set: { browser.showingChanges = $0 })) {
+                    if let r = browser.agentReview { AgentReviewView(review: r, browser: browser) }
+                }
             } else {
                 ProgressView()
             }

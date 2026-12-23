@@ -27,6 +27,11 @@ struct WaymarkPhoneApp: App {
 func savedDeviceName() -> String { UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone" }
 
 /// No agent endpoint on a phone, and the app decides when to sync.
+/// Debug builds take `--agent-endpoint`, so UI tests can edit a note as an agent does.
 func phoneOptions(deviceName: String = savedDeviceName()) -> SessionOptions {
-    SessionOptions(agentEndpoint: false, autoSync: false, deviceName: deviceName)
+    var endpoint = false
+    #if DEBUG
+    endpoint = CommandLine.arguments.contains("--agent-endpoint")
+    #endif
+    return SessionOptions(agentEndpoint: endpoint, autoSync: false, deviceName: deviceName)
 }

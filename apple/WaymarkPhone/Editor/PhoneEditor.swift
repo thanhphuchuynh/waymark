@@ -169,7 +169,8 @@ struct PhoneEditor: UIViewRepresentable {
 
         func perform(_ a: EditorAction) {
             guard let tv else { return }
-            if tv.markedTextRange != nil { tv.unmarkText() }   // commands work on committed text
+            // Commands work on committed text; send it even if the command then changes nothing.
+            if tv.markedTextRange != nil { tv.unmarkText(); changed() }
             let t = tv.text ?? "", sel = tv.selectedRange
             switch a {
             case .heading(let n): apply(setHeading(t, selection: sel, level: n))
@@ -205,7 +206,10 @@ struct PhoneEditor: UIViewRepresentable {
 
         /// A picked title replaces what was typed after `[[` and closes the link.
         func complete(_ title: String) {
-            guard let tv, tv.markedTextRange == nil, let r = wikiPrefix(tv.text, cursor: tv.selectedRange.location) else { return }
+            guard let tv else { return }
+            // A composing keyboard (Telex, IME): commit first, then find the prefix in the committed text.
+            if tv.markedTextRange != nil { tv.unmarkText(); changed() }
+            guard let r = wikiPrefix(tv.text, cursor: tv.selectedRange.location) else { return }
             let s = tv.text as NSString
             let closed = NSMaxRange(r) + 2 <= s.length && s.substring(with: NSRange(location: NSMaxRange(r), length: 2)) == "]]"
             let insert = closed ? title : title + "]]"
