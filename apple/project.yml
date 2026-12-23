@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: app.waymark
   deploymentTarget:
     macOS: "15.0"
+    iOS: "18.0"
 packages:
   WaymarkKit:
     path: WaymarkKit
@@ -52,3 +53,57 @@ targets:
           cd "$SRCROOT/.." && cargo build -q -p waymark-mcp --release
           mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
           cp target/release/waymark-mcp "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/waymark-mcp"
+  WaymarkPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: WaymarkPhone
+        excludes: ["*.xcconfig", "*.xcconfig.example"]
+    dependencies:
+      - package: WaymarkKit
+    configFiles:
+      Debug: WaymarkPhone/Phone.xcconfig
+      Release: WaymarkPhone/Phone.xcconfig
+    info:
+      path: WaymarkPhone/Info.plist
+      properties:
+        CFBundleDisplayName: Waymark
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        # Bundle id and team come from Phone.xcconfig: a setting here would override Local.xcconfig.
+        PRODUCT_NAME: Waymark
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    preBuildScripts:
+      - name: Build the Rust core
+        basedOnDependencyAnalysis: false
+        script: |
+          # A clean environment: Xcode's iPhone SDK variables break the Mac-host parts of the Rust build.
+          env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            "$SRCROOT/scripts/build-core.sh" --ios
+    scheme:
+      testTargets:
+        - WaymarkPhoneUITests
+  WaymarkPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: WaymarkPhoneUITests
+    dependencies:
+      - target: WaymarkPhone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.waymark.ios.uitests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
