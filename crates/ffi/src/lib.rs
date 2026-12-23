@@ -204,6 +204,18 @@ pub struct ImageData {
     pub mime: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MediaKind {
+    Image,
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MediaRef {
+    pub hash: String,
+    pub kind: MediaKind,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SyncState {
     pub folder: Option<String>,
@@ -526,7 +538,21 @@ impl Session {
     }
 
     pub fn image(&self, hash: String) -> Res<ImageData> {
-        let (bytes, mime) = self.v().image(&hash)?;
+        self.media(hash)
+    }
+
+    /// An image or a recording (M4A, MP3, WAV).
+    pub fn add_media(&self, bytes: Vec<u8>) -> Res<MediaRef> {
+        let (hash, kind) = self.v().add_media(&bytes)?;
+        let kind = match kind {
+            waymark_core::MediaKind::Image => MediaKind::Image,
+            waymark_core::MediaKind::Audio => MediaKind::Audio,
+        };
+        Ok(MediaRef { hash, kind })
+    }
+
+    pub fn media(&self, hash: String) -> Res<ImageData> {
+        let (bytes, mime) = self.v().media(&hash)?;
         Ok(ImageData {
             bytes,
             mime: mime.into(),

@@ -133,3 +133,16 @@ fn open_with_options_and_save_now() {
     s.set_foreground(false);
     s.set_foreground(true);
 }
+
+#[test]
+fn recordings_cross_the_ffi() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let added = s.add_media(b"ID3\x04\0\0talk".to_vec()).unwrap();
+    assert_eq!(added.kind, MediaKind::Audio);
+    let got = s.media(added.hash).unwrap();
+    assert_eq!(
+        (got.bytes, got.mime.as_str()),
+        (b"ID3\x04\0\0talk".to_vec(), "audio/mpeg")
+    );
+}

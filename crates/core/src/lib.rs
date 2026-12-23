@@ -17,7 +17,7 @@ mod workspace;
 
 pub use error::{Error, Result};
 pub use export::ExportReport;
-pub use images::MAX_IMAGE_BYTES;
+pub use images::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MediaKind};
 pub use index::Index;
 pub use model::*;
 pub use note::NoteDoc;
