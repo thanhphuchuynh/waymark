@@ -104,6 +104,7 @@ targets:
       - path: WaymarkPhoneUITests
     dependencies:
       - target: WaymarkPhone
+      - package: WaymarkKit   # seeds a vault before the app opens it
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.waymark.ios.uitests

@@ -9,6 +9,19 @@ final class MarkdownTextView: NSTextView {
     /// Esc hands control back (quick capture hides) instead of opening completions.
     var onEscape: (() -> Void)?
 
+    /// Positions the recording cards.
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        needsLayout = true
+    }
+
     override func cancelOperation(_ sender: Any?) {
         if let onEscape { onEscape() } else { super.cancelOperation(sender) }
     }

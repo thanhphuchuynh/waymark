@@ -1,8 +1,6 @@
 #if os(macOS)  // Apple Notes import is Mac only.
 import Combine
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 /// The import window's state: connect to a source, preview it, then write one note at a time.
 @MainActor
@@ -144,19 +142,5 @@ public final class ImportModel: ObservableObject {
             return ""
         }
     }
-}
-
-/// A HEIC or TIFF file as full-resolution JPEG (the vault takes neither); nil for anything
-/// else, which the core reads itself. The type comes from the content, not the name.
-// ponytail: a multi-page TIFF keeps only its first page.
-func jpegIfNeeded(_ path: String) -> Data? {
-    guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil),
-          let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
-          [UTType.heic, .heif, .tiff].contains(where: type.conforms(to:)) else { return nil }
-    let out = NSMutableData()
-    guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-    // Keeps the orientation and other metadata of the original.
-    CGImageDestinationAddImageFromSource(dest, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-    return CGImageDestinationFinalize(dest) ? out as Data : nil
 }
 #endif

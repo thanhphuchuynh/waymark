@@ -49,6 +49,7 @@ struct PhoneEditor: UIViewRepresentable {
         tv.inputAccessoryView = bar
         tv.perform = { [weak c] in c?.perform($0) }
         tv.pasteImages = { [weak c] in c?.insertImages($0) }
+        tv.onLayout = { [weak c] in c?.placeCards() }
         handle?.insertImages = { [weak c] in c?.insertImages($0) }
         c.attach(tv, bar: bar)
         apply(tv, c)
@@ -71,6 +72,8 @@ struct PhoneEditor: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ tv: UITextView, coordinator: Coordinator) { coordinator.removeCards() }
+
     private func apply(_ tv: UITextView, _ c: Coordinator) {
         let check: UITextSpellCheckingType = spellcheck ? .yes : .no
         if tv.spellCheckingType != check { tv.spellCheckingType = check }
@@ -90,6 +93,8 @@ struct PhoneEditor: UIViewRepresentable {
         private var scheduled = false
         private var images: [String: UIImage] = [:]
         private var loading: Set<String> = []
+        private var lengths: [String: TimeInterval] = [:]            // recordings, by hash
+        private var cards: [String: (card: AudioCard, view: UIView & UIContentView)] = [:]
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
         init(_ p: PhoneEditor) { parent = p }
@@ -328,19 +333,24 @@ struct PhoneEditor: UIViewRepresentable {
             let t = theme
             storage.beginEditing()
             storage.setAttributes(t.base, range: range)
+            var recordings: [StyleRun] = []
             for run in markdownRuns(text, in: range) {
                 let r = NSIntersectionRange(run.range, range)
                 guard r.length > 0 else { continue }
                 let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? UIFont ?? t.body
                 storage.addAttributes(t.attributes(run, font: font), range: r)
                 if case .image(let hash) = run.style { image(hash, at: run.range, in: storage, text: text as NSString) }
+                if case .audio = run.style { recordings.append(run) }
             }
             for line in agentLineRanges(text as NSString) {
                 let r = NSIntersectionRange(line, range)
                 guard r.length > 0 else { continue }
                 storage.addAttribute(.wmAgent, value: true, range: r)   // the fragment draws tint and dot
             }
+            // After the images: a card adds to the room its paragraph already has.
+            for run in recordings { recording(run, in: storage, text: text as NSString) }
             storage.endEditing()
+            tv.setNeedsLayout()
         }
 
         private func agentLineRanges(_ s: NSString) -> [NSRange] {
@@ -375,6 +385,76 @@ struct PhoneEditor: UIViewRepresentable {
             }
         }
 
+        /// Marks a recording reference and, once its length is known, reserves room for its card.
+        private func recording(_ run: StyleRun, in storage: NSTextStorage, text: NSString) {
+            guard case .audio(let hash, let name) = run.style else { return }
+            if let length = lengths[hash] {
+                storage.addAttribute(.wmAudio, value: AudioCard(hash: hash, name: name, length: length), range: run.range)
+                let p = (storage.attribute(.paragraphStyle, at: run.range.location, effectiveRange: nil) as? NSParagraphStyle ?? theme.paragraph)
+                    .mutableCopy() as! NSMutableParagraphStyle
+                p.paragraphSpacing += AudioCard.height + 8
+                storage.addAttribute(.paragraphStyle, value: p, range: text.paragraphRange(for: run.range))
+                return
+            }
+            storage.addAttribute(.wmAudio, value: hash, range: run.range)
+            guard !loading.contains(hash) else { return }
+            loading.insert(hash)
+            let lib = parent.browser.library
+            Task { @MainActor in
+                if let d = await lib.recording(hash), let length = AudioPlayer.length(of: d) { lengths[hash] = length; restyleAll() }
+                loading.remove(hash)
+            }
+        }
+
+        /// Puts a card view under each recording reference, at the fragment's `cardFrame`.
+        // ponytail: lays the text out down to each card on every pass; fine for note-sized text.
+        func placeCards() {
+            guard let tv, let layout = tv.textLayoutManager, let content = layout.textContentManager else { return }
+            let player = parent.browser.library.audio
+            var left = cards, stacked: [ObjectIdentifier: Int] = [:], seen: [String: Int] = [:]
+            cards = [:]
+            tv.textStorage.enumerateAttribute(.wmAudio, in: NSRange(location: 0, length: tv.textStorage.length)) { v, r, _ in
+                let start = content.documentRange.location
+                guard let card = v as? AudioCard, let at = content.location(start, offsetBy: r.location),
+                      let upTo = NSTextRange(location: start, end: at) else { return }
+                layout.ensureLayout(for: upTo)
+                guard let f = layout.textLayoutFragment(for: at) as? PhoneFragment, var frame = f.cardFrame else { return }
+                let n = stacked[ObjectIdentifier(f), default: 0]
+                stacked[ObjectIdentifier(f)] = n + 1
+                let origin = CGPoint(x: tv.textContainerInset.left, y: tv.textContainerInset.top)
+                frame = frame.offsetBy(dx: f.layoutFragmentFrame.minX + origin.x,
+                                       dy: f.layoutFragmentFrame.minY + origin.y + CGFloat(n) * (AudioCard.height + 8))
+                seen[card.hash, default: 0] += 1
+                let key = "\(card.hash)#\(seen[card.hash]!)"
+                let old = left.removeValue(forKey: key)
+                let content = AudioCardView(card: card, player: player)
+                let config = UIHostingConfiguration { content }.margins(.all, 0)
+                let view = old?.view ?? config.makeContentView()
+                if old != nil, old?.card != card { view.configuration = config }
+                if view.superview == nil { tv.addSubview(view) }
+                if view.frame != frame { view.frame = frame }
+                cards[key] = (card, view)
+            }
+            remove(left.values.map { $0 })
+        }
+
+        /// Takes card views away; a recording with no card left stops.
+        private func remove(_ gone: [(card: AudioCard, view: UIView & UIContentView)]) {
+            for g in gone {
+                g.view.removeFromSuperview()
+                let player = parent.browser.library.audio
+                if player.current == g.card.hash,
+                   !cards.values.contains(where: { $0.card.hash == g.card.hash }) { player.stop() }
+            }
+        }
+
+        /// The editor is going away.
+        func removeCards() {
+            let gone = Array(cards.values)
+            cards = [:]
+            remove(gone)
+        }
+
         nonisolated func textLayoutManager(_ m: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
                                            in element: NSTextElement) -> NSTextLayoutFragment {
             PhoneFragment(textElement: element, range: element.elementRange)
@@ -393,10 +473,12 @@ final class EditorTextView: UITextView {
     var perform: (EditorAction) -> Void = { _ in }
     var pasteImages: ([Data]) -> Void = { _ in }
     private var visibleHeight: CGFloat = 0
+    var onLayout: () -> Void = {}
 
     /// A taller keyboard bar (link suggestions) shrinks the view: keep the line being typed above it.
     override func layoutSubviews() {
         super.layoutSubviews()
+        onLayout()
         let h = bounds.height - adjustedContentInset.bottom
         defer { visibleHeight = h }
         guard h < visibleHeight, isFirstResponder else { return }
@@ -441,6 +523,6 @@ final class EditorTextView: UITextView {
             }
             return nil
         }
-        pasteImages(data)
+        pasteImages(data.map { jpegIfNeeded($0) ?? $0 })   // a HEIC photo: the vault takes JPEG
     }
 }

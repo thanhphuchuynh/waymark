@@ -56,6 +56,9 @@ private func container() throws -> URL {
     let text = try tempDir().appending(path: "a.txt")
     try "hi".write(to: text, atomically: true, encoding: .utf8)
     #expect(jpegIfNeeded(text.path) == nil)
+    // Pasted bytes go the same way.
+    #expect(jpegIfNeeded(try Data(contentsOf: url))?.starts(with: [0xFF, 0xD8, 0xFF]) == true)
+    #expect(jpegIfNeeded(Data("hi".utf8)) == nil)
 }
 
 @MainActor @Test func connectMissingContainerShowsConnectError() async throws {

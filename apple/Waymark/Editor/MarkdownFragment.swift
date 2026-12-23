@@ -1,4 +1,5 @@
 import AppKit
+import WaymarkKit
 
 /// Draws what text attributes can't: task boxes, the agent margin dot, and vault images
 /// (in the paragraph spacing the theme reserved under the reference).
@@ -16,6 +17,15 @@ final class MarkdownFragment: NSTextLayoutFragment {
         let width = textLayoutManager?.textContainer?.size.width ?? 600
         let size = Theme.fitted(img.size, width: max(40, width - 2 * (textLayoutManager?.textContainer?.lineFragmentPadding ?? 5)))
         return (img, CGRect(x: 5, y: last.typographicBounds.maxY + 4, width: size.width, height: size.height))
+    }
+
+    /// Where the paragraph's recording card goes (the editor puts a view there): under the text,
+    /// like an image, and under the image if there is one.
+    var cardFrame: CGRect? {
+        guard let last = textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
+        let pad = textLayoutManager?.textContainer?.lineFragmentPadding ?? 5
+        return CGRect(x: pad, y: (imageRect?.1.maxY ?? last.typographicBounds.maxY) + 4,
+                      width: max(40, lineWidth - 2 * pad), height: AudioCard.height)
     }
 
     private var hasAgentLine: Bool {

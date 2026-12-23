@@ -35,6 +35,7 @@ public final class Library {
     /// Background saves under way (`SyncRunner`): no round starts, it would hold the save up.
     @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
+    @ObservationIgnored public private(set) lazy var audio = AudioPlayer { [weak self] in await self?.recording($0) }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -267,6 +268,12 @@ extension Library {
         guard let img = try? await run({ try $0.image(hash: hash) }) else { return nil }
         imageCache.setObject(img.bytes as NSData, forKey: hash as NSString)
         return img.bytes
+    }
+
+    /// A recording's bytes. Not cached: they can be 200 MB.
+    // ponytail: decrypted whole, once for the card's length and again to play.
+    public func recording(_ hash: String) async -> Data? {
+        try? await run { try $0.media(hash: hash).bytes }
     }
 
     /// Titles of notes not in Trash, for `[[` completion.
