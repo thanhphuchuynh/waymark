@@ -13,6 +13,7 @@ struct LibraryView: View {
     @State private var path: [Route] = []
     @State private var search = ""
     @State private var naming: (parent: String?, name: String)?
+    @State private var settings = false
 
     init(library: Library) {
         self.library = library
@@ -54,6 +55,9 @@ struct LibraryView: View {
             .onAppear { Task { await browser.select(.allNotes); await browser.setQuery(search) } }
             .refreshable { await library.refresh() }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Settings", systemImage: "gearshape") { settings = true }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("New Notebook", systemImage: "folder.badge.plus") { naming = (nil, "") }
                 }
@@ -82,6 +86,9 @@ struct LibraryView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
+            .sheet(isPresented: $settings) { SettingsView(library: library) }
+            // A key from the Join screen; Settings shows its own while it's open.
+            .recoveryKeySheet(library, shown: !settings)
         }
     }
 

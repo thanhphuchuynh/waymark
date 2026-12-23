@@ -42,17 +42,35 @@ public final class Library {
     public func open(dataDir: URL, keychain: Bool, options: SessionOptions? = nil) async {
         location = (dataDir, keychain, options)
         phase = .opening
-        let listener = self.listener
         do {
-            // Opening can wait up to 5 s for the vault lock: never on the main thread.
-            store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
-            await refresh()
+            try await load(dataDir, keychain, options)
             let empty = allNotes.isEmpty && notebooks.isEmpty
             phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
         } catch WaymarkError.VaultInUse {
             phase = .vaultInUse
         } catch {
             phase = .failed(String(describing: error))
+        }
+    }
+
+    private func load(_ dataDir: URL, _ keychain: Bool, _ options: SessionOptions?) async throws {
+        let listener = self.listener
+        // Opening can wait up to 5 s for the vault lock: never on the main thread.
+        store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
+        await refresh()
+    }
+
+    /// Opens the vault again with new options, keeping the phase: the iPhone saves a new device
+    /// name just before signing in, and the runtime reads it only when the vault opens.
+    public func reopen(options: SessionOptions) async throws {
+        guard let (dir, keychain, _) = location else { return }
+        store?.shutdown()
+        store = nil  // the last reference: the old session lets go of the vault lock
+        location = (dir, keychain, options)
+        do { try await load(dir, keychain, options) } catch {
+            // No vault open now: the open-phase screens offer Retry.
+            phase = if case WaymarkError.VaultInUse = error { .vaultInUse } else { .failed(String(describing: error)) }
+            throw error
         }
     }
 

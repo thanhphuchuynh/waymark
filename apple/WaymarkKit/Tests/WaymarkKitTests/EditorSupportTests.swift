@@ -44,3 +44,16 @@ import Testing
                    options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "Test phone"))
     #expect(lib.phase == .firstLaunch)
 }
+
+/// The iPhone saves a new device name before signing in: the vault opens again to use it.
+@MainActor @Test func reopensWithNewOptions() async throws {
+    let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+    await lib.open(dataDir: tempVault(), keychain: false,
+                   options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "iPhone"))
+    let b = Browser(library: lib)
+    await b.createNote()
+    try await lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "Ana's phone"))
+    #expect(lib.phase == .ready)
+    #expect(lib.count(.allNotes) == 1)
+    _ = try await lib.run { try $0.listNotes(filter: NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: false)) }
+}

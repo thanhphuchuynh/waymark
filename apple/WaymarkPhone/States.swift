@@ -35,3 +35,36 @@ struct NoteListState: View {
         }
     }
 }
+
+/// The Mac's open-phase messages.
+struct VaultInUseView: View {
+    let library: Library
+    @State private var retrying = false
+    var body: some View {
+        ContentUnavailableView {
+            Label("Waymark is open in another app", systemImage: "lock.rectangle.stack")
+        } description: {
+            Text("Quit the other Waymark app, then try again.")
+        } actions: {
+            Button(retrying ? "Trying…" : "Retry") {
+                retrying = true
+                Task { await library.retryOpen(); retrying = false }
+            }
+            .disabled(retrying)
+        }
+    }
+}
+
+struct FailedView: View {
+    let library: Library
+    let message: String
+    var body: some View {
+        ContentUnavailableView {
+            Label("Waymark couldn’t open your notes", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Retry") { Task { await library.retryOpen() } }
+        }
+    }
+}

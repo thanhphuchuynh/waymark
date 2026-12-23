@@ -9,7 +9,7 @@ final class NavigationTests: XCTestCase {
         let vault = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: vault) }
         app = XCUIApplication()
-        app.launchArguments = ["--data-dir", vault.path]
+        app.launchArguments = ["--data-dir", vault.path, "-didStart", "YES"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Waymark"].waitForExistence(timeout: 10))
     }

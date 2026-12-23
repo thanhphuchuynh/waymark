@@ -8,20 +8,25 @@ struct WaymarkPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if case .failed(let message) = library.phase {
-                    ContentUnavailableView("Waymark couldn’t open your notes", systemImage: "exclamationmark.triangle",
-                                           description: Text(message))
-                } else {
-                    LibraryView(library: library)
+                switch library.phase {
+                case .opening: ProgressView("Opening your notes…")
+                case .firstLaunch: FirstLaunchView(library: library)
+                case .vaultInUse: VaultInUseView(library: library)
+                case .failed(let message): FailedView(library: library, message: message)
+                case .ready: LibraryView(library: library)
                 }
             }
             .task {
                 let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
-                // No agent endpoint on a phone, and the app decides when to sync.
-                let options = SessionOptions(agentEndpoint: false, autoSync: false,
-                                             deviceName: UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone")
-                await library.open(dataDir: dir, keychain: keychain, options: options)
+                await library.open(dataDir: dir, keychain: keychain, options: phoneOptions())
             }
         }
     }
+}
+
+func savedDeviceName() -> String { UserDefaults.standard.string(forKey: "deviceName") ?? "iPhone" }
+
+/// No agent endpoint on a phone, and the app decides when to sync.
+func phoneOptions(deviceName: String = savedDeviceName()) -> SessionOptions {
+    SessionOptions(agentEndpoint: false, autoSync: false, deviceName: deviceName)
 }
