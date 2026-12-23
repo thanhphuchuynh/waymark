@@ -108,7 +108,7 @@ struct StyledEditor: NSViewRepresentable {
         if !tv.hasMarkedText() { tv.typingAttributes = c.theme.base }
         // Centre a column of at most `lineWidth` points; the margin leaves room for agent dots.
         let side = lineWidth.map { max(28, (scroll.contentSize.width - $0) / 2) } ?? 28
-        if tv.textContainerInset.width != side { tv.textContainerInset = NSSize(width: side, height: 8) }
+        if tv.textContainerInset.width != side { tv.textContainerInset = NSSize(width: side, height: max(8, tv.textContainerInset.height)) }
     }
 
     @MainActor

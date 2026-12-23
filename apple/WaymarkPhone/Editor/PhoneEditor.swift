@@ -475,9 +475,20 @@ final class EditorTextView: UITextView {
     private var visibleHeight: CGFloat = 0
     var onLayout: () -> Void = {}
 
+    /// TextKit leaves out `paragraphSpacing` after a last line with no newline, and with it the
+    /// room for that line's image or card: the bottom inset takes it.
+    private func fitBottom() {
+        var room: CGFloat = 0
+        if textStorage.length > 0, !textStorage.string.hasSuffix("\n") {
+            room = (textStorage.attribute(.paragraphStyle, at: textStorage.length - 1, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        }
+        if textContainerInset.bottom != 24 + room { textContainerInset.bottom = 24 + room }
+    }
+
     /// A taller keyboard bar (link suggestions) shrinks the view: keep the line being typed above it.
     override func layoutSubviews() {
         super.layoutSubviews()
+        fitBottom()
         onLayout()
         let h = bounds.height - adjustedContentInset.bottom
         defer { visibleHeight = h }
