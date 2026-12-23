@@ -51,6 +51,8 @@ public final class Library {
         phase = .opening
         do {
             try await load(dataDir, keychain, options)
+            // Only here, not on `reopen`: a recording may be under way by then.
+            if let store, await store.recoverRecordings() > 0 { await refresh() }
             let empty = allNotes.isEmpty && notebooks.isEmpty
             phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
         } catch WaymarkError.VaultInUse {
@@ -88,6 +90,9 @@ public final class Library {
         guard let (dir, keychain, options) = location else { return }
         await open(dataDir: dir, keychain: keychain, options: options)
     }
+
+    /// The vault folder, once `open` has been called.
+    public var dataDir: URL? { location?.0 }
 
     /// Whether the sync key is remembered in the Keychain (only for the shared notes folder).
     public var usesKeychain: Bool { location?.1 ?? false }

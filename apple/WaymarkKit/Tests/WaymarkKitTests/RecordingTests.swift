@@ -1,0 +1,176 @@
+import AVFoundation
+import Foundation
+import Speech
+import Testing
+@testable import WaymarkKit
+
+private func inProgress(_ dir: URL) throws -> URL {
+    let d = dir.appending(path: "recordings-in-progress")
+    try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    return d
+}
+
+/// A second of tone written to `url` in the file type its extension names.
+private func tone(_ url: URL, settings: [String: Any]) throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+    let f = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let b = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
+    b.frameLength = 16000
+    for i in 0..<16000 { b.floatChannelData![0][i] = sin(Float(i) * 0.1) * 0.3 }
+    try f.write(from: b)
+}
+
+@MainActor
+private func record(_ lib: Library, _ transcriber: FakeTranscriber) async throws -> (id: String, result: RecordingResult) {
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    let r = Recorder(library: lib, transcriber: transcriber, input: { ToneInput() })
+    try await r.start(noteId: id, language: "en-US")
+    // Real time, so wait for the sound rather than the clock (the suite runs in parallel).
+    for _ in 0..<100 where r.elapsed < 0.3 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(r.elapsed >= 0.3 && r.isRecording)
+    let result = try await r.stop()
+    #expect(result.title.hasPrefix("Recording "))
+    // Added to the media store, and nothing left in progress.
+    let bytes = try await lib.run { try $0.media(hash: result.hash).bytes }
+    #expect(try #require(AudioPlayer.length(of: bytes)) > 0.2)
+    let dir = try inProgress(try #require(lib.dataDir))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    return (id, result)
+}
+
+@MainActor @Test func stopAddsAudioAndTranscript() async throws {
+    let lib = await openLibrary()
+    let (id, result) = try await record(lib, FakeTranscriber(text: "hello world"))
+    guard case .transcript(let lang, let text, let words) = try #require(result.transcript) else { Issue.record("no transcript"); return }
+    #expect(lang == "en-US" && text == "hello world" && words.count == 2)
+    #expect(try await lib.run { try $0.mediaText(noteId: id, hash: result.hash) } == result.transcript)
+}
+
+@MainActor @Test func unsupportedLanguageSavesAudioOnly() async throws {
+    let lib = await openLibrary()
+    let (id, result) = try await record(lib, FakeTranscriber(availability: .unsupported))
+    #expect(result.transcript == nil)
+    #expect(try await lib.run { try $0.mediaText(noteId: id, hash: result.hash) } == nil)
+    let name = try #require(Locale.current.localizedString(forIdentifier: "en-US"))
+    #expect(Transcribers.unavailableMessage(language: "en-US") == "Transcription in \(name) isn't available on this device")
+}
+
+@MainActor @Test func leftoverFileIsRecovered() async throws {
+    let dir = tempVault()
+    let rec = try inProgress(dir)
+    // Stopped cleanly but never added (the add failed): the M4A is whole.
+    try tone(rec.appending(path: "a.m4a"), settings: Recorder.m4aSettings(16000))
+    // Crashed: the M4A was never finished, the PCM copy beside it was.
+    try Data("\0\0\0\u{1C}ftypM4A ".utf8).write(to: rec.appending(path: "b.m4a"))
+    try tone(rec.appending(path: "b.caf"), settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000,
+                                                       AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16])
+
+    let lib = await openLibrary(dir)
+    let recovered = lib.allNotes.filter { $0.meta.title.hasPrefix("Recovered recording ") }
+    #expect(recovered.count == 2)
+    for n in recovered {
+        #expect(n.meta.notebookId == nil)   // Inbox
+        let text = try await body(lib, n.meta.id)
+        let hash = try #require(text.firstMatch(of: /wm-audio:\/\/([0-9a-f]{64})/)?.1)
+        #expect(text.hasPrefix("![\(n.meta.title)](wm-audio://"))
+        let bytes = try await lib.run { try $0.media(hash: String(hash)).bytes }
+        #expect(abs(try #require(AudioPlayer.length(of: bytes)) - 1) < 0.2)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: rec.path).isEmpty)
+}
+
+/// A note referencing a WAV, as a dropped file leaves it.
+@MainActor
+private func noteWithAudio(_ lib: Library) async throws -> (id: String, hash: String) {
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    let data = wav(seconds: 0.5)
+    let hash = try await lib.run { try $0.addMedia(bytes: data).hash }
+    await b.edit(text: "![talk](wm-audio://\(hash))\n")
+    return (id, hash)
+}
+
+@MainActor @Test func queueTranscribesDroppedAudioWhenAllowed() async throws {
+    let lib = await openLibrary()
+    let (id, hash) = try await noteWithAudio(lib)
+    let q = MediaTextQueue(library: lib, transcriber: FakeTranscriber(text: "dropped words"))
+    await q.backfill()
+    await q.idle()
+    guard case .transcript(_, let text, _) = try await lib.run({ try $0.mediaText(noteId: id, hash: hash) }) else {
+        Issue.record("no transcript"); return
+    }
+    #expect(text == "dropped words")
+}
+
+@MainActor @Test func queueWaitsWithoutPermission() async throws {
+    let lib = await openLibrary()
+    let (id, hash) = try await noteWithAudio(lib)
+    let q = MediaTextQueue(library: lib, transcriber: FakeTranscriber(permitted: false))
+    await q.enqueue(noteId: id, hash: hash, kind: .audio)
+    await q.backfill()
+    await q.idle()
+    #expect(try await lib.run { try $0.mediaText(noteId: id, hash: hash) } == nil)
+    // Still missing, so a later backfill (once allowed) picks it up.
+    #expect(try await lib.run { try $0.missingMediaText() }.contains { $0.hash == hash })
+}
+
+/// Real on-device speech: only where it's allowed and installed, never prompting.
+private let onDeviceSpeech = SFSpeechRecognizer.authorizationStatus() == .authorized
+    && SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition == true
+
+@Test(.enabled(if: onDeviceSpeech, "on-device speech recognition isn't allowed or installed here"))
+func realSpeechReturnsText() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "speech-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await synthesize("hello world", to: url)
+    guard case .transcript(_, let text, let words) = try await LegacyTranscriber().file(url, language: "en-US") else {
+        Issue.record("no transcript"); return
+    }
+    #expect(!text.isEmpty && !words.isEmpty)
+}
+
+/// SpeechAnalyzer needs no permission, only the installed model (never downloaded by a test).
+@Test func realSpeechOnAnalyzer() async throws {
+    guard #available(macOS 26, iOS 26, *), SpeechTranscriber.isAvailable,
+          await AnalyzerTranscriber().available(language: "en-US") == .ready else { return }
+    let url = FileManager.default.temporaryDirectory.appending(path: "speech-\(UUID().uuidString).caf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await synthesize("hello world", to: url)
+    guard case .transcript(_, let text, let words) = try await AnalyzerTranscriber().file(url, language: "en-US") else {
+        Issue.record("no transcript"); return
+    }
+    #expect(text.lowercased().contains("hello") && !words.isEmpty)
+    // The same audio as it would come from the microphone.
+    let live = AnalyzerTranscriber().live(language: "en-US")
+    let f = try AVAudioFile(forReading: url)
+    while f.framePosition < f.length {
+        let b = try #require(AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 4800))
+        try f.read(into: b)
+        live.append(b)
+    }
+    guard case .transcript(_, let heard, _) = await live.finish() else { Issue.record("no live transcript"); return }
+    #expect(heard.lowercased().contains("hello"))
+}
+
+private func synthesize(_ text: String, to url: URL) async throws {
+    let synth = AVSpeechSynthesizer()
+    let utterance = AVSpeechUtterance(string: text)
+    utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+    nonisolated(unsafe) var file: AVAudioFile?
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        nonisolated(unsafe) var finished = false
+        synth.write(utterance) { buffer in
+            guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
+                if !finished { finished = true; done.resume() }
+                return
+            }
+            if file == nil { file = try? AVAudioFile(forWriting: url, settings: pcm.format.settings, commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved) }
+            try? file?.write(from: pcm)
+        }
+    }
+    file = nil   // closes it
+    _ = synth
+}

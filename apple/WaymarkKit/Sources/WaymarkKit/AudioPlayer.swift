@@ -8,6 +8,8 @@ public final class AudioPlayer: ObservableObject {
     @Published public private(set) var playing: String?
     /// How far `current` has got, 0…1.
     @Published public private(set) var progress = 0.0
+    /// Seconds into `current`, for highlighting the word being spoken.
+    @Published public private(set) var currentTime: TimeInterval = 0
     /// The recording playing, paused or loading.
     public private(set) var current: String?
 
@@ -40,6 +42,7 @@ public final class AudioPlayer: ObservableObject {
         player = nil
         current = nil
         progress = 0
+        currentTime = 0
     }
 
     private func pause() {
@@ -61,6 +64,7 @@ public final class AudioPlayer: ObservableObject {
                 guard !Task.isCancelled, let self, let p = self.player else { return }
                 // A finished player is back at 0: the bar empties by itself.
                 self.progress = p.duration > 0 ? p.currentTime / p.duration : 0
+                self.currentTime = p.currentTime
                 if !p.isPlaying { self.playing = nil; return }
             }
         }

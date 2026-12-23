@@ -11,7 +11,7 @@ public actor MediaTextQueue {
 
     private weak var library: Library?
     private let recognize: @Sendable (CGImage) async throws -> [TextLine]
-    private var transcribe: (@Sendable (Data) async throws -> MediaTextRecord)?
+    private let transcriber: any Transcriber
     private var items: [Item] = []
     private var current: Item?
     private var worker: Task<Void, Never>?
@@ -20,17 +20,17 @@ public actor MediaTextQueue {
     private var rescan = false
 
     public init(library: Library,
-                recognize: @escaping @Sendable (CGImage) async throws -> [TextLine] = { try await TextRecognizer.lines(in: $0) }) {
+                recognize: @escaping @Sendable (CGImage) async throws -> [TextLine] = { try await TextRecognizer.lines(in: $0) },
+                transcriber: any Transcriber = Transcribers.system) {
         self.library = library
         self.recognize = recognize
+        self.transcriber = transcriber
     }
 
-    /// Until this is set, recordings are left for later.
-    public func setTranscribe(_ t: @escaping @Sendable (Data) async throws -> MediaTextRecord) { transcribe = t }
-
+    /// Recordings wait (for a later `backfill`) until speech recognition is allowed; the queue never asks.
     public func enqueue(noteId: String, hash: String, kind: MediaKind) {
         let item = Item(noteId: noteId, hash: hash, kind: kind)
-        guard kind == .image || transcribe != nil, item != current, !items.contains(item) else { return }
+        guard kind == .image || transcriber.permitted, item != current, !items.contains(item) else { return }
         items.append(item)
         start()
     }
@@ -88,8 +88,12 @@ public actor MediaTextQueue {
             guard let image = TextRecognizer.decode(bytes) else { return }
             text = .image(lines: try await recognize(image))
         case .audio:
-            guard let transcribe else { return }
-            text = try await transcribe(bytes)
+            // A language that can't be transcribed here throws: no entry, and the card's Transcribe stays.
+            guard transcriber.permitted else { return }
+            let file = FileManager.default.temporaryDirectory.appending(path: "transcribe-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try bytes.write(to: file)
+            text = try await transcriber.file(file, language: RecordingSettings.language)
         }
         try await library?.run { try $0.setMediaText(noteId: noteId, hash: hash, text: text) }
     }
