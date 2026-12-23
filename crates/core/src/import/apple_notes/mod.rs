@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use super::{ImportIssue, ImportItem};
 use crate::{Error, Result};
@@ -45,18 +47,57 @@ pub struct ScanOptions {
 /// Copies the store (and its `-wal`/`-shm` when there) into `tmp`; returns the copy's path.
 /// Apple Notes' files are only read.
 pub fn copy_store(container: &Path, tmp: &Path) -> Result<PathBuf> {
-    for suffix in ["", "-wal", "-shm"] {
+    copy_with(container, tmp, &mut || {})
+}
+
+const FILES: [&str; 3] = ["", "-wal", "-shm"];
+
+/// Size and modified time of each file; None when it can't be read.
+fn stamp(container: &Path) -> Vec<Option<(u64, SystemTime)>> {
+    FILES
+        .iter()
+        .map(|s| {
+            let m = fs::metadata(container.join(format!("{STORE}{s}"))).ok()?;
+            Some((m.len(), m.modified().ok()?))
+        })
+        .collect()
+}
+
+/// Notes may checkpoint while we copy; a main file and WAL from different moments would
+/// silently lose recent edits, so the copy is redone until nothing changed during it.
+fn copy_with(container: &Path, tmp: &Path, between: &mut dyn FnMut()) -> Result<PathBuf> {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(100));
+        }
+        let before = stamp(container);
+        copy_once(container, tmp, between)?;
+        if stamp(container) == before {
+            return Ok(tmp.join(STORE));
+        }
+    }
+    Err(Error::Invalid(
+        "Apple Notes kept changing while reading; try again".into(),
+    ))
+}
+
+fn copy_once(container: &Path, tmp: &Path, between: &mut dyn FnMut()) -> Result<()> {
+    for suffix in FILES {
         let name = format!("{STORE}{suffix}");
         match fs::copy(container.join(&name), tmp.join(&name)) {
             Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound && !suffix.is_empty() => {}
+            // An earlier attempt's copy must not pair with this main file.
+            Err(e) if e.kind() == ErrorKind::NotFound && !suffix.is_empty() => {
+                let _ = fs::remove_file(tmp.join(&name));
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Err(Error::NotFound(container.join(&name).display().to_string()));
             }
             Err(e) => return Err(e.into()),
         }
+        between();
     }
-    Ok(tmp.join(STORE))
+    Ok(())
 }
 
 fn to_ms(core_data_secs: f64) -> i64 {
@@ -169,4 +210,55 @@ pub fn scan(db_copy: &Path, _container: &Path, opts: &ScanOptions) -> Result<App
     }
     scan.unsupported_version = failed * 2 > attempted;
     Ok(scan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(STORE), b"main").unwrap();
+        fs::write(dir.path().join(format!("{STORE}-wal")), b"wal").unwrap();
+        dir
+    }
+
+    #[test]
+    fn copy_retries_when_the_store_changes_midway() {
+        let (src, tmp) = (container(), tempfile::tempdir().unwrap());
+        let wal = src.path().join(format!("{STORE}-wal"));
+        let mut calls = 0;
+        // Notes checkpoints after the main file was copied, once.
+        copy_with(src.path(), tmp.path(), &mut || {
+            calls += 1;
+            if calls == 1 {
+                fs::write(src.path().join(STORE), b"main, checkpointed").unwrap();
+                fs::remove_file(&wal).unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join(STORE)).unwrap(),
+            b"main, checkpointed"
+        );
+        assert!(
+            !tmp.path().join(format!("{STORE}-wal")).exists(),
+            "stale WAL left in the copy"
+        );
+    }
+
+    #[test]
+    fn copy_gives_up_when_the_store_keeps_changing() {
+        let (src, tmp) = (container(), tempfile::tempdir().unwrap());
+        let mut n = 0u32;
+        let err = copy_with(src.path(), tmp.path(), &mut || {
+            n += 1;
+            fs::write(src.path().join(STORE), n.to_string().repeat(n as usize)).unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid: Apple Notes kept changing while reading; try again"
+        );
+    }
 }
