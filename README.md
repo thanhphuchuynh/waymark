@@ -4,7 +4,7 @@
 
 Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). There's no server to run and no account to create.
 
-**Status: alpha.** Desktop only (macOS, Windows, Linux). Mobile comes later.
+**Status: alpha.** Desktop (macOS, Windows, Linux), plus an iPhone app you [build yourself](#run-on-your-own-iphone).
 
 ## Features
 
@@ -36,6 +36,47 @@ claude mcp add waymark -- waymark-mcp
 ```
 
 While the Waymark app is running, agent edits go through it and appear live. When it's closed, `waymark-mcp` opens your notes directly. Use `--data-dir <folder>` (or `WAYMARK_DATA_DIR`) to point it at a different vault.
+
+## Run on your own iPhone
+
+There is no App Store build: you build the app with Xcode and sign it with your own Apple ID (a free one works). You need a Mac with Xcode, an iPhone on iOS 18 or newer, Rust, and `xcodegen`:
+
+```sh
+brew install xcodegen
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+```
+
+1. On the iPhone, turn on **Settings › Privacy & Security › Developer Mode** (the phone restarts). If the switch isn't there yet, connect the phone to your Mac with Xcode open.
+2. Make your signing file (git ignores it):
+
+   ```sh
+   cp apple/WaymarkPhone/Local.xcconfig.example apple/WaymarkPhone/Local.xcconfig
+   ```
+
+   In it, set `PRODUCT_BUNDLE_IDENTIFIER` to an id of your own (for example `com.yourname.waymark`) and `DEVELOPMENT_TEAM` to your personal team id. Add your Apple ID in **Xcode › Settings › Accounts** first. To find the team id, pick your team once in the WaymarkPhone target's **Signing & Capabilities** tab, run `grep DEVELOPMENT_TEAM apple/Waymark.xcodeproj/project.pbxproj`, and copy the value into the file (`xcodegen` overwrites what you pick in Xcode).
+3. Build the Rust core and generate the project:
+
+   ```sh
+   apple/scripts/build-core.sh --ios
+   xcodegen --spec apple/project.yml
+   open apple/Waymark.xcodeproj
+   ```
+
+   Run `build-core.sh --ios` again after a fresh clone, and after building the Mac app (a Mac build removes the iPhone libraries). Xcode compiles the Swift package before the app's own build step, so skipping this fails the build.
+4. Choose the **WaymarkPhone** scheme and your iPhone, then press **Run**.
+5. The first time, iOS refuses to open the app. On the phone, go to **Settings › General › VPN & Device Management**, tap your developer profile and trust it.
+
+With a free Apple ID the app stops opening after **7 days**: press Run again to renew it. Your notes stay on the phone across rebuilds as long as the bundle id and team stay the same. Deleting the app deletes them.
+
+The iPhone app syncs only through a [Waymark sync server](crates/server/README.md), not a sync folder. To get your notes, choose **Join a synced vault** on first launch, or later **Settings › Sync**. Agents can't connect to the phone itself; their edits arrive through sync.
+
+### Check by hand on your phone
+
+The automated tests can't type with a composing keyboard or judge colours. After installing, check:
+
+- With the Vietnamese Telex keyboard (or another composing keyboard), type a few words, leave the note and reopen it: nothing is lost or doubled.
+- Type `[[` and part of a title, and tap a suggestion while the last word is still being composed: you get the whole `[[Title]]`.
+- After an agent edits a note and it syncs to the phone, the changed lines are tinted and readable in light and dark mode.
 
 ## Where your data lives
 
