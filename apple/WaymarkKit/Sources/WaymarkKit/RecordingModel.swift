@@ -52,6 +52,8 @@ public final class RecordingModel {
     public enum State: Equatable, Sendable { case idle, starting, offerDownload, downloading, recording, saving }
 
     public private(set) var state = State.idle
+    /// The app's way to tell a user who isn't looking that recording stopped by itself.
+    @ObservationIgnored public var onStoppedUnexpectedly: (@MainActor (String) -> Void)?
     /// What went wrong, to show once; set to nil when seen.
     public var error: String?
     /// The transcription language (the same as Settings › Recording).
@@ -70,26 +72,26 @@ public final class RecordingModel {
     @ObservationIgnored private var position = CardPosition(offset: 0, text: "")
     @ObservationIgnored private var interrupted = false
     @ObservationIgnored private var saving: Task<Void, Never>?
-    @ObservationIgnored private var observer: NSObjectProtocol?
 
     public init(library: Library,
                 input: @escaping () -> AudioInput = { MicrophoneInput() },
                 microphoneAllowed: @escaping @Sendable () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
-                requestPermission: @escaping @Sendable () async -> Bool = { await Transcribers.requestPermission() },
-                center: NotificationCenter = .default) {
+                requestPermission: @escaping @Sendable () async -> Bool = { await Transcribers.requestPermission() }) {
         self.library = library
         self.microphoneAllowed = microphoneAllowed
         self.requestPermission = requestPermission
         recorder = Recorder(library: library, transcriber: library.transcriber, input: input)
-        // The microphone went away or changed: the system stops the engine. Keep what's recorded.
-        observer = center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] n in
-            guard (n.object as? AVAudioEngine)?.isRunning != true else { return }
-            Task { @MainActor in await self?.interrupt() }
-        }
+        recorder.onInputLost = { [weak self] in Task { await self?.interrupt() } }
     }
 
+    /// Recording stopped by itself: keep what there is, and say so.
     private func interrupt() async {
-        if state == .starting { interrupted = true } else { await stop() }
+        if state == .starting { interrupted = true }
+        guard state == .recording else { return }
+        await stop()
+        // A failed save already says why.
+        if error == nil { error = "Recording stopped: the microphone was disconnected. What was recorded is saved in the note." }
+        onStoppedUnexpectedly?(error ?? "")
     }
 
     /// Record was pressed with the caret at `offset` of `text`, note `noteId`'s text.
@@ -129,7 +131,7 @@ public final class RecordingModel {
             liveLanguage = language
             try await recorder.start(noteId: noteId, language: liveLanguage)
             state = .recording
-            if interrupted { await stop() }
+            if interrupted { await interrupt() }
         } catch {
             (state, self.error) = (.idle, "Recording couldn't start. Check that a microphone is connected.")
         }

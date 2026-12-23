@@ -56,19 +56,104 @@ private func applied(_ p: CardPosition, _ body: String) -> String {
     player.stop()
 }
 
-@MainActor private func model(_ lib: Library, _ center: NotificationCenter, _ t: FakeTranscriber = FakeTranscriber()) -> RecordingModel {
+@MainActor private func model(_ lib: Library, _ input: @escaping () -> AudioInput, _ t: FakeTranscriber = FakeTranscriber()) -> RecordingModel {
     lib.transcriber = t
-    return RecordingModel(library: lib, input: { ToneInput() }, microphoneAllowed: { true }, center: center)
+    return RecordingModel(library: lib, input: input, microphoneAllowed: { true })
 }
 
-@MainActor private func wait(_ m: RecordingModel) async throws {
-    for _ in 0..<100 where m.recorder.elapsed < 0.3 { try await Task.sleep(for: .milliseconds(50)) }
+/// Delivers only what `speak` says; `change` is the hardware changing under it.
+private final class FakeInput: AudioInput, @unchecked Sendable {
+    var onChange: (@Sendable () -> Void)?
+    var gone = false
+    private(set) var starts = 0
+    private var rate = 48000.0
+    private var deliver: (@Sendable (AVAudioPCMBuffer) -> Void)?
+
+    func format() throws -> AVAudioFormat { AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)! }
+    func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        if gone { throw RecorderError.noMicrophone }
+        starts += 1
+        self.deliver = deliver
+    }
+    func stop() { deliver = nil }
+
+    func change(rate: Double) {
+        (deliver, self.rate) = (nil, rate)
+        onChange?()
+    }
+
+    func speak(seconds: Double) throws {
+        let n = AVAudioFrameCount(rate * seconds)
+        let b = try #require(AVAudioPCMBuffer(pcmFormat: try format(), frameCapacity: n))
+        b.frameLength = n
+        for i in 0..<Int(n) { b.floatChannelData![0][i] = sin(Float(i) * 0.05) * 0.2 }
+        deliver?(b)
+    }
 }
 
-@MainActor @Test func stopInsertsCardAndAnInterruptionStops() async throws {
+@MainActor private func until(_ done: () -> Bool) async throws {
+    for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(25)) }
+}
+
+private func length(_ lib: Library, _ hash: String) async throws -> TimeInterval {
+    let bytes = try await lib.run { try $0.media(hash: hash).bytes }
+    return try #require(AudioPlayer.length(of: bytes))
+}
+
+@MainActor @Test func recordingCarriesOnAfterAConfigurationChange() async throws {
     let lib = await openLibrary()
-    let center = NotificationCenter()
-    let m = model(lib, center)
+    let input = FakeInput()
+    let r = Recorder(library: lib, transcriber: FakeTranscriber(), input: { input })
+    try await r.start(noteId: "x", language: "en-US")
+    try input.speak(seconds: 1)
+    input.change(rate: 16000)   // AirPods switching to their headset profile
+    try await until { input.starts == 2 }
+    try input.speak(seconds: 1)
+    #expect(r.isRecording && input.starts == 2)
+    let result = try await r.stop()
+    let seconds = try await length(lib, result.hash)
+    #expect(abs(seconds - 2) < 0.15, "\(seconds)")
+}
+
+@MainActor @Test func lostInputStopsKeepsAudioAndSaysSo() async throws {
+    let lib = await openLibrary()
+    let input = FakeInput()
+    let m = model(lib, { input })
+    lib.recorder = m
+    var told: [String] = []
+    m.onStoppedUnexpectedly = { told.append($0) }
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await m.start(noteId: id, at: 0, in: "")
+    try input.speak(seconds: 1)
+    input.gone = true
+    input.change(rate: 48000)
+    try await until { m.state == .idle && m.error != nil }
+    #expect(m.state == .idle)
+    #expect(m.error?.hasPrefix("Recording stopped") == true, "\(m.error ?? "nil")")
+    #expect(told.count == 1)
+    let text = try await body(lib, id)
+    let hash = try #require(text.firstMatch(of: /wm-audio:\/\/([0-9a-f]{64})/)?.1, "\(text)")
+    let seconds = try await length(lib, String(hash))
+    #expect(abs(seconds - 1) < 0.15, "\(seconds)")
+}
+
+/// No microphone is touched: the engine's input node is never asked for.
+@Test func microphoneWatchesOnlyItsOwnEngine() {
+    let input = MicrophoneInput()
+    nonisolated(unsafe) var changes = 0
+    input.onChange = { changes += 1 }
+    NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: AVAudioEngine())
+    #expect(changes == 0)
+    NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: input.engine)
+    #expect(changes == 1)
+    input.onChange = nil
+}
+
+@MainActor @Test func stopInsertsCardWhereRecordWasPressed() async throws {
+    let lib = await openLibrary()
+    let m = model(lib, { ToneInput() })
     lib.recorder = m
     let b = Browser(library: lib)
     await b.createNote()
@@ -77,10 +162,9 @@ private func applied(_ p: CardPosition, _ body: String) -> String {
     await m.start(noteId: id, at: 4, in: "one\ntwo\n")
     #expect(m.state == .recording)
     await b.edit(text: "zero\none\ntwo\n")
-    try await wait(m)
-    center.post(name: .AVAudioEngineConfigurationChange, object: nil)   // the microphone went away
-    for _ in 0..<100 where m.state != .idle { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(m.state == .idle)
+    for _ in 0..<100 where m.recorder.elapsed < 0.3 { try await Task.sleep(for: .milliseconds(50)) }
+    await m.stop()
+    #expect(m.state == .idle && m.error == nil)
     let text = try await body(lib, id)
     #expect(text.wholeMatch(of: /zero\none\n!\[Recording [^\]]*\]\(wm-audio:\/\/[0-9a-f]{64}\)\ntwo\n/) != nil, "\(text)")
     #expect(b.pendingReload?.text == text)
@@ -88,7 +172,7 @@ private func applied(_ p: CardPosition, _ body: String) -> String {
 
 @MainActor @Test func downloadIsOfferedBeforeRecording() async throws {
     let lib = await openLibrary()
-    let m = model(lib, NotificationCenter(), FakeTranscriber(availability: .needsDownload))
+    let m = model(lib, { ToneInput() }, FakeTranscriber(availability: .needsDownload))
     await m.start(noteId: "x", at: 0, in: "")
     #expect(m.state == .offerDownload && !m.recorder.isRecording)
     m.cancel()

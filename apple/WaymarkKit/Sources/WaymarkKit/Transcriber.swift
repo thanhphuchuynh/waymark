@@ -301,7 +301,7 @@ private final class AnalyzerLive: LiveTranscription, @unchecked Sendable {
 }
 
 /// `buffer` in `converter`'s output format.
-private func convert(_ buffer: AVAudioPCMBuffer, _ converter: AVAudioConverter) -> AVAudioPCMBuffer? {
+func convert(_ buffer: AVAudioPCMBuffer, _ converter: AVAudioConverter) -> AVAudioPCMBuffer? {
     let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
     guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat,
                                      frameCapacity: AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 16) else { return nil }

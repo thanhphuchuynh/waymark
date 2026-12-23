@@ -1,6 +1,7 @@
 import CoreSpotlight
 import AppKit
 import SwiftUI
+import UserNotifications
 import WaymarkKit
 
 /// The importer on the real Apple Notes. A DEBUG build can be pointed at a synthetic container
@@ -26,12 +27,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         if CommandLine.arguments.contains("-fakeRecorder") { useFakeRecorder() }
         #endif
+        library.recorder.onStoppedUnexpectedly = Self.tellIfAway
         Task {
             await library.open(dataDir: dir, keychain: keychain)
             await library.mediaText.backfill()  // images imported or synced without text
         }
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
         SpotlightService.start()
+    }
+
+    /// The panel shows the reason; someone looking elsewhere gets a notification too.
+    @MainActor private static func tellIfAway(_ message: String) {
+        guard !NSApp.isActive else { return }
+        NSApp.requestUserAttention(.criticalRequest)
+        let content = UNMutableNotificationContent()
+        content.title = "Waymark"
+        content.body = message
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "recording-stopped", content: content, trigger: nil)
+        Task {
+            let center = UNUserNotificationCenter.current()
+            // Asked the first time it's needed; refused, the Dock bounce remains.
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            try? await center.add(request)
+        }
     }
 
     /// A Spotlight result was opened, even before any window exists: the first ready window opens it.

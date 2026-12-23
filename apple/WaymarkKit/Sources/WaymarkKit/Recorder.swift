@@ -8,14 +8,46 @@ public protocol AudioInput: AnyObject {
     /// Starts calling `deliver` (on any thread) with fresh buffers.
     func start(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func stop()
+    /// Set by the recorder: called (on any thread) when the hardware changed and delivery stopped.
+    var onChange: (@Sendable () -> Void)? { get set }
+    /// After `onChange`: delivers again from whatever input there is now; throws if there's none.
+    func restart(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+}
+
+extension AudioInput {
+    public func restart(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        stop()
+        try start(deliver)
+    }
 }
 
 public enum RecorderError: Error { case noMicrophone, notRecording }
 
 /// The microphone (only ever started by the user pressing Record).
 public final class MicrophoneInput: AudioInput {
-    private let engine = AVAudioEngine()
+    private(set) var engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
+    public var onChange: (@Sendable () -> Void)? {
+        didSet { watch() }
+    }
     public init() {}
+
+    /// Only our own engine: the system has stopped it when it posts this.
+    private func watch() {
+        observer.map(NotificationCenter.default.removeObserver)
+        observer = onChange.map { changed in
+            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in changed() }
+        }
+    }
+
+    /// A new engine, so the tap takes the new device's format (the old node can report a stale one).
+    public func restart(_ deliver: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        engine = AVAudioEngine()
+        watch()
+        try start(deliver)
+    }
 
     public func format() throws -> AVAudioFormat {
         #if os(iOS)
@@ -24,7 +56,7 @@ public final class MicrophoneInput: AudioInput {
         try session.setActive(true)
         #endif
         let native = engine.inputNode.outputFormat(forBus: 0)
-        guard native.sampleRate > 0, let mono = AVAudioFormat(standardFormatWithSampleRate: native.sampleRate, channels: 1) else {
+        guard native.sampleRate > 0, native.channelCount > 0, let mono = AVAudioFormat(standardFormatWithSampleRate: native.sampleRate, channels: 1) else {
             throw RecorderError.noMicrophone
         }
         return mono
@@ -58,6 +90,7 @@ public final class MicrophoneInput: AudioInput {
 public final class ToneInput: AudioInput {
     private var task: Task<Void, Never>?
     private let rate = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+    public var onChange: (@Sendable () -> Void)?
     public init() {}
 
     public func format() throws -> AVAudioFormat { rate }
@@ -109,7 +142,11 @@ public final class Recorder: ObservableObject {
     private let library: Library
     private let transcriber: any Transcriber
     private let makeInput: () -> AudioInput
-    private var session: (input: AudioInput, sink: Sink, noteId: String, title: String, partials: Task<Void, Never>?)?
+    private var session: (input: AudioInput, sink: Sink, deliver: @Sendable (AVAudioPCMBuffer) -> Void,
+                          noteId: String, title: String, partials: Task<Void, Never>?)?
+    private var restarting: Task<Void, Never>?
+    /// The input went away and couldn't be restarted: call `stop` to keep what was recorded.
+    public var onInputLost: (@MainActor () -> Void)?
 
     public init(library: Library, transcriber: any Transcriber = Transcribers.system, input: @escaping () -> AudioInput = { MicrophoneInput() }) {
         self.library = library
@@ -133,14 +170,16 @@ public final class Recorder: ObservableObject {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let input = makeInput()
             let sink = try Sink(base: dir.appending(path: UUID().uuidString), format: input.format(), live: live)
-            do {
-                try input.start { [weak self] b in
-                    guard let (level, seconds) = sink.write(b) else { return }
-                    Task { @MainActor in
-                        guard let self, self.isRecording else { return }
-                        (self.level, self.elapsed) = (level, seconds)
-                    }
+            let deliver: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] b in
+                guard let (level, seconds) = sink.write(b) else { return }
+                Task { @MainActor in
+                    guard let self, self.isRecording else { return }
+                    (self.level, self.elapsed) = (level, seconds)
                 }
+            }
+            input.onChange = { [weak self] in Task { @MainActor in self?.inputChanged() } }
+            do {
+                try input.start(deliver)
             } catch {
                 _ = sink.close()
                 sink.remove()
@@ -150,11 +189,27 @@ public final class Recorder: ObservableObject {
                 Task { [weak self] in for await p in live.partials { self?.partial = p } }
             }
             let title = "Recording " + Date().formatted(date: .abbreviated, time: .shortened)
-            session = (input, sink, noteId, title, partials)
+            session = (input, sink, deliver, noteId, title, partials)
             (partial, elapsed, level) = ("", 0, 0)
         } catch {
             isRecording = false
             throw error
+        }
+    }
+
+    /// The hardware changed (AirPods, headphones, a call taking the device): carry on into the
+    /// same files. A device can take a moment to appear, so it's tried a few times.
+    private func inputChanged() {
+        guard session != nil, restarting == nil else { return }
+        restarting = Task { [weak self] in
+            for _ in 0..<5 {
+                guard !Task.isCancelled, let s = self?.session else { return }
+                if (try? s.input.restart(s.deliver)) != nil { self?.restarting = nil; return }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            guard !Task.isCancelled else { return }
+            self?.restarting = nil
+            self?.onInputLost?()
         }
     }
 
@@ -163,6 +218,9 @@ public final class Recorder: ObservableObject {
     public func stop(keepTranscript: Bool = true) async throws -> RecordingResult {
         guard let s = session else { throw RecorderError.notRecording }
         session = nil
+        restarting?.cancel()
+        restarting = nil
+        s.input.onChange = nil
         s.input.stop()
         let (m4a, live) = s.sink.close()
         let finished = await live?.finish()
@@ -208,6 +266,7 @@ private final class Sink: @unchecked Sendable {
     private var m4a, backup: AVAudioFile?
     private var live: LiveTranscription?
     private var frames: AVAudioFramePosition = 0
+    private var converter: AVAudioConverter?
 
     init(base: URL, format: AVAudioFormat, live: LiveTranscription?) throws {
         self.base = base
@@ -229,6 +288,14 @@ private final class Sink: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let m4a, let backup else { return nil }
+        var b = b
+        // After a device change the rate can differ: the files keep the one they started with.
+        let format = m4a.processingFormat
+        if b.format.sampleRate != format.sampleRate {
+            if converter?.inputFormat != b.format { converter = AVAudioConverter(from: b.format, to: format) }
+            guard let converter, let out = convert(b, converter) else { return nil }
+            b = out
+        }
         // A full disk: what's written so far stays.
         try? m4a.write(from: b)
         try? backup.write(from: b)
