@@ -30,6 +30,8 @@ public final class Library {
     @ObservationIgnored private var store: VaultStore?
     @ObservationIgnored private var location: (URL, Bool, SessionOptions?)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
+    @ObservationIgnored private var inFlight: Task<Void, Never>?
+    @ObservationIgnored private var reopening = false
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
 
     public init(defaults: UserDefaults = .standard) {
@@ -64,6 +66,9 @@ public final class Library {
     /// name just before signing in, and the runtime reads it only when the vault opens.
     public func reopen(options: SessionOptions) async throws {
         guard let (dir, keychain, _) = location else { return }
+        reopening = true
+        defer { reopening = false }
+        await inFlight?.value
         store?.shutdown()
         store = nil  // the last reference: the old session lets go of the vault lock
         location = (dir, keychain, options)
@@ -140,6 +145,40 @@ public final class Library {
         do { _ = try await runNetwork { try $0.syncNow() } } catch { lastError = String(describing: error) }
         await refresh()
         syncing = false
+    }
+
+    // MARK: The phone's sync life cycle (`autoSync` off: the app says when)
+
+    /// Saves typed text now (going to the background): the windows' queued typing first, so
+    /// it reaches the core before the core writes to disk.
+    public func saveNow() async {
+        await drain()
+        if let e = try? await run({ $0.saveNow() }) { saveError = e }
+    }
+
+    /// A round if one is due: 5 s after an edit pause, every 30 s, or when the server said so.
+    public func syncTick() async { await round { $0.syncTick() } }
+
+    /// A round now, for launch, foreground, background and refresh. Errors show in the sync
+    /// line as usual, never as an alert; with no key (the phone was locked as the vault
+    /// opened) there's nothing to do.
+    public func syncRound() async {
+        await inFlight?.value  // a tick's round may have started before the last save
+        guard let s = sync, s.folder != nil || s.server != nil, !s.locked else { return }
+        await round { _ = try? $0.syncNow() }
+    }
+
+    /// Opens (`true`) or closes the server events connection.
+    public func setForeground(_ on: Bool) async { try? await run { $0.setForeground(on: on) } }
+
+    /// One round at a time, and none while the vault reopens: a round holds the session it
+    /// started on, so reopening waits for it (`reopen`) rather than find the vault in use.
+    func round(_ body: @escaping @Sendable (Session) -> Void) async {
+        guard !reopening, inFlight == nil else { return }
+        let t = Task { _ = try? await runNetwork(body) }
+        inFlight = t
+        await t.value
+        inFlight = nil
     }
 
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {

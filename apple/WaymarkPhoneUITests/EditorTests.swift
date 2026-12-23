@@ -51,6 +51,20 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(body.value as? String, typed)
     }
 
+    /// Mid-typing to the Home Screen, then iOS ends the app: the text is still there.
+    func testTypingSurvivesGoingToTheBackground() {
+        newNote("Away", body: "last words")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        sleep(1)
+        app.terminate()
+        launch()
+        app.staticTexts["Inbox"].tap()
+        app.staticTexts["Away"].firstMatch.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertEqual(body.value as? String, "last words")
+    }
+
     func testWikiLinkOpensNote() {
         newNote("B")
         back()

@@ -3,7 +3,11 @@ import WaymarkKit
 
 @main
 struct WaymarkPhoneApp: App {
-    @State private var library = Library()
+    private let driver = SyncDriver()
+    @Environment(\.scenePhase) private var scenePhase
+    private var library: Library { driver.library }
+
+    init() { driver.registerRefresh() }
 
     var body: some Scene {
         WindowGroup {
@@ -16,9 +20,13 @@ struct WaymarkPhoneApp: App {
                 case .ready: LibraryView(library: library)
                 }
             }
-            .task {
-                let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
-                await library.open(dataDir: dir, keychain: keychain, options: phoneOptions())
+            .task { await driver.phase(.launch).value }
+        }
+        .onChange(of: scenePhase) { _, p in
+            switch p {
+            case .active: driver.phase(.foreground)
+            case .background: driver.phase(.background)
+            default: break
             }
         }
     }

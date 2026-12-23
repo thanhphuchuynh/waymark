@@ -1,0 +1,141 @@
+import Foundation
+import Testing
+@testable import WaymarkKit
+
+// MARK: When the phone syncs
+
+@Test func launchSyncsAndStartsTicking() {
+    var s = SyncSchedule()
+    #expect(s.phase(.launch) == [.eventsOn, .syncNow, .startTicking])
+}
+
+@Test func backgroundSavesFirst() {
+    var s = SyncSchedule()
+    _ = s.phase(.launch)
+    #expect(s.phase(.background) == [.saveNow, .stopTicking, .eventsOff, .syncNow, .scheduleRefresh])
+}
+
+@Test func foregroundAfterBackgroundResumes() {
+    var s = SyncSchedule()
+    _ = s.phase(.launch)
+    _ = s.phase(.background)
+    #expect(s.phase(.foreground) == [.eventsOn, .syncNow, .startTicking])
+}
+
+/// The scene turns active right after launch: that isn't a second round.
+@Test func foregroundRightAfterLaunchDoesNothing() {
+    var s = SyncSchedule()
+    _ = s.phase(.launch)
+    #expect(s.phase(.foreground) == [])
+    var t = SyncSchedule()
+    _ = t.phase(.foreground)
+    #expect(t.phase(.launch) == [])
+}
+
+@Test func refreshOnlySyncs() {
+    var s = SyncSchedule()
+    #expect(s.phase(.refresh) == [.syncNow, .scheduleRefresh])
+}
+
+// MARK: The library's side
+
+/// Going to the background: typing still queued in a window reaches the disk before iOS may
+/// end the app (dropping the library without `shutdown` stands in for that).
+@MainActor @Test func backgroundSaveWritesQueuedTyping() async throws {
+    let dir = tempVault()
+    var lib: Library? = await openLibrary(dir)
+    var b: Browser? = Browser(library: lib!)
+    await b!.createNote()
+    let id = try #require(b!.selectedNoteId)
+    b!.type(text: "last words", in: id)  // queued, not sent yet
+    await lib!.saveNow()
+    b = nil; lib = nil
+    let again = await openLibrary(dir)
+    #expect(try await body(again, id) == "last words")
+}
+
+/// Two Macs-in-a-test syncing through one folder (keychain off).
+@MainActor
+func syncedPair() async throws -> (Library, Library) {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "waymark-sync-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let a = await openLibrary(), b = await openLibrary()
+    let key = try await a.runNetwork { try $0.syncSetup(folder: folder.path, passphrase: "correct horse") }
+    try await b.runNetwork { try $0.syncUnlock(folder: folder.path, secret: key) }
+    await a.refresh(); await b.refresh()
+    return (a, b)
+}
+
+/// The phone editor's reload path, now that rounds bring other devices' text.
+@MainActor @Test func syncedChangeIsOfferedAndTakenWithNothingUnsent() async throws {
+    let (phone, mac) = try await syncedPair()
+    let pb = Browser(library: phone), mb = Browser(library: mac)
+    await pb.createNote()
+    let id = try #require(pb.selectedNoteId)
+    await pb.edit(text: "milk")
+    await phone.syncRound()
+    await mac.syncRound()
+    await mb.selectNote(id)
+    await mb.edit(text: "milk and eggs")
+    await mac.syncRound()
+    await phone.syncRound()
+    let r = try #require(await waitForReload(pb))
+    #expect(r.text == "milk and eggs")
+    #expect(pb.acceptReload(r))
+    #expect(pb.latestText(for: id) == "milk and eggs")
+    #expect(pb.pendingReload == nil)
+}
+
+@MainActor @Test func syncedChangeIsDeclinedWithUnsentTypingAndOfferedAfterTheSave() async throws {
+    let (phone, mac) = try await syncedPair()
+    let pb = Browser(library: phone), mb = Browser(library: mac)
+    await pb.createNote()
+    let id = try #require(pb.selectedNoteId)
+    await pb.edit(text: "milk\n")
+    await phone.syncRound()
+    await mac.syncRound()
+    await mb.selectNote(id)
+    await mb.edit(text: "milk\neggs")
+    await mac.syncRound()
+    await phone.syncRound()
+    let r = try #require(await waitForReload(pb))
+    pb.declineReload(r)  // the editor had typing not yet sent
+    #expect(pb.pendingReload == nil)
+    await pb.edit(text: "bread\nmilk\n")
+    let again = try #require(await waitForReload(pb))
+    #expect(again.from == "bread\nmilk\n")
+    #expect(again.text.contains("bread") && again.text.contains("eggs"))
+}
+
+@MainActor
+private func waitForReload(_ b: Browser) async -> Browser.Reload? {
+    for _ in 0..<100 where b.pendingReload == nil { try? await Task.sleep(for: .milliseconds(20)) }
+    return b.pendingReload
+}
+
+/// A round while the phone is locked (the sync key wasn't readable): skipped, no error shown.
+@MainActor @Test func lockedRoundIsSilent() async throws {
+    let (phone, _) = try await syncedPair()
+    // Keychain off: opening again can't find the key, as on a locked phone.
+    try await phone.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "iPhone"))
+    #expect(phone.sync?.locked == true)
+    await phone.syncRound()
+    await phone.syncTick()
+    #expect(phone.lastError == nil)
+    #expect(phone.sync?.error == nil)
+}
+
+/// A round still talking to the server when the vault reopens (signing in with a new device
+/// name) holds the old session: reopening waits for it instead of finding the vault in use.
+@MainActor @Test func reopenWaitsForARoundInFlight() async throws {
+    let lib = await openLibrary()
+    // Longer than opening waits for the vault lock (5 s).
+    let round = Task { await lib.round { _ in Thread.sleep(forTimeInterval: 6) } }
+    try await Task.sleep(for: .milliseconds(50))
+    let reopen = Task { try await lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "iPhone")) }
+    try await Task.sleep(for: .milliseconds(50))
+    await lib.syncTick()  // skipped while reopening, not queued on the old session
+    await round.value
+    try await reopen.value
+    #expect(lib.phase != .vaultInUse)
+}
