@@ -3,6 +3,7 @@ pub mod crypto;
 mod error;
 mod export;
 mod images;
+pub mod import;
 mod index;
 mod model;
 mod note;
