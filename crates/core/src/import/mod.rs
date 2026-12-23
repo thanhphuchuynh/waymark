@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::{MAX_AUDIO_BYTES, MediaKind, NewNote, NoteFilter, NoteMeta, Notebook, Result, Vault};
 
+pub mod apple_notes;
 mod folder;
 pub use folder::read_markdown_folder;
 
