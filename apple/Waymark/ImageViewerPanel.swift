@@ -18,7 +18,7 @@ struct ImageViewerPanel: View {
     }
 
     var body: some View {
-        let image = model.data.flatMap(NSImage.init(data:))
+        let image = model.image
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -65,21 +65,21 @@ struct ImageViewerPanel: View {
         .task(id: browser.openNote?.version) { await model.load() }
     }
 
-    private func details(_ image: NSImage?) -> String {
+    private func details(_ image: CGImage?) -> String {
         var parts: [String] = []
-        if let p = image?.representations.first { parts.append("\(p.pixelsWide) × \(p.pixelsHigh)") }
+        if let image { parts.append("\(image.width) × \(image.height)") }
         if let lines = model.lines { parts.append(lines.isEmpty ? "No text found" : "Text found") }
         else if image != nil { parts.append("Reading text…") }
         return parts.joined(separator: " · ")
     }
 
     /// Fits the panel at 100%; the hovered line is outlined on it.
-    private func picture(_ image: NSImage) -> some View {
+    private func picture(_ image: CGImage) -> some View {
         GeometryReader { geo in
-            let k = min(geo.size.width / max(1, image.size.width), geo.size.height / max(1, image.size.height)) * zoom * pinch
-            let size = CGSize(width: image.size.width * k, height: image.size.height * k)
+            let k = min(geo.size.width / CGFloat(max(1, image.width)), geo.size.height / CGFloat(max(1, image.height))) * zoom * pinch
+            let size = CGSize(width: CGFloat(image.width) * k, height: CGFloat(image.height) * k)
             ScrollView([.horizontal, .vertical]) {
-                Image(nsImage: image).resizable()
+                Image(decorative: image, scale: 1).resizable()
                     .frame(width: size.width, height: size.height)
                     .overlay(alignment: .topLeading) {
                         if let i = hovered, let lines = model.lines, lines.indices.contains(i) {

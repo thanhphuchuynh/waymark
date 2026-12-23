@@ -6,7 +6,7 @@ import WaymarkKit
 
 /// Sits over one image in the editor, which the fragment draws: the system's Live Text for
 /// selecting (Copy, Look Up, Translate), and a click or Space on the rest of the picture.
-final class ImageOverlay: NSView, ImageAnalysisOverlayViewDelegate {
+final class ImageOverlay: ImageFocusView, ImageAnalysisOverlayViewDelegate {
     let imageHash: String
     private let live = ImageAnalysisOverlayView()
     private weak var browser: Browser?
@@ -34,9 +34,15 @@ final class ImageOverlay: NSView, ImageAnalysisOverlayViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    // MARK: Clicks and keys
+    // MARK: Clicks and keys (`ImageFocusView` keeps them off the text)
 
-    override var acceptsFirstResponder: Bool { true }
+    override var selectedImageText: String { live.selectedText }
+
+    /// Selecting text in the picture focuses it, so ⌘C copies that and typing can't reach the note.
+    func textSelectionDidChange(_ overlayView: ImageAnalysisOverlayView) {
+        guard live.hasActiveTextSelection, (window?.firstResponder as? NSView)?.isDescendant(of: self) != true else { return }
+        window?.makeFirstResponder(self)
+    }
 
     /// Text (and a selection being dragged) belongs to Live Text; the rest of the picture to us.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -47,10 +53,6 @@ final class ImageOverlay: NSView, ImageAnalysisOverlayViewDelegate {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         if live.hasActiveTextSelection { live.resetSelection() } else { open() }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == " " { preview() } else { super.keyDown(with: event) }
     }
 
     override func accessibilityPerformPress() -> Bool { open(); return true }
@@ -94,7 +96,7 @@ final class ImageOverlay: NSView, ImageAnalysisOverlayViewDelegate {
         NSPasteboard.general.setString(live.text, forType: .string)
     }
 
-    private func preview() {
+    override func previewImage() {
         Task { @MainActor in
             if let d = await browser?.library.image(imageHash), let url = PreviewFile.write(d, hash: imageHash) { quickLook(url) }
         }

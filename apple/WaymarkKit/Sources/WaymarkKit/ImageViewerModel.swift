@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -13,6 +14,8 @@ public final class ImageViewerModel {
     public let noteId: String
     public let hash: String
     public private(set) var data: Data?
+    /// `data` decoded, once: the views redraw on every hover and pinch.
+    public private(set) var image: CGImage?
     /// Nil until recognition has run for this image.
     public private(set) var lines: [TextLine]?
     @ObservationIgnored private let library: Library
@@ -28,7 +31,10 @@ public final class ImageViewerModel {
 
     /// Reads the image and its text; an image nobody has read yet is recognised now.
     public func load() async {
-        if data == nil { data = await library.image(hash) }
+        if data == nil {
+            data = await library.image(hash)
+            image = data.flatMap(TextRecognizer.decode)
+        }
         await read()
         if lines == nil {
             await library.mediaText.enqueue(noteId: noteId, hash: hash, kind: .image)

@@ -374,6 +374,7 @@ struct StyledEditor: NSViewRepresentable {
                 }
                 if view.superview == nil { tv.addSubview(view) }
                 if view.frame != frame { view.frame = frame }
+                view.referenceEnd = NSMaxRange(r)
                 view.analysis = analyses[hash]
                 if analyses[hash] == nil { analyse(hash) }
                 overlays[key] = view

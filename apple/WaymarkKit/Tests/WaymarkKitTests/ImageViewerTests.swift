@@ -28,6 +28,10 @@ private func blankPNG() throws -> Data {
     #expect(model.lines == lines)
     #expect(model.copyText == "first\nsecond")
     #expect(model.data == data)
+    let image = try #require(model.image)
+    #expect((image.width, image.height) == (8, 4))
+    await model.load()
+    #expect(model.image === image, "decoded once")
     #expect(imageAlt(hash, in: "![receipt](wm-img://\(hash))") == "receipt")
 }
 
