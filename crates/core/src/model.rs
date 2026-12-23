@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::MediaKind;
+
 pub type NoteId = String;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,48 @@ pub struct NoteMeta {
     /// Where an imported note came from, e.g. `applenotes:<uuid>`.
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// Machine-made text for an image or recording, stored in the note under the file's hash.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum MediaText {
+    Image {
+        lines: Vec<TextLine>,
+    },
+    Transcript {
+        language: String,
+        text: String,
+        words: Vec<Word>,
+    },
+}
+
+/// A recognised line and its box, normalised to 0–1 with a top-left origin.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextLine {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// When a word is spoken; `from`/`to` are UTF-16 offsets into the transcript's `text`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Word {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// An image or recording referenced by a note that has no `MediaText` yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingMedia {
+    pub note_id: NoteId,
+    pub hash: String,
+    pub kind: MediaKind,
 }
 
 /// A whole note to be created in one save (imports).

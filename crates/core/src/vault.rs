@@ -2,8 +2,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Error, Index, MetaPatch, NewNote, NoteDoc, NoteFilter, NoteMeta, NoteSummary,
-    Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+    AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
+    NoteMeta, NoteSummary, Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc,
+    images::typed_references, new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -232,6 +233,48 @@ impl Vault {
         let doc = self.doc(id)?;
         let version = doc.apply_changes_at(changes, base, now_ms())?;
         Ok((self.touch(id)?, version))
+    }
+
+    /// Stores recognised text or a transcript for `hash`; nothing happens if it's already there.
+    pub fn set_media_text(&mut self, id: &str, hash: &str, t: &MediaText) -> Result<()> {
+        let doc = self.doc(id)?;
+        if doc.media_text(hash).as_ref() == Some(t) {
+            return Ok(());
+        }
+        doc.set_media_text(hash, t);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        self.save(id)?;
+        Ok(())
+    }
+
+    pub fn media_text(&mut self, id: &str, hash: &str) -> Result<Option<MediaText>> {
+        Ok(self.doc(id)?.media_text(hash))
+    }
+
+    /// Images and recordings in notes outside Trash that have no text yet.
+    // ponytail: loads and scans every note; keep a pending list in the index if large vaults feel it.
+    pub fn missing_media_text(&mut self) -> Result<Vec<MissingMedia>> {
+        let mut missing = vec![];
+        for s in self.index.list(&NoteFilter::default(), None)? {
+            let note_id = s.meta.id;
+            // An unreadable note is skipped, as at open.
+            let Ok(doc) = self.doc(&note_id) else {
+                continue;
+            };
+            let body = doc.body();
+            let mut seen = HashSet::new();
+            for (kind, hash) in typed_references(&body) {
+                if seen.insert(hash) && doc.media_text(hash).is_none() {
+                    missing.push(MissingMedia {
+                        note_id: note_id.clone(),
+                        hash: hash.to_string(),
+                        kind,
+                    });
+                }
+            }
+        }
+        Ok(missing)
     }
 
     /// Agent changes the user hasn't reviewed yet, oldest first.

@@ -1,7 +1,8 @@
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 
 use crate::{
-    AGENT_EDITS_KEPT, AgentEdit, Error, MetaPatch, NewNote, NoteMeta, Result, Status, TextChange,
+    AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Result, Status,
+    TextChange,
 };
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
@@ -174,6 +175,33 @@ impl NoteDoc {
         self.doc.commit();
     }
 
+    /// Stores recognised text or a transcript. Machine-made: `updated_at` and the agent mark stay.
+    // ponytail: one JSON string per hash; split word timings out if a 2-hour transcript makes merges slow.
+    pub fn set_media_text(&mut self, hash: &str, t: &MediaText) {
+        let json = serde_json::to_string(t).expect("media json");
+        self.doc
+            .get_map("media")
+            .insert(hash, json)
+            .expect("media insert");
+        self.doc.set_next_commit_message("media");
+        self.doc.commit();
+    }
+
+    pub fn media_text(&self, hash: &str) -> Option<MediaText> {
+        field(&self.doc.get_map("media").get_value(), hash).and_then(parse_media)
+    }
+
+    /// Every entry, including ones whose reference is no longer in the body.
+    pub fn media_texts(&self) -> Vec<(String, MediaText)> {
+        match self.doc.get_map("media").get_value() {
+            LoroValue::Map(m) => m
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_string(), parse_media(v.clone())?)))
+                .collect(),
+            _ => vec![],
+        }
+    }
+
     /// Replaces the body by diff, so concurrent edits elsewhere in the text survive.
     pub fn set_body(&mut self, body: &str, now: i64) {
         self.doc
@@ -298,6 +326,10 @@ impl NoteDoc {
         self.doc.get_map("meta").insert("updated_at", now).unwrap();
         self.doc.commit();
     }
+}
+
+fn parse_media(v: LoroValue) -> Option<MediaText> {
+    serde_json::from_str(&as_str(v)?).ok()
 }
 
 fn opt_str(s: Option<&str>) -> LoroValue {

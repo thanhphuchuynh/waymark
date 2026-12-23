@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
@@ -141,15 +142,29 @@ impl Index {
             })?)
     }
 
-    /// Notes (live or trashed) updated at or after `ms`.
+    /// Notes (live or trashed) updated at or after `ms`, or marked unsent.
     pub fn changed_since(&self, ms: i64) -> Result<Vec<String>> {
         let mut st = self
             .conn
-            .prepare("SELECT id FROM notes WHERE updated_at >= ?")?;
+            .prepare("SELECT id FROM notes WHERE updated_at >= ? UNION SELECT id FROM unsent")?;
         let rows = st
             .query_map([ms], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// For changes that leave `updated_at` alone: keeps the note in `changed_since` until `sent`.
+    // ponytail: not rebuildable from the notes (`clear` leaves it); if index.db is deleted first,
+    // the change goes out with the note's next edit.
+    pub fn mark_unsent(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO unsent(id) VALUES (?)", [id])?;
+        Ok(())
+    }
+
+    pub fn sent(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM unsent WHERE id = ?", [id])?;
+        Ok(())
     }
 
     pub fn mark_dirty(&self, id: &str) -> Result<()> {

@@ -432,3 +432,103 @@ fn unknown_notebook_is_refused_for_a_complete_note() {
     assert!(!v.was_imported("applenotes:A1"));
     assert!(v.tags().is_empty());
 }
+
+fn image_text(s: &str) -> MediaText {
+    MediaText::Image {
+        lines: vec![TextLine {
+            text: s.into(),
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.05,
+        }],
+    }
+}
+
+#[test]
+fn media_text_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let hash = "a".repeat(64);
+    let spoken = MediaText::Transcript {
+        language: "en-US".into(),
+        text: "😀 hi".into(),
+        words: vec![Word {
+            start_ms: 0,
+            end_ms: 400,
+            from: 3,
+            to: 5,
+        }],
+    };
+    let id = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        assert_eq!(v.media_text(&id, &hash).unwrap(), None);
+        v.set_media_text(&id, &hash, &spoken).unwrap();
+        id
+    };
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.media_text(&id, &hash).unwrap(), Some(spoken));
+}
+
+#[test]
+fn media_text_keeps_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let old = v.create_note(None).unwrap().id;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    v.create_note(None).unwrap();
+    let before = v.list_notes(&NoteFilter::default()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    v.set_media_text(&old, &"a".repeat(64), &image_text("x"))
+        .unwrap();
+    let after = v.list_notes(&NoteFilter::default()).unwrap();
+    let key = |l: &[NoteSummary]| {
+        l.iter()
+            .map(|s| (s.meta.id.clone(), s.meta.updated_at, s.meta.agent))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&before), key(&after));
+}
+
+#[test]
+fn same_value_is_not_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let hash = "a".repeat(64);
+    v.set_media_text(&id, &hash, &image_text("x")).unwrap();
+    let version = v.note_with_version(&id).unwrap().1;
+    v.set_media_text(&id, &hash, &image_text("x")).unwrap();
+    assert_eq!(v.note_with_version(&id).unwrap().1, version);
+}
+
+#[test]
+fn media_missing_lists_unrecognised_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let (img, audio, done) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+    let body = format!(
+        "![x](wm-img://{img})\n![r](wm-audio://{audio})\n![y](wm-img://{done})\n![x](wm-img://{img})"
+    );
+    v.apply_edit(&id, &ins(&body)).unwrap();
+    v.set_media_text(&id, &done, &image_text("x")).unwrap();
+    let trashed = v.create_note(None).unwrap().id;
+    v.apply_edit(&trashed, &ins(&format!("![x](wm-img://{img})")))
+        .unwrap();
+    v.trash_note(&trashed).unwrap();
+    let missing = |hash, kind| MissingMedia {
+        note_id: id.clone(),
+        hash,
+        kind,
+    };
+    let mut got = v.missing_media_text().unwrap();
+    got.sort_by(|a, b| a.hash.cmp(&b.hash));
+    assert_eq!(
+        got,
+        [
+            missing(img, MediaKind::Image),
+            missing(audio, MediaKind::Audio)
+        ]
+    );
+}
