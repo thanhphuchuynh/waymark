@@ -2,7 +2,7 @@
 
 # Waymark
 
-Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). There's no server to run and no account to create.
+Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). On desktop there's no server to run and no account to create. The [iPhone app](#run-on-your-own-iphone) needs your own sync server, and a computer on folder sync has to switch to that server to share notes with the phone.
 
 **Status: alpha.** Desktop (macOS, Windows, Linux), plus an iPhone app you [build yourself](#run-on-your-own-iphone).
 

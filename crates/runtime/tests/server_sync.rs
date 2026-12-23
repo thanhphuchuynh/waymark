@@ -1162,6 +1162,45 @@ fn shutdown_does_not_wait_out_a_stuck_round() {
     );
 }
 
+/// The iPhone going to the background: a round stalled on the network holds the vault lock,
+/// and the save must not wait out its stall timeout. Later rounds work as before.
+#[test]
+fn a_cancelled_round_lets_the_vault_be_saved_at_once() {
+    let s = Server::spawn();
+    let (proxy, stall) = stalling_proxy(*s.addr.lock().unwrap());
+    let (_da, a) = device();
+    a.server_sign_in(&proxy, USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let id = note(&a, None, "typed");
+    a.sync_now().unwrap();
+    stall.store(true, Ordering::SeqCst);
+    let a2 = a.clone();
+    let round = std::thread::spawn(move || a2.sync_now());
+    std::thread::sleep(Duration::from_millis(500)); // the round is waiting on the server
+    assert!(a.vault().try_lock().is_err(), "the round holds the vault");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a3 = a.clone();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        a3.cancel_sync_round();
+        a3.vault()
+            .lock()
+            .unwrap()
+            .apply_edit(&id, &ins(0, "last words"))
+            .unwrap();
+        a3.autosave();
+        tx.send(start.elapsed()).unwrap();
+    });
+    let took = rx
+        .recv_timeout(Duration::from_secs(90))
+        .expect("the save finished");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(round.join().unwrap().is_err());
+    assert_eq!(a.save_error(), None);
+    stall.store(false, Ordering::SeqCst);
+    a.sync_now().expect("the next round isn't cancelled");
+}
+
 #[test]
 fn editing_goes_on_while_an_image_uploads() {
     let s = Server::spawn();

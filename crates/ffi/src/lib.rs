@@ -602,6 +602,11 @@ impl Session {
         self.rt.sync_tick();
     }
 
+    /// Ends a sync round in flight, so `save_now` doesn't wait behind its network calls.
+    pub fn cancel_sync_round(&self) {
+        self.rt.cancel_sync_round();
+    }
+
     /// Closes the server events connection in the background, reopens it in the foreground.
     pub fn set_foreground(&self, on: bool) {
         self.rt.set_events(on);

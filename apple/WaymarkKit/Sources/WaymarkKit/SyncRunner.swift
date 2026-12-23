@@ -29,11 +29,17 @@ public final class SyncRunner {
             // Now, not after a phase still waiting on the network (a stalled round takes up to
             // 30 s, about all the time iOS gives): no new round, and the save starts.
             ticker?.cancel(); ticker = nil
-            saving = Task { await library.saveNow() }
+            saving = Task {
+                await library.cancelSyncRound()  // a stalled round would hold the save up
+                await library.saveNow()
+            }
         }
+        // The background phase's own round must not start before that cancel, which would end it.
+        let cancelling = p == .background ? saving : nil
         let previous = queue
         let task = Task {
             await previous?.value
+            await cancelling?.value
             if await prepare(p) { await perform(p) }
         }
         queue = task
@@ -54,7 +60,8 @@ public final class SyncRunner {
                 ticker = Task {
                     // The runtime's rules decide whether a round is due (30 s, 5 s after typing).
                     while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(1))
+                        // Stopped mid-sleep: no last tick, it would start a round in the background.
+                        guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
                         await library.syncTick()
                     }
                 }

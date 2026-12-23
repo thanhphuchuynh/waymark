@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
@@ -429,6 +429,19 @@ impl Runtime {
             // Changes made while closed: round now, not only once connected.
             self.sync.wake.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Ends a round in flight now (it fails; later ones run as usual), so the vault lock is
+    /// free for a save: the iPhone going to the background. Returns once the round is over.
+    pub fn cancel_sync_round(&self) {
+        // A running round holds `active`. With none, leave e.g. a sign-in's requests alone.
+        if !matches!(self.sync.active.try_lock(), Err(TryLockError::WouldBlock)) {
+            return;
+        }
+        let abort = self.sync.net.lock().unwrap().abort.clone();
+        abort.store(true, Ordering::SeqCst);
+        drop(self.sync.active.lock());
+        abort.store(false, Ordering::SeqCst);
     }
 
     pub fn sync_status(&self) -> SyncStatus {

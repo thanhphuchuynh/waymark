@@ -157,6 +157,12 @@ public final class Library {
         if let e = try? await run({ $0.saveNow() }) { saveError = e }
     }
 
+    /// Ends a round in flight: it holds the core's vault lock while it talks to the server,
+    /// and a save would wait behind it.
+    public func cancelSyncRound() async {
+        try? await runNetwork { $0.cancelSyncRound() }  // off the actor: a queued save may be holding it
+    }
+
     /// A round if one is due: 5 s after an edit pause, every 30 s, or when the server said so.
     public func syncTick() async {
         guard canSync else { return }  // every second: not even a hop to the core without a target
