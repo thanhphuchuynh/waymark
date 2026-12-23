@@ -24,6 +24,8 @@ public final class ImportModel: ObservableObject {
     private var scan: ScanRecord?
     private var locked: [String] = []
     private var cancelled = false
+    /// The log note of the last run, once written.
+    private var logId: String?
     /// Notes' own "Export as Markdown", offered as the other way in, arrived with macOS 26.
     public let offersMarkdownExport: Bool
 
@@ -93,6 +95,7 @@ public final class ImportModel: ObservableObject {
     public func run(options: ImportOptionsRecord) async {
         guard case .preview(let preview) = step, var scan else { return }
         cancelled = false
+        logId = nil
         step = .running(done: 0, total: Int(preview.notes))
         // Recently Deleted is only read when asked for.
         if options.includeTrashed, preview.trashedAvailable > 0, case .appleNotes(false) = source {
@@ -127,15 +130,22 @@ public final class ImportModel: ObservableObject {
         await drop()
         if created > 0 { library.markStarted() }
         await library.refresh()
+        // Saved before Done shows: opening one issue closes the sheet, and the list must survive that.
+        if !issues.isEmpty { logId = await writeLog(created: created, issues: issues) }
         step = .done(created: created, issues: issues)
     }
 
     /// Stops before the next note; the ones written stay.
     public func cancel() { cancelled = true }
 
-    /// Writes the result as a note in Inbox and returns its id ("" if it couldn't).
+    /// The id of the note in Inbox holding the result, writing it if there is none yet ("" if it couldn't).
     public func saveLog() async -> String {
         guard case .done(let created, let issues) = step else { return "" }
+        if logId == nil { logId = await writeLog(created: created, issues: issues) }
+        return logId ?? ""
+    }
+
+    private func writeLog(created: Int, issues: [ImportIssue]) async -> String? {
         let title = "Import log " + Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         var text = "Imported \(created) note\(created == 1 ? "" : "s")\n"
         if !issues.isEmpty {
@@ -152,7 +162,7 @@ public final class ImportModel: ObservableObject {
             return id
         } catch {
             library.report(error)
-            return ""
+            return nil
         }
     }
 }

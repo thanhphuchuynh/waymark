@@ -44,6 +44,11 @@ private func container() throws -> URL {
     return (created, issues)
 }
 
+/// Notes outside the Trash, not counting the import logs.
+@MainActor private func imported(_ lib: Library) -> Int {
+    lib.count(.allNotes) - lib.allNotes.filter { $0.meta.title.hasPrefix("Import log ") }.count
+}
+
 @Test func heicIsConvertedToJPEG() throws {
     let url = try tempDir().appending(path: "a.heic")
     try writeHEIC(url, width: 40, height: 24)
@@ -107,6 +112,20 @@ private func container() throws -> URL {
     #expect(log.meta.notebookId == nil && log.meta.title.hasPrefix("Import log "))
 }
 
+@MainActor @Test func importWithIssuesSavesLogOnce() async throws {
+    let lib = await openLibrary()
+    let model = ImportModel(library: lib, container: try container())  // one locked note: an issue
+    await model.connectAppleNotes()
+    await model.run(options: ImportOptionsRecord())
+    let logs = { lib.allNotes.filter { $0.meta.title.hasPrefix("Import log ") } }
+    let saved = try #require(logs().first)  // already there, without asking
+    #expect(saved.meta.notebookId == nil)
+    #expect(try await body(lib, saved.meta.id).contains("- Secret: Locked note skipped"))
+    #expect(await model.saveLog() == saved.meta.id)
+    #expect(await model.saveLog() == saved.meta.id)
+    #expect(logs().count == 1)
+}
+
 @MainActor @Test func resetReturnsToConnectAndDropsTheScan() async throws {
     let model = ImportModel(library: await openLibrary(), container: try container())
     await model.connectAppleNotes()
@@ -135,7 +154,7 @@ private func container() throws -> URL {
     await model.run(options: ImportOptionsRecord())
     watch.cancel()
     #expect(try done(model).created == 1)
-    #expect(lib.count(.allNotes) == 1)
+    #expect(imported(lib) == 1)
 }
 
 @MainActor @Test func secondRunImportsOnlyNewNotes() async throws {
@@ -165,7 +184,7 @@ private func container() throws -> URL {
     #expect(try preview(model).alreadyImported == 3)
     await model.run(options: ImportOptionsRecord())
     #expect(try done(model).created == 1)
-    #expect(lib.count(.allNotes) == 4)
+    #expect(imported(lib) == 4)
 }
 
 @MainActor @Test func includingRecentlyDeletedPutsThoseInTrash() async throws {
@@ -174,7 +193,7 @@ private func container() throws -> URL {
     await model.connectAppleNotes()
     await model.run(options: ImportOptionsRecord(includeTrashed: true))
     #expect(try done(model).created == 4)
-    #expect(lib.count(.allNotes) == 3 && lib.count(.trash) == 1)
+    #expect(imported(lib) == 3 && lib.count(.trash) == 1)
 }
 
 @MainActor @Test func markdownFolderImportsAndSavesALog() async throws {
