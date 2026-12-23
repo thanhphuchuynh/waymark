@@ -887,3 +887,34 @@ fn scan_then_write_imports_everything() {
         WriteOutcome::AlreadyImported
     ));
 }
+
+#[test]
+fn attachments_in_table_cells_keep_text_tags_and_issues() {
+    let row = [
+        note_text(&[
+            ("buy ", plain()),
+            (
+                "\u{FFFC}",
+                att("H-1", "com.apple.notes.inlinetextattachment.hashtag"),
+            ),
+        ]),
+        note_text(&[("\u{FFFC}", att("IMG-1", "public.png"))]),
+    ];
+    let data = gz(&table_data(&[&row]));
+    let (_d, s, _) = scan_with(&table_note(), |b| {
+        let t = b.attachment("TBL-1", "com.apple.notes.table");
+        b.set(t, "ZMERGEABLEDATA1", data);
+        let h = b.attachment("H-1", "");
+        b.set(h, "ZALTTEXT", "#shop");
+        let img = b.attachment("IMG-1", "public.png");
+        b.media(img, "photo.png", Some(PNG));
+    });
+    let n = &s.items[0];
+    assert_eq!(
+        n.body,
+        "before\n\n| buy #shop | photo.png |\n| --- | --- |\n\nafter"
+    );
+    assert_eq!(n.tags, ["shop"]);
+    let issues: Vec<_> = s.issues.iter().map(|i| i.message.as_str()).collect();
+    assert_eq!(issues, ["Image in a table not imported: photo.png"]);
+}

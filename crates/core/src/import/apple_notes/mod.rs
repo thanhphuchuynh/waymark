@@ -180,8 +180,8 @@ pub fn scan(db_copy: &Path, container: &Path, opts: &ScanOptions) -> Result<Appl
         let mut problems = Vec::new();
         let mut resolve = |id: &str, uti: &str| {
             let r = attachments::resolve(&conn, container, id, uti);
-            if let Resolved::Block(_, Some(issue)) = &r {
-                problems.push(issue.clone());
+            if let Resolved::Block { issues, .. } = &r {
+                problems.extend(issues.iter().cloned());
             }
             r
         };

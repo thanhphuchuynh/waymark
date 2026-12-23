@@ -33,8 +33,12 @@ pub enum Resolved {
     Files(Vec<ImportAttachment>),
     /// Plain text in the line.
     Text(String),
-    /// Markdown on its own lines, with the issue when it is only a fallback.
-    Block(String, Option<String>),
+    /// Markdown on its own lines (a table), with what it found on the way.
+    Block {
+        md: String,
+        issues: Vec<String>,
+        tags: Vec<String>,
+    },
 }
 
 #[derive(Default)]
@@ -114,13 +118,9 @@ pub fn resolve(conn: &Connection, container: &Path, id: &str, uti: &str) -> Reso
     };
     let one = match uti {
         "com.apple.notes.table" => {
-            return match r.mergeable.as_deref().map(table::to_gfm) {
-                Some(Ok(md)) => Resolved::Block(md, None),
-                other => Resolved::Block(
-                    other.and_then(Result::err).unwrap_or_default(),
-                    Some("Table couldn't be converted".into()),
-                ),
-            };
+            // Cells resolve their own attachments.
+            let mut cell = |id: &str, uti: &str| resolve(conn, container, id, uti);
+            return table::to_gfm(r.mergeable.as_deref().unwrap_or_default(), &mut cell);
         }
         "com.apple.notes.gallery" | "com.apple.paper.doc.scan" => {
             let pages = children(conn, r.pk).unwrap_or_default();

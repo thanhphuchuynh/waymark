@@ -5,33 +5,45 @@ use std::io::Read;
 use flate2::read::GzDecoder;
 use prost::Message;
 
-use super::body;
+use super::attachments::Resolved;
+use super::body::{self, Resolve};
 use super::proto::{
     MergableDataProto, MergeableDataObjectData, MergeableDataObjectEntry, ObjectId,
 };
 
-/// The table as GFM, its first row the header. `Err` holds the cells' text as lines, for
-/// when the table can't be rebuilt.
-pub fn to_gfm(gz: &[u8]) -> Result<String, String> {
+/// The table as GFM, its first row the header; `resolve` is for attachments in cells. When
+/// it can't be rebuilt: the cells' text as lines, and an issue.
+pub fn to_gfm(gz: &[u8], resolve: Resolve) -> Resolved {
     let mut raw = Vec::new();
-    if GzDecoder::new(gz).read_to_end(&mut raw).is_err() {
-        return Err(String::new());
-    }
-    let Some(data) = MergableDataProto::decode(raw.as_slice())
+    let data = GzDecoder::new(gz)
+        .read_to_end(&mut raw)
         .ok()
-        .and_then(|p| p.mergable_data_object?.data)
-    else {
-        return Err(String::new());
-    };
-    match grid(&data) {
-        Some(rows) => Ok(gfm(&rows)),
-        None => Err(data
-            .entry
-            .iter()
-            .filter_map(|e| e.note.as_ref())
-            .flat_map(body::cell_lines)
-            .collect::<Vec<_>>()
-            .join("\n")),
+        .and_then(|_| MergableDataProto::decode(raw.as_slice()).ok())
+        .and_then(|p| p.mergable_data_object?.data);
+    let (mut tags, mut issues) = (Vec::new(), Vec::new());
+    if let Some(rows) = data
+        .as_ref()
+        .and_then(|d| grid(d, resolve, &mut tags, &mut issues))
+    {
+        return Resolved::Block {
+            md: gfm(&rows),
+            issues,
+            tags,
+        };
+    }
+    // Again from scratch: a grid that failed midway may have reported some cells.
+    let (mut tags, mut issues) = (Vec::new(), Vec::new());
+    let lines: Vec<String> = data
+        .iter()
+        .flat_map(|d| &d.entry)
+        .filter_map(|e| e.note.as_ref())
+        .flat_map(|n| body::cell_lines(n, resolve, &mut tags, &mut issues))
+        .collect();
+    issues.insert(0, "Table couldn't be converted".into());
+    Resolved::Block {
+        md: lines.join("\n"),
+        issues,
+        tags,
     }
 }
 
@@ -43,7 +55,12 @@ fn gfm(rows: &[Vec<String>]) -> String {
 }
 
 /// Cells by row then column; None when the structure isn't what we know.
-fn grid(d: &MergeableDataObjectData) -> Option<Vec<Vec<String>>> {
+fn grid(
+    d: &MergeableDataObjectData,
+    resolve: Resolve,
+    tags: &mut Vec<String>,
+    issues: &mut Vec<String>,
+) -> Option<Vec<Vec<String>>> {
     let obj = |id: &Option<ObjectId>| {
         d.entry
             .get(usize::try_from(id.as_ref()?.object_index?).ok()?)
@@ -87,7 +104,9 @@ fn grid(d: &MergeableDataObjectData) -> Option<Vec<Vec<String>>> {
                 continue;
             };
             let note = obj(&cell.value)?.note.as_ref()?;
-            grid[r][c] = body::cell_lines(note).join("<br>").replace('|', "\\|");
+            grid[r][c] = body::cell_lines(note, resolve, tags, issues)
+                .join("<br>")
+                .replace('|', "\\|");
         }
     }
     Some(grid)

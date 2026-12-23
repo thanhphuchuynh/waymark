@@ -7,8 +7,8 @@ use prost::Message;
 
 use super::attachments::{HASHTAG, INLINE, Resolved};
 use super::proto::{self, AttributeRun, NoteStoreProto, ParagraphStyle};
-use crate::import::ImportAttachment;
 use crate::import::folder::is_tag_char;
+use crate::import::{AttachmentKind, ImportAttachment};
 use crate::{Error, Result};
 
 const TITLE: i32 = 0;
@@ -33,6 +33,8 @@ struct Cx<'a> {
     resolve: Resolve<'a>,
     atts: Vec<ImportAttachment>,
     tags: Vec<String>,
+    /// In a table cell, where files can't go: their issues.
+    cell_issues: Option<Vec<String>>,
 }
 
 type Piece<'a> = (&'a str, &'a AttributeRun);
@@ -98,6 +100,7 @@ pub fn title(gz: &[u8], resolve: Resolve) -> Result<String> {
         resolve,
         atts: Vec::new(),
         tags: Vec::new(),
+        cell_issues: None,
     };
     Ok(lines
         .first()
@@ -105,22 +108,31 @@ pub fn title(gz: &[u8], resolve: Resolve) -> Result<String> {
         .unwrap_or_default())
 }
 
-/// A table cell's lines, as inline Markdown (note links stay text, attachments are dropped).
-pub fn cell_lines(note: &proto::Note) -> Vec<String> {
+/// A table cell's lines, as inline Markdown. Note links stay text; a file becomes its name,
+/// with an issue in `issues`; hashtags go to `tags`.
+pub fn cell_lines(
+    note: &proto::Note,
+    resolve: Resolve,
+    tags: &mut Vec<String>,
+    issues: &mut Vec<String>,
+) -> Vec<String> {
     let plain = AttributeRun::default();
     let text = note.note_text.as_deref().unwrap_or("");
     let titles = HashMap::new();
-    let mut none = |_: &str, _: &str| Resolved::Text(String::new());
     let mut cx = Cx {
         titles: &titles,
-        resolve: &mut none,
+        resolve,
         atts: Vec::new(),
-        tags: Vec::new(),
+        tags: std::mem::take(tags),
+        cell_issues: Some(std::mem::take(issues)),
     };
-    lines(&pieces(text, &note.attribute_run, &plain))
+    let out = lines(&pieces(text, &note.attribute_run, &plain))
         .iter()
         .map(|l| escape_line_start(inline(&l.pieces, &mut cx)))
-        .collect()
+        .collect();
+    *tags = cx.tags;
+    *issues = cx.cell_issues.unwrap_or_default();
+    out
 }
 
 /// Adds a rendered line to `out`. A table in it (between `BLOCK`s) gets lines of its own
@@ -164,6 +176,7 @@ pub fn to_markdown(
         resolve,
         atts: Vec::new(),
         tags: Vec::new(),
+        cell_issues: None,
     };
     for l in &lines {
         if style_type(l) != Some(MONOSPACED) {
@@ -348,7 +361,40 @@ fn attach(run: &AttributeRun, cx: &mut Cx, esc: bool) -> String {
             }
             if esc { escape(&t) } else { t }
         }
-        Resolved::Block(md, _) => format!("{BLOCK}{md}{BLOCK}"),
+        Resolved::Block { md, issues, tags } => {
+            for t in tags {
+                if !cx.tags.contains(&t) {
+                    cx.tags.push(t);
+                }
+            }
+            match &mut cx.cell_issues {
+                // The scan's resolver reports a note-level table's issues.
+                None => format!("{BLOCK}{md}{BLOCK}"),
+                Some(sink) => {
+                    sink.extend(issues);
+                    md.replace('\n', " ")
+                }
+            }
+        }
+        Resolved::Files(files) if cx.cell_issues.is_some() => {
+            let sink = cx.cell_issues.as_mut().unwrap();
+            let mut names = Vec::new();
+            for f in files {
+                let what = match &f.kind {
+                    AttachmentKind::Link(url) => {
+                        let text = if f.name.is_empty() { url } else { &f.name };
+                        names.push(format!("[{}](<{url}>)", escape(text)));
+                        continue;
+                    }
+                    AttachmentKind::Image => "Image",
+                    AttachmentKind::Audio => "Recording",
+                    AttachmentKind::Unsupported(what) => what,
+                };
+                sink.push(format!("{what} in a table not imported: {}", f.name));
+                names.push(escape(&f.name));
+            }
+            names.join(" ")
+        }
         Resolved::Files(files) => {
             let mut refs = Vec::new();
             for f in files {
