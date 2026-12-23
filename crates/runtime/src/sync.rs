@@ -48,6 +48,13 @@ struct NewAccount {
     auth_key: [u8; 32],
 }
 
+/// The server target's events channel; `listener` is `None` while turned off.
+struct Events {
+    url: String,
+    token: String,
+    listener: Option<events::Listener>,
+}
+
 /// A sign-in that worked: the account's vault.json, unlocked, and a token for this device's id.
 struct Auth {
     vf: VaultFile,
@@ -126,8 +133,10 @@ pub(crate) struct SyncCtl {
     seen_path: PathBuf,
     /// Set by the events listener: run a round at the next tick.
     wake: Arc<AtomicBool>,
-    events: Mutex<Option<events::Listener>>,
+    /// Its own lock, not `active`'s: `set_events` must not wait out a running round.
+    events: Mutex<Option<Events>>,
     events_started: AtomicUsize,
+    device_name: String,
     /// `url|user` and the new account vault last sent to its /setup, until its recovery key
     /// has been returned: a /setup that landed unseen is retried with the same master key.
     pending: Mutex<Option<(String, NewAccount)>>,
@@ -151,7 +160,7 @@ fn write_vault_json(folder: &str, vf: &VaultFile) -> Res<()> {
 }
 
 /// This computer's name as the OS reports it (e.g. "Alices-MacBook"), for the devices list.
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     std::process::Command::new("hostname")
         .output()
         .ok()
@@ -162,7 +171,7 @@ fn device_name() -> String {
 }
 
 impl SyncCtl {
-    pub fn load(data_dir: &Path, keychain: Option<String>) -> SyncCtl {
+    pub fn load(data_dir: &Path, keychain: Option<String>, device_name: String) -> SyncCtl {
         let ctl = SyncCtl {
             active: Mutex::new(None),
             status: Mutex::new(SyncStatus::default()),
@@ -173,6 +182,7 @@ impl SyncCtl {
             wake: Arc::new(AtomicBool::new(false)),
             events: Mutex::new(None),
             events_started: AtomicUsize::new(0),
+            device_name,
             pending: Mutex::new(None),
             net: Mutex::default(),
         };
@@ -242,14 +252,22 @@ impl SyncCtl {
 
     /// A server target, with its events listener running.
     fn server_target(&self, url: &str, user: &str, token: &str) -> Target {
-        *self.events.lock().unwrap() = Some(events::listen(url, token, self.wake.clone()));
-        self.events_started.fetch_add(1, Ordering::SeqCst);
+        *self.events.lock().unwrap() = Some(Events {
+            url: url.into(),
+            token: token.into(),
+            listener: Some(self.listen(url, token)),
+        });
         Target::Server {
             store: self.store(url, token),
             url: url.into(),
             user: user.into(),
             token: token.into(),
         }
+    }
+
+    fn listen(&self, url: &str, token: &str) -> events::Listener {
+        self.events_started.fetch_add(1, Ordering::SeqCst);
+        events::listen(url, token, self.wake.clone())
     }
 
     fn activate_folder(&self, folder: &str, key: Key) -> Res<()> {
@@ -365,15 +383,18 @@ impl Runtime {
     /// One round on `store`: notes under the vault lock, then images without it (taken per
     /// image only to record it), so editing goes on during a long upload.
     fn round(&self, store: &dyn SyncStore, key: &Key) -> waymark_core::Result<SyncReport> {
-        let (mut report, images) = self.lock_vault().sync_round(store, key, &device_name())?;
+        let (mut report, images) =
+            self.lock_vault()
+                .sync_round(store, key, &self.sync.device_name)?;
         images.run(store, key, &mut report, |dev, id| {
             self.lock_vault().image_synced(dev, id)
         })?;
         Ok(report)
     }
 
-    /// Called by the background loop: sync 5 s after an edit pause, and every 30 s.
-    pub(crate) fn sync_tick(&self) {
+    /// Syncs when due: 5 s after an edit pause, every 30 s, or when the server said so.
+    /// The background loop calls it, or the app itself with `auto_sync` off.
+    pub fn sync_tick(&self) {
         if self.sync.active.lock().unwrap().is_none() {
             return;
         }
@@ -393,6 +414,20 @@ impl Runtime {
         let now = now_ms();
         if now - last >= INTERVAL_MS || (edited > last && now - edited >= AFTER_EDIT_MS) {
             let _ = self.sync_now();
+        }
+    }
+
+    /// Closes (`false`) or reopens (`true`) the server events listener, e.g. as an app goes
+    /// to the background and back. Nothing without a server target.
+    pub fn set_events(&self, on: bool) {
+        let mut events = self.sync.events.lock().unwrap();
+        let Some(e) = events.as_mut() else { return };
+        if !on {
+            e.listener = None;
+        } else if e.listener.is_none() {
+            e.listener = Some(self.sync.listen(&e.url, &e.token));
+            // Changes made while closed: round now, not only once connected.
+            self.sync.wake.store(true, Ordering::SeqCst);
         }
     }
 
@@ -678,7 +713,7 @@ impl Runtime {
             verifier: new.vf.verifier.clone(),
             reset_proof: VaultFile::reset_proof_for(&master),
             vault_json: serde_json::to_string(&new.vf).expect("json"),
-            device_name: device_name(),
+            device_name: self.sync.device_name.clone(),
             sync_device_id: id.clone(),
         })?;
         let finish = || -> Res<()> {
@@ -733,7 +768,7 @@ impl Runtime {
         // Refuses weak key settings: a server must not make `auth_key` cheap to guess.
         let keys = AccountKeys::derive(password, &salt, kdf).map_err(err)?;
         let id = self.lock_vault().sync_device_id().map_err(err)?;
-        let token = client.login(user, &keys.auth_key, &device_name(), &id)?;
+        let token = client.login(user, &keys.auth_key, &self.sync.device_name, &id)?;
         let store = self.sync.store(url, &token);
         let vf = fetch_vault(&store, self.sync.seen_generation(&account(url, user)))?;
         if vf.salt != salt || (vf.kdf.m_kib, vf.kdf.t, vf.kdf.p) != (kdf.m_kib, kdf.t, kdf.p) {
@@ -769,7 +804,7 @@ impl Runtime {
         let login = |id: &str| {
             self.sync
                 .client(url)
-                .login(user, &auth_key, &device_name(), id)
+                .login(user, &auth_key, &self.sync.device_name, id)
         };
         // Signed in and unlocked: only now may the current target or the sync identity change.
         let st = self.sync_status();

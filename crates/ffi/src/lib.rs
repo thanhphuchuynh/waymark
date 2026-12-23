@@ -285,6 +285,16 @@ impl waymark_runtime::Listener for Relay {
     }
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SessionOptions {
+    /// Serve `waymark-mcp` while open (desktop only).
+    pub agent_endpoint: bool,
+    /// Sync in the background; `false` when the app calls `sync_tick` itself.
+    pub auto_sync: bool,
+    /// Name in the devices list; `None` uses the hostname.
+    pub device_name: Option<String>,
+}
+
 #[derive(uniffi::Object)]
 pub struct Session {
     rt: Arc<Runtime>,
@@ -311,9 +321,28 @@ impl Session {
         keychain: bool,
         listener: Arc<dyn SessionListener>,
     ) -> Res<Arc<Session>> {
+        let mac = SessionOptions {
+            agent_endpoint: true,
+            auto_sync: true,
+            device_name: None,
+        };
+        Session::open_with(data_dir, keychain, mac, listener)
+    }
+
+    /// `open` with the choices another platform makes differently.
+    #[uniffi::constructor]
+    pub fn open_with(
+        data_dir: String,
+        keychain: bool,
+        options: SessionOptions,
+        listener: Arc<dyn SessionListener>,
+    ) -> Res<Arc<Session>> {
         let opts = Options {
             keychain_service: keychain.then(|| KEYCHAIN_SERVICE.to_string()),
             lock_wait: Duration::from_secs(5),
+            agent_endpoint: options.agent_endpoint,
+            auto_sync: options.auto_sync,
+            device_name: options.device_name,
         };
         let rt = Arc::new(
             Runtime::open(Path::new(&data_dir), opts, Arc::new(Relay(listener))).map_err(|e| {
@@ -560,6 +589,22 @@ impl Session {
 
     pub fn save_error(&self) -> Option<String> {
         self.rt.save_error()
+    }
+
+    /// Saves edits still in memory now; returns the error if that failed.
+    pub fn save_now(&self) -> Option<String> {
+        self.rt.autosave();
+        self.rt.save_error()
+    }
+
+    /// Runs a sync round if one is due (for `auto_sync` off).
+    pub fn sync_tick(&self) {
+        self.rt.sync_tick();
+    }
+
+    /// Closes the server events connection in the background, reopens it in the foreground.
+    pub fn set_foreground(&self, on: bool) {
+        self.rt.set_events(on);
     }
 
     /// Saves edits still in memory and refreshes the export mirror. Call on quit.

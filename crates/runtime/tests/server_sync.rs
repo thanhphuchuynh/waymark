@@ -488,10 +488,15 @@ impl Listener for Quiet {
 
 /// A device: its own data dir, never the keychain.
 fn device() -> (TempDir, Arc<Runtime>) {
+    device_with(Options::default())
+}
+
+fn device_with(opts: Options) -> (TempDir, Arc<Runtime>) {
     let d = tempfile::tempdir().unwrap();
     let opts = Options {
         keychain_service: None,
         lock_wait: Duration::from_millis(200),
+        ..opts
     };
     let rt = Arc::new(Runtime::open(d.path(), opts, Arc::new(Quiet)).unwrap());
     (d, rt)
@@ -1220,4 +1225,64 @@ fn an_edit_during_the_moves_image_upload_reaches_the_server() {
         "{:?}",
         rt_titles(&c)
     );
+}
+
+#[test]
+fn auto_sync_off_never_syncs_by_itself() {
+    let s = Server::spawn();
+    let (_da, a) = device_with(Options {
+        auto_sync: false,
+        ..Options::default()
+    });
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    a.start();
+    note(&a, None, "held back");
+    std::thread::sleep(Duration::from_secs(7));
+    let (_db, b) = device();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    assert!(!rt_titles(&b).contains(&"held back".to_string()));
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    assert!(rt_titles(&b).contains(&"held back".to_string()));
+}
+
+#[test]
+fn the_given_device_name_reaches_the_server() {
+    let s = Server::spawn();
+    let (_da, a) = device_with(Options {
+        device_name: Some("Test iPhone".into()),
+        ..Options::default()
+    });
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    let devices = a.server_devices().unwrap();
+    let this = devices.iter().find(|d| d.this_device).unwrap();
+    assert_eq!(this.name, "Test iPhone");
+}
+
+#[test]
+fn events_off_then_on_reconnects() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b)) = (device(), device());
+    a.set_events(true); // no server target: nothing to do
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    a.set_events(true); // already listening
+    assert_eq!(a.server_events_started(), 1);
+    a.set_events(false);
+    // The listener thread notices within its 1 s poll; then run any round it had asked for.
+    std::thread::sleep(Duration::from_millis(1500));
+    a.sync_tick();
+    note(&b, None, "while away");
+    b.sync_now().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    a.sync_tick();
+    assert_eq!(a.server_events_started(), 1);
+    assert!(!rt_titles(&a).contains(&"while away".to_string()));
+    a.set_events(true);
+    assert_eq!(a.server_events_started(), 2);
+    a.sync_tick();
+    assert!(rt_titles(&a).contains(&"while away".to_string()));
 }
