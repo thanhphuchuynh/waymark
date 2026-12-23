@@ -7,6 +7,8 @@ extension NSAttributedString.Key {
     /// `NSImage` (loaded) or `String` hash (loading) on a vault image reference.
     static let wmImage = NSAttributedString.Key("wmImage")
     /// `true` on a line an unreviewed agent edit wrote: tint plus a margin dot.
+    /// `AudioCard` (loaded) or `String` hash (loading) on a recording reference.
+    static let wmAudio = NSAttributedString.Key("wmAudio")
     static let wmAgent = NSAttributedString.Key("wmAgent")
 }
 
@@ -61,7 +63,7 @@ struct Theme {
             return [.foregroundColor: NSColor.clear, .wmCheckbox: true]
         case .done:
             return [.foregroundColor: NSColor.secondaryLabelColor, .strikethroughStyle: NSUnderlineStyle.single.rawValue]
-        case .image:
+        case .image, .audio:
             return [.foregroundColor: NSColor.tertiaryLabelColor,
                     .font: NSFont.systemFont(ofSize: fontSize * 0.8)]
         }

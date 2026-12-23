@@ -228,3 +228,65 @@ fn the_same_image_pasted_on_two_devices_is_uploaded_once() {
         "B rewrote a blob that was already there"
     );
 }
+
+fn m4a(brand: &[u8; 4]) -> Vec<u8> {
+    let mut b = b"\0\0\0\x20ftyp".to_vec();
+    b.extend(brand);
+    b.resize(1024, 5);
+    b
+}
+fn audio_samples() -> Vec<(Vec<u8>, &'static str)> {
+    let mut out: Vec<_> = [b"M4A ", b"mp42", b"isom", b"M4B "]
+        .map(|brand| (m4a(brand), "audio/mp4"))
+        .into();
+    out.push((b"ID3\x04\0\0payload".to_vec(), "audio/mpeg"));
+    out.push((b"\xff\xfb\x90\0payload".to_vec(), "audio/mpeg"));
+    out.push((b"RIFF\x24\0\0\0WAVEfmt payload".to_vec(), "audio/wav"));
+    out
+}
+
+#[test]
+fn audio_is_stored_and_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    for (bytes, mime) in audio_samples() {
+        let (h, kind) = v.add_media(&bytes).unwrap();
+        assert_eq!(kind, MediaKind::Audio);
+        assert_eq!(v.media(&h).unwrap(), (bytes, mime));
+    }
+    assert_eq!(v.add_media(&png(1)).unwrap().1, MediaKind::Image);
+    // Other ISO containers (video, HEIC) are not recordings.
+    assert!(v.add_media(&m4a(b"heic")).is_err());
+    assert!(v.add_media(&m4a(b"qt  ")).is_err());
+}
+
+#[test]
+fn add_image_still_refuses_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    for (bytes, _) in audio_samples() {
+        let e = v.add_image(&bytes).unwrap_err().to_string();
+        assert!(
+            e.contains("only PNG, JPEG, GIF and WebP images can be added"),
+            "{e}"
+        );
+    }
+    assert!(names(&dir.path().join("images")).is_empty());
+}
+
+#[test]
+fn gc_keeps_referenced_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let samples = audio_samples();
+    let kept = v.add_media(&samples[0].0).unwrap().0;
+    let orphan = v.add_media(&samples[4].0).unwrap().0;
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins(&format!("![Talk](wm-audio://{kept})")))
+        .unwrap();
+    assert_eq!(
+        v.collect_images(now_ms() + 31 * DAY).unwrap(),
+        vec![orphan.clone()]
+    );
+    assert!(v.media(&kept).is_ok() && v.media(&orphan).is_err());
+}

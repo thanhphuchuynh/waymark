@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+
 use loro::{ExportMode, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId};
 
 use crate::{Error, Notebook, Result, TagDef};
 
-/// The workspace document: notebook tree (`notebooks`) and tag colors (`tags`).
+/// The workspace document: notebook tree (`notebooks`), tag colors (`tags`), purged note ids
+/// (`purged`) and imported source ids (`imported_sources`).
 pub struct WorkspaceDoc {
     doc: LoroDoc,
 }
@@ -52,6 +55,27 @@ impl WorkspaceDoc {
     pub fn purged(&self) -> Vec<String> {
         self.doc
             .get_map("purged")
+            .keys()
+            .map(|k| k.to_string())
+            .collect()
+    }
+
+    /// Source ids already imported: kept after the note is purged, so re-imports skip it.
+    pub fn mark_imported(&mut self, source: &str) {
+        self.doc
+            .get_map("imported_sources")
+            .insert(source, true)
+            .unwrap();
+        self.doc.commit();
+    }
+
+    pub fn was_imported(&self, source: &str) -> bool {
+        self.doc.get_map("imported_sources").get(source).is_some()
+    }
+
+    pub fn imported_sources(&self) -> BTreeSet<String> {
+        self.doc
+            .get_map("imported_sources")
             .keys()
             .map(|k| k.to_string())
             .collect()

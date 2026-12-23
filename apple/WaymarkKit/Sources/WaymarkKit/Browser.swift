@@ -27,6 +27,8 @@ public final class Browser {
     public private(set) var agentReview: AgentReview?
     /// The review sheet is open (the agent bar and Note › Show Changes open it).
     public var showingChanges = false
+    /// The Mac's import sheet (File › Import…).
+    public var showingImport = false
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults

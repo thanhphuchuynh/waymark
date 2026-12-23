@@ -341,6 +341,26 @@ fn two_vaults_sync_notes_through_the_server() {
 }
 
 #[test]
+fn audio_reaches_the_other_device() {
+    let s = Server::spawn();
+    let ((_da, mut a, ida), (_db, mut b, idb)) = (vault(), vault());
+    let (sa, sb) = (s.setup(&ida), s.login(&idb));
+    let k = key();
+    // Larger than the image cap, so the download has to use the audio limit.
+    let mut talk = b"\0\0\0\x20ftypM4A ".to_vec();
+    talk.resize(MAX_IMAGE_BYTES + 1, 7);
+    let (h, _) = a.add_media(&talk).unwrap();
+    let id = a.create_note(None).unwrap().id;
+    a.apply_edit(&id, &ins(0, &format!("![Talk](wm-audio://{h})")))
+        .unwrap();
+    a.sync(&sa, &k, "A").unwrap();
+    b.sync(&sb, &k, "B").unwrap();
+    let (bytes, mime) = b.media(&h).unwrap();
+    assert!(bytes == talk, "same bytes");
+    assert_eq!(mime, "audio/mp4");
+}
+
+#[test]
 fn images_sync_through_the_server() {
     let s = Server::spawn();
     let ((_da, mut a, ida), (_db, mut b, idb)) = (vault(), vault());

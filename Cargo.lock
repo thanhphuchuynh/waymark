@@ -3841,6 +3841,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
+dependencies = [
+ "bytes",
+ "prost-derive",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
+dependencies = [
+ "anyhow",
+ "itertools 0.12.1",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6055,10 +6078,12 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
+ "flate2",
  "getrandom 0.3.4",
  "hkdf",
  "hmac",
  "loro",
+ "prost",
  "rusqlite",
  "serde",
  "serde_json",
@@ -6073,6 +6098,9 @@ dependencies = [
 name = "waymark-ffi"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "prost",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

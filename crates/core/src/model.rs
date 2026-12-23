@@ -47,6 +47,27 @@ pub struct NoteMeta {
     /// Has an agent edit the user hasn't reviewed (Keep / Undo agent edit) yet.
     #[serde(default)]
     pub agent: bool,
+    /// Where an imported note came from, e.g. `applenotes:<uuid>`.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// A whole note to be created in one save (imports).
+#[derive(Clone, Debug, Default)]
+pub struct NewNote {
+    pub title: String,
+    pub body: String,
+    pub notebook_id: Option<String>,
+    pub tags: Vec<String>,
+    pub status: Option<Status>,
+    pub pinned: bool,
+    pub trashed: bool,
+    /// None = now.
+    pub created_at: Option<i64>,
+    /// None = `created_at`.
+    pub updated_at: Option<i64>,
+    pub source: Option<String>,
+    pub commit_message: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

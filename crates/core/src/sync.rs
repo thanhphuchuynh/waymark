@@ -41,7 +41,7 @@ impl ImageWork {
     ) -> Result<()> {
         for (id, hash) in &self.up {
             let rel = format!("blobs/{id}.bin");
-            let Ok((bytes, _)) = crate::images::read_image(&self.images, hash) else {
+            let Ok((bytes, _)) = crate::images::read_media(&self.images, hash) else {
                 report.skipped += 1;
                 continue;
             };
@@ -59,9 +59,9 @@ impl ImageWork {
                 Err(e) => return Err(e.into()),
             };
             match open(key, rel.as_bytes(), &sealed) {
-                // A blob that isn't an image or doesn't match its name is skipped, never fatal.
-                Ok(bytes) => match crate::images::store_image(&self.images, &bytes) {
-                    Ok(hash) if blob_id(key, &hash) == *id => done(&self.device_id, id)?,
+                // A blob that isn't an image or recording, or doesn't match its name is skipped, never fatal.
+                Ok(bytes) => match crate::images::store_media(&self.images, &bytes) {
+                    Ok((hash, _)) if blob_id(key, &hash) == *id => done(&self.device_id, id)?,
                     _ => report.skipped += 1,
                 },
                 Err(_) => report.skipped += 1, // still uploading or damaged: retried next round

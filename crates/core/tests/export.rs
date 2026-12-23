@@ -222,3 +222,22 @@ fn an_export_that_fails_midway_still_records_what_it_wrote() {
             .unwrap();
     assert!(m.contains(&"first.md".to_string()), "{m:?}");
 }
+
+#[test]
+fn recordings_are_copied_and_links_rewritten() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let (h, _) = v.add_media(b"ID3\x04\0\0talk").unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "talk").unwrap();
+    v.apply_edit(&id, &ins(&format!("![Talk](wm-audio://{h})")))
+        .unwrap();
+    v.export_markdown(out.path()).unwrap();
+    let text = std::fs::read_to_string(out.path().join("talk.md")).unwrap();
+    assert!(text.contains(&format!("![Talk](_audio/{h}.mp3)")), "{text}");
+    assert!(out.path().join(format!("_audio/{h}.mp3")).exists());
+    // A second export removes the copy once nothing links to it.
+    v.trash_note(&id).unwrap();
+    v.export_markdown(out.path()).unwrap();
+    assert!(!out.path().join(format!("_audio/{h}.mp3")).exists());
+}

@@ -9,6 +9,35 @@ final class MarkdownTextView: NSTextView {
     /// Esc hands control back (quick capture hides) instead of opening completions.
     var onEscape: (() -> Void)?
 
+    /// Positions the recording cards.
+    var onLayout: (() -> Void)?
+
+    /// TextKit leaves out `paragraphSpacing` after a last line with no newline, and with it the
+    /// room for that line's image or card: the text view adds it below the text.
+    private func fitBottom() {
+        var room: CGFloat = 0
+        if let s = textStorage, s.length > 0, !s.string.hasSuffix("\n") {
+            room = (s.attribute(.paragraphStyle, at: s.length - 1, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        }
+        // The inset is added above and below; the origin keeps the top at 8.
+        guard textContainerInset.height != 8 + room / 2 else { return }
+        textContainerInset.height = 8 + room / 2
+        sizeToFit()   // the inset alone doesn't resize the view
+    }
+
+    override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: 8) }
+
+    override func layout() {
+        super.layout()
+        fitBottom()
+        onLayout?()
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        needsLayout = true
+    }
+
     override func cancelOperation(_ sender: Any?) {
         if let onEscape { onEscape() } else { super.cancelOperation(sender) }
     }

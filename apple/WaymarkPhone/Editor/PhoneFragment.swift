@@ -22,6 +22,15 @@ final class PhoneFragment: NSTextLayoutFragment {
         return (img, CGRect(x: pad, y: last.typographicBounds.maxY + 4, width: size.width, height: size.height))
     }
 
+    /// Where the paragraph's recording card goes (the editor puts a view there): under the text,
+    /// like an image, and under the image if there is one.
+    var cardFrame: CGRect? {
+        guard let last = textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
+        let pad = container?.lineFragmentPadding ?? 5
+        return CGRect(x: pad, y: (imageRect?.1.maxY ?? last.typographicBounds.maxY) + 4,
+                      width: max(40, lineWidth - 2 * pad), height: AudioCard.height)
+    }
+
     private var hasAgentLine: Bool {
         guard let p = paragraph, p.length > 0 else { return false }
         return p.attribute(.wmAgent, at: 0, effectiveRange: nil) != nil
