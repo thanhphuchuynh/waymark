@@ -55,6 +55,12 @@ public func imageRange(_ hash: String, in body: String) -> NSRange? {
         .first { $0.style == .image(hash: hash) }?.range
 }
 
+/// Where `body` shows the recording (the whole `![…](wm-audio://hash)`), UTF-16.
+public func audioRange(_ hash: String, in body: String) -> NSRange? {
+    markdownRuns(body, in: NSRange(location: 0, length: (body as NSString).length))
+        .first { if case .audio(hash, _) = $0.style { true } else { false } }?.range
+}
+
 /// The image's alt text; nil when it has none.
 public func imageAlt(_ hash: String, in body: String) -> String? {
     guard let r = imageRange(hash, in: body) else { return nil }
@@ -66,10 +72,15 @@ public func imageAlt(_ hash: String, in body: String) -> String? {
 
 /// "Insert into Note": `text` as its own paragraph under the line that shows the image.
 public func textInsertion(_ text: String, afterImage hash: String, in body: String) -> TextCommand? {
-    guard !text.isEmpty, let image = imageRange(hash, in: body) else { return nil }
+    imageRange(hash, in: body).flatMap { textInsertion(text, after: $0, in: body) }
+}
+
+/// `text` as its own paragraph under the line holding `reference`.
+public func textInsertion(_ text: String, after reference: NSRange, in body: String) -> TextCommand? {
+    guard !text.isEmpty else { return nil }
     let s = body as NSString
     var end = 0, contentsEnd = 0
-    s.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: image)
+    s.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: reference)
     // A line right below would join the inserted paragraph.
     let joins = end < s.length && s.character(at: end) != 10 && s.character(at: end) != 13
     let insert = "\n\n" + text + (joins ? "\n" : "")

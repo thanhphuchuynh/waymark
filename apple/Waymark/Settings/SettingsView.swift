@@ -1,7 +1,7 @@
 import SwiftUI
 import WaymarkKit
 
-enum SettingsTab: String { case general, editor, sync, spotlight, agents, export }
+enum SettingsTab: String { case general, editor, recording, sync, spotlight, agents, export }
 
 struct SettingsView: View {
     @AppStorage("settingsTab") private var tab = SettingsTab.general.rawValue
@@ -10,6 +10,7 @@ struct SettingsView: View {
         TabView(selection: $tab) {
             GeneralPane().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general.rawValue)
             EditorPane().tabItem { Label("Editor", systemImage: "textformat") }.tag(SettingsTab.editor.rawValue)
+            RecordingPane().tabItem { Label("Recording", systemImage: "mic") }.tag(SettingsTab.recording.rawValue)
             SyncPane().tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag(SettingsTab.sync.rawValue)
             SpotlightPane().tabItem { Label("Spotlight", systemImage: "magnifyingglass") }.tag(SettingsTab.spotlight.rawValue)
             AgentsPane().tabItem { Label("Agents", systemImage: "sparkle") }.tag(SettingsTab.agents.rawValue)

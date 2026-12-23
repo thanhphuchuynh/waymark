@@ -10,6 +10,15 @@ final class EditorController {
     /// The image Quick Look shows (Space on an image).
     var preview: URL?
 
+    /// Starts recording; the card will go where the caret is now.
+    func record(in browser: Browser) {
+        guard let note = browser.openNote, !note.meta.trashed else { return }
+        let id = note.meta.id
+        let shown = textView?.string ?? browser.latestText(for: id) ?? note.body
+        let caret = textView.map { NSMaxRange($0.selectedRange()) } ?? (shown as NSString).length
+        Task { await browser.library.recorder.start(noteId: id, at: caret, in: shown) }
+    }
+
     /// Applies a text command to the note — only when its text has focus, so ⌘B in the title or
     /// search field never edits the body.
     func run(_ make: (String, NSRange) -> TextCommand?) {
@@ -130,7 +139,7 @@ struct StyledEditor: NSViewRepresentable {
         private var images: [String: NSImage] = [:]
         private var loading: Set<String> = []
         private var lengths: [String: TimeInterval] = [:]            // recordings, by hash
-        private var cards: [String: (card: AudioCard, view: NSHostingView<AudioCardView>)] = [:]
+        private var cards: [String: (card: AudioCard, view: RecordingCardView)] = [:]
         private var overlays: [String: ImageOverlay] = [:]
         private var analyses: [String: ImageAnalysis] = [:]
         private var analysing: Set<String> = []
@@ -331,9 +340,9 @@ struct StyledEditor: NSViewRepresentable {
                 seen[card.hash, default: 0] += 1
                 let key = "\(card.hash)#\(seen[card.hash]!)"
                 let old = left.removeValue(forKey: key)
-                let content = AudioCardView(card: card, player: player)
-                let view = old?.view ?? NSHostingView(rootView: content)
-                if old != nil, old?.card != card { view.rootView = content }
+                let view = old?.view ?? RecordingCardView()
+                view.show(RecordingCard(card: card, noteId: parent.noteId, browser: parent.browser, player: player))
+                view.referenceEnd = NSMaxRange(r)
                 if view.superview == nil { tv.addSubview(view) }
                 if view.frame != frame { view.frame = frame }
                 cards[key] = (card, view)
@@ -399,7 +408,7 @@ struct StyledEditor: NSViewRepresentable {
         }
 
         /// Takes card views away; a recording with no card left stops.
-        private func remove(_ gone: [(card: AudioCard, view: NSHostingView<AudioCardView>)]) {
+        private func remove(_ gone: [(card: AudioCard, view: RecordingCardView)]) {
             for g in gone {
                 g.view.removeFromSuperview()
                 if let player = parent.browser?.library.audio, player.current == g.card.hash,

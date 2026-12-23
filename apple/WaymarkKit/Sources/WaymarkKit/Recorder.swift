@@ -160,12 +160,13 @@ public final class Recorder: ObservableObject {
 
     /// Stops, stores the audio (and its transcript, under the note), and removes the files.
     /// On a failure the files stay for recovery at the next launch.
-    public func stop() async throws -> RecordingResult {
+    public func stop(keepTranscript: Bool = true) async throws -> RecordingResult {
         guard let s = session else { throw RecorderError.notRecording }
         session = nil
         s.input.stop()
         let (m4a, live) = s.sink.close()
-        let transcript = await live?.finish()
+        let finished = await live?.finish()
+        let transcript = keepTranscript ? finished : nil
         s.partials?.cancel()
         (isRecording, level) = (false, 0)
 

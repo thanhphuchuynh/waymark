@@ -96,6 +96,7 @@ public actor MediaTextQueue {
             text = try await transcriber.file(file, language: RecordingSettings.language)
         }
         try await library?.run { try $0.setMediaText(noteId: noteId, hash: hash, text: text) }
+        await library?.mediaTextChanged()
     }
 }
 

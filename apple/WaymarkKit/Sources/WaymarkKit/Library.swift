@@ -36,8 +36,14 @@ public final class Library {
     @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
     @ObservationIgnored public private(set) lazy var audio = AudioPlayer { [weak self] in await self?.recording($0) }
+    /// Speech to text for recordings. Set before the first use of `mediaText` or `recorder`.
+    @ObservationIgnored public var transcriber: any Transcriber = Transcribers.system
+    /// The recording under way, if any.
+    @ObservationIgnored public lazy var recorder = RecordingModel(library: self)
+    /// Goes up when recognised text may have changed: views reread it.
+    public private(set) var mediaTextRevision = 0
     /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
-    @ObservationIgnored public private(set) lazy var mediaText = MediaTextQueue(library: self)
+    @ObservationIgnored public private(set) lazy var mediaText = MediaTextQueue(library: self, transcriber: transcriber)
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -75,7 +81,7 @@ public final class Library {
         guard let (dir, keychain, _) = location else { return }
         reopening = true
         defer { reopening = false }
-        await inFlight?.value
+        _ = await inFlight?.value
         store?.shutdown()
         store = nil  // the last reference: the old session lets go of the vault lock
         location = (dir, keychain, options)
@@ -152,7 +158,7 @@ public final class Library {
 
     public func syncNow() async {
         syncing = true
-        await inFlight?.value  // a timer's round already running: this one after it
+        _ = await inFlight?.value  // a timer's round already running: this one after it
         if case .failure(let e) = await round({ _ = try $0.syncNow() }) { lastError = String(describing: e) }
         await refresh()
         syncing = false
@@ -186,7 +192,7 @@ public final class Library {
     /// line as usual, never as an alert; with no key (the phone was locked as the vault
     /// opened) there's nothing to do.
     public func syncRound() async {
-        await inFlight?.value  // a tick's round may have started before the last save
+        _ = await inFlight?.value  // a tick's round may have started before the last save
         guard canSync else { return }
         await round { _ = try $0.syncNow() }
     }
@@ -239,8 +245,16 @@ public final class Library {
         for w in browsers { await w.browser?.flush() }
     }
 
+    func mediaTextChanged() { mediaTextRevision += 1 }
+
+    /// The app itself changed the note: every window showing it offers the new text now.
+    func noteReplaced(_ id: String) async {
+        for w in browsers { await w.browser?.offerReload(id) }
+    }
+
     fileprivate func changed(id: String?, source: ChangeSource) async {
         await refresh()
+        if source == .sync { mediaTextChanged() }
         for w in browsers { await w.browser?.externalChange(id) }
         // Notes from another device may hold images nobody has read yet.
         if source == .sync { Task(priority: .utility) { await mediaText.backfill() } }

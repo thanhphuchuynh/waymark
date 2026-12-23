@@ -46,6 +46,15 @@ public enum Transcribers {
 
     public static func available(language: String) async -> Availability { await system.available(language: language) }
 
+    /// The languages to choose from, by name.
+    public static func languages() async -> [String] {
+        var found = SFSpeechRecognizer.supportedLocales().map { $0.identifier(.bcp47) }
+        if #available(macOS 26, iOS 26, *), SpeechTranscriber.isAvailable {
+            found = await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }
+        }
+        return Set(found).sorted { RecordingSettings.name(of: $0) < RecordingSettings.name(of: $1) }
+    }
+
     /// Asks for speech recognition (only from a Record or Transcribe button, never at launch).
     public static func requestPermission() async -> Bool {
         await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) } }

@@ -23,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         PreviewFile.clear()
         let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
+        #if DEBUG
+        if CommandLine.arguments.contains("-fakeRecorder") { useFakeRecorder() }
+        #endif
         Task {
             await library.open(dataDir: dir, keychain: keychain)
             await library.mediaText.backfill()  // images imported or synced without text
@@ -40,8 +43,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    #if DEBUG
+    /// A synthesized tone in place of the microphone, and made-up words in place of speech recognition.
+    @MainActor private func useFakeRecorder() {
+        library.transcriber = FakeTranscriber(text: "Hello from the fake recorder. These words are made up. Click any word to jump there.")
+        library.recorder = RecordingModel(library: library, input: { ToneInput() }, microphoneAllowed: { true },
+                                          requestPermission: { true })
+    }
+    #endif
+
     /// Saves queued typing and titles in every window first, then the core's buffers.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if library.recorder.state == .recording {
+            let alert = NSAlert()
+            alert.messageText = "Stop recording and quit?"
+            alert.informativeText = "The recording is saved in its note first."
+            alert.addButton(withTitle: "Stop and Quit")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
+        }
         var replied = false
         let finish = {
             guard !replied else { return }
@@ -51,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         Task { @MainActor in
+            await library.recorder.stop()   // or waits for a stop under way
             await library.drain()
             finish()
         }

@@ -85,7 +85,7 @@ func body(_ lib: Library, _ id: String) async throws -> String {
     let id = try #require(b.selectedNoteId)
     _ = try await lib.run { try $0.setTitle(id: id, title: "from an agent") }
     lib.listener.noteChanged(id: id, source: .agent)
-    for _ in 0..<50 where b.visibleNotes.first?.meta.title != "from an agent" { try await Task.sleep(for: .milliseconds(20)) }
+    for _ in 0..<50 where b.openNote?.meta.title != "from an agent" { try await Task.sleep(for: .milliseconds(20)) }
     #expect(b.visibleNotes.first?.meta.title == "from an agent")
     #expect(b.openNote?.meta.title == "from an agent")
 }
