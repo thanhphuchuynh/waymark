@@ -1,9 +1,13 @@
 //! The Swift-facing surface: UniFFI objects and records over `waymark-core` and
 //! `waymark-runtime`. Conversion and locking only; the rules live in those crates.
+use std::collections::HashMap;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use waymark_core::import::{self, apple_notes};
 use waymark_core::{MetaPatch, Status, TextChange, Vault};
 use waymark_runtime::{OpenError, Options, Runtime, Source};
 
@@ -24,6 +28,9 @@ pub enum WaymarkError {
     Sync { message: String },
     #[error("{message}")]
     Io { message: String },
+    /// macOS (or file permissions) refused a read: Full Disk Access is needed.
+    #[error("{message}")]
+    PermissionDenied { message: String },
 }
 
 impl From<waymark_core::Error> for WaymarkError {
@@ -33,6 +40,11 @@ impl From<waymark_core::Error> for WaymarkError {
             E::NotFound(m) => WaymarkError::NotFound { message: m },
             E::Invalid(m) => WaymarkError::Invalid { message: m },
             E::Locked(_) => WaymarkError::VaultInUse,
+            E::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                WaymarkError::PermissionDenied {
+                    message: e.to_string(),
+                }
+            }
             other => WaymarkError::Io {
                 message: other.to_string(),
             },
@@ -315,6 +327,8 @@ pub struct SessionOptions {
 pub struct Session {
     rt: Arc<Runtime>,
     vault: Arc<Mutex<Vault>>,
+    /// Scanned imports by id. Locked before the vault, never after it.
+    scans: Mutex<HashMap<u64, Scan>>,
 }
 
 impl Session {
@@ -372,6 +386,7 @@ impl Session {
         Ok(Arc::new(Session {
             vault: rt.vault(),
             rt,
+            scans: Default::default(),
         }))
     }
 
@@ -771,6 +786,288 @@ impl Session {
         self.rt
             .export_stop_mirror()
             .map_err(|m| WaymarkError::Io { message: m })
+    }
+}
+
+// Imports. A scan stays here (by id) so note bodies don't cross to Swift and back.
+
+struct Scan {
+    items: Vec<import::ImportItem>,
+    locked: u32,
+    trashed: u32,
+    commit_message: &'static str,
+    /// Made by the first `import_one`: it remembers the notebooks it created.
+    session: Option<import::ImportSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImportIssue {
+    pub note_title: String,
+    pub message: String,
+    pub note_id: Option<String>,
+}
+
+impl From<import::ImportIssue> for ImportIssue {
+    fn from(i: import::ImportIssue) -> Self {
+        ImportIssue {
+            note_title: i.note_title,
+            message: i.message,
+            note_id: i.note_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImportPreview {
+    pub notes: u32,
+    pub notebooks: u32,
+    pub images: u32,
+    pub recordings: u32,
+    pub tags: u32,
+    pub already_imported: u32,
+    pub skipped_locked: u32,
+    pub trashed_available: u32,
+    pub possible_duplicates: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AccountRecord {
+    pub id: String,
+    pub name: String,
+    pub note_count: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ScanRecord {
+    pub scan_id: u64,
+    /// How many notes `import_one` takes (indexes `0..count`).
+    pub count: u32,
+    pub issues: Vec<ImportIssue>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AppleNotesScanRecord {
+    pub scan: ScanRecord,
+    pub accounts: Vec<AccountRecord>,
+    /// Titles of password-protected notes, which are skipped.
+    pub locked: Vec<String>,
+    pub unsupported_version: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ImportOptionsRecord {
+    #[uniffi(default = Some("From Apple Notes"))]
+    pub root_name: Option<String>,
+    #[uniffi(default = true)]
+    pub keep_dates: bool,
+    #[uniffi(default = false)]
+    pub include_trashed: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ImportAttachmentRecord {
+    /// None when the file wasn't found, or the core already holds its bytes.
+    pub path: Option<String>,
+    pub is_image: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum WriteOutcomeRecord {
+    Created {
+        note_id: String,
+        issues: Vec<ImportIssue>,
+    },
+    AlreadyImported,
+    Failed {
+        issue: ImportIssue,
+    },
+}
+
+/// A new owner-only temp folder, removed on drop: the copy of Apple Notes' store goes here.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> std::io::Result<Self> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!("waymark-notes-{}-{nanos}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // Not recursive: fails if something is already there.
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(TempDir(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Session {
+    fn scans(&self) -> MutexGuard<'_, HashMap<u64, Scan>> {
+        self.scans.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn keep(&self, scan: Scan, issues: Vec<import::ImportIssue>) -> ScanRecord {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let scan_id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let count = scan.items.len() as u32;
+        self.scans().insert(scan_id, scan);
+        ScanRecord {
+            scan_id,
+            count,
+            issues: issues.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+fn no_scan() -> WaymarkError {
+    WaymarkError::NotFound {
+        message: "that import is no longer open".into(),
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Reads a copy of the Notes store in `container`; the copy is deleted before returning.
+    pub fn scan_apple_notes(
+        &self,
+        container: String,
+        include_trashed: bool,
+    ) -> Res<AppleNotesScanRecord> {
+        let container = Path::new(&container);
+        let tmp = TempDir::new().map_err(waymark_core::Error::from)?;
+        let copy = apple_notes::copy_store(container, &tmp.0)?;
+        let opts = apple_notes::ScanOptions { include_trashed };
+        let found = apple_notes::scan(&copy, container, &opts)?;
+        let scan = Scan {
+            items: found.items,
+            locked: found.locked.len() as u32,
+            trashed: found.trashed as u32,
+            commit_message: "import:applenotes",
+            session: None,
+        };
+        Ok(AppleNotesScanRecord {
+            scan: self.keep(scan, found.issues),
+            accounts: found
+                .accounts
+                .into_iter()
+                .map(|a| AccountRecord {
+                    id: a.id,
+                    name: a.name,
+                    note_count: a.note_count as u32,
+                })
+                .collect(),
+            locked: found.locked,
+            unsupported_version: found.unsupported_version,
+        })
+    }
+
+    pub fn scan_markdown_folder(&self, path: String) -> Res<ScanRecord> {
+        let dir = Path::new(&path);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (items, issues) = import::read_markdown_folder(dir, &name.unwrap_or_default())?;
+        let scan = Scan {
+            items,
+            locked: 0,
+            trashed: 0,
+            commit_message: "import:folder",
+            session: None,
+        };
+        Ok(self.keep(scan, issues))
+    }
+
+    pub fn import_preview(&self, scan_id: u64) -> Res<ImportPreview> {
+        let scans = self.scans();
+        let scan = scans.get(&scan_id).ok_or_else(no_scan)?;
+        let p = import::preview(&self.v(), &scan.items, scan.locked as usize);
+        Ok(ImportPreview {
+            notes: p.notes as u32,
+            notebooks: p.notebooks as u32,
+            images: p.images as u32,
+            recordings: p.recordings as u32,
+            tags: p.tags as u32,
+            already_imported: p.already_imported as u32,
+            skipped_locked: p.skipped_locked as u32,
+            // The scan's count: trashed notes are only in `items` when asked for.
+            trashed_available: scan.trashed,
+            possible_duplicates: p.possible_duplicates as u32,
+        })
+    }
+
+    pub fn scan_attachments(&self, scan_id: u64, index: u32) -> Res<Vec<ImportAttachmentRecord>> {
+        let scans = self.scans();
+        let item = scans
+            .get(&scan_id)
+            .and_then(|s| s.items.get(index as usize))
+            .ok_or_else(no_scan)?;
+        Ok(item
+            .attachments
+            .iter()
+            .map(|a| ImportAttachmentRecord {
+                path: (a.path.as_ref())
+                    .filter(|_| a.bytes.is_none())
+                    .map(|p| p.to_string_lossy().into_owned()),
+                is_image: a.kind == import::AttachmentKind::Image,
+            })
+            .collect())
+    }
+
+    /// Writes one note. `attachment_bytes[n]` replaces attachment `n`'s file (converted
+    /// images); where None or missing, the core reads the file itself.
+    pub fn import_one(
+        &self,
+        scan_id: u64,
+        index: u32,
+        opts: ImportOptionsRecord,
+        attachment_bytes: Vec<Option<Vec<u8>>>,
+    ) -> Res<WriteOutcomeRecord> {
+        let mut scans = self.scans();
+        let scan = scans.get_mut(&scan_id).ok_or_else(no_scan)?;
+        let mut item = scan
+            .items
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(no_scan)?;
+        for (a, bytes) in item.attachments.iter_mut().zip(attachment_bytes) {
+            a.bytes = bytes.or(a.bytes.take());
+        }
+        let title = item.title.clone();
+        let mut v = self.v();
+        let session = match &mut scan.session {
+            Some(s) => s,
+            none => none.insert(import::ImportSession::new(
+                &mut v,
+                import::ImportOptions {
+                    root_name: opts.root_name,
+                    keep_dates: opts.keep_dates,
+                    include_trashed: opts.include_trashed,
+                    commit_message: scan.commit_message.into(),
+                },
+            )?),
+        };
+        Ok(match session.write(&mut v, item) {
+            Ok(import::WriteOutcome::Created(meta)) => WriteOutcomeRecord::Created {
+                note_id: meta.id,
+                issues: session.issues.drain(..).map(Into::into).collect(),
+            },
+            Ok(import::WriteOutcome::AlreadyImported) => WriteOutcomeRecord::AlreadyImported,
+            Ok(import::WriteOutcome::Failed(i)) => WriteOutcomeRecord::Failed { issue: i.into() },
+            // The title is only known here, so report it with the note instead of throwing.
+            Err(e) => WriteOutcomeRecord::Failed {
+                issue: ImportIssue {
+                    note_title: title,
+                    message: e.to_string(),
+                    note_id: None,
+                },
+            },
+        })
+    }
+
+    pub fn drop_scan(&self, scan_id: u64) {
+        self.scans().remove(&scan_id);
     }
 }
 

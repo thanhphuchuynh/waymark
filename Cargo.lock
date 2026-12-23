@@ -6098,6 +6098,9 @@ dependencies = [
 name = "waymark-ffi"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "prost",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

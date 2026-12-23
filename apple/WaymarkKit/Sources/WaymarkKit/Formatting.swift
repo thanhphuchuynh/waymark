@@ -37,7 +37,7 @@ let thisDevice = "Mac"
 public func describe(_ error: Error) -> String {
     switch error as? WaymarkError {
     case .VaultInUse: "Waymark is open in another app."
-    case .NotFound(let m), .Invalid(let m), .Sync(let m), .Io(let m): m.prefix(1).uppercased() + m.dropFirst()
+    case .NotFound(let m), .Invalid(let m), .Sync(let m), .Io(let m), .PermissionDenied(let m): m.prefix(1).uppercased() + m.dropFirst()
     case nil: error.localizedDescription
     }
 }
