@@ -238,3 +238,30 @@ fn old_index_is_rebuilt() {
     let ix = Index::open(&path).unwrap();
     assert_eq!(ix.changed_since(i64::MAX).unwrap(), vec![id]);
 }
+
+#[test]
+fn found_in_is_set_per_hit_when_many_notes_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let ix = Index::open(&dir.path().join("i.sqlite")).unwrap();
+    // More matches than the 200 returned, a third of each sort.
+    for i in 0..300 {
+        let (body, image, transcript) = match i % 3 {
+            0 => ("needle", "needle in image", ""),
+            1 => ("", "needle in image", "needle said"),
+            _ => ("", "", "needle said"),
+        };
+        let mut m = meta(&format!("n{i}"), "x");
+        m.updated_at = i;
+        ix.upsert(&m, body, image, transcript).unwrap();
+    }
+    let hits = ix.search(&parse_query("needle"), None).unwrap();
+    assert_eq!(hits.len(), 200);
+    for h in hits {
+        let (found_in, snippet) = match h.meta.updated_at % 3 {
+            0 => (None, "needle"),
+            1 => (Some(FoundIn::Image), "needle in image"),
+            _ => (Some(FoundIn::Recording), "needle said"),
+        };
+        assert_eq!((h.found_in, h.snippet.as_str()), (found_in, snippet));
+    }
+}

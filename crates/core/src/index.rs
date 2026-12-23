@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, params, params_from_iter, types::Value};
@@ -286,34 +286,43 @@ impl Index {
     /// Labels the hits where none of the terms (`any`) is in the title or body, and shows
     /// the matching image text or transcript as their snippet.
     fn mark_found_in(&self, hits: &mut [NoteSummary], any: &str) -> Result<()> {
-        // `column` is the FTS column number `snippet()` reads.
-        let matches = |filter: &str, column: u8| -> Result<HashMap<String, String>> {
-            let mut st = self.conn.prepare(&format!(
-                "SELECT id, snippet(notes_fts, {column}, '', '', '…', 24) FROM notes_fts WHERE notes_fts MATCH ?"
-            ))?;
-            let rows = st
-                .query_map([format!("{filter} : ({any})")], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?
-                .collect::<std::result::Result<_, _>>()?;
-            Ok(rows)
-        };
-        let written = matches("{title body}", 2)?;
-        let image = matches("{image_text}", 3)?;
-        let recording = matches("{transcript}", 4)?;
-        for hit in hits {
-            let id = &hit.meta.id;
-            if written.contains_key(id) {
-                continue;
+        let mut st = self
+            .conn
+            .prepare("SELECT id FROM notes_fts WHERE notes_fts MATCH ?")?;
+        let written: HashSet<String> = st
+            .query_map([format!("{{title body}} : ({any})")], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut rest: Vec<&mut NoteSummary> = hits
+            .iter_mut()
+            .filter(|h| !written.contains(&h.meta.id))
+            .collect();
+        // Image first: a hit keeps the first label it gets. `column` is the one `snippet()` reads.
+        for (kind, filter, column) in [
+            (FoundIn::Image, "{image_text}", 3),
+            (FoundIn::Recording, "{transcript}", 4),
+        ] {
+            if rest.is_empty() {
+                break;
             }
-            let found = image
-                .get(id)
-                .map(|s| (FoundIn::Image, s))
-                .or_else(|| recording.get(id).map(|s| (FoundIn::Recording, s)));
-            if let Some((kind, text)) = found {
+            // Only for these ids: `snippet()` is costly on a long text.
+            let mut st = self.conn.prepare(&format!(
+                "SELECT id, snippet(notes_fts, {column}, '', '', '…', 24) FROM notes_fts WHERE notes_fts MATCH ? AND id IN ({})",
+                vec!["?"; rest.len()].join(",")
+            ))?;
+            let matching = format!("{filter} : ({any})");
+            let params =
+                std::iter::once(matching.as_str()).chain(rest.iter().map(|h| h.meta.id.as_str()));
+            let found: HashMap<String, String> = st
+                .query_map(params_from_iter(params), |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            rest.retain_mut(|hit| {
+                let Some(text) = found.get(&hit.meta.id) else {
+                    return true;
+                };
                 hit.found_in = Some(kind);
                 hit.snippet = snippet(text);
-            }
+                false
+            });
         }
         Ok(())
     }
