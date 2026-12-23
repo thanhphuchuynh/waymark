@@ -380,7 +380,7 @@ fn folder_reader_plain_links_to_local_files() {
     );
     assert_eq!(
         n.body,
-        "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC}\n\
+        "photo \u{FFFC}0\u{FFFC} memo \u{FFFC}1\u{FFFC}\n\
          [the [signed] lease](files/Lease.pdf#page=2) [n](files/other.md) [gone](gone.pdf)\n\
          [[files/p.png]] `[c](files/p.png)`"
     );
@@ -464,4 +464,17 @@ fn folder_reader_bangs_and_bracketed_prose() {
     );
     assert_eq!(kinds(&n), [(pdf(), "Lease.pdf")]);
     assert_eq!(n.tags, ["todo"]);
+}
+
+#[test]
+fn folder_reader_link_labels_survive() {
+    let (_d, n) = read_note(
+        "See [the signed floor plan](files/p.png). [](files/p.png)\n\
+         [<img src=\"files/p.png\">](files/p.png)",
+    );
+    assert_eq!(
+        n.body,
+        "See the signed floor plan \u{FFFC}0\u{FFFC}. \u{FFFC}1\u{FFFC}\n\
+         [\u{FFFC}3\u{FFFC}](files/p.png)"
+    );
 }

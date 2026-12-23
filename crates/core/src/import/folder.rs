@@ -348,14 +348,14 @@ fn embed(s: &str, dir: &Path, note_dir: &str, files: &Files, defs: &Definitions)
 }
 
 /// A plain link at the start of `s` to a local file that isn't a note: the attachment, and the
-/// bytes to replace with it (None = keep the text; the attachment only reports the file).
-fn linked_file(
-    s: &str,
+/// label and bytes to replace (None = keep the text; the attachment only reports the file).
+fn linked_file<'a>(
+    s: &'a str,
     dir: &Path,
     note_dir: &str,
     files: &Files,
-    defs: &Definitions,
-) -> Option<(ImportAttachment, Option<usize>)> {
+    defs: &Definitions<'a>,
+) -> Option<(ImportAttachment, Option<(&'a str, usize)>)> {
     let line = &s[..s.find('\n').unwrap_or(s.len())];
     let (label, dest, used) = link(line, defs)?;
     let mut target = local(dest)?;
@@ -367,8 +367,10 @@ fn linked_file(
     found?;
     let what = match kind_of(&target, found)? {
         // A link around a picture stays: replacing it would drop the picture inside.
-        k @ (AttachmentKind::Image | AttachmentKind::Audio) if !label.contains("![") => {
-            return Some((attachment(k, &target, found, dir), Some(used)));
+        k @ (AttachmentKind::Image | AttachmentKind::Audio)
+            if !label.contains("![") && !label.to_ascii_lowercase().contains("<img") =>
+        {
+            return Some((attachment(k, &target, found, dir), Some((label, used))));
         }
         AttachmentKind::Image => "Image".into(),
         AttachmentKind::Audio => "Recording".into(),
@@ -448,7 +450,12 @@ fn scan_body(
         {
             let n = attachments.len();
             attachments.push(a);
-            if let Some(used) = used {
+            if let Some((label, used)) = used {
+                // The link's words stay, in front of what it pointed to.
+                if !label.is_empty() {
+                    body.push_str(label);
+                    body.push(' ');
+                }
                 body.push_str(&format!("\u{FFFC}{n}\u{FFFC}"));
                 i += used;
                 prev = ')';
