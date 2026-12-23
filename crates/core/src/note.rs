@@ -222,7 +222,7 @@ impl NoteDoc {
     }
 
     /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
-    /// other edits were merged since: they are applied on a fork at `base` and merged back.
+    /// the body was edited since: they are applied on a fork at `base` and merged back.
     /// Returns the version matching the editor's text afterwards.
     pub fn apply_changes_at(
         &mut self,
@@ -231,24 +231,24 @@ impl NoteDoc {
         now: i64,
     ) -> Result<String> {
         let base = base.map(parse_version).transpose()?;
-        match base {
-            Some(f) if f != self.doc.oplog_frontiers() => {
-                let mut fork = NoteDoc {
-                    doc: self.doc.fork_at(&f).map_err(loro_err)?,
-                };
+        if let Some(f) = base.filter(|f| *f != self.doc.oplog_frontiers()) {
+            let mut fork = NoteDoc {
+                doc: self.doc.fork_at(&f).map_err(loro_err)?,
+            };
+            // Same body (only recognised text, the title, tags... moved): the offsets still fit,
+            // and the current version goes back, so the editor's next edit needs no fork.
+            if fork.body() != self.body() {
                 fork.apply_changes(changes, now)?;
                 let updates = fork
                     .doc
                     .export(ExportMode::updates(&self.doc.oplog_vv()))
                     .map_err(loro_err)?;
                 self.doc.import(&updates).map_err(loro_err)?;
-                Ok(fork.version())
-            }
-            _ => {
-                self.apply_changes(changes, now)?;
-                Ok(self.version())
+                return Ok(fork.version());
             }
         }
+        self.apply_changes(changes, now)?;
+        Ok(self.version())
     }
 
     /// The body as it was at `version` ("" = before the note existed).
@@ -367,5 +367,29 @@ fn as_i64(v: LoroValue) -> Option<i64> {
     match v {
         LoroValue::I64(i) => Some(i),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Forking to apply an edit leaves a new peer in the history, and syncs it everywhere.
+    #[test]
+    fn edit_after_media_write_does_not_fork() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.set_body("hello", 0);
+        let before = n.version();
+        n.set_media_text(&"a".repeat(64), &MediaText::Image { lines: vec![] });
+        let peers = n.doc.oplog_vv().len();
+        let typed = TextChange {
+            from: 5,
+            to: 5,
+            insert: " world".into(),
+        };
+        let version = n.apply_changes_at(&[typed], Some(&before), 1).unwrap();
+        assert_eq!(n.body(), "hello world");
+        assert_eq!(n.doc.oplog_vv().len(), peers);
+        assert_eq!(version, n.version());
     }
 }
