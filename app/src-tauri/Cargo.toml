@@ -20,6 +20,8 @@ waymark-core = { path = "../../crates/core" }
 tauri-plugin-dialog = "2"
 waymark-runtime = { path = "../../crates/runtime" }
 tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+iana-time-zone = "0.1"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

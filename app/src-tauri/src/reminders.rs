@@ -1,0 +1,231 @@
+//! Posts a system notification when a reminder falls due. Done and Snooze stay in the app's list.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri_plugin_notification::NotificationExt;
+use waymark_core::NoteSummary;
+
+use crate::commands::VaultState;
+
+/// Where notifications go; tests use a fake.
+trait Notify {
+    fn post(&self, title: &str, body: &str);
+}
+
+impl<R: Runtime> Notify for AppHandle<R> {
+    fn post(&self, title: &str, body: &str) {
+        if let Err(e) = self.notification().builder().title(title).body(body).show() {
+            eprintln!("waymark: could not post a notification: {e}");
+        }
+    }
+}
+
+/// The due occurrences not in `seen` yet, which are added to it.
+fn due_to_notify(notes: &[NoteSummary], seen: &mut HashSet<String>) -> Vec<(NoteSummary, String)> {
+    let mut new = vec![];
+    for n in notes {
+        let Some(r) = &n.reminder else { continue };
+        // A delivered occurrence that is ahead again was snoozed: it fires once more.
+        if let Some(next) = &r.next_key {
+            seen.remove(next);
+        }
+        if let Some(key) = r.due_key.as_ref().filter(|k| seen.insert((*k).clone())) {
+            new.push((n.clone(), key.clone()));
+        }
+    }
+    new
+}
+
+fn launch_summary(notes: &[NoteSummary]) -> Option<String> {
+    let overdue = notes
+        .iter()
+        .filter(|n| n.reminder.as_ref().is_some_and(|r| r.due_key.is_some()))
+        .count();
+    match overdue {
+        0 => None,
+        1 => Some("1 reminder is overdue".into()),
+        n => Some(format!("{n} reminders are overdue")),
+    }
+}
+
+/// At launch, what is already due gets one summary; after that each occurrence gets its own.
+/// That is also why a restart can't repeat one, without storing what was delivered.
+fn tick(notes: &[NoteSummary], seen: &mut HashSet<String>, launch: bool, out: &impl Notify) {
+    let due = due_to_notify(notes, seen);
+    if launch {
+        if let Some(summary) = launch_summary(notes) {
+            out.post("Waymark", &summary);
+        }
+        return;
+    }
+    for (n, _) in due {
+        let title = match n.meta.title.as_str() {
+            "" => "Untitled",
+            t => t,
+        };
+        let body = match n.meta.reminder.and_then(|r| r.message) {
+            Some(message) => message,
+            None => n.snippet.chars().take(80).collect(),
+        };
+        out.post(title, &body);
+    }
+}
+
+/// Checks once a minute for the life of the process. Needs the vault to be managed.
+pub fn start<R: Runtime>(app: AppHandle<R>) {
+    std::thread::spawn(move || {
+        let (mut seen, mut launch) = (HashSet::new(), true);
+        loop {
+            let notes = {
+                let vault = app.state::<VaultState>();
+                let mut v = vault.lock().unwrap_or_else(|p| p.into_inner());
+                // Read every time: the device may have moved to another zone.
+                if let Ok(zone) = iana_time_zone::get_timezone() {
+                    let _ = v.set_time_zone(&zone); // an unknown name keeps the last zone
+                }
+                v.list_notes(&Default::default())
+            };
+            match notes {
+                Ok(notes) => {
+                    tick(&notes, &mut seen, launch, &app);
+                    launch = false;
+                }
+                Err(e) => eprintln!("waymark: could not check reminders: {e}"),
+            }
+            let _ = app.emit("waymark://synced", ()); // Overdue and Today move with the clock
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use waymark_core::{Repeat, Vault};
+
+    #[derive(Default)]
+    struct Fake(RefCell<Vec<(String, String)>>);
+
+    impl Notify for Fake {
+        fn post(&self, title: &str, body: &str) {
+            self.0.borrow_mut().push((title.into(), body.into()));
+        }
+    }
+
+    const MINUTE: i64 = 60_000;
+    /// 2027-05-10T12:00Z
+    const NOON: i64 = 1_809_950_400_000;
+
+    fn vault(times: &[&str]) -> (tempfile::TempDir, Vault, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_time_zone("UTC").unwrap();
+        v.set_now_for_tests(Some(NOON));
+        let ids = times
+            .iter()
+            .map(|at| {
+                let id = v.create_note(None).unwrap().id;
+                v.set_reminder(&id, at, "UTC", Repeat::None, None).unwrap();
+                id
+            })
+            .collect();
+        (dir, v, ids)
+    }
+
+    fn live(v: &Vault) -> Vec<NoteSummary> {
+        v.list_notes(&Default::default()).unwrap()
+    }
+
+    #[test]
+    fn new_due_key_notifies_once() {
+        let (_dir, mut v, _) = vault(&["2027-05-10T12:01"]);
+        let mut seen = HashSet::new();
+        assert!(due_to_notify(&live(&v), &mut seen).is_empty());
+        v.set_now_for_tests(Some(NOON + 2 * MINUTE));
+        let due = due_to_notify(&live(&v), &mut seen);
+        assert_eq!(due.len(), 1);
+        assert!(due[0].1.ends_with("/2027-05-10T12:01"));
+        assert!(due_to_notify(&live(&v), &mut seen).is_empty());
+    }
+
+    #[test]
+    fn launch_summary_counts_overdue() {
+        let past = "2027-05-10T11:00";
+        let later = "2027-05-10T13:00";
+        let summary = |times: &[&str]| launch_summary(&live(&vault(times).1));
+        assert_eq!(
+            summary(&[past, past, later]).as_deref(),
+            Some("2 reminders are overdue")
+        );
+        assert_eq!(summary(&[past]).as_deref(), Some("1 reminder is overdue"));
+        assert_eq!(summary(&[later]), None);
+    }
+
+    #[test]
+    fn seeded_keys_do_not_notify() {
+        // What a restart sees: the reminder was due (and maybe already posted) before.
+        let (_dir, v, _) = vault(&["2027-05-10T11:00"]);
+        let (mut seen, out) = (HashSet::new(), Fake::default());
+        tick(&live(&v), &mut seen, true, &out);
+        tick(&live(&v), &mut seen, false, &out);
+        assert_eq!(
+            *out.0.borrow(),
+            [("Waymark".to_string(), "1 reminder is overdue".to_string())]
+        );
+    }
+
+    #[test]
+    fn posts_title_and_message_or_snippet() {
+        let (_dir, mut v, ids) = vault(&["2027-05-10T12:01", "2027-05-10T12:01"]);
+        v.set_title(&ids[0], "Bins").unwrap();
+        v.set_reminder(
+            &ids[0],
+            "2027-05-10T12:01",
+            "UTC",
+            Repeat::None,
+            Some("Out!"),
+        )
+        .unwrap();
+        let body = "x".repeat(100);
+        v.apply_edit(
+            &ids[1],
+            &[waymark_core::TextChange {
+                from: 0,
+                to: 0,
+                insert: body,
+            }],
+        )
+        .unwrap();
+        let (mut seen, out) = (HashSet::new(), Fake::default());
+        tick(&live(&v), &mut seen, true, &out);
+        v.set_now_for_tests(Some(NOON + 2 * MINUTE));
+        tick(&live(&v), &mut seen, false, &out);
+        let mut posted = out.0.take();
+        posted.sort();
+        assert_eq!(
+            posted,
+            [
+                ("Bins".to_string(), "Out!".to_string()),
+                ("Untitled".to_string(), "x".repeat(80)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_snoozed_reminder_notifies_again() {
+        let (_dir, mut v, ids) = vault(&["2027-05-10T12:01"]);
+        let (mut seen, out) = (HashSet::new(), Fake::default());
+        tick(&live(&v), &mut seen, true, &out);
+        v.set_now_for_tests(Some(NOON + 2 * MINUTE));
+        tick(&live(&v), &mut seen, false, &out);
+        v.snooze_reminder(&ids[0], NOON + 10 * MINUTE).unwrap();
+        tick(&live(&v), &mut seen, false, &out);
+        v.set_now_for_tests(Some(NOON + 11 * MINUTE));
+        tick(&live(&v), &mut seen, false, &out);
+        tick(&live(&v), &mut seen, false, &out);
+        assert_eq!(out.0.borrow().len(), 2);
+    }
+}
