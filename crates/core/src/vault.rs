@@ -141,6 +141,11 @@ impl Vault {
             }
         }
         ids.retain(|id| !locked.contains(id));
+        for id in &ids {
+            // Finishes a Remove Lock cut short after the record was removed.
+            v.store.delete_locked(id)?;
+            v.store.remove_pending(id)?;
+        }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
         } else {
@@ -162,8 +167,19 @@ impl Vault {
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
+        self.index_locked_notes()
+    }
+
+    /// Rewrites every locked note's row from its record. A row that still held a note's text
+    /// (locked elsewhere, or a lock cut short) is scrubbed out of the index file too.
+    pub(crate) fn index_locked_notes(&self) -> Result<()> {
+        let mut stale = false;
         for id in self.workspace.locked_ids() {
+            stale |= self.index.row_locked(&id)? == Some(false);
             self.index_locked(&id)?;
+        }
+        if stale {
+            self.index.scrub()?;
         }
         Ok(())
     }
@@ -200,7 +216,7 @@ impl Vault {
     }
 
     /// Where the note's metadata is edited: its record when locked, else the note.
-    fn fields(&mut self, id: &str) -> Result<MetaFields> {
+    pub(crate) fn fields(&mut self, id: &str) -> Result<MetaFields> {
         match self.workspace.locked_fields(id) {
             Some(f) => Ok(f),
             None => Ok(self.doc(id)?.fields()),
@@ -247,20 +263,19 @@ impl Vault {
             }
         }
         // Always: cheap, and a row left from before the note was locked may hold its text.
-        for id in &locked {
-            self.index_locked(id)?;
-        }
-        Ok(())
+        self.index_locked_notes()
     }
 
     /// A locked note's document with its sealed pending entries merged, read with its key.
     pub(crate) fn read_locked_doc(&self, id: &str) -> Result<NoteDoc> {
         let key = self.locked_key(id)?;
-        let sealed = self
-            .store
-            .read_locked(id)?
-            .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
-        let doc = NoteDoc::from_snapshot(&open(key, &locked_aad(id), &sealed)?)?;
+        let snapshot = match self.store.read_locked(id)? {
+            Some(sealed) => open(key, &locked_aad(id), &sealed)?,
+            // Locked elsewhere and not sealed here yet: the plain file is the full copy, and the
+            // next save seals it.
+            None => self.store.read_note(id)?,
+        };
+        let doc = NoteDoc::from_snapshot(&snapshot)?;
         merge_sealed_pending(&self.store, key, id, &doc)?;
         Ok(doc)
     }
@@ -328,6 +343,7 @@ impl Vault {
         let merged = merge_sealed_pending(&self.store, key, id, doc)?;
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;
+        self.store.delete_note(id)?; // a plain copy it was opened from
         self.save_workspace()?;
         for path in merged {
             let _ = std::fs::remove_file(path); // in the sealed file now; a leftover merges again

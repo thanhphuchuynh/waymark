@@ -527,3 +527,71 @@ fn lock_without_unlocked_key_refused() {
     assert!(dir.path().join("notes").join(format!("{id}.loro")).exists());
     assert!(!v.note(&id).unwrap().0.locked);
 }
+
+#[test]
+fn a_locked_note_without_its_sealed_file_opens_from_the_plain_one() {
+    // As sync leaves it on a device with the key: the record came, the sealed file didn't.
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let notes = dir.path().join("notes");
+    let plain = std::fs::read(notes.join(format!("{id}.loro"))).unwrap();
+    v.lock_note(&id).unwrap();
+    drop(v);
+    std::fs::remove_file(notes.join(format!("{id}.locked"))).unwrap();
+    std::fs::write(notes.join(format!("{id}.loro")), plain).unwrap();
+
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(
+        notes.join(format!("{id}.loro")).exists(),
+        "the only full copy stays"
+    );
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    v.apply_edit(&id, &ins("more ")).unwrap();
+    v.flush().unwrap();
+    assert!(
+        !notes.join(format!("{id}.loro")).exists(),
+        "sealed now, the plain copy goes"
+    );
+    let mut v = reopen(dir.path(), v);
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "more the zanzibar body");
+}
+
+#[test]
+fn undo_of_an_agent_due_date_on_a_locked_note_changes_the_record() {
+    let (_d, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "Plans").unwrap();
+    let args = serde_json::json!({ "id": id, "date": "2027-01-05" });
+    tools::call(&mut v, "set_due", &args).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_eq!(v.note(&id).unwrap().0.due.as_deref(), Some("2027-01-05"));
+    v.undo_agent_edit(&id).unwrap();
+    assert_eq!(v.note(&id).unwrap().0.due, None);
+    let listed = v.list_notes(&NoteFilter::default()).unwrap();
+    assert_eq!(listed[0].meta.due, None);
+}
+
+#[test]
+fn a_remove_lock_cut_short_leaves_no_sealed_files() {
+    let (dir, mut v, id) = locked_note();
+    let notes = dir.path().join("notes");
+    let sealed = std::fs::read(notes.join(format!("{id}.locked"))).unwrap();
+    v.remove_lock(&id).unwrap();
+    drop(v);
+    // As a crash between saving the workspace and deleting the sealed files leaves it.
+    std::fs::write(notes.join(format!("{id}.locked")), sealed).unwrap();
+    Store::open(dir.path())
+        .unwrap()
+        .add_pending(&id, PendingKind::Sealed, b"sealed bytes")
+        .unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(!notes.join(format!("{id}.locked")).exists());
+    assert!(!dir.path().join("pending").join(&id).exists());
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}

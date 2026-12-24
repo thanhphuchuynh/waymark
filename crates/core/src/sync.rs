@@ -611,6 +611,8 @@ impl Vault {
                 .map_err(|e| Error::Loro(e.to_string()))?;
             if self.workspace.doc().oplog_vv() != before {
                 self.save_workspace()?;
+                // Records may have come or changed: locked rows lose their text, get new titles.
+                self.index_locked_notes()?;
                 touched.push(k.clone());
             }
         }

@@ -170,7 +170,7 @@ impl Vault {
             .iter()
             .map(|e| Ok((doc.meta_at(&e.before)?, doc.meta_at(&e.after)?)))
             .collect::<Result<Vec<_>>>()?;
-        let meta = doc.meta();
+        let meta = self.meta_of(id)?; // a locked note's is in its record
         let reminder = unwind(&meta.reminder, &edits, |m| &m.reminder);
         let due = unwind(&meta.due, &edits, |m| &m.due);
         Ok((meta, reminder, due))
@@ -275,14 +275,17 @@ impl Vault {
         };
         let created = self.agent_edits(id)?[0].before.is_empty();
         let (meta, reminder, due) = self.without_agent_meta(id)?;
-        let doc = self.doc(id)?;
+        let f = self.fields(id)?;
         // A note in Trash gets no reminder back.
         if reminder != meta.reminder && !meta.trashed {
-            doc.set_reminder(reminder.as_ref(), now_ms());
+            f.set_reminder(reminder.as_ref(), now_ms());
         }
         if due != meta.due {
-            doc.set_due(due.as_deref(), now_ms());
+            f.set_due(due.as_deref(), now_ms());
         }
+        // Commits the note's own fields; a locked note's record is saved with it by `save`.
+        self.workspace.doc().commit();
+        let doc = self.doc(id)?;
         doc.set_body(&text, now_ms());
         doc.review_agent_edits();
         if created && text.trim().is_empty() {

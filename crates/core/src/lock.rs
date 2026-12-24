@@ -199,8 +199,10 @@ impl Vault {
         if saved.is_err() {
             self.keep_sealed();
         }
-        let ws = &self.workspace;
-        self.notes.retain(|id, _| !ws.is_locked(id));
+        let (ws, dirty) = (&self.workspace, &self.dirty);
+        // ponytail: a dirty one stays open only when it had no key to be sealed with.
+        self.notes
+            .retain(|id, _| !ws.is_locked(id) || dirty.contains(id));
         self.unlocked.clear();
         saved
     }
@@ -218,22 +220,25 @@ impl Vault {
             if self.save(&id).is_ok() {
                 continue;
             }
-            self.dirty.remove(&id);
-            let Some(key) = self
-                .workspace
-                .locked_key_id(&id)
-                .and_then(|k| self.key_for(&k))
-            else {
+            let (Some(key), Some(doc)) = (
+                self.workspace
+                    .locked_key_id(&id)
+                    .and_then(|k| self.key_for(&k)),
+                self.notes.get(&id),
+            ) else {
+                // No key to seal it with: stays dirty, and its document stays open.
+                self.dirty.insert(id);
                 continue;
             };
-            let sealed = seal(key, &locked_aad(&id), &self.notes[&id].snapshot());
+            let sealed = seal(key, &locked_aad(&id), &doc.snapshot());
             if self
                 .store
                 .add_pending(&id, PendingKind::Sealed, &sealed)
                 .is_err()
             {
-                self.held_sealed.insert(id, sealed);
+                self.held_sealed.insert(id.clone(), sealed);
             }
+            self.dirty.remove(&id);
         }
     }
 
@@ -261,6 +266,8 @@ impl Vault {
         // plain (a stray sealed file), or locked with a plain file that the next open deletes.
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &snapshot))?;
+        // Before the record: harmless if the lock then fails, and never missed if it succeeds.
+        self.forget_exported(id, true)?;
         let recorded = self.change_workspace(|w| {
             let record = w.new_locked(id, &key_id);
             fields.copy_into(&record);
@@ -270,10 +277,10 @@ impl Vault {
             let _ = self.store.delete_locked(id);
             return Err(e);
         }
-        self.store.delete_note(id)?;
-        self.forget_exported(id, true)?;
-        self.index_locked(id)?;
-        self.index.scrub()?;
+        // Locked now. What's left is redone at the next open if it fails here: the plain file
+        // goes, and a row still holding text is rewritten and scrubbed.
+        let _ = self.store.delete_note(id);
+        let _ = self.index_locked(id).and_then(|_| self.index.scrub());
         Ok(self.locked_meta(id).expect("just locked"))
     }
 
@@ -327,5 +334,40 @@ impl Vault {
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
         self.touch_unlocked();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{TextChange, Vault};
+
+    /// A locked note whose key isn't held (its record names another key) keeps its typing.
+    #[test]
+    fn keep_sealed_without_a_key_drops_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.lock_note(&id).unwrap();
+        let typed = TextChange {
+            from: 0,
+            to: 0,
+            insert: "kept".into(),
+        };
+        v.apply_edit(&id, &[typed]).unwrap();
+        let real = v.workspace.locked_key_id(&id).unwrap();
+        let record = |v: &Vault, key: &str| {
+            let f = v.workspace.locked_fields(&id).unwrap();
+            f.meta.insert("key_id", key).unwrap();
+            v.workspace.doc().commit();
+        };
+        record(&v, "ffffffffffffffff");
+        assert!(v.lock_now().is_err());
+        assert!(v.has_unsaved());
+        assert_eq!(v.notes[&id].body(), "kept");
+        record(&v, &real);
+        v.unlock("open sesame").unwrap();
+        v.flush().unwrap();
+        assert_eq!(v.note(&id).unwrap().1, "kept");
     }
 }

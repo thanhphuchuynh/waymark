@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use jiff::ToSpan;
-use rusqlite::{Connection, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
 use crate::query::Query;
 use crate::reminder::date_in;
@@ -210,6 +210,17 @@ impl Index {
             "INSERT INTO notes_fts(notes_fts) VALUES('optimize'); PRAGMA wal_checkpoint(TRUNCATE);",
         )?;
         Ok(())
+    }
+
+    /// Whether the note's row is a locked note's; `None` without a row.
+    pub fn row_locked(&self, id: &str) -> Result<Option<bool>> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT meta_json FROM notes WHERE id = ?", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(json.map(|j| serde_json::from_str::<NoteMeta>(&j).is_ok_and(|m| m.locked)))
     }
 
     /// Every note's body (live and trashed): used to find which images are still referenced.

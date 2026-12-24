@@ -102,6 +102,8 @@ impl NoteDoc {
         }
     }
 
+    /// The document's own metadata. Stale for a locked note, whose record holds it: read
+    /// `Vault::meta_of` there.
     pub fn meta(&self) -> NoteMeta {
         let id = field(&self.doc.get_map("meta").get_value(), "id").and_then(as_str);
         self.fields().meta(&id.unwrap_or_default())

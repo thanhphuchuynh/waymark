@@ -895,3 +895,60 @@ fn personal_flag_and_setting_sync() {
     assert!(t.b.notebooks()[0].personal);
     assert!(t.b.agents_see_personal());
 }
+
+#[test]
+fn a_note_locked_elsewhere_leaves_no_text_in_the_index() {
+    let mut t = two();
+    t.a.set_up_lock("open sesame", None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "Plans").unwrap();
+    t.a.apply_edit(&id, &ins(0, "zanzibar")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.search("zanzibar").unwrap().len(), 1);
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.search("zanzibar").unwrap().is_empty());
+    let hits = t.b.search("plans").unwrap();
+    assert_eq!((hits.len(), hits[0].snippet.as_str()), (1, "Locked"));
+    let index = Store::open(t._d[1].path()).unwrap().index_path();
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+            assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "index{ext}");
+        }
+    }
+}
+
+#[test]
+fn a_lock_learned_while_closed_leaves_no_text_in_the_index() {
+    let mut t = two();
+    t.a.set_up_lock("open sesame", None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "zanzibar")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.lock_note(&id).unwrap();
+    // B is closed; its workspace learns of the lock without B reindexing (as a crash in
+    // lock_note after the record was saved leaves it).
+    let spare = tempfile::tempdir().unwrap();
+    drop(std::mem::replace(
+        &mut t.b,
+        Vault::open(spare.path()).unwrap(),
+    ));
+    let b_dir = t._d[1].path();
+    std::fs::copy(
+        t._d[0].path().join("workspace.loro"),
+        b_dir.join("workspace.loro"),
+    )
+    .unwrap();
+    let b = Vault::open(b_dir).unwrap();
+    assert!(b.search("zanzibar").unwrap().is_empty());
+    drop(b);
+    let index = Store::open(b_dir).unwrap().index_path();
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+            assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "index{ext}");
+        }
+    }
+}
