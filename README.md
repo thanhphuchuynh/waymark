@@ -96,7 +96,7 @@ A **reminder** tells you when to come back to a note. A **due date** says which 
 
 **Travelling.** A reminder keeps its clock time in the time zone where you set it, also across daylight-saving changes. Elsewhere it is shown, and fires, converted: 18:00 set in Berlin shows as 12:00 in New York. A due date is just a day.
 
-**Done and Snooze.** The **Reminders** list in the sidebar has Overdue, Today and Upcoming. Done and Snooze (10 minutes, 1 hour, tomorrow 09:00) are on its rows (Mac: right-click; iPhone: swipe or press and hold) and, on the Mac and iPhone, on the notification. Done finishes one occurrence, so a repeating reminder carries on. Both sync: a Done on one device stops that occurrence on the others, and takes its notification down once they have synced and Waymark has run there.
+**Done and Snooze.** The **Reminders** list in the sidebar has Overdue, Today and Upcoming. Done and Snooze (10 minutes, 1 hour, tomorrow 09:00) are on its rows (Mac: right-click; iPhone: swipe) and, on the Mac and iPhone, on the notification. Done finishes one occurrence, so a repeating reminder carries on. Both sync: a Done on one device stops that occurrence on the others, and takes its notification down once they have synced and Waymark has run there.
 
 **Missed reminders** stay under Overdue until you act on them. Only the newest missed occurrence is listed, with "missed N times" for the older ones. When Waymark starts (and, on the Mac and iPhone, on waking or returning to it) one notification says how many are overdue.
 
@@ -106,7 +106,7 @@ A **reminder** tells you when to come back to a note. A **due date** says which 
 
 **Search** with `due:overdue`, `due:today`, `due:week` (the 6 days after today), `due:any`, `due:none`, and `remind:overdue`, `remind:today`, `remind:upcoming`, `remind:any`.
 
-**Agents** can use `set_reminder`, `clear_reminder` and `set_due`; search results and note reading show both. An agent's change marks the note, is listed for review, and can be undone.
+**Agents** can use `set_reminder`, `clear_reminder` and `set_due`; search results and note reading show both. An agent's change marks the note. In the Mac and iPhone apps it is also listed for review and can be undone; the Windows and Linux app has no review or Undo.
 
 ### Known limits of reminders
 
