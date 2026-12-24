@@ -232,8 +232,12 @@ public final class Library {
         await refresh()
     }
 
-    public func createNotebook(name: String, parent: String?) async {
-        await act { _ = try $0.createNotebook(name: name, parent: parent) }
+    /// `personal`: in the Personal section (top level only: a child takes its parent's).
+    public func createNotebook(name: String, parent: String?, personal: Bool = false) async {
+        await act {
+            let id = try $0.createNotebook(name: name, parent: parent)
+            if personal { try $0.setNotebookPersonal(id: id, personal: true) }
+        }
     }
     public func renameNotebook(id: String, name: String) async { await act { try $0.renameNotebook(id: id, name: name) } }
     public func moveNotebook(id: String, parent: String?) async { await act { try $0.moveNotebook(id: id, newParent: parent) } }

@@ -477,6 +477,11 @@ struct AgentsPane: View {
                 Text("Agents can reach Waymark while it’s open.")
                 Text("When Waymark is closed, agents open your notes directly.").foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Let agents see Personal notes", isOn: Binding(
+                    get: { library.agentsSeePersonal },
+                    set: { on in Task { await library.setAgentsSeePersonal(on) } }))
+            }
             Section("Connect Claude Code") {
                 CopyBlock(text: "claude mcp add waymark -- \"\(helper)\"")
             }

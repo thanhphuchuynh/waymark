@@ -22,18 +22,20 @@ struct SidebarView: View {
                     .tag(SidebarItem.reminders)
             }
             Section {
-                OutlineGroup(library.notebooks, children: \.childList) { book in
-                    Label { Text(book.name) } icon: { Image(systemName: "folder").foregroundStyle(.secondary) }
-                        .badge(library.count(.notebook(book.id)))
-                        .tag(SidebarItem.notebook(book.id))
-                        .noteDrop(.notebook(book.id), browser)
-                        .contextMenu {
-                            Button("New Notebook Inside…") { naming = NotebookPrompt(parent: book.id) }
-                            Button("Rename…") { naming = NotebookPrompt(renaming: book) }
-                            Divider()
-                            Button("Delete…", role: .destructive) { deleting = book }
-                        }
-                }
+                Text(library.agentsSeePersonal ? "Agents can see Personal" : "Agents can't see Personal")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .notebookDrop(personal: true)
+                    .contextMenu { newPersonalNotebook }
+                notebookTree(personalNotebooks(library.notebooks), personal: true)
+            } header: {
+                Text("Personal")
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .notebookDrop(personal: true)
+                    .contextMenu { newPersonalNotebook }
+            }
+            Section {
+                notebookTree(workNotebooks(library.notebooks), personal: false)
             } header: {
                 HStack {
                     Text("Notebooks")
@@ -41,6 +43,8 @@ struct SidebarView: View {
                     Button { naming = NotebookPrompt(parent: nil) } label: { Image(systemName: "plus") }
                         .buttonStyle(.borderless).help("New notebook")
                 }
+                .contentShape(Rectangle())
+                .notebookDrop(personal: false)
             }
             Section("Statuses") {
                 ForEach(NoteStatus.allCases) { s in
@@ -79,6 +83,27 @@ struct SidebarView: View {
         }
     }
 
+    private var newPersonalNotebook: some View {
+        Button("New Notebook") { naming = NotebookPrompt(parent: nil, personal: true) }
+    }
+
+    /// A section's notebooks. A row takes notes, and notebooks from the other section.
+    private func notebookTree(_ books: [Notebook], personal: Bool) -> some View {
+        OutlineGroup(books, children: \.childList) { book in
+            Label { Text(book.name) } icon: { Image(systemName: "folder").foregroundStyle(.secondary) }
+                .badge(library.count(.notebook(book.id)))
+                .tag(SidebarItem.notebook(book.id))
+                .draggable(book.id)
+                .notebookDrop(personal: personal) { id in await browser.move(note: id, to: .notebook(book.id)) }
+                .contextMenu {
+                    Button("New Notebook Inside…") { naming = NotebookPrompt(parent: book.id) }
+                    Button("Rename…") { naming = NotebookPrompt(renaming: book) }
+                    Divider()
+                    Button("Delete…", role: .destructive) { deleting = book }
+                }
+        }
+    }
+
     private func row(_ item: SidebarItem, _ title: String, _ icon: String) -> some View {
         Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(.secondary) }.badge(library.count(item)).tag(item)
     }
@@ -89,7 +114,7 @@ struct SidebarView: View {
         guard !name.isEmpty else { return }
         Task {
             if let b = p.renaming { await library.renameNotebook(id: b.id, name: name) }
-            else { await library.createNotebook(name: name, parent: p.parent) }
+            else { await library.createNotebook(name: name, parent: p.parent, personal: p.personal) }
         }
     }
 }
@@ -98,7 +123,8 @@ struct NotebookPrompt {
     var parent: String?
     var renaming: Notebook?
     var name = ""
-    init(parent: String?) { self.parent = parent }
+    var personal = false
+    init(parent: String?, personal: Bool = false) { (self.parent, self.personal) = (parent, personal) }
     init(renaming: Notebook) { self.renaming = renaming; name = renaming.name }
     var title: String { renaming == nil ? "New Notebook" : "Rename Notebook" }
 }
@@ -145,6 +171,24 @@ struct SyncStatusView: View {
 }
 
 extension View {
+    /// A notebook dragged in from the other section moves to the top of this one, or out of it.
+    /// Any other id is a note's, for `note`; with none, notes aren't taken.
+    func notebookDrop(personal: Bool, note: ((String) async -> Void)? = nil) -> some View {
+        dropDestination(for: String.self) { ids, _ in
+            var taken = false
+            for id in ids {
+                if let book = findNotebook(id, in: library.notebooks) {
+                    guard book.personal != personal else { continue }
+                    Task { await library.setNotebookPersonal(id, personal) }
+                } else if let note {
+                    Task { await note(id) }
+                } else { continue }
+                taken = true
+            }
+            return taken
+        }
+    }
+
     /// Accepts notes dragged from the list (their ids): moves, sets the status or trashes them.
     func noteDrop(_ target: SidebarItem, _ browser: Browser) -> some View {
         dropDestination(for: String.self) { ids, _ in

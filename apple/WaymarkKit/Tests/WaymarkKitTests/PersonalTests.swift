@@ -28,3 +28,10 @@ import Testing
     try await lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: nil))
     #expect(lib.agentsSeePersonal)
 }
+
+@MainActor @Test func newPersonalNotebookIsInThePersonalSection() async throws {
+    let lib = await openLibrary()
+    await lib.createNotebook(name: "Health", parent: nil, personal: true)
+    #expect(personalNotebooks(lib.notebooks).map(\.name) == ["Health"])
+    #expect(workNotebooks(lib.notebooks).isEmpty)
+}

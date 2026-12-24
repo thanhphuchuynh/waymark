@@ -4,14 +4,15 @@ public enum SidebarItem: Hashable, Sendable {
     case allNotes, inbox, agents, reminders, notebook(String), status(NoteStatus), tag(String), trash
 }
 
+public func findNotebook(_ id: String, in books: [Notebook]) -> Notebook? {
+    for b in books { if b.id == id { return b }; if let f = findNotebook(id, in: b.children) { return f } }
+    return nil
+}
+
 /// `id` and every notebook nested under it.
 public func descendantIds(of id: String, in books: [Notebook]) -> Set<String> {
-    func find(_ list: [Notebook]) -> Notebook? {
-        for b in list { if b.id == id { return b }; if let f = find(b.children) { return f } }
-        return nil
-    }
     func all(_ b: Notebook) -> [String] { [b.id] + b.children.flatMap(all) }
-    return Set(find(books).map(all) ?? [id])
+    return Set(findNotebook(id, in: books).map(all) ?? [id])
 }
 
 public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>) -> Bool {
