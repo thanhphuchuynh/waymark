@@ -504,6 +504,7 @@ struct PhoneEditor: UIViewRepresentable {
                     self?.copyText(of: hash)
                 }
                 if view.superview == nil { tv.addSubview(view) }
+                view.locked = !parent.browser.openNotePreviewAllowed
                 if view.frame != frame { view.frame = frame }
                 view.analysis = analyses[hash]
                 if analyses[hash] == nil { analyse(hash) }
@@ -513,10 +514,11 @@ struct PhoneEditor: UIViewRepresentable {
         }
 
         private func copyText(of hash: String) {
-            let model = ImageViewerModel(library: parent.browser.library, noteId: parent.noteId, hash: hash)
+            let browser = parent.browser
+            let model = ImageViewerModel(library: browser.library, noteId: parent.noteId, hash: hash)
             Task { @MainActor in
                 await model.load()
-                if !model.copyText.isEmpty { UIPasteboard.general.string = model.copyText }
+                if !model.copyText.isEmpty { copyToPasteboard(model.copyText, locked: !browser.openNotePreviewAllowed) }
                 else { UINotificationFeedbackGenerator().notificationOccurred(.error) }
             }
         }

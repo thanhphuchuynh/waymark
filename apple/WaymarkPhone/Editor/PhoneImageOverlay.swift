@@ -12,6 +12,11 @@ final class PhoneImageOverlay: UIImageView, ImageAnalysisInteractionDelegate,
     private let open: () -> Void
     private let copyAll: () -> Void
 
+    /// A locked note's image: no Live Text selection, whose menu has Share. Copy All Text stays.
+    var locked = false {
+        didSet { if locked != oldValue { live.preferredInteractionTypes = locked ? [] : .textSelection } }
+    }
+
     var analysis: ImageAnalysis? {
         get { live.analysis }
         set { if live.analysis !== newValue { live.analysis = newValue } }

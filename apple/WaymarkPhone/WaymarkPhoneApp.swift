@@ -31,6 +31,7 @@ struct WaymarkPhoneApp: App {
                 case .ready: LibraryView(library: library)
                 }
             }
+            .modifier(PrivacyCover(library: library))
             .task {
                 await driver.phase(.launch).value
                 await library.reminders.summarizeMissed()   // looks at the center again, then sums up what was missed

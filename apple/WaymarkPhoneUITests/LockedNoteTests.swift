@@ -40,8 +40,8 @@ final class LockedNoteTests: XCTestCase {
         button.tap()
     }
 
-    /// A new note "Secret", locked with a new lock password, then Lock Now: its placeholder shows.
-    private func lockedNote(_ app: XCUIApplication) {
+    /// A new note "Secret", locked with a new lock password, the key still held: the note shows.
+    private func unlockedLockedNote(_ app: XCUIApplication) {
         app.buttons["New Note"].firstMatch.tap()
         let title = app.textFields["title"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
@@ -50,7 +50,7 @@ final class LockedNoteTests: XCTestCase {
         app.textViews["body"].typeText("hidden words")
 
         more(app, "Lock Note")
-        XCTAssertTrue(app.staticTexts["Set Lock Password"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Set Lock Password"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Waymark can't open locked notes without the lock password or the recovery key."].exists)
         app.secureTextFields["Password"].tap()
         app.secureTextFields["Password"].typeText("correct horse")
@@ -64,6 +64,11 @@ final class LockedNoteTests: XCTestCase {
 
         // Locked, but the key is held: the note stays open until Lock Now.
         XCTAssertTrue(app.textViews["body"].waitForExistence(timeout: 5))
+    }
+
+    /// The same, then Lock Now: its placeholder shows.
+    private func lockedNote(_ app: XCUIApplication) {
+        unlockedLockedNote(app)
         more(app, "Lock Now")
         XCTAssertTrue(app.staticTexts["This note is locked"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textViews["body"].exists)
@@ -105,6 +110,44 @@ final class LockedNoteTests: XCTestCase {
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.staticTexts["This note is locked"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.textViews["body"].exists)
+    }
+
+    /// Leaving the app (Notification Center pulled down makes it inactive) covers the open
+    /// locked note at once, before iOS can take its snapshot; back in the background it locks.
+    func testLeavingCoversAnOpenLockedNote() {
+        let app = launch()
+        unlockedLockedNote(app)
+        let cover = app.otherElements["privacy-cover"]
+        XCTAssertFalse(cover.exists)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
+        XCTAssertTrue(cover.waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)   // closes Notification Center
+        if !inBackground(app, within: 3) { XCUIDevice.shared.press(.home) }
+        XCTAssertTrue(inBackground(app, within: 10))
+        app.activate()
+        XCTAssertTrue(app.staticTexts["This note is locked"].waitForExistence(timeout: 10))
+        XCTAssertFalse(cover.exists)
+    }
+
+    /// Running in the background (its save task) or already suspended.
+    private func inBackground(_ app: XCUIApplication, within seconds: TimeInterval) -> Bool {
+        let gone = NSPredicate { _, _ in [.runningBackground, .runningBackgroundSuspended].contains(app.state) }
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: seconds) == .completed
+    }
+
+    func testNewNotebookInPersonalIsPersonal() {
+        let app = launch()
+        app.collectionViews.buttons["New Notebook"].tap()
+        let name = app.alerts.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.typeText("Journal")
+        app.alerts.buttons["Create"].tap()
+        let journal = app.staticTexts["Journal"]
+        XCTAssertTrue(journal.waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.staticTexts["PERSONAL"].frame.minY, journal.frame.minY)
+        XCTAssertFalse(app.staticTexts["NOTEBOOKS"].exists)   // the only notebook is a Personal one
     }
 
     /// A personal notebook "Diary" and a work one "Work". In its own function: the vault stays

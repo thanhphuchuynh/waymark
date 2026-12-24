@@ -12,7 +12,7 @@ struct LibraryView: View {
     @State private var browser: Browser
     @State private var path: [Route] = []
     @State private var search = ""
-    @State private var naming: (parent: String?, name: String)?
+    @State private var naming: (parent: String?, name: String, personal: Bool)?
     @State private var settings = false
 
     init(library: Library) {
@@ -36,6 +36,7 @@ struct LibraryView: View {
                         Text(library.agentsSeePersonal ? "Agents can see Personal" : "Agents can't see Personal")
                             .font(.footnote).foregroundStyle(.secondary)
                         notebookRows(personalNotebooks(library.notebooks))
+                        Button("New Notebook", systemImage: "folder.badge.plus") { naming = (nil, "", true) }
                     }
                     let work = workNotebooks(library.notebooks)
                     if !work.isEmpty {
@@ -59,7 +60,7 @@ struct LibraryView: View {
                         .disabled(recorder.state != .idle)   // its sheet can't show over the recording's
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Notebook", systemImage: "folder.badge.plus") { naming = (nil, "") }
+                    Button("New Notebook", systemImage: "folder.badge.plus") { naming = (nil, "", false) }
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
                     SyncLineView(library: library)
@@ -82,7 +83,7 @@ struct LibraryView: View {
                 Button("Create") {
                     guard let n = naming else { return }
                     let name = n.name.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty { Task { await library.createNotebook(name: name, parent: n.parent) } }
+                    if !name.isEmpty { Task { await library.createNotebook(name: name, parent: n.parent, personal: n.personal) } }
                 }
                 Button("Cancel", role: .cancel) {}
             }
@@ -117,7 +118,7 @@ struct LibraryView: View {
             row(.notebook(book.id), book.name, "folder")
                 .padding(.leading, CGFloat(depth) * 20)
                 .contextMenu {
-                    Button("New Notebook Inside…", systemImage: "folder.badge.plus") { naming = (book.id, "") }
+                    Button("New Notebook Inside…", systemImage: "folder.badge.plus") { naming = (book.id, "", false) }
                     if depth == 0 {
                         Button(book.personal ? "Move to Notebooks" : "Move to Personal", systemImage: book.personal ? "folder" : "person") {
                             Task { await library.setNotebookPersonal(book.id, !book.personal) }

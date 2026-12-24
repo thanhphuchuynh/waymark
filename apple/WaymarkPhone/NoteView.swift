@@ -29,16 +29,17 @@ struct NoteView: View {
                 .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
                 .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
                                             set: { browser.showingChanges = $0 })) {
-                    if let r = browser.agentReview { AgentReviewView(review: r, browser: browser) }
+                    if let r = browser.agentReview { AgentReviewView(review: r, browser: browser).modifier(PrivacyCover(library: library)) }
                 }
                 .fullScreenCover(isPresented: Binding(get: { if case .image = browser.panel { true } else { false } },
                                                       set: { if !$0 { browser.panel = nil } })) {
-                    if case .image(let hash) = browser.panel { ImageViewer(browser: browser, noteId: id, hash: hash) }
+                    if case .image(let hash) = browser.panel { ImageViewer(browser: browser, noteId: id, hash: hash).modifier(PrivacyCover(library: library)) }
                 }
                 .sheet(isPresented: Binding(get: { if case .recording = browser.panel { true } else { false } },
                                             set: { if !$0 { browser.panel = nil } })) {
                     if case .recording(let hash) = browser.panel {
                         PlaybackSheet(browser: browser, editor: editor, noteId: id, hash: hash, player: browser.library.audio)
+                            .modifier(PrivacyCover(library: library))   // a modal is above the window's cover
                     }
                 }
                 // A removed reference takes its recording off screen.

@@ -295,8 +295,33 @@ struct LockedNotesSettings: View {
     private func hintText(_ key: LockKeyInfo?) -> String { key?.hint.map { " (hint: \($0))" } ?? "" }
 }
 
+/// A locked note's text stays on this iPhone (no Universal Clipboard); other text as usual.
+func copyToPasteboard(_ s: String, locked: Bool) {
+    if locked { copyLocally(s) } else { UIPasteboard.general.string = s }
+}
+
 /// This iPhone only, not Universal Clipboard, and gone after 2 minutes.
 func copyLocally(_ s: String) {
     UIPasteboard.general.setItems([[UTType.plainText.identifier: s]],
                                   options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)])
+}
+
+/// Covers the window in the same pass as the scene leaving `.active` while a lock key is held,
+/// so the app switcher's snapshot (saved to disk) never shows a locked note. `lockNow` follows
+/// on `.background`, asynchronously.
+struct PrivacyCover: ViewModifier {
+    let library: Library
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if scenePhase != .active, library.lock.unlocked {
+                Rectangle().fill(.background).ignoresSafeArea()
+                    .overlay { Image(systemName: "lock.fill").font(.system(size: 40)).foregroundStyle(.secondary) }
+                    .accessibilityElement()
+                    .accessibilityLabel("Locked notes are hidden")
+                    .accessibilityIdentifier("privacy-cover")
+            }
+        }
+    }
 }
