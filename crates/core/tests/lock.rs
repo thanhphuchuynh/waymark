@@ -856,6 +856,8 @@ struct Pair {
     na: String,
     nb: String,
     hash_b: String,
+    /// The kept key's recovery key.
+    recovery: String,
 }
 
 const PW_B: &str = "second password";
@@ -879,7 +881,7 @@ fn pair() -> Pair {
     let mut a = Vault::open(d[0].path()).unwrap();
     let mut b = Vault::open(d[1].path()).unwrap();
     a.set_now_for_tests(Some(1_000));
-    a.set_up_lock(PW, None, None).unwrap();
+    let recovery = a.set_up_lock(PW, None, None).unwrap().unwrap();
     b.set_now_for_tests(Some(2_000));
     b.set_up_lock(PW_B, None, None).unwrap();
     let (keep, gone) = (key_id(&a), key_id(&b));
@@ -908,6 +910,7 @@ fn pair() -> Pair {
         na,
         nb,
         hash_b,
+        recovery,
         _d: d,
     };
     p.sync_b();
@@ -1063,4 +1066,123 @@ fn a_merge_that_cannot_reseal_keeps_both_keys() {
     p.a.lock_now().unwrap();
     p.a.unlock(PW).unwrap();
     assert_eq!(p.a.note(&p.nb).unwrap().1, link(&p.hash_b));
+}
+
+fn record_key(dir: &Path, id: &str) -> String {
+    let w = std::fs::read(dir.join("workspace.loro")).unwrap();
+    let w = WorkspaceDoc::from_snapshot(&w).unwrap();
+    w.locked_key_id(id).unwrap()
+}
+
+fn new_locked(v: &mut Vault, text: &str) -> String {
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins(text)).unwrap();
+    v.lock_note(&id).unwrap();
+    id
+}
+
+/// B, offline during the merge and holding only the merged-away key, locks a note with it.
+#[test]
+fn a_note_locked_with_the_old_key_elsewhere_is_moved_to_the_kept_one() {
+    for unlocked_on_arrival in [true, false] {
+        let mut p = pair();
+        p.merge();
+        let late = new_locked(&mut p.b, "offline");
+        if !unlocked_on_arrival {
+            p.a.lock_now().unwrap();
+        }
+        p.sync_b();
+        p.sync_a();
+        let dir = p._d[0].path().to_path_buf();
+        if !unlocked_on_arrival {
+            let keys = p.a.lock_status().keys;
+            assert_eq!(keys.len(), 2, "shown until moved");
+            assert_eq!((&keys[1].key_id, keys[1].notes), (&p.gone, 1));
+            p.a.unlock(PW).unwrap();
+        }
+        assert_eq!(record_key(&dir, &late), p.keep);
+        let keys = p.a.lock_status().keys;
+        assert_eq!((keys.len(), keys[0].notes), (1, 3));
+        p.a.lock_now().unwrap();
+        p.a.unlock(PW).unwrap();
+        assert_eq!(p.a.note(&late).unwrap().1, "offline");
+        p.a.lock_now().unwrap();
+        p.a.unlock_recovery(&p.recovery).unwrap();
+        assert_eq!(p.a.note(&late).unwrap().1, "offline");
+    }
+}
+
+/// An image added with the merged-away key after the merge.
+#[test]
+fn a_late_image_under_the_old_key_reaches_the_kept_key_device() {
+    let mut p = pair();
+    p.merge();
+    let (hash, _) = p.b.add_media_for(&p.nb, &png(3)).unwrap();
+    prepend(&mut p.b, &p.nb, &link(&hash));
+    p.sync_b();
+    p.sync_a(); // the text and the image
+    p.a.set_now_for_tests(Some(T0));
+    p.a.touch_unlocked();
+    p.a.set_now_for_tests(Some(T0 + LOCK_IDLE_MS));
+    p.sync_a(); // moved to the kept key, which is not use: the idle lock still comes
+    assert!(p.a.lock_if_idle(T0 + LOCK_IDLE_MS).unwrap());
+    p.a.set_now_for_tests(None);
+    p.a.unlock(PW).unwrap();
+    let dir = p._d[0].path().to_path_buf();
+    assert_eq!(p.a.media(&hash).unwrap().0, png(3));
+    p.a.lock_now().unwrap();
+    p.a.unlock_recovery(&p.recovery).unwrap();
+    assert_eq!(p.a.media(&hash).unwrap().0, png(3));
+    // Only the kept key's copies are listed.
+    let listed = WorkspaceDoc::from_snapshot(&std::fs::read(dir.join("workspace.loro")).unwrap())
+        .unwrap()
+        .locked_media(&p.nb);
+    let key = waymark_core::crypto::Key(p.a.lock_key_bytes(&p.keep).unwrap());
+    let mut kept: Vec<String> = [&p.hash_b, &hash]
+        .iter()
+        .map(|h| waymark_core::crypto::keyed_hash(&key, h.as_bytes()))
+        .collect();
+    let mut listed = listed;
+    kept.sort();
+    listed.sort();
+    assert_eq!(listed, kept);
+    assert!(!plain(&dir, &hash).exists());
+}
+
+#[test]
+fn recovery_of_the_kept_key_opens_everything_after_the_merge() {
+    let mut p = pair();
+    p.merge();
+    p.a.lock_now().unwrap();
+    prepend(&mut p.b, &p.nb, "late ");
+    p.sync_b();
+    p.sync_a();
+    p.a.unlock_recovery(&p.recovery).unwrap();
+    assert_eq!(p.a.note(&p.na).unwrap().1, "from a");
+    assert!(p.a.note(&p.nb).unwrap().1.starts_with("late "));
+    assert_eq!(p.a.media(&p.hash_b).unwrap().0, png(2));
+}
+
+/// A waiting entry sealed with the old key is sealed again with the kept one.
+#[test]
+fn waiting_entries_under_the_old_key_are_sealed_again() {
+    use waymark_core::crypto::{Key, open, seal};
+    let mut p = pair();
+    let old = Key(p.b.lock_key_bytes(&p.gone).unwrap());
+    p.merge();
+    let dir = p._d[0].path().to_path_buf();
+    let id = p.a.create_note(None).unwrap().id;
+    let aad = format!("waymark locked note {id}");
+    let entry = seal(&old, aad.as_bytes(), b"waiting");
+    let store = Store::open(&dir).unwrap();
+    store.add_pending(&id, PendingKind::Sealed, &entry).unwrap();
+    p.a.lock_now().unwrap();
+    p.a.unlock(PW).unwrap();
+    let pending = store.pending(&id).unwrap();
+    assert_eq!(pending.len(), 1);
+    let kept = Key(p.a.lock_key_bytes(&p.keep).unwrap());
+    assert_eq!(
+        open(&kept, aad.as_bytes(), &pending[0].2).unwrap(),
+        b"waiting"
+    );
 }

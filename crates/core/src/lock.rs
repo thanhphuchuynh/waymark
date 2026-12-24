@@ -1,9 +1,10 @@
 //! Lock keys (wrapped copies live in the workspace) and the unlocked session.
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
+use crate::store::pending_gen;
 use crate::vault::{index_note, locked_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
@@ -57,17 +58,22 @@ impl Vault {
             .iter()
             .filter_map(|id| self.workspace.locked_key_id(id))
             .collect();
-        let keys: Vec<LockKeyInfo> = self
-            .workspace
-            .lock_keys()
-            .into_iter()
-            .map(|(key_id, record)| LockKeyInfo {
-                unlocked: self.unlocked.contains_key(&key_id),
-                notes: locked.iter().filter(|k| **k == key_id).count() as u32,
-                key_id,
-                hint: record.hint,
-            })
+        let info = |key_id: String, hint: Option<String>| LockKeyInfo {
+            unlocked: self.unlocked.contains_key(&key_id),
+            notes: locked.iter().filter(|k| **k == key_id).count() as u32,
+            key_id,
+            hint,
+        };
+        let mut keys: Vec<LockKeyInfo> = (self.workspace.lock_keys().into_iter())
+            .map(|(key_id, record)| info(key_id, record.hint))
             .collect();
+        // A merged-away key stays listed, last, while a note still records it (locked with it
+        // on a device that hadn't seen the merge, and not moved over yet).
+        for (id, _) in self.workspace.retired_lock_keys() {
+            if locked.contains(&id) && !keys.iter().any(|k| k.key_id == id) {
+                keys.push(info(id, None));
+            }
+        }
         LockStatus {
             set_up: !keys.is_empty(),
             unlocked: self.is_unlocked(),
@@ -178,8 +184,8 @@ impl Vault {
     /// and `keep` must be the older: two devices merging opposite ways would otherwise leave
     /// no key at all. A note that can't be sealed again stops it, with both keys still there.
     pub fn merge_lock_keys(&mut self, keep: &str, gone: &str) -> Result<u32> {
-        let ids: Vec<String> = (self.workspace.lock_keys().into_iter())
-            .map(|(id, _)| id)
+        let ids: Vec<String> = (self.lock_status().keys.into_iter())
+            .map(|k| k.key_id)
             .collect();
         let at = |key_id: &str| {
             ids.iter()
@@ -207,31 +213,136 @@ impl Vault {
             if under.as_deref() != Some(gone) && !cut_short {
                 continue;
             }
-            // Read (and sealed pending entries merged) before anything changes. The lock
-            // generation stays: it is the same lock, only its key differs.
-            if self.doc(&id)?.meta().id != id {
-                return Err(Error::Invalid(
-                    "a locked note hasn't fully arrived yet".into(),
-                ));
-            }
-            self.change_workspace(|w| w.set_locked_key_id(&id, keep))?;
-            let was_dirty = self.dirty.contains(&id);
-            if let Err(e) = self.save(&id) {
-                if was_dirty {
-                    self.dirty.insert(id.clone());
-                }
-                self.change_workspace(|w| w.set_locked_key_id(&id, gone))?;
-                return Err(e);
-            }
+            self.move_note(&id, gone, keep)?;
             resealed += 1;
         }
         self.change_workspace(|w| w.remove_lock_key(gone))?;
-        // Other devices get the newly sealed copies from a snapshot.
+        self.want_snapshot()?;
+        Ok(resealed)
+    }
+
+    /// Other devices get newly sealed copies from a snapshot.
+    fn want_snapshot(&self) -> Result<()> {
         if let Some(mut state) = self.store.read_sync_state()? {
             state.snapshot_due = true;
             self.store.write_sync_state(&state)?;
         }
-        Ok(resealed)
+        Ok(())
+    }
+
+    /// Seals the note (and its media) again under `to`. A failure leaves it recorded under
+    /// `from`.
+    fn move_note(&mut self, id: &str, from: &str, to: &str) -> Result<()> {
+        // Read (and sealed pending entries merged) before anything changes. The lock
+        // generation stays: it is the same lock, only its key differs.
+        if self.doc(id)?.meta().id != id {
+            return Err(Error::Invalid(
+                "a locked note hasn't fully arrived yet".into(),
+            ));
+        }
+        self.change_workspace(|w| w.set_locked_key_id(id, to))?;
+        let was_dirty = self.dirty.contains(id);
+        if let Err(e) = self.save(id) {
+            if was_dirty {
+                self.dirty.insert(id.to_string());
+            }
+            self.change_workspace(|w| w.set_locked_key_id(id, from))?;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The lock password that took a merged-away key's place, if held keys lead to it.
+    fn keeper(&self, key_id: &str) -> Option<String> {
+        let live = self.workspace.lock_keys();
+        let retired = self.workspace.retired_lock_keys();
+        let mut at = key_id.to_string();
+        for _ in 0..=retired.len() {
+            if live.iter().any(|(id, _)| *id == at) {
+                return (at != key_id && self.unlocked.contains_key(&at)).then_some(at);
+            }
+            let (_, sealed) = retired.iter().find(|(id, _)| *id == at)?;
+            let opens = |k: &Key| open(k, LOCK_AAD, sealed).map(Zeroizing::new).is_ok();
+            at = self.unlocked.iter().find(|(_, k)| opens(k))?.0.clone();
+        }
+        None
+    }
+
+    /// Seals again, under the kept key, whatever is still under a merged-away one: notes locked
+    /// with it elsewhere, their media, images added with it, and waiting entries. Run at unlock
+    /// and after a sync round's imports; what fails or hasn't arrived waits for the next one.
+    /// True if a note changed.
+    pub(crate) fn reseal_retired(&mut self) -> bool {
+        if self.workspace.retired_lock_keys().is_empty() {
+            return false;
+        }
+        let used = self.last_locked_use; // this is no use of a locked note
+        let mut changed = false;
+        for id in self.workspace.locked_ids() {
+            let Some(under) = self.workspace.locked_key_id(&id) else {
+                continue;
+            };
+            changed |= match self.keeper(&under) {
+                Some(to) => self.move_note(&id, &under, &to).is_ok(),
+                None => {
+                    self.has_retired_media(&id) && self.doc(&id).is_ok() && self.save(&id).is_ok()
+                }
+            };
+        }
+        // Not fatal: an entry left as it is still opens with the retired key.
+        let _ = self.reseal_pending();
+        self.last_locked_use = used;
+        changed
+    }
+
+    /// Whether the note (its key held) lists, and has here, media sealed with a merged-away key.
+    // ponytail: opens each locked note that has media, every round, once keys were merged;
+    // remember which were checked if that gets slow.
+    fn has_retired_media(&self, id: &str) -> bool {
+        let listed = self.workspace.locked_media(id);
+        if listed.is_empty() || self.locked_key(id).is_err() {
+            return false;
+        }
+        let old: Vec<&Key> = (self.unlocked.iter())
+            .filter(|(k, _)| self.keeper(k).is_some())
+            .map(|(_, key)| key)
+            .collect();
+        let body = match self.notes.get(id) {
+            Some(doc) => doc.body(),
+            None => match self.read_locked_doc(id) {
+                Ok(doc) => doc.body(),
+                Err(_) => return false,
+            },
+        };
+        references(&body).any(|hash| {
+            old.iter().any(|k| {
+                let blob = keyed_hash(k, hash.as_bytes());
+                listed.contains(&blob) && self.locked_media_path(&blob).exists()
+            })
+        })
+    }
+
+    fn reseal_pending(&self) -> Result<()> {
+        for id in self.store.pending_ids()? {
+            let aad = locked_aad(&id);
+            for (kind, path, bytes) in self.store.pending(&id)? {
+                if kind != PendingKind::Sealed {
+                    continue;
+                }
+                let found = self.unlocked.iter().find_map(|(under, k)| {
+                    let plain = Zeroizing::new(open(k, &aad, &bytes).ok()?);
+                    Some((self.unlocked.get(&self.keeper(under)?)?, plain))
+                });
+                if let Some((key, plain)) = found {
+                    let sealed = seal(key, &aad, &plain);
+                    let lock_gen = pending_gen(&path);
+                    self.store
+                        .add_pending_gen(&id, kind, &sealed, lock_gen.as_deref())?;
+                    std::fs::remove_file(path)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Holds every merged-away key that a held key opens (and those that one opens in turn).
@@ -239,9 +350,10 @@ impl Vault {
         let mut retired = self.workspace.retired_lock_keys();
         loop {
             let found = retired.iter().enumerate().find_map(|(i, (_, sealed))| {
-                let bytes =
-                    (self.unlocked.values()).find_map(|k| open(k, LOCK_AAD, sealed).ok())?;
-                Some((i, Key(bytes.try_into().ok()?)))
+                let bytes = Zeroizing::new(
+                    (self.unlocked.values()).find_map(|k| open(k, LOCK_AAD, sealed).ok())?,
+                );
+                Some((i, Key(bytes.as_slice().try_into().ok()?)))
             });
             let Some((i, key)) = found else {
                 return;
@@ -460,6 +572,9 @@ impl Vault {
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
         self.hold_retired();
+        if self.reseal_retired() {
+            let _ = self.want_snapshot(); // else the next full one carries them
+        }
         // Sealed edits waiting here show at once, not at the next sync round. Not fatal: that
         // round tries again.
         let _ = self.fold_pending(None);

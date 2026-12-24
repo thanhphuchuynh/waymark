@@ -31,8 +31,10 @@ pub struct ImageWork {
     down: Vec<String>,
     /// Blob ids of sealed media files to upload, as they are (already sealed with a lock key).
     up_locked: Vec<String>,
-    /// Sealed media to download, with the lock key that names it when that key is held.
-    down_locked: Vec<(String, Option<Key>)>,
+    /// Sealed media to download, and whether the key of a note listing it is held.
+    down_locked: Vec<(String, bool)>,
+    /// The held lock keys.
+    held: Vec<Key>,
 }
 
 /// The blob name hides the image hash: without the key nobody can test for a known picture.
@@ -95,16 +97,17 @@ impl ImageWork {
                 _ => report.skipped += 1,
             }
         }
-        for (id, lock) in &self.down_locked {
+        for (id, checkable) in &self.down_locked {
             let Some(sealed) = fetch_blob(store, key, id, report)? else {
                 continue;
             };
-            // With the lock key, the file must be the one its name says; without it, the vault
-            // key's seal is all there is to check.
-            let fits = lock.as_ref().is_none_or(|k| {
-                open(k, &media_aad(id), &sealed)
-                    .is_ok_and(|b| keyed_hash(k, sha256_hex(&[&b]).as_bytes()) == *id)
-            });
+            // With the lock key, the file must be the one its name says (under any held key: it
+            // may be one since merged away); without it, the vault key's seal is all there is.
+            let fits = !checkable
+                || self.held.iter().any(|k| {
+                    open(k, &media_aad(id), &sealed)
+                        .is_ok_and(|b| keyed_hash(k, sha256_hex(&[&b]).as_bytes()) == *id)
+                });
             if !fits {
                 report.skipped += 1;
                 continue;
@@ -468,6 +471,9 @@ impl Vault {
             }
         }
 
+        // Keys merged away elsewhere: what arrived under one moves to the kept key.
+        state.snapshot_due |= self.reseal_retired();
+
         let images = self.plan_images(store, key, &mut state)?;
 
         // A lock asks for one at once, so the plain copy leaves the folder with the pruning.
@@ -705,15 +711,12 @@ impl Vault {
                 up_locked.push(id.clone());
             }
         }
-        // Each listed blob id with the key of a record that lists it, when that key is held.
-        let mut listed: HashMap<String, Option<Key>> = HashMap::new();
+        // Each listed blob id, and whether the key of a record that lists it is held.
+        let mut listed: HashMap<String, bool> = HashMap::new();
         for note in self.workspace.locked_ids() {
-            let lock = self.locked_key(&note).ok();
+            let held = self.locked_key(&note).is_ok();
             for id in self.workspace.locked_media(&note) {
-                let slot = listed.entry(id).or_default();
-                if slot.is_none() {
-                    *slot = lock.map(|k| Key(k.0));
-                }
+                *listed.entry(id).or_default() |= held;
             }
         }
         let down = present
@@ -735,6 +738,7 @@ impl Vault {
             down,
             up_locked,
             down_locked,
+            held: self.unlocked.values().map(|k| Key(k.0)).collect(),
         })
     }
 

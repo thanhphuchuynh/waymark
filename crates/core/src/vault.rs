@@ -5,7 +5,7 @@ use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
     NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
     TagDef, TextChange, WorkspaceDoc, check_local,
-    crypto::{Key, open, seal},
+    crypto::{Key, keyed_hash, open, seal},
     due_bucket,
     images::{MediaKind, references, typed_references},
     new_id,
@@ -378,7 +378,8 @@ impl Vault {
             .get(id)
             .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
         let merged = self.merge_sealed_pending(id, doc)?;
-        let media = self.seal_referenced(key, &doc.body())?;
+        let mut media = self.seal_referenced(key, &doc.body())?;
+        self.keep_unarrived(key, id, &doc.body(), &mut media);
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;
         self.store.delete_note(id)?; // a plain copy it was opened from
@@ -398,6 +399,26 @@ impl Vault {
                 .and_then(|_| self.drop_marked_media());
         }
         Ok(self.locked_meta(id).expect("locked"))
+    }
+
+    /// While a referenced file isn't here to seal (`media` lists its blob under `key` all the
+    /// same), what the record listed before stays listed: it may be that file under a
+    /// merged-away key, still on its way.
+    fn keep_unarrived(&self, key: &Key, id: &str, body: &str, media: &mut Vec<String>) {
+        let here = |blob: &String| self.locked_media_path(blob).exists();
+        if media.iter().all(here) {
+            return;
+        }
+        // Not those replaced just now.
+        let replaced: Vec<String> = references(body)
+            .filter(|hash| here(&keyed_hash(key, hash.as_bytes())))
+            .flat_map(|hash| (self.unlocked.values()).map(move |k| keyed_hash(k, hash.as_bytes())))
+            .collect();
+        for old in self.workspace.locked_media(id) {
+            if !replaced.contains(&old) && !media.contains(&old) {
+                media.push(old);
+            }
+        }
     }
 
     /// Writes every note edited since the last flush. Called on a timer and at exit.
