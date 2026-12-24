@@ -299,3 +299,120 @@ fn recovery_key_checked_against_vault_json() {
     v.lock_now().unwrap();
     v.unlock_recovery(&mine).unwrap();
 }
+
+#[test]
+fn a_target_without_a_key_blocks_locking() {
+    let (d, f) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let id = {
+        let (rt, _) = open(d.path());
+        rt.sync_setup(f.path().to_str().unwrap(), "correct horse")
+            .unwrap();
+        rt.set_up_lock("password1", None, None).unwrap();
+        rt.vault().lock().unwrap().create_note(None).unwrap().id
+    };
+    // No keychain: the next launch has the folder configured but not its key.
+    let (rt, _) = open(d.path());
+    assert!(rt.sync_status().locked);
+    let why = "Can't check your other devices: sync key unavailable";
+    assert_eq!(rt.lock_blockers(), Err(why.into()));
+    rt.vault().lock().unwrap().unlock("password1").unwrap();
+    assert_eq!(rt.lock_note(&id).unwrap_err(), why);
+}
+
+#[test]
+fn a_missing_sync_folder_blocks_locking() {
+    let (d, f) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = f.path().join("sync");
+    std::fs::create_dir(&folder).unwrap();
+    let (rt, _) = open(d.path());
+    rt.sync_setup(folder.to_str().unwrap(), "correct horse")
+        .unwrap();
+    rt.set_up_lock("password1", None, None).unwrap();
+    let id = rt.vault().lock().unwrap().create_note(None).unwrap().id;
+    std::fs::rename(&folder, f.path().join("unmounted")).unwrap();
+    assert_eq!(rt.lock_blockers(), Err("Sync folder not found".into()));
+    assert_eq!(rt.lock_note(&id).unwrap_err(), "Sync folder not found");
+    assert!(!folder.exists());
+}
+
+/// Runs `f` with `dirs` read-only.
+#[cfg(unix)]
+fn read_only<T>(dirs: &[&Path], f: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |m| {
+        for d in dirs {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(m)).unwrap();
+        }
+    };
+    mode(0o555);
+    let out = f();
+    mode(0o755);
+    out
+}
+
+#[cfg(unix)]
+#[test]
+fn typing_held_after_a_failed_idle_lock_keeps_its_error_until_saved() {
+    let d = tempfile::tempdir().unwrap();
+    let notes = d.path().join("notes");
+    let (rt, rec) = open(d.path());
+    rt.set_up_lock("password1", None, None).unwrap();
+    let v = rt.vault();
+    let id = v.lock().unwrap().create_note(None).unwrap().id;
+    rt.lock_note(&id).unwrap();
+    {
+        let mut v = v.lock().unwrap();
+        v.set_now_for_tests(Some(now_ms() - LOCK_IDLE_MS));
+        let typing = TextChange {
+            from: 0,
+            to: 0,
+            insert: "typed".into(),
+        };
+        v.apply_edit(&id, &[typing]).unwrap();
+    }
+    // Neither the sealed file nor `pending/` can be written.
+    read_only(&[d.path(), &notes], || {
+        rt.lock_tick();
+        assert!(!v.lock().unwrap().is_unlocked());
+        assert_eq!(*rec.0.lock().unwrap(), ["notes"]);
+        assert!(rt.save_error().is_some(), "the idle lock reports it");
+        rt.autosave();
+        assert!(rt.save_error().is_some(), "autosave saved nothing");
+        assert!(rt.lock_now().is_err());
+        rt.shutdown();
+        assert!(rt.save_error().is_some(), "nor did quitting");
+        assert!(v.lock().unwrap().has_unsaved());
+    });
+    rt.autosave();
+    assert_eq!(rt.save_error(), None);
+    let mut v = v.lock().unwrap();
+    assert!(!v.has_unsaved());
+    v.unlock("password1").unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "typed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_successful_lock_clears_a_stale_save_error() {
+    let d = tempfile::tempdir().unwrap();
+    let (rt, _) = open(d.path());
+    let v = rt.vault();
+    v.lock()
+        .unwrap()
+        .set_now_for_tests(Some(now_ms() - LOCK_IDLE_MS));
+    rt.set_up_lock("password1", None, None).unwrap();
+    let id = v.lock().unwrap().create_note(None).unwrap().id;
+    for lock in [Runtime::lock_tick, |rt: &Runtime| rt.lock_now().unwrap()] {
+        v.lock().unwrap().unlock("password1").unwrap();
+        let typing = TextChange {
+            from: 0,
+            to: 0,
+            insert: "x".into(),
+        };
+        v.lock().unwrap().apply_edit(&id, &[typing]).unwrap();
+        read_only(&[&d.path().join("notes")], || rt.autosave());
+        assert!(rt.save_error().is_some());
+        lock(&rt);
+        assert_eq!(rt.save_error(), None);
+    }
+}

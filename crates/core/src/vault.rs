@@ -422,24 +422,23 @@ impl Vault {
     }
 
     /// Writes every note edited since the last flush. Called on a timer and at exit.
+    /// An error while any typing is still only in memory.
     pub fn flush(&mut self) -> Result<()> {
         // Sealed typing held since the vault locked: written as pending, which needs no key.
         let held: Vec<String> = self.held_sealed.keys().cloned().collect();
+        let mut held_error = None;
         for id in held {
             // Still failing: kept, and tried again next time. The other notes are saved anyway.
             let pending = self.held_sealed[&id].as_slice();
             let lock_gen = self.workspace.locked_gen(&id);
-            if self
-                .store
-                .add_pending_gen(
-                    &id,
-                    crate::PendingKind::Sealed,
-                    pending,
-                    lock_gen.as_deref(),
-                )
-                .is_ok()
-            {
-                self.held_sealed.remove(&id);
+            match self.store.add_pending_gen(
+                &id,
+                crate::PendingKind::Sealed,
+                pending,
+                lock_gen.as_deref(),
+            ) {
+                Ok(_) => drop(self.held_sealed.remove(&id)),
+                Err(e) => held_error = Some(e),
             }
         }
         // Every note gets its try: one that can't be saved (no key, bad file) blocks no other.
@@ -450,6 +449,10 @@ impl Vault {
                 self.dirty.insert(id);
                 first = first.and(Err(e));
             }
+        }
+        // Unless the note's own save above got it to disk.
+        if let Some(e) = held_error.filter(|_| !self.held_sealed.is_empty()) {
+            first = first.and(Err(e));
         }
         first
     }

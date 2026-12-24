@@ -178,13 +178,16 @@ impl Runtime {
     }
 
     /// Writes edits still held in memory and refreshes the export mirror. Call on quit.
+    /// A failure is left in `save_error`: the app can still ask before it exits.
     /// Server requests stop first: a round stuck on the network ends at its current
     /// request's stall timeout instead of retrying while the vault lock is held.
     pub fn shutdown(&self) {
         self.sync.cancel();
-        if let Err(e) = self.lock_vault().flush() {
+        let saved = self.lock_vault().flush();
+        if let Err(e) = &saved {
             eprintln!("waymark: could not save on exit: {e}");
         }
+        self.set_save_error(saved.err());
         self.export_tick(true);
     }
 
@@ -201,21 +204,37 @@ impl Runtime {
             error.map(|e| format!("Couldn't save your notes: {e}"));
     }
 
+    /// After a save that worked: an older failure is over, unless something is still held.
+    fn clear_save_error(&self, v: &Vault) {
+        if !v.has_unsaved() {
+            self.set_save_error(None);
+        }
+    }
+
     /// Locks locked notes left unused for `LOCK_IDLE_MS`.
     pub fn lock_tick(&self) {
-        let locked = self.lock_vault().lock_if_idle(now_ms());
-        match locked {
-            Ok(false) => return,
-            Ok(true) => {}
-            // It locked all the same: only saving failed.
-            Err(e) => self.set_save_error(Some(e)),
+        {
+            let mut v = self.lock_vault();
+            match v.lock_if_idle(now_ms()) {
+                Ok(false) => return,
+                Ok(true) => self.clear_save_error(&v),
+                // It locked all the same: only saving failed.
+                Err(e) => self.set_save_error(Some(e)),
+            }
         }
         self.listener.notes_changed();
     }
 
     /// Locks locked notes now. They lock even when this returns a failure to save.
     pub fn lock_now(&self) -> Result<(), String> {
-        let saved = self.lock_vault().lock_now();
+        let saved = {
+            let mut v = self.lock_vault();
+            let saved = v.lock_now();
+            if saved.is_ok() {
+                self.clear_save_error(&v);
+            }
+            saved
+        };
         self.listener.notes_changed();
         saved.map_err(|e| e.to_string())
     }

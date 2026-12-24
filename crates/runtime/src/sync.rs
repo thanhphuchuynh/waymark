@@ -567,19 +567,30 @@ impl Runtime {
     }
 
     /// Other devices syncing here whose app is too old to know locked notes (or whose state
-    /// can't be read). None without a sync target.
-    // ponytail: a target whose key isn't available (`locked`) can't be asked, so doesn't block.
+    /// can't be read). None without a sync target; an error, to show, if they can't be checked.
     pub fn lock_blockers(&self) -> Res<Vec<String>> {
         let active = self.sync.active.lock().unwrap();
         let Some(a) = active.as_ref() else {
+            let st = self.sync.status.lock().unwrap();
+            if st.folder.is_some() || st.server.is_some() {
+                return Err("Can't check your other devices: sync key unavailable".into());
+            }
             return Ok(vec![]);
         };
+        let why = || match a.target {
+            Target::Folder(_) => "Sync folder not found".to_string(),
+            Target::Server { .. } => "Can't reach the sync server".to_string(),
+        };
         // Asked first, without the vault lock: an unreachable server must not hold up editing.
-        a.store().devices().map_err(err)?;
+        a.store().devices().map_err(|_| why())?;
         let devices = self
             .lock_vault()
             .sync_devices(a.store(), &a.key)
-            .map_err(err)?;
+            .map_err(|_| why())?;
+        // A missing folder lists as empty. Looked at last, so one unmounted meanwhile counts.
+        if let Target::Folder(f) = &a.target {
+            std::fs::read(f.root().join("vault.json")).map_err(|_| why())?;
+        }
         Ok(devices
             .into_iter()
             .filter(|d| !d.this_device && d.version.is_none())

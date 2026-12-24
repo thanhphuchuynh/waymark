@@ -650,6 +650,9 @@ fn fresh_device_creates_account_and_gets_a_recovery_key() {
     );
     assert_eq!(a.set_up_lock("password1", None, Some(&recovery)), Ok(None));
     assert_eq!(a.lock_blockers(), Ok(vec![]));
+    s.stop();
+    assert_eq!(a.lock_blockers(), Err("Can't reach the sync server".into()));
+    s.start();
     let (_dc, c) = device();
     c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
     assert_eq!(rt_titles(&c), ["first"]);
