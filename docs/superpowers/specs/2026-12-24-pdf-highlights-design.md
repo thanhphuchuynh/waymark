@@ -91,7 +91,7 @@ Text extraction, also a choice:
 - `read_pdf(id, pages)`: `pages` is a range like `"1-5"` or `"3"`, at most 30 pages per call. It returns each page's text under `## Page N`, then the highlights on those pages (colour, quote, comment, highlight id) and the link format. If no text has been extracted yet, it says so.
 - `list_highlights(id?, color?, limit)`: the highlights of one PDF, or the newest highlights across all PDFs, each with its PDF title, page and link.
 - `search_notes` lists PDF items with `[pdf]` and the page of the match, and `read_note` on a PDF item returns its metadata and says to use `read_pdf`.
-- No tool creates, changes or deletes highlights. Title, notebook, tags and status change through existing tools as agent edits (§5); agents may create notes quoting a PDF.
+- No tool creates, changes or deletes highlights, except Break Down (break-down design), which creates highlights in the violet `ai` colour as one undoable agent edit. Title, notebook, tags and status change through existing tools as agent edits (§5); agents may create notes quoting a PDF.
 - Visibility per §4, enforced in `tools.rs`.
 
 ### Export folder
