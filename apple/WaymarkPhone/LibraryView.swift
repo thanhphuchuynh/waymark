@@ -170,6 +170,7 @@ func flatNotebooks(_ books: [Notebook], depth: Int = 0) -> [(Notebook, Int)] {
         case .allNotes: "All Notes"
         case .inbox: "Inbox"
         case .agents: "Edited by agents"
+        case .reminders: "Reminders"
         case .notebook(let id): flatNotebooks(library.notebooks).first { $0.0.id == id }?.0.name ?? "Notebook"
         case .status(let s): s.label
         case .tag(let t): "#\(t)"

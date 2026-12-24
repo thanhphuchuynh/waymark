@@ -1,0 +1,289 @@
+import Foundation
+import Testing
+@testable import WaymarkKit
+
+/// A library on a temp vault with a fake notification center, started like the apps do.
+@MainActor
+private func reminderLibrary(_ center: FakeNotificationCenter = FakeNotificationCenter(auth: .allowed),
+                             dir: URL = tempVault(), defaults: UserDefaults? = nil) async -> Library {
+    let lib = Library(defaults: defaults ?? UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!, notifications: center)
+    lib.reminders.start()
+    await lib.open(dataDir: dir, keychain: false)
+    return lib
+}
+
+@MainActor
+private func note(_ lib: Library, _ title: String) async throws -> String {
+    let id = try await lib.run { s in
+        let m = try s.createNote(notebookId: nil)
+        _ = try s.setTitle(id: m.id, title: title)
+        return m.id
+    }
+    await lib.refresh()
+    return id
+}
+
+@MainActor
+private func summary(_ lib: Library, _ id: String) -> NoteSummary? { lib.allNotes.first { $0.meta.id == id } }
+
+/// A whole minute, `minutes` from now (reminders are stored to the minute).
+private func minutes(_ minutes: Double) -> Date {
+    let t = Date.now.addingTimeInterval(minutes * 60).timeIntervalSince1970
+    return Date(timeIntervalSince1970: (t / 60).rounded(.down) * 60)
+}
+
+private func date(_ s: String, _ zone: String = "UTC") -> Date {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd HH:mm"
+    f.timeZone = TimeZone(identifier: zone)
+    return f.date(from: s)!
+}
+
+@MainActor @Suite struct ReminderTests {
+    @Test func reconcileSchedulesOnePerNote() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let a = try await note(lib, "Call the bank")
+        let b = try await note(lib, "")
+        await lib.setReminder(id: a, at: minutes(60), repeat: .weekly, message: nil)
+        await lib.setReminder(id: a, at: minutes(90), repeat: .weekly, message: nil)   // replaces it
+        await lib.setReminder(id: b, at: minutes(120), repeat: .none, message: "Bring the forms")
+        #expect(Set(center.requests.keys) == ["reminder.\(a)", "reminder.\(b)"])
+        let ra = try #require(center.requests["reminder.\(a)"])
+        #expect(ra.fireAt == minutes(90) && ra.title == "Call the bank" && ra.subtitle == "Inbox · every week")
+        #expect(ra.key == summary(lib, a)?.reminder?.nextKey)
+        let rb = try #require(center.requests["reminder.\(b)"])
+        #expect(rb.title == "Untitled" && rb.subtitle == "Inbox" && rb.body == "Bring the forms")
+        // Nothing changed: nothing is added again.
+        let before = center.added.count
+        await lib.refresh()
+        #expect(center.added.count == before)
+    }
+
+    @Test func bodyFallsBackToTheFirstLine() {
+        #expect(firstPlainLine("\n\n## **Part 4** of [ETS](https://x.y)\nmore") == "Part 4 of ETS")
+        #expect(firstPlainLine("![](wm-img://abc)\n- [ ] buy `milk`") == "buy milk")
+    }
+
+    @Test func onlySixtySoonestAreScheduled() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let zone = TimeZone.current
+        let ids = try await lib.run { s in
+            try (0..<61).map { i in
+                let m = try s.createNote(notebookId: nil)
+                _ = try s.setReminder(id: m.id, at: localTime(minutes(60 + Double(i)), in: zone), zone: zone.identifier, repeat: .none, message: nil)
+                return m.id
+            }
+        }
+        await lib.refresh()
+        #expect(center.requests.count == 60)
+        #expect(center.requests["reminder.\(ids[60])"] == nil)
+        let key = try #require(summary(lib, ids[0])?.reminder?.nextKey)
+        await lib.markDone(id: ids[0], key: key)
+        #expect(center.requests.count == 60)
+        #expect(center.requests["reminder.\(ids[0])"] == nil)
+        #expect(center.requests["reminder.\(ids[60])"] != nil)
+    }
+
+    @Test func trashingRemovesPendingAndDelivered() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Trash me")
+        await lib.setReminder(id: id, at: minutes(30), repeat: .daily, message: nil)
+        let r = try #require(center.requests["reminder.\(id)"])
+        center.deliver(Scheduled(id: r.id, noteId: id, key: r.key))
+        _ = try await lib.run { try $0.trashNote(id: id) }
+        await lib.refresh()
+        #expect(center.requests.isEmpty)
+        #expect(center.deliveredIds.isEmpty)
+    }
+
+    @Test func doneElsewhereRemovesDeliveredBanner() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Due now")
+        await lib.setReminder(id: id, at: minutes(-5), repeat: .none, message: nil)
+        let key = try #require(summary(lib, id)?.reminder?.dueKey)
+        center.deliver(Scheduled(id: "reminder.\(id)", noteId: id, key: key))
+        await lib.refresh()
+        #expect(center.deliveredIds == ["reminder.\(id)"])   // still due: the banner stays
+        // Another device's Done arrives through the session.
+        _ = try await lib.run { try $0.markReminderDone(id: id, key: key) }
+        await lib.refresh()
+        #expect(center.deliveredIds.isEmpty)
+    }
+
+    @Test func overdueIsNotRescheduled() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Weekly")
+        await lib.setReminder(id: id, at: minutes(-24 * 60), repeat: .weekly, message: nil)
+        let v = try #require(summary(lib, id)?.reminder)
+        #expect(v.bucket == .overdue)
+        let r = try #require(center.requests["reminder.\(id)"])
+        #expect(r.key == v.nextKey && r.key != v.dueKey)
+        #expect(r.fireAt == minutes(6 * 24 * 60) || abs(r.fireAt.timeIntervalSince(minutes(6 * 24 * 60))) <= 3600)   // DST may shift an hour
+        #expect(r.fireAt > .now)
+    }
+
+    @Test func summaryOnlyOncePerOccurrence() async throws {
+        let dir = tempVault()
+        let defaults = UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!
+        let first = FakeNotificationCenter(auth: .allowed)
+        var lib: Library? = await reminderLibrary(first, dir: dir, defaults: defaults)
+        let a = try await note(lib!, "A")
+        let b = try await note(lib!, "B")
+        await lib!.setReminder(id: a, at: minutes(-10), repeat: .none, message: nil)
+        await lib!.setReminder(id: b, at: minutes(-20), repeat: .none, message: nil)
+        await lib!.reminders.summarizeMissed()
+        #expect(first.added.filter { $0.id == "reminders.overdue" }.map(\.title) == ["2 reminders are overdue"])
+        lib!.shutdown()
+        lib = nil
+
+        let second = FakeNotificationCenter(auth: .allowed)
+        let again = await reminderLibrary(second, dir: dir, defaults: defaults)
+        #expect(again.phase != .vaultInUse)
+        await again.reminders.summarizeMissed()
+        #expect(second.added.allSatisfy { $0.id != "reminders.overdue" })
+        // A new missed occurrence is summed up on its own.
+        let c = try await note(again, "C")
+        await again.setReminder(id: c, at: minutes(-1), repeat: .none, message: nil)
+        await again.reminders.summarizeMissed()
+        #expect(second.added.filter { $0.id == "reminders.overdue" }.map(\.title) == ["1 reminder is overdue"])
+    }
+
+    @Test func permissionAskedOnFirstSetOnly() async throws {
+        let center = FakeNotificationCenter(auth: .notDetermined)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Ask")
+        await lib.refresh()
+        await lib.reminders.reconcile()
+        await lib.reminders.summarizeMissed()
+        #expect(center.asked == 0)
+        await lib.setReminder(id: id, at: minutes(60), repeat: .none, message: nil)
+        #expect(center.asked == 1)
+        await lib.setReminder(id: id, at: minutes(70), repeat: .none, message: nil)
+        #expect(center.asked == 1)
+        #expect(!lib.notificationsOff)
+    }
+
+    @Test func deniedPermissionKeepsList() async throws {
+        let center = FakeNotificationCenter(auth: .notDetermined, grants: false)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Still listed")
+        await lib.setReminder(id: id, at: minutes(3 * 24 * 60), repeat: .none, message: nil)
+        #expect(lib.notificationsOff)
+        #expect(lib.reminderGroups().map(\.0) == [.upcoming])
+        #expect(lib.reminderGroups().first?.1.map(\.meta.id) == [id])
+        let b = Browser(library: lib, defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+        await b.select(.reminders)
+        #expect(b.visibleNotes.map(\.meta.id) == [id])
+    }
+
+    @Test func actionsCallTheCore() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Act")
+        func due() async throws -> String {
+            await lib.setReminder(id: id, at: minutes(-2), repeat: .none, message: nil)
+            return try #require(summary(lib, id)?.reminder?.dueKey)
+        }
+        func nextAt() -> Date? { summary(lib, id)?.reminder?.nextAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+
+        await center.respond(.done, noteId: id, key: try await due())   // through the center's delegate path
+        #expect(summary(lib, id)?.reminder == nil)
+
+        await lib.reminders.handle(.snooze10, noteId: id, key: try await due())
+        #expect(abs((nextAt() ?? .distantPast).timeIntervalSince(.now.addingTimeInterval(600))) < 30)
+        #expect(summary(lib, id)?.reminder?.bucket != .overdue)
+
+        await lib.reminders.handle(.snooze60, noteId: id, key: try await due())
+        #expect(abs((nextAt() ?? .distantPast).timeIntervalSince(.now.addingTimeInterval(3600))) < 30)
+
+        await lib.reminders.handle(.tomorrow9, noteId: id, key: try await due())
+        let cal = Calendar.current
+        let nine = cal.date(bySettingHour: 9, minute: 0, second: 0, of: cal.date(byAdding: .day, value: 1, to: .now)!)!
+        #expect(nextAt().map { abs($0.timeIntervalSince(nine)) < 1 } == true)
+
+        await lib.reminders.handle(.open, noteId: id, key: "")
+        #expect(lib.openRequest == id)
+        await lib.reminders.handle(.open, noteId: "", key: "")
+        #expect(lib.openReminders)
+    }
+
+    @Test func quickChoicesAt() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        func at(_ s: String) -> [Date] { quickChoices(now: date(s, "Europe/Berlin"), calendar: cal).map(\.date) }
+        // 2026-12-22 is a Tuesday.
+        #expect(quickChoices(now: date("2026-12-22 10:00", "Europe/Berlin"), calendar: cal).map(\.label)
+                == ["Later today", "Tomorrow", "This weekend", "Next week"])
+        #expect(at("2026-12-22 10:00") == ["2026-12-22 18:00", "2026-12-23 09:00", "2026-12-26 09:00", "2026-12-28 09:00"].map { date($0, "Europe/Berlin") })
+        #expect(at("2026-12-22 16:00") == ["2026-12-22 19:00", "2026-12-23 09:00", "2026-12-26 09:00", "2026-12-28 09:00"].map { date($0, "Europe/Berlin") })
+        #expect(at("2026-12-26 08:00") == ["2026-12-26 18:00", "2026-12-27 09:00", "2026-12-26 09:00", "2026-12-28 09:00"].map { date($0, "Europe/Berlin") })
+        #expect(at("2026-12-27 20:00") == ["2026-12-27 23:00", "2026-12-28 09:00", "2027-01-02 09:00", "2026-12-28 09:00"].map { date($0, "Europe/Berlin") })
+    }
+
+    @Test func chipLabelAndTone() {
+        let gb = Locale(identifier: "en_GB")
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        // 26 Dec 2025 is a Friday.
+        let r = Reminder(gen: "g", at: "2025-12-26T18:00", zone: "Europe/Berlin", repeat: .weekly, message: nil, fromDue: false)
+        let at = Int64(date("2025-12-26 18:00", "Europe/Berlin").timeIntervalSince1970 * 1000)
+        let v = ReminderView(dueAt: nil, dueKey: nil, nextAt: at, nextKey: "g/2025-12-26T18:00", missed: 0, bucket: .today)
+        let now = date("2025-12-26 10:00", "Europe/Berlin")
+        #expect(reminderLabel(v, r, now: now, locale: gb, zone: berlin) == "Fri 26 Dec, 18:00 · every week")
+        #expect(reminderLabel(v, r, now: now, locale: gb, zone: TimeZone(identifier: "America/New_York")!) == "Fri 26 Dec, 12:00 · every week")
+        var missed = v
+        missed.missed = 3
+        #expect(reminderLabel(missed, r, now: now, locale: gb, zone: berlin) == "Fri 26 Dec, 18:00 · every week · missed 3 times")
+        #expect(chipTone(v) == .today)
+        missed.bucket = .overdue
+        #expect(chipTone(missed) == .overdue)
+        missed.bucket = .upcoming
+        #expect(chipTone(missed) == .plain)
+        #expect([Repeat.none, .daily, .weekdays, .weekly, .monthly, .yearly].map(repeatLabel)
+                == [nil, "every day", "every weekday", "every week", "every month", "every year"])
+    }
+
+    @Test func dueSectionsAndSort() {
+        func n(_ id: String, due: String?, _ b: DueBucket?, updated: Int64, status: NoteStatus? = .active) -> NoteSummary {
+            NoteSummary(meta: NoteMeta(id: id, title: id, notebookId: nil, tags: [], status: status, pinned: false, trashed: false,
+                                       createdAt: 0, updatedAt: updated, agent: false, source: nil, due: due, reminder: nil),
+                        snippet: "", foundIn: nil, reminder: nil, dueBucket: b)
+        }
+        let notes = [n("none", due: nil, nil, updated: 9), n("later", due: "2027-03-01", .later, updated: 1),
+                     n("over", due: "2026-12-01", .overdue, updated: 1), n("today", due: "2026-12-24", .today, updated: 1),
+                     n("week2", due: "2026-12-27", .week, updated: 5), n("week1", due: "2026-12-27", .week, updated: 7)]
+        let s = sorted(notes, by: .due)
+        #expect(s.map(\.meta.id) == ["over", "today", "week1", "week2", "later", "none"])
+        let sections = dueSections(s)
+        #expect(sections.map(\.0) == [.overdue, .today, .week, .later, nil])
+        #expect(sections.map { dueGroupTitle($0.0) } == ["Overdue", "Today", "This week", "Later", "No due date"])
+        #expect(sections[2].1.map(\.meta.id) == ["week1", "week2"])
+        #expect(dueTone(notes[2]) == .overdue && dueTone(notes[3]) == .today && dueTone(notes[1]) == .plain)
+        #expect(dueTone(n("x", due: "2026-12-01", .overdue, updated: 0, status: .completed)) == .plain)
+        #expect(dueTone(n("x", due: "2026-12-01", .overdue, updated: 0, status: .dropped)) == .plain)
+    }
+
+    @Test func metaChangesInReview() async throws {
+        let dir = tempVault(); let lib = await openLibrary(dir); let b = Browser(library: lib)
+        await b.createNote()
+        let id = try #require(b.selectedNoteId)
+        try await Task.sleep(for: .milliseconds(400))
+        _ = try await agentCall(dir, agent: "Claude Code", tool: "set_due", args: ["id": id, "date": "2026-12-26", "remind": false])
+        _ = try await agentCall(dir, agent: "Claude Code", tool: "set_reminder", args: ["id": id, "at": "2025-12-26T18:00+01:00"])
+        lib.listener.noteChanged(id: id, source: .agent)
+        try await Task.sleep(for: .milliseconds(300))
+        let r = try #require(b.agentReview)
+        let gb = Locale(identifier: "en_GB"), berlin = TimeZone(identifier: "Europe/Berlin")!
+        let now = date("2025-12-01 10:00")
+        let lines = Set(r.metaChanges.map { metaChangeLine($0, now: now, locale: gb, zone: berlin) })
+        #expect(lines == ["Set a reminder: Fri 26 Dec, 18:00", "Set the due date: Sat, 26 Dec 2026"])
+        #expect(metaChangeLine(.reminderRemoved) == "Removed the reminder")
+        #expect(metaChangeLine(.dueRemoved) == "Removed the due date")
+        #expect(metaChangeLine(.dueSet("2025-12-26"), now: now, locale: gb) == "Set the due date: Fri 26 Dec")
+    }
+}
