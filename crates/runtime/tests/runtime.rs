@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
-use waymark_core::{NoteFilter, TextChange};
+use waymark_core::crypto::{VaultFile, seal};
+use waymark_core::{LOCK_IDLE_MS, NoteFilter, TextChange, now_ms};
 use waymark_runtime::*;
 
 #[derive(Default)]
@@ -192,4 +193,109 @@ fn agent_endpoint_is_on_by_default() {
     let d = tempfile::tempdir().unwrap();
     let _rt = Runtime::open(d.path(), Options::default(), Arc::new(Rec::default())).unwrap();
     assert!(d.path().join("app-endpoint.json").exists());
+}
+
+#[test]
+fn idle_lock_notifies_listener() {
+    let d = tempfile::tempdir().unwrap();
+    let (rt, rec) = open(d.path());
+    let v = rt.vault();
+    // Unlocked "5 minutes ago": the tick runs on the real clock.
+    v.lock()
+        .unwrap()
+        .set_now_for_tests(Some(now_ms() - LOCK_IDLE_MS));
+    assert!(
+        rt.set_up_lock("password1", None, None).unwrap().is_some(),
+        "a new recovery key to show"
+    );
+    rt.lock_tick();
+    assert!(!v.lock().unwrap().is_unlocked());
+    assert_eq!(*rec.0.lock().unwrap(), ["notes"]);
+    rt.lock_tick();
+    assert_eq!(rec.0.lock().unwrap().len(), 1, "nothing left to lock");
+
+    v.lock().unwrap().set_now_for_tests(None);
+    v.lock().unwrap().unlock("password1").unwrap();
+    rt.lock_tick();
+    assert!(v.lock().unwrap().is_unlocked(), "just used");
+    rt.lock_now().unwrap();
+    assert!(!v.lock().unwrap().is_unlocked());
+    assert_eq!(rec.0.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn outdated_device_blocks_locking() {
+    let (d, f) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (rt, _) = open(d.path());
+    rt.set_up_lock("password1", None, None).unwrap();
+    let id = rt.vault().lock().unwrap().create_note(None).unwrap().id;
+    assert!(rt.lock_blockers().unwrap().is_empty(), "no sync target");
+
+    rt.sync_setup(f.path().to_str().unwrap(), "correct horse")
+        .unwrap();
+    assert!(
+        rt.lock_blockers().unwrap().is_empty(),
+        "this device doesn't block itself"
+    );
+    let vf: VaultFile =
+        serde_json::from_slice(&std::fs::read(f.path().join("vault.json")).unwrap()).unwrap();
+    let key = vf.unlock("correct horse").unwrap();
+    for (dev, name) in [("old-mac", "Old Mac"), ("old-pc", "Old PC")] {
+        let rel = format!("devices/{dev}/state");
+        std::fs::create_dir_all(f.path().join("devices").join(dev)).unwrap();
+        let state = json!({ "name": name, "last_seen": 1, "read_upto": {} });
+        std::fs::write(
+            f.path().join(&rel),
+            seal(&key, rel.as_bytes(), state.to_string().as_bytes()),
+        )
+        .unwrap();
+    }
+    let mut names = rt.lock_blockers().unwrap();
+    names.sort();
+    assert_eq!(names, ["Old Mac", "Old PC"]);
+    let error = rt.lock_note(&id).unwrap_err();
+    assert!(
+        error.starts_with("Update Waymark on Old ") && error.ends_with(" before locking notes"),
+        "{error}"
+    );
+    assert!(error.contains(", "), "{error}");
+
+    rt.sync_forget_device("old-mac").unwrap();
+    rt.sync_forget_device("old-pc").unwrap();
+    assert!(rt.lock_note(&id).unwrap().locked);
+}
+
+#[test]
+fn recovery_key_checked_against_vault_json() {
+    let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, fa, fb] = &dirs;
+    let (ra, _) = open(a.path());
+    assert_eq!(
+        ra.set_up_lock("password1", None, Some("anything"))
+            .unwrap_err(),
+        "Sync isn't set up"
+    );
+    let mine = ra
+        .sync_setup(fa.path().to_str().unwrap(), "correct horse")
+        .unwrap();
+    let (rb, _) = open(b.path());
+    let other = rb
+        .sync_setup(fb.path().to_str().unwrap(), "correct horse")
+        .unwrap();
+    for wrong in [other.as_str(), "not a key"] {
+        assert_eq!(
+            ra.set_up_lock("password1", None, Some(wrong)).unwrap_err(),
+            "That recovery key doesn't open this vault"
+        );
+    }
+    assert!(!ra.vault().lock().unwrap().lock_status().set_up);
+    assert_eq!(
+        ra.set_up_lock("password1", Some("hint"), Some(&mine))
+            .unwrap(),
+        None
+    );
+    let v = ra.vault();
+    let mut v = v.lock().unwrap();
+    v.lock_now().unwrap();
+    v.unlock_recovery(&mine).unwrap();
 }
