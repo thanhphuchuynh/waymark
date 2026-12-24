@@ -8,7 +8,13 @@ import WaymarkKit
 final class SyncDriver {
     static let refreshTask = "app.waymark.ios.sync"
 
-    let library = Library()
+    /// A DEBUG build given `-fakeNotifications` schedules into memory, never the real center.
+    let library: Library = {
+        #if DEBUG
+        if CommandLine.arguments.contains("-fakeNotifications") { return Library(notifications: FakeNotificationCenter(auth: .allowed)) }
+        #endif
+        return Library()
+    }()
     private var runner: SyncRunner!
     private var opening: Task<Void, Never>?
     /// The vault opened while the phone was locked: its sync key couldn't be read.

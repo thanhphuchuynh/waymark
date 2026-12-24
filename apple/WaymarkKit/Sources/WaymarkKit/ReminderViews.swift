@@ -52,9 +52,18 @@ private struct Chip: View {
             Image(systemName: icon)
             Text(text).lineLimit(1)
             if let onRemove {
-                Button(action: onRemove) { Image(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(removeLabel)
+                Button(action: onRemove) {
+                    Image(systemName: "xmark")
+                        #if os(iOS)
+                        .frame(width: 44, height: 44)   // a finger's target
+                        .contentShape(Rectangle())
+                        #endif
+                }
+                .buttonStyle(.plain)
+                #if os(iOS)
+                .padding(.vertical, -14).padding(.horizontal, -16)   // laid out at the glyph's size: the capsule stays small
+                #endif
+                .accessibilityLabel(removeLabel)
             }
         }
         .font(.caption)

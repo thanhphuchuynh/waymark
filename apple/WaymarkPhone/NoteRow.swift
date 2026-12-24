@@ -30,6 +30,12 @@ struct NoteRow: View {
                 }
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if note.reminder != nil || note.meta.due != nil {
+                HStack(spacing: 4) {
+                    if note.reminder != nil { ReminderChip(note: note) }
+                    DueChip(note: note)
+                }
+            }
         }
         .padding(.vertical, 2)
     }

@@ -16,6 +16,7 @@ struct NoteView: View {
             if let note = browser.openNote, note.meta.id == id {
                 VStack(alignment: .leading, spacing: 0) {
                     TitleField(note: note, browser: browser)
+                    MetaChips(browser: browser, id: id)
                     if let r = browser.agentReview {
                         AgentBar(review: r) { browser.showingChanges = true }
                     }
@@ -77,6 +78,32 @@ private struct TitleField: View {
     }
 }
 
+/// The reminder and due date under the title: a tap edits, × removes.
+private struct MetaChips: View {
+    let browser: Browser
+    let id: String
+
+    var body: some View {
+        let library = browser.library
+        if let n = library.allNotes.first(where: { $0.meta.id == id }), n.reminder != nil || n.meta.due != nil {
+            HStack(spacing: 8) {
+                if n.reminder != nil {
+                    ReminderChip(note: n) { Task { await library.clearReminder(id: id) } }
+                        .onTapGesture { browser.metaSheet = .reminder(id) }
+                        .accessibilityAction(named: "Edit reminder") { browser.metaSheet = .reminder(id) }
+                }
+                if n.meta.due != nil {
+                    DueChip(note: n) { Task { await library.setDue(id: id, date: nil, remind: nil) } }
+                        .onTapGesture { browser.metaSheet = .due(id) }
+                        .accessibilityAction(named: "Edit due date") { browser.metaSheet = .due(id) }
+                }
+            }
+            .frame(minHeight: 44)
+            .padding(.horizontal)
+        }
+    }
+}
+
 /// Status, and a More menu with tags, notebook, pin, info and trash (the Mac's toolbar).
 private struct NoteToolbar: ToolbarContent {
     let note: NoteMeta
@@ -106,6 +133,10 @@ private struct NoteToolbar: ToolbarContent {
                     Task { await browser.setPinned(!note.pinned) }
                 }
                 Button("Tags…", systemImage: "number") { tagsOpen = true }
+                if !note.trashed {
+                    Button("Remind Me…", systemImage: "alarm") { browser.metaSheet = .reminder(note.id) }
+                    Button("Due Date…", systemImage: "calendar") { browser.metaSheet = .due(note.id) }
+                }
                 Button("Add Photo", systemImage: "photo") { photosOpen = true }
                 Menu("Move to Notebook", systemImage: "folder") {
                     Button("Inbox") { Task { await browser.move(toNotebook: nil) } }
