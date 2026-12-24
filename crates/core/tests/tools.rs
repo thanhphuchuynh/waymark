@@ -195,7 +195,7 @@ fn bad_arguments_are_errors_not_panics() {
     );
     assert!(call(&mut v, "no_such_tool", json!({})).is_err());
     assert!(call(&mut v, "search_notes", json!({ "query": "\"unclosed" })).is_ok());
-    assert_eq!(tools::definitions().as_array().unwrap().len(), 7);
+    assert_eq!(tools::definitions().as_array().unwrap().len(), 10);
 }
 
 #[test]
@@ -449,4 +449,110 @@ fn update_note_keeps_text_that_only_looks_like_a_section() {
     let mine = format!("{body}\n\n## Transcript: x\nmy own words");
     call(&mut v, "update_note", json!({ "id": id, "body": mine })).unwrap();
     assert_eq!(v.note(&id).unwrap().1, mine);
+}
+
+fn agent_note(v: &mut Vault) -> String {
+    v.set_time_zone("Europe/Berlin").unwrap();
+    let id = create(v, "Plan", "a\n");
+    v.keep_agent_edits(&id).unwrap();
+    id
+}
+
+#[test]
+fn agent_sets_reminder_with_offset() {
+    let (_d, mut v) = vault();
+    let id = agent_note(&mut v);
+    let args = json!({ "id": id, "at": "2026-12-26T18:00Z", "repeat": "weekly", "message": "go" });
+    call(&mut v, "set_reminder", args).unwrap();
+    let m = v.note(&id).unwrap().0;
+    let r = m.reminder.unwrap();
+    assert_eq!(
+        (r.at.as_str(), r.zone.as_str()),
+        ("2026-12-26T19:00", "Europe/Berlin")
+    );
+    assert_eq!(
+        (r.repeat, r.message.as_deref()),
+        (Repeat::Weekly, Some("go"))
+    );
+    assert!(m.agent);
+    call(&mut v, "clear_reminder", json!({ "id": id })).unwrap();
+    assert!(v.note(&id).unwrap().0.reminder.is_none());
+}
+
+#[test]
+fn agent_time_without_zone_is_an_error() {
+    let (_d, mut v) = vault();
+    let id = agent_note(&mut v);
+    let before = v.note(&id).unwrap().0;
+    let bad = [
+        (
+            "set_reminder",
+            json!({ "id": id, "at": "2026-12-26T18:00" }),
+        ),
+        (
+            "set_reminder",
+            json!({ "id": id, "at": "2026-12-26T18:00Z", "repeat": "hourly" }),
+        ),
+        ("set_due", json!({ "id": id })),
+        ("set_due", json!({ "id": id, "date": 5 })),
+        (
+            "set_due",
+            json!({ "id": id, "date": "2026-12-26", "remind": "yes" }),
+        ),
+    ];
+    for (tool, args) in bad {
+        assert!(call(&mut v, tool, args.clone()).is_err(), "{args}");
+    }
+    assert_eq!(v.note(&id).unwrap().0, before);
+    v.trash_note(&id).unwrap();
+    let at = json!({ "id": id, "at": "2026-12-26T18:00Z" });
+    assert!(call(&mut v, "set_reminder", at).is_err());
+    assert!(call(&mut v, "set_due", json!({ "id": id, "date": "2026-12-26" })).is_err());
+}
+
+#[test]
+fn agent_set_due_keeps_due_made_reminder_moving() {
+    let (_d, mut v) = vault();
+    let id = agent_note(&mut v);
+    let args = json!({ "id": id, "date": "2026-12-26", "remind": true });
+    call(&mut v, "set_due", args).unwrap();
+    call(&mut v, "set_due", json!({ "id": id, "date": "2026-12-28" })).unwrap();
+    let m = v.note(&id).unwrap().0;
+    assert_eq!(m.reminder.unwrap().at, "2026-12-28T09:00");
+    assert!(m.agent);
+    call(&mut v, "set_due", json!({ "id": id, "date": null })).unwrap();
+    let m = v.note(&id).unwrap().0;
+    assert_eq!((m.due, m.reminder), (None, None));
+}
+
+#[test]
+fn read_note_shows_due_and_reminder() {
+    let (_d, mut v) = vault();
+    let id = agent_note(&mut v);
+    let read = |v: &mut Vault| call(v, "read_note", json!({ "id": id })).unwrap();
+    let out = read(&mut v);
+    assert!(
+        out.contains("\ndue: none\n") && !out.contains("remind:"),
+        "{out}"
+    );
+    call(&mut v, "set_due", json!({ "id": id, "date": "2026-12-26" })).unwrap();
+    let args = json!({ "id": id, "at": "2026-12-26T18:00 Europe/Berlin", "message": "say \"hi\"" });
+    call(&mut v, "set_reminder", args).unwrap();
+    let out = read(&mut v);
+    let want = "\ndue: 2026-12-26\nremind: 2026-12-26T18:00 Europe/Berlin\nrepeat: none\nmessage: \"say \\\"hi\\\"\"\n";
+    assert!(out.contains(want), "{out}");
+}
+
+#[test]
+fn search_lines_show_due_and_reminder() {
+    let (_d, mut v) = vault();
+    let id = agent_note(&mut v);
+    call(&mut v, "set_due", json!({ "id": id, "date": "2026-12-26" })).unwrap();
+    let args = json!({ "id": id, "at": "2026-12-26T18:00 Europe/Berlin" });
+    call(&mut v, "set_reminder", args).unwrap();
+    let out = call(&mut v, "search_notes", json!({ "query": "due:any" })).unwrap();
+    assert!(
+        out.contains(" due:2026-12-26 remind:2026-12-26T18:00 Europe/Berlin\n"),
+        "{out}"
+    );
 }

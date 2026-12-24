@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{NoteFilter, Notebook, Result, Vault};
+use crate::{NoteFilter, Notebook, Repeat, Result, Vault};
 
 const MANIFEST: &str = ".waymark-export.json";
 
@@ -203,6 +203,15 @@ impl Vault {
                 );
                 if let Some(st) = meta.status {
                     fm += &format!("status: {}\n", st.as_str());
+                }
+                if let Some(due) = &meta.due {
+                    fm += &format!("due: {due}\n");
+                }
+                if let Some(r) = &meta.reminder {
+                    fm += &format!("remind: {} {}\n", r.at, r.zone);
+                    if r.repeat != Repeat::None {
+                        fm += &format!("repeat: {}\n", r.repeat.as_str());
+                    }
                 }
                 fm += &format!(
                     "pinned: {}\ncreated: {}\nupdated: {}\n---\n\n",

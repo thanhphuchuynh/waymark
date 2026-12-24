@@ -241,3 +241,28 @@ fn recordings_are_copied_and_links_rewritten() {
     v.export_markdown(out.path()).unwrap();
     assert!(!out.path().join(format!("_audio/{h}.mp3")).exists());
 }
+
+#[test]
+fn front_matter_has_due_remind_repeat() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let mut note = |title: &str, repeat| {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        v.set_due(&id, Some("2026-12-26"), None).unwrap();
+        v.set_reminder(&id, "2026-12-26T18:00", "Europe/Berlin", repeat, None)
+            .unwrap();
+    };
+    note("weekly", Repeat::Weekly);
+    note("once", Repeat::None);
+    v.export_markdown(out.path()).unwrap();
+    let read = |n: &str| std::fs::read_to_string(out.path().join(n)).unwrap();
+    let want = "\ndue: 2026-12-26\nremind: 2026-12-26T18:00 Europe/Berlin\n";
+    let weekly = read("weekly.md");
+    assert!(
+        weekly.contains(&format!("{want}repeat: weekly\n")),
+        "{weekly}"
+    );
+    let once = read("once.md");
+    assert!(once.contains(want) && !once.contains("repeat:"), "{once}");
+}

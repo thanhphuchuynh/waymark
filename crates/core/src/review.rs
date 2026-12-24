@@ -1,7 +1,7 @@
 //! Show changes / Undo agent edit: what the agent's unreviewed edits did to a note's text.
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, NoteMeta, Result, Vault, now_ms};
+use crate::{Error, NoteMeta, Reminder, Result, Vault, now_ms};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -24,6 +24,30 @@ pub enum UndoCheck {
     UserEditedSince,
     NothingToUndo,
 }
+
+/// An unreviewed agent change to a note's due date or reminder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentMetaChange {
+    ReminderSet(Reminder),
+    ReminderRemoved,
+    DueSet(String),
+    DueRemoved,
+}
+
+/// A field before the agents first changed it and after they last did.
+type Span<T> = Option<(T, T)>;
+
+fn span<T: PartialEq>(s: &mut Span<T>, before: T, after: T) {
+    if before == after {
+        return;
+    }
+    match s {
+        Some((_, to)) => *to = after,
+        None => *s = Some((before, after)),
+    }
+}
+
+type MetaSpans = (Span<Option<Reminder>>, Span<Option<String>>);
 
 const REFUSED: &str = "You've edited these lines since; undo them by hand.";
 
@@ -129,6 +153,41 @@ impl Vault {
         Ok(Some(text))
     }
 
+    /// What unreviewed agent edits did to the reminder and the due date. Only edits that changed
+    /// a field count, so one the user set between two of them isn't taken for the agent's.
+    fn agent_meta_spans(&mut self, id: &str) -> Result<MetaSpans> {
+        let doc = self.doc(id)?;
+        let (mut reminder, mut due) = (None, None);
+        for e in doc.agent_edits() {
+            let (a, b) = (doc.meta_at(&e.before)?, doc.meta_at(&e.after)?);
+            span(&mut reminder, a.reminder, b.reminder);
+            span(&mut due, a.due, b.due);
+        }
+        Ok((reminder, due))
+    }
+
+    /// The due date and reminder changes to review; none for a note an agent created.
+    pub fn agent_meta_changes(&mut self, id: &str) -> Result<Vec<AgentMetaChange>> {
+        if self
+            .agent_edits(id)?
+            .first()
+            .is_none_or(|e| e.before.is_empty())
+        {
+            return Ok(vec![]);
+        }
+        let (reminder, due) = self.agent_meta_spans(id)?;
+        let reminder = reminder.filter(|(a, b)| a != b).map(|(_, to)| {
+            to.map_or(
+                AgentMetaChange::ReminderRemoved,
+                AgentMetaChange::ReminderSet,
+            )
+        });
+        let due = due
+            .filter(|(a, b)| a != b)
+            .map(|(_, to)| to.map_or(AgentMetaChange::DueRemoved, AgentMetaChange::DueSet));
+        Ok(reminder.into_iter().chain(due).collect())
+    }
+
     /// The agent's unreviewed changes as lines, with one unchanged line around each change.
     pub fn agent_changes(&mut self, id: &str) -> Result<Vec<DiffLine>> {
         let edits = self.agent_edits(id)?;
@@ -194,7 +253,7 @@ impl Vault {
         })
     }
 
-    /// Takes back the agents' unreviewed text changes, keeping the user's edits. A note an
+    /// Takes back the agents' unreviewed text, due date and reminder changes, keeping the user's edits. A note an
     /// agent created that holds nothing of the user's goes to Trash.
     pub fn undo_agent_edit(&mut self, id: &str) -> Result<NoteMeta> {
         if self.agent_edits(id)?.is_empty() {
@@ -204,7 +263,21 @@ impl Vault {
             return Err(Error::Invalid(REFUSED.into()));
         };
         let created = self.agent_edits(id)?[0].before.is_empty();
+        let (reminder, due) = self.agent_meta_spans(id)?;
         let doc = self.doc(id)?;
+        let meta = doc.meta();
+        // Only what is still as the agents left it; a note in Trash gets no reminder back.
+        if let Some((from, to)) = reminder
+            && meta.reminder == to
+            && !meta.trashed
+        {
+            doc.set_reminder(from.as_ref(), now_ms());
+        }
+        if let Some((from, to)) = due
+            && meta.due == to
+        {
+            doc.set_due(from.as_deref(), now_ms());
+        }
         doc.set_body(&text, now_ms());
         doc.review_agent_edits();
         if created && text.trim().is_empty() {

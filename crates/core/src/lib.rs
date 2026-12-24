@@ -25,7 +25,7 @@ pub use model::*;
 pub use note::NoteDoc;
 pub use query::{DueFilter, Query, RemindFilter, parse_query};
 pub use reminder::*;
-pub use review::{DiffKind, DiffLine, UndoCheck};
+pub use review::{AgentMetaChange, DiffKind, DiffLine, UndoCheck};
 pub use store::Store;
 pub use sync::{DeviceInfo, ImageWork, SNAPSHOT_EVERY, SyncReport, SyncState};
 pub use sync_store::{FolderStore, StoreError, SyncStore};
