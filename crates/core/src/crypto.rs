@@ -384,13 +384,14 @@ impl LockWrap {
             by_recovery: seal(&recovery_key(&bytes), LOCK_AAD, &lock.0),
             check: hmac(lock, LOCK_CHECK).finalize().into_bytes().to_vec(),
         };
-        wrap.rewrap_password(lock, password);
+        wrap.rewrap_password(lock, password)?;
         Ok(wrap)
     }
 
-    fn unwrap_with(k: &Key, wrapped: &[u8]) -> Option<Key> {
-        let lock = open(k, LOCK_AAD, wrapped).ok()?;
-        Some(Key(lock.try_into().ok()?))
+    /// Refuses a key other than this wrap's own (e.g. a side swapped in from another wrap).
+    fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Option<Key> {
+        let lock = Key(open(k, LOCK_AAD, wrapped).ok()?.try_into().ok()?);
+        self.opens_with(&lock).then_some(lock)
     }
 
     pub fn open_password(&self, password: &str) -> Result<Key> {
@@ -399,14 +400,14 @@ impl LockWrap {
             .ok()
             .and_then(|()| {
                 let password: String = password.nfc().collect();
-                Self::unwrap_with(&derive(&password, &self.salt, self.kdf), &self.by_password)
+                self.unwrap_with(&derive(&password, &self.salt, self.kdf), &self.by_password)
             })
             .ok_or_else(|| Error::Invalid("Wrong lock password".into()))
     }
 
     pub fn open_recovery(&self, recovery: &str) -> Result<Key> {
         recovery_decode(recovery)
-            .and_then(|bytes| Self::unwrap_with(&recovery_key(&bytes), &self.by_recovery))
+            .and_then(|bytes| self.unwrap_with(&recovery_key(&bytes), &self.by_recovery))
             .ok_or_else(|| Error::Invalid("Wrong recovery key".into()))
     }
 
@@ -414,14 +415,17 @@ impl LockWrap {
         hmac(lock, LOCK_CHECK).verify_slice(&self.check).is_ok()
     }
 
-    /// New lock password: new salt, same lock key. `lock` must be this wrap's key.
-    pub fn rewrap_password(&mut self, lock: &Key, new_password: &str) {
-        debug_assert!(self.opens_with(lock));
+    /// New lock password: new salt, same lock key. Refuses a `lock` that isn't this wrap's key.
+    pub fn rewrap_password(&mut self, lock: &Key, new_password: &str) -> Result<()> {
+        if !self.opens_with(lock) {
+            return Err(Error::Invalid("that is not this lock's key".into()));
+        }
         let password: String = new_password.nfc().collect();
         self.kdf = KdfParams::default();
         self.salt = random::<16>().to_vec();
         let wrap_key = derive(&password, &self.salt, self.kdf);
         self.by_password = seal(&wrap_key, LOCK_AAD, &lock.0);
+        Ok(())
     }
 }
 

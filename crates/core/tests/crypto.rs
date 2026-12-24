@@ -295,7 +295,7 @@ fn rewrap_keeps_key_and_recovery() {
     let (lock, rk) = (new_key(), new_recovery_key());
     let mut w = LockWrap::new(&lock, "old password", &rk).unwrap();
     let salt = w.salt.clone();
-    w.rewrap_password(&lock, "new password");
+    w.rewrap_password(&lock, "new password").unwrap();
     assert_ne!(w.salt, salt);
     assert!(w.open_password("old password").is_err());
     assert_eq!(w.open_password("new password").unwrap().0, lock.0);
@@ -346,4 +346,45 @@ fn keyed_hash_differs_by_key() {
         ),
         "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
+}
+
+#[test]
+fn rewrap_with_wrong_lock_key_is_refused() {
+    let (lock, rk) = (new_key(), new_recovery_key());
+    let mut w = LockWrap::new(&lock, "old password", &rk).unwrap();
+    assert!(matches!(
+        w.rewrap_password(&new_key(), "new password"),
+        Err(Error::Invalid(_))
+    ));
+    // Nothing changed.
+    assert_eq!(w.open_password("old password").unwrap().0, lock.0);
+}
+
+#[test]
+fn swapped_by_password_is_refused() {
+    let rk = new_recovery_key();
+    let mut a = LockWrap::new(&new_key(), "lock password", &rk).unwrap();
+    let b = LockWrap::new(&new_key(), "lock password", &rk).unwrap();
+    // The salt travels with the wrap, so the password still decrypts it, to the other key.
+    a.salt = b.salt.clone();
+    a.by_password = b.by_password.clone();
+    match a.open_password("lock password") {
+        Err(Error::Invalid(m)) => assert_eq!(m, "Wrong lock password"),
+        _ => panic!("another lock's key accepted"),
+    }
+    a.by_recovery = b.by_recovery;
+    match a.open_recovery(&rk) {
+        Err(Error::Invalid(m)) => assert_eq!(m, "Wrong recovery key"),
+        _ => panic!("another lock's key accepted"),
+    }
+}
+
+#[test]
+fn flipped_wrap_bytes_are_refused() {
+    let rk = new_recovery_key();
+    let mut w = LockWrap::new(&new_key(), "lock password", &rk).unwrap();
+    *w.by_password.last_mut().unwrap() ^= 1;
+    *w.by_recovery.last_mut().unwrap() ^= 1;
+    assert!(w.open_password("lock password").is_err());
+    assert!(w.open_recovery(&rk).is_err());
 }
