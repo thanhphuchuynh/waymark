@@ -1,8 +1,8 @@
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 
 use crate::{
-    AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Result, Status,
-    TextChange,
+    AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Reminder,
+    ReminderState, Result, Snooze, Status, TextChange, occurrence_key,
 };
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
@@ -110,7 +110,65 @@ impl NoteDoc {
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
             agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
             source: field(&m, "source").and_then(as_str),
+            due: field(&m, "due").and_then(as_str),
+            reminder: field(&m, "reminder").and_then(parse_json),
         }
+    }
+
+    pub fn set_due(&mut self, due: Option<&str>, now: i64) {
+        self.doc
+            .get_map("meta")
+            .insert("due", opt_str(due))
+            .unwrap();
+        self.touch(now);
+    }
+
+    /// The whole reminder is one value, so concurrent edits never mix two of them.
+    pub fn set_reminder(&mut self, r: Option<&Reminder>, now: i64) {
+        let json = r.map(|r| serde_json::to_string(r).expect("reminder json"));
+        self.doc
+            .get_map("meta")
+            .insert("reminder", opt_str(json.as_deref()))
+            .unwrap();
+        self.touch(now);
+    }
+
+    /// Marks an occurrence Done. `updated_at` stays.
+    pub fn add_reminder_done(&mut self, key: &str) {
+        self.doc.get_map("reminder_done").insert(key, true).unwrap();
+        self.doc.commit();
+    }
+
+    /// `updated_at` stays.
+    pub fn set_reminder_snooze(&mut self, s: Option<&Snooze>) {
+        let json = s.map(|s| serde_json::to_string(s).expect("snooze json"));
+        self.doc
+            .get_map("meta")
+            .insert("reminder_snooze", opt_str(json.as_deref()))
+            .unwrap();
+        self.doc.commit();
+    }
+
+    /// The reminder with the Done and Snooze entries that belong to its current gen.
+    pub fn reminder_state(&self) -> Option<ReminderState> {
+        let reminder = self.meta().reminder?;
+        let prefix = occurrence_key(&reminder.r#gen, "");
+        let done = match self.doc.get_map("reminder_done").get_value() {
+            LoroValue::Map(m) => m
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .map(|k| k.to_string())
+                .collect(),
+            _ => vec![],
+        };
+        let snooze = field(&self.doc.get_map("meta").get_value(), "reminder_snooze")
+            .and_then(parse_json::<Snooze>)
+            .filter(|s| s.r#gen == reminder.r#gen);
+        Some(ReminderState {
+            reminder,
+            done,
+            snooze,
+        })
     }
 
     pub fn set_title(&mut self, title: &str, now: i64) {
@@ -188,7 +246,7 @@ impl NoteDoc {
     }
 
     pub fn media_text(&self, hash: &str) -> Option<MediaText> {
-        field(&self.doc.get_map("media").get_value(), hash).and_then(parse_media)
+        field(&self.doc.get_map("media").get_value(), hash).and_then(parse_json)
     }
 
     /// Every entry, including ones whose reference is no longer in the body.
@@ -196,7 +254,7 @@ impl NoteDoc {
         match self.doc.get_map("media").get_value() {
             LoroValue::Map(m) => m
                 .iter()
-                .filter_map(|(k, v)| Some((k.to_string(), parse_media(v.clone())?)))
+                .filter_map(|(k, v)| Some((k.to_string(), parse_json(v.clone())?)))
                 .collect(),
             _ => vec![],
         }
@@ -256,11 +314,24 @@ impl NoteDoc {
         if version.is_empty() {
             return Ok(String::new());
         }
-        let fork = self
+        Ok(self.fork(version)?.body())
+    }
+
+    /// The meta as it was at `version` ("" = before the note existed).
+    pub fn meta_at(&self, version: &str) -> Result<NoteMeta> {
+        if version.is_empty() {
+            let doc = LoroDoc::new();
+            return Ok(NoteDoc { doc }.meta());
+        }
+        Ok(self.fork(version)?.meta())
+    }
+
+    fn fork(&self, version: &str) -> Result<NoteDoc> {
+        let doc = self
             .doc
             .fork_at(&parse_version(version)?)
             .map_err(loro_err)?;
-        Ok(fork.get_text("body").to_string())
+        Ok(NoteDoc { doc })
     }
 
     pub fn apply_changes(&mut self, changes: &[TextChange], now: i64) -> Result<()> {
@@ -328,7 +399,7 @@ impl NoteDoc {
     }
 }
 
-fn parse_media(v: LoroValue) -> Option<MediaText> {
+fn parse_json<T: serde::de::DeserializeOwned>(v: LoroValue) -> Option<T> {
     serde_json::from_str(&as_str(v)?).ok()
 }
 
@@ -391,5 +462,19 @@ mod tests {
         assert_eq!(n.body(), "hello world");
         assert_eq!(n.doc.oplog_vv().len(), peers);
         assert_eq!(version, n.version());
+    }
+
+    #[test]
+    fn meta_at_reads_the_old_due_date() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.set_due(Some("2027-01-05"), 1);
+        let version = n.version();
+        n.set_due(None, 2);
+        assert_eq!(
+            n.meta_at(&version).unwrap().due.as_deref(),
+            Some("2027-01-05")
+        );
+        assert_eq!(n.meta_at("").unwrap().due, None);
+        assert_eq!(n.meta().due, None);
     }
 }

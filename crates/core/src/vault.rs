@@ -3,7 +3,8 @@ use std::path::Path;
 
 use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
-    NoteMeta, NoteSummary, Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc,
+    NoteMeta, NoteSummary, Notebook, Reminder, Repeat, Result, Snooze, Store, TagDef, TextChange,
+    WorkspaceDoc, check_local, due_bucket,
     images::{references, typed_references},
     new_id, now_ms, parse_query,
 };
@@ -20,6 +21,10 @@ pub struct Vault {
     dirty: HashSet<String>,
     /// Note files that couldn't be read when the vault was opened (shown to the user).
     unreadable: Vec<String>,
+    /// This device's zone, for reminders made from a due date.
+    zone: String,
+    /// Tests fix the clock here.
+    now: Option<i64>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -80,6 +85,11 @@ impl Vault {
             notes: HashMap::new(),
             dirty: HashSet::new(),
             unreadable: vec![],
+            zone: jiff::tz::TimeZone::system()
+                .iana_name()
+                .unwrap_or("UTC")
+                .to_string(),
+            now: None,
         };
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
@@ -375,8 +385,143 @@ impl Vault {
         self.save(id)
     }
 
+    pub fn set_time_zone(&mut self, zone: &str) -> Result<()> {
+        jiff::tz::TimeZone::get(zone)
+            .map_err(|_| Error::Invalid(format!("unknown time zone `{zone}`")))?;
+        self.zone = zone.to_string();
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn set_now_for_tests(&mut self, now: Option<i64>) {
+        self.now = now;
+    }
+
+    /// The time (ms) and this device's zone.
+    pub(crate) fn clock(&self) -> (i64, String) {
+        (self.now.unwrap_or_else(now_ms), self.zone.clone())
+    }
+
+    /// Sets the note's one reminder, replacing any.
+    pub fn set_reminder(
+        &mut self,
+        id: &str,
+        at: &str,
+        zone: &str,
+        repeat: Repeat,
+        message: Option<&str>,
+    ) -> Result<NoteMeta> {
+        check_local(at, zone)?;
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
+        if message.is_some_and(|m| m.chars().count() > 200) {
+            return Err(Error::Invalid(
+                "a reminder message is at most 200 characters".into(),
+            ));
+        }
+        let r = Reminder {
+            r#gen: new_id(),
+            at: at.into(),
+            zone: zone.into(),
+            repeat,
+            message: message.map(String::from),
+            from_due: false,
+        };
+        let now = self.clock().0;
+        self.doc(id)?.set_reminder(Some(&r), now);
+        self.save(id)
+    }
+
+    pub fn clear_reminder(&mut self, id: &str) -> Result<NoteMeta> {
+        let now = self.clock().0;
+        let doc = self.doc(id)?;
+        if doc.meta().reminder.is_none() {
+            return Ok(doc.meta());
+        }
+        doc.set_reminder(None, now);
+        self.save(id)
+    }
+
+    /// Marks an occurrence Done; a key from before the reminder's last edit does nothing.
+    pub fn mark_reminder_done(&mut self, id: &str, key: &str) -> Result<NoteMeta> {
+        let doc = self.doc(id)?;
+        let applies = doc.reminder_state().is_some_and(|s| {
+            key.split_once('/')
+                .is_some_and(|(r#gen, _)| r#gen == s.reminder.r#gen)
+                && !s.done.iter().any(|k| k == key)
+        });
+        if !applies {
+            return Ok(doc.meta());
+        }
+        doc.add_reminder_done(key);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        self.save(id)
+    }
+
+    pub fn snooze_reminder(&mut self, id: &str, until: i64) -> Result<NoteMeta> {
+        let doc = self.doc(id)?;
+        let Some(r) = doc.meta().reminder else {
+            return Ok(doc.meta());
+        };
+        doc.set_reminder_snooze(Some(&Snooze {
+            r#gen: r.r#gen,
+            until,
+        }));
+        self.index.mark_unsent(id)?;
+        self.save(id)
+    }
+
+    /// Sets or clears the due date. `remind`: `Some(true)` reminds at 09:00 that day,
+    /// `Some(false)` drops that reminder, `None` moves it along. A hand-set reminder is only
+    /// replaced by `Some(true)`.
+    pub fn set_due(
+        &mut self,
+        id: &str,
+        due: Option<&str>,
+        remind: Option<bool>,
+    ) -> Result<NoteMeta> {
+        let (now, zone) = self.clock();
+        if let Some(d) = due.filter(|d| due_bucket(d, now, &zone).is_none()) {
+            return Err(Error::Invalid(format!("`{d}` is not a YYYY-MM-DD date")));
+        }
+        let doc = self.doc(id)?;
+        let meta = doc.meta();
+        let made = meta.reminder.filter(|r| r.from_due);
+        let at = due.map(|d| format!("{d}T09:00"));
+        // `Some(None)` removes the reminder, `None` leaves it.
+        let change = match (at, remind) {
+            (Some(at), Some(true)) => Some(Some(Reminder {
+                r#gen: new_id(),
+                at,
+                zone,
+                repeat: Repeat::None,
+                message: None,
+                from_due: true,
+            })),
+            (Some(_), Some(false)) | (None, _) => made.map(|_| None),
+            // An unchanged day keeps the gen, so Done still counts.
+            (Some(at), None) => made.filter(|r| r.at != at).map(|r| {
+                Some(Reminder {
+                    r#gen: new_id(),
+                    at,
+                    ..r
+                })
+            }),
+        };
+        if let Some(r) = change {
+            doc.set_reminder(r.as_ref(), now);
+        }
+        doc.set_due(due, now);
+        self.save(id)
+    }
+
+    /// A note's reminder doesn't go to Trash with it.
     pub fn trash_note(&mut self, id: &str) -> Result<NoteMeta> {
-        self.doc(id)?.set_trashed(true, now_ms());
+        let now = self.clock().0;
+        let doc = self.doc(id)?;
+        doc.set_reminder(None, now);
+        doc.set_reminder_snooze(None);
+        doc.set_trashed(true, now);
         self.save(id)
     }
 

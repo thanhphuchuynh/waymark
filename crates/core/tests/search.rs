@@ -13,6 +13,8 @@ fn meta(id: &str, title: &str) -> NoteMeta {
         updated_at: 1,
         agent: false,
         source: None,
+        due: None,
+        reminder: None,
     }
 }
 

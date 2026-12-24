@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::MediaKind;
+use crate::{MediaKind, Reminder};
 
 pub type NoteId = String;
 
@@ -52,6 +52,11 @@ pub struct NoteMeta {
     /// Where an imported note came from, e.g. `applenotes:<uuid>`.
     #[serde(default)]
     pub source: Option<String>,
+    /// `YYYY-MM-DD`.
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub reminder: Option<Reminder>,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.
