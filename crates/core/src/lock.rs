@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::crypto::{Key, LockWrap, new_key, new_recovery_key};
-use crate::{Error, Result, Vault};
+use crate::{Error, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
 pub const LOCK_IDLE_MS: i64 = 300_000;
@@ -75,7 +75,7 @@ impl Vault {
         hint: Option<&str>,
         recovery: Option<&str>,
     ) -> Result<Option<String>> {
-        if !self.workspace.lock_keys().is_empty() {
+        if self.workspace.has_lock_keys() {
             return Err(Error::Invalid("a lock password is already set".into()));
         }
         check_password(password)?;
@@ -93,8 +93,7 @@ impl Vault {
             hint: hint.map(str::to_string),
             created: self.clock().0,
         };
-        self.workspace.put_lock_key(&id, &record);
-        self.save_workspace()?;
+        self.change_workspace(|w| w.put_lock_key(&id, &record))?;
         self.hold(id, key);
         Ok(new)
     }
@@ -122,7 +121,7 @@ impl Vault {
 
     /// Unlocks one key from its bytes (the Touch ID / Face ID copy).
     pub fn unlock_with_key(&mut self, key_id: &str, mut key: [u8; 32]) -> Result<()> {
-        let held = Key(key);
+        let held = Key(key); // zeroed on drop, whether it fits or not
         key.zeroize();
         let fits = self
             .workspace
@@ -148,20 +147,32 @@ impl Vault {
     /// `old` picks the key (or keys); the key itself, and so any Touch ID copy, stays the same.
     pub fn change_lock_password(&mut self, old: &str, new: &str) -> Result<()> {
         check_password(new)?;
-        let mut changed = false;
+        let mut changed = vec![];
         for (id, mut record) in self.workspace.lock_keys() {
-            if let Ok(mut key) = record.wrap.open_password(old) {
-                let done = record.wrap.rewrap_password(&key, new);
-                key.0.zeroize();
-                done?;
-                self.workspace.put_lock_key(&id, &record);
-                changed = true;
+            if let Ok(key) = record.wrap.open_password(old) {
+                record.wrap.rewrap_password(&key, new)?;
+                record.hint = None; // it described the old password
+                changed.push((id, record));
             }
         }
-        if !changed {
+        if changed.is_empty() {
             return Err(wrong_password());
         }
-        self.save_workspace()
+        self.change_workspace(|w| {
+            for (id, record) in &changed {
+                w.put_lock_key(id, record);
+            }
+        })
+    }
+
+    /// Applies `change` to a copy of the workspace, which replaces the real one only once it is
+    /// saved: a failed save changes nothing.
+    fn change_workspace(&mut self, change: impl FnOnce(&mut WorkspaceDoc)) -> Result<()> {
+        let mut next = WorkspaceDoc::from_snapshot(&self.workspace.snapshot())?;
+        change(&mut next);
+        self.store.write_workspace(&next.snapshot())?;
+        self.workspace = next;
+        Ok(())
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -173,13 +184,13 @@ impl Vault {
         self.last_locked_use = self.clock().0;
     }
 
-    /// Saves unsaved typing, then zeroes and drops every lock key. If saving fails, the vault
-    /// stays unlocked so that nothing typed is lost.
+    /// Saves unsaved typing, then drops (and so zeroes) every lock key. The keys go even if
+    /// saving fails: the error is returned, and unsaved notes wait for the next flush.
     pub fn lock_now(&mut self) -> Result<()> {
-        self.flush()?;
+        let saved = self.flush();
         // Loaded locked notes are dropped from `notes` here once notes can be locked.
-        self.forget_keys();
-        Ok(())
+        self.unlocked.clear();
+        saved
     }
 
     /// Locks if no locked note was used for `LOCK_IDLE_MS` before `now`. True if it locked.
@@ -192,16 +203,7 @@ impl Vault {
     }
 
     fn hold(&mut self, key_id: String, key: Key) {
-        if let Some(mut old) = self.unlocked.insert(key_id, key) {
-            old.0.zeroize();
-        }
+        self.unlocked.insert(key_id, key);
         self.touch_unlocked();
-    }
-
-    pub(crate) fn forget_keys(&mut self) {
-        for key in self.unlocked.values_mut() {
-            key.0.zeroize();
-        }
-        self.unlocked.clear();
     }
 }

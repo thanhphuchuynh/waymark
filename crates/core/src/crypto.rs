@@ -8,9 +8,12 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{Error, Result};
 
+/// Zeroed when dropped.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Key(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -125,11 +128,11 @@ fn random<const N: usize>() -> [u8; N] {
 
 fn derive(pass: &str, salt: &[u8], k: KdfParams) -> Key {
     let params = Params::new(k.m_kib, k.t, k.p, Some(32)).expect("valid argon2 params");
-    let mut out = [0u8; 32];
+    let mut out = Key([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(pass.as_bytes(), salt, &mut out)
+        .hash_password_into(pass.as_bytes(), salt, &mut out.0)
         .expect("argon2");
-    Key(out)
+    out
 }
 
 /// 160-bit recovery key as Crockford base32 in groups of 4 (e.g. `7K2M-…`).
@@ -304,9 +307,12 @@ impl VaultFile {
     }
 
     fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Result<Key> {
-        let m = open(k, WRAP_AAD, wrapped)
-            .map_err(|_| Error::Locked("wrong passphrase or recovery key".into()))?;
+        let m = Zeroizing::new(
+            open(k, WRAP_AAD, wrapped)
+                .map_err(|_| Error::Locked("wrong passphrase or recovery key".into()))?,
+        );
         Ok(Key(m
+            .as_slice()
             .try_into()
             .map_err(|_| Error::Locked("bad master key".into()))?))
     }
@@ -390,7 +396,8 @@ impl LockWrap {
 
     /// Refuses a key other than this wrap's own (e.g. a side swapped in from another wrap).
     fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Option<Key> {
-        let lock = Key(open(k, LOCK_AAD, wrapped).ok()?.try_into().ok()?);
+        let plain = Zeroizing::new(open(k, LOCK_AAD, wrapped).ok()?);
+        let lock = Key(plain.as_slice().try_into().ok()?);
         self.opens_with(&lock).then_some(lock)
     }
 
@@ -399,7 +406,7 @@ impl LockWrap {
         sane(self.kdf, &self.salt)
             .ok()
             .and_then(|()| {
-                let password: String = password.nfc().collect();
+                let password = Zeroizing::new(password.nfc().collect::<String>());
                 self.unwrap_with(&derive(&password, &self.salt, self.kdf), &self.by_password)
             })
             .ok_or_else(|| Error::Invalid("Wrong lock password".into()))
@@ -420,7 +427,7 @@ impl LockWrap {
         if !self.opens_with(lock) {
             return Err(Error::Invalid("that is not this lock's key".into()));
         }
-        let password: String = new_password.nfc().collect();
+        let password = Zeroizing::new(new_password.nfc().collect::<String>());
         self.kdf = KdfParams::default();
         self.salt = random::<16>().to_vec();
         let wrap_key = derive(&password, &self.salt, self.kdf);

@@ -1,3 +1,7 @@
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
 use waymark_core::crypto::{KdfParams, VaultFile};
 use waymark_core::*;
 
@@ -221,4 +225,77 @@ fn two_keys_unlock_by_their_own_password() {
     assert_eq!(unlocked, [false, true]);
     a.unlock("first password").unwrap();
     assert!(a.lock_status().keys.iter().all(|k| k.unlocked));
+}
+
+/// Makes writing into `dir` fail while `f` runs.
+fn read_only<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
+    let mode = |m| std::fs::set_permissions(dir, Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let out = f();
+    mode(0o755);
+    out
+}
+
+#[test]
+fn lock_now_locks_even_when_saving_fails() {
+    let (dir, mut v) = vault();
+    let id = v.create_note(None).unwrap().id;
+    v.set_up_lock(PW, None, None).unwrap();
+    let typing = TextChange {
+        from: 0,
+        to: 0,
+        insert: "typed".into(),
+    };
+    v.apply_edit(&id, &[typing]).unwrap();
+    assert!(read_only(&dir.path().join("notes"), || v.lock_now()).is_err());
+    assert!(!v.is_unlocked());
+    assert!(v.has_unsaved(), "kept for the next flush");
+    v.flush().unwrap();
+}
+
+#[test]
+fn failed_set_up_leaves_no_record() {
+    let (dir, mut v) = vault();
+    assert!(read_only(dir.path(), || v.set_up_lock(PW, None, None)).is_err());
+    assert!(!v.lock_status().set_up && !v.is_unlocked());
+    v.set_up_lock(PW, None, None).unwrap();
+    assert_eq!(v.lock_status().keys.len(), 1);
+}
+
+#[test]
+fn failed_password_change_keeps_the_old_one() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, Some("the cave"), None).unwrap();
+    v.lock_now().unwrap();
+    let change = read_only(dir.path(), || v.change_lock_password(PW, "new password"));
+    assert!(change.is_err());
+    assert_eq!(v.lock_status().keys[0].hint.as_deref(), Some("the cave"));
+    assert!(v.unlock("new password").is_err());
+    v.unlock(PW).unwrap();
+}
+
+#[test]
+fn password_change_clears_the_hint() {
+    let (_d, mut v) = vault();
+    v.set_up_lock(PW, Some("the cave"), None).unwrap();
+    v.change_lock_password(PW, "new password").unwrap();
+    assert_eq!(v.lock_status().keys[0].hint, None);
+}
+
+#[test]
+fn a_record_this_version_cannot_read_blocks_set_up() {
+    let (dir, v) = vault();
+    drop(v);
+    let path = dir.path().join("workspace.loro");
+    let doc = loro::LoroDoc::new();
+    doc.get_map("lock_keys")
+        .insert("0123456789abcdef", r#"{"format":2}"#)
+        .unwrap();
+    doc.commit();
+    std::fs::write(&path, doc.export(loro::ExportMode::Snapshot).unwrap()).unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(matches!(
+        v.set_up_lock(PW, None, None),
+        Err(Error::Invalid(m)) if m == "a lock password is already set"
+    ));
 }

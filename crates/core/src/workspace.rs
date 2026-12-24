@@ -205,6 +205,11 @@ impl WorkspaceDoc {
         keys
     }
 
+    /// Whether any lock key exists, including one this version can't read.
+    pub(crate) fn has_lock_keys(&self) -> bool {
+        !self.doc.get_map("lock_keys").is_empty()
+    }
+
     pub fn put_lock_key(&mut self, id: &str, record: &LockKeyRecord) {
         let json = serde_json::to_string(record).expect("plain data");
         self.doc.get_map("lock_keys").insert(id, json).unwrap();

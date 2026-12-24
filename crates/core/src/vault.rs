@@ -27,7 +27,7 @@ pub struct Vault {
     zone: String,
     /// Tests fix the clock here.
     now: Option<i64>,
-    /// Lock keys opened this session, by `key_id`: in memory only, zeroed by `lock_now`.
+    /// Lock keys opened this session, by `key_id`: in memory only, zeroed when dropped.
     pub(crate) unlocked: HashMap<String, Key>,
     /// When a locked note was last used (ms), for the idle lock.
     pub(crate) last_locked_use: i64,
@@ -802,7 +802,6 @@ impl Vault {
 impl Drop for Vault {
     fn drop(&mut self) {
         let _ = self.flush();
-        self.forget_keys();
     }
 }
 
