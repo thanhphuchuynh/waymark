@@ -283,9 +283,22 @@ impl Vault {
         let mut missing = vec![];
         for s in self.index.list(&NoteFilter::default(), None)? {
             let note_id = s.meta.id;
-            // An unreadable note is skipped, as at open.
-            let Ok(doc) = self.doc(&note_id) else {
-                continue;
+            // Read through, not cached: the vault's notes would stay in memory. An unreadable
+            // note is skipped, as at open.
+            let loaded;
+            let doc = match self.notes.get(&note_id) {
+                Some(doc) => doc,
+                None => match self
+                    .store
+                    .read_note(&note_id)
+                    .and_then(|b| NoteDoc::from_snapshot(&b))
+                {
+                    Ok(doc) => {
+                        loaded = doc;
+                        &loaded
+                    }
+                    Err(_) => continue,
+                },
             };
             let body = doc.body();
             let mut seen = HashSet::new();
@@ -507,5 +520,34 @@ impl Vault {
 impl Drop for Vault {
     fn drop(&mut self) {
         let _ = self.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_media_text_caches_no_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "a".repeat(64);
+        {
+            let mut v = Vault::open(dir.path()).unwrap();
+            let id = v.create_note(None).unwrap().id;
+            let insert = format!("![x](wm-img://{hash})");
+            v.apply_edit(
+                &id,
+                &[TextChange {
+                    from: 0,
+                    to: 0,
+                    insert,
+                }],
+            )
+            .unwrap();
+        }
+        let mut v = Vault::open(dir.path()).unwrap();
+        assert!(v.notes.is_empty());
+        assert_eq!(v.missing_media_text().unwrap().len(), 1);
+        assert!(v.notes.is_empty(), "read through, not kept");
     }
 }
