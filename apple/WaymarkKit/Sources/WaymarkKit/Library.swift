@@ -35,7 +35,11 @@ public final class Library {
     /// Background saves under way (`SyncRunner`): no round starts, it would hold the save up.
     @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
-    @ObservationIgnored public private(set) lazy var audio = AudioPlayer { [weak self] in await self?.recording($0) }
+    @ObservationIgnored public private(set) lazy var audio: AudioPlayer = {
+        let player = AudioPlayer { [weak self] in await self?.recording($0) }
+        player.allowed = { [weak self] in self?.recorder.state == .idle }   // not over a recording
+        return player
+    }()
     /// Speech to text for recordings. Set before the first use of `mediaText` or `recorder`.
     @ObservationIgnored public var transcriber: any Transcriber = Transcribers.system
     /// The recording under way, if any.

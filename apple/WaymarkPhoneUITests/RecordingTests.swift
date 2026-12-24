@@ -29,13 +29,13 @@ final class RecordingTests: XCTestCase {
     }
 
     /// The app on a fresh vault seeded with the note, the note open.
-    private func openTalk(before: String = "", after: String = "\nafter") async throws -> XCUIApplication {
+    private func openTalk(before: String = "", after: String = "\nafter", fakeRecorder: Bool = false) async throws -> XCUIApplication {
         continueAfterFailure = false
         let vault = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: vault) }
         try await seed(vault, before: before, after: after)
         let app = XCUIApplication()
-        app.launchArguments = ["--data-dir", vault.path, "-didStart", "YES"]
+        app.launchArguments = ["--data-dir", vault.path, "-didStart", "YES"] + (fakeRecorder ? ["-fakeRecorder"] : [])
         app.launch()
         app.staticTexts["Inbox"].tap()
         app.staticTexts["Talk"].firstMatch.tap()
@@ -163,6 +163,21 @@ final class RecordingTests: XCTestCase {
         // Back 15 seconds: the start.
         app.buttons["Back 15 seconds"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value == 'Speaking: Hello'")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// Playing would take the microphone's audio session, and playback can't show over the
+    /// recording sheet: neither happens while recording, nor afterwards from a tap made then.
+    func testCardsDontPlayWhileRecording() async throws {
+        let app = try await openTalk(fakeRecorder: true)
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 10))
+        record(app, seconds: 1)
+        XCTAssertFalse(app.buttons["Play"].firstMatch.isEnabled)
+        app.buttons["Memo"].tap()   // the card's details would open playback
+        app.buttons["Stop"].tap()
+        XCTAssertTrue(app.buttons["Hello from the fake recorder."].waitForExistence(timeout: 10))
+        sleep(1)
+        XCTAssertFalse(app.buttons["Back 15 seconds"].exists)
+        XCTAssertTrue(app.buttons["Play"].firstMatch.isEnabled)
     }
 
     func testInterruptionKeepsAudio() async throws {

@@ -67,6 +67,7 @@ struct PlaybackSheet: View {
             }
             .font(.title)
             .accessibilityIdentifier("playbackToggle")
+            .disabled(browser.library.recorder.state != .idle)   // playing would take the microphone's session
             iconButton("Forward 15 seconds", "goforward.15") { player.skip(15) }
             Spacer()
             Menu {
@@ -88,6 +89,13 @@ struct PlaybackSheet: View {
         .accessibilityLabel(label)
     }
 
+    /// The word alone, without the punctuation after it.
+    private func spokenWord(_ i: Int, _ t: (text: String, words: [Word])) -> String {
+        let s = t.text as NSString, w = t.words[i]
+        let from = min(Int(w.from), s.length)
+        return s.substring(with: NSRange(location: from, length: max(0, min(Int(w.to), s.length) - from)))
+    }
+
     private var name: String {
         let body = browser.openNote?.body ?? ""
         let names = markdownRuns(body).lazy.compactMap { if case .audio(hash, let n) = $0.style { n } else { nil } }
@@ -105,7 +113,7 @@ struct PlaybackSheet: View {
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
                             Text(transcriptLine(line, transcript.text, transcript.words, current: word))
                                 .tint(i < (current ?? 0) ? Color.secondary : Color.primary)
-                                .accessibilityValue(i == current ? word.map { "Speaking: \(lineText($0..<$0 + 1, transcript.text, transcript.words))" } ?? "" : "")
+                                .accessibilityValue(i == current ? word.map { "Speaking: \(spokenWord($0, transcript))" } ?? "" : "")
                                 .id(i)
                         }
                     } else if loaded {

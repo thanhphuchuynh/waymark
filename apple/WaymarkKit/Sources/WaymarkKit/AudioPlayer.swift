@@ -23,6 +23,9 @@ public final class AudioPlayer: ObservableObject {
     private var ticker: Task<Void, Never>?
     private let load: (String) async -> Data?
 
+    /// Whether playing may start now (not while recording).
+    public var allowed: @MainActor () -> Bool = { true }
+
     public init(load: @escaping (String) async -> Data?) { self.load = load }
 
     /// Seconds; nil for bytes that don't play.
@@ -86,6 +89,7 @@ public final class AudioPlayer: ObservableObject {
     }
 
     private func play() {
+        guard allowed() else { return }
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback)   // heard with the silent switch on
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -131,10 +135,12 @@ public struct AudioCardView: View {
     @ObservedObject var player: AudioPlayer
     var line: String?
     var transcribe: (() -> Void)?
+    var playable: Bool
     var open: (() -> Void)?
 
     public init(card: AudioCard, player: AudioPlayer, line: String? = nil,
-                transcribe: (() -> Void)? = nil, open: (() -> Void)? = nil) {
+                transcribe: (() -> Void)? = nil, playable: Bool = true, open: (() -> Void)? = nil) {
+        self.playable = playable
         self.card = card
         self.player = player
         self.line = line
@@ -152,6 +158,7 @@ public struct AudioCardView: View {
                     Button(action: toggle) { icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                         .accessibilityLabel(playing ? "Pause" : "Play")
                         .accessibilityValue("\(card.name), \(recordingTime(card.length))")
+                        .disabled(!playable)
                     details
                         .contentShape(Rectangle())
                         .onTapGesture(perform: open)
@@ -224,7 +231,13 @@ public struct RecordingCard: View {
         AudioCardView(card: card, player: player,
                       line: busy ? "Transcribing…" : problem ?? line,
                       transcribe: loaded && line == nil && !busy ? { transcribe() } : nil,
-                      open: { opening(); browser?.panel = .recording(card.hash) })
+                      playable: browser?.library.recorder.state == .idle,
+                      open: {
+                          // Playback can't show over the recording sheet (and couldn't play).
+                          guard browser?.library.recorder.state == .idle else { return }
+                          opening()
+                          browser?.panel = .recording(card.hash)
+                      })
             .task(id: browser?.library.mediaTextRevision) { await load() }
     }
 

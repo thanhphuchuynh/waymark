@@ -57,6 +57,7 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape") { settings = true }
+                        .disabled(recorder.state != .idle)   // its sheet can't show over the recording's
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("New Notebook", systemImage: "folder.badge.plus") { naming = (nil, "") }

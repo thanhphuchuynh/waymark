@@ -145,6 +145,10 @@ public final class Recorder: ObservableObject {
     private var session: (input: AudioInput, sink: Sink, deliver: @Sendable (AVAudioPCMBuffer) -> Void,
                           noteId: String, title: String, partials: Task<Void, Never>?)?
     private var restarting: Task<Void, Never>?
+    /// A call holds the microphone: no restarts until it ends (they'd fail and end the recording).
+    var suspended = false {
+        didSet { if suspended { restarting?.cancel(); restarting = nil } }
+    }
     /// The input went away and couldn't be restarted: call `stop` to keep what was recorded.
     public var onInputLost: (@MainActor () -> Void)?
 
@@ -200,7 +204,7 @@ public final class Recorder: ObservableObject {
     /// The hardware changed (AirPods, headphones), or a call that stopped the input has ended:
     /// carry on into the same files. A device can take a moment to appear, so it's tried a few times.
     public func restartInput() {
-        guard session != nil, restarting == nil else { return }
+        guard session != nil, restarting == nil, !suspended else { return }
         restarting = Task { [weak self] in
             for _ in 0..<5 {
                 guard !Task.isCancelled, let s = self?.session else { return }
@@ -218,6 +222,7 @@ public final class Recorder: ObservableObject {
     public func stop(keepTranscript: Bool = true) async throws -> RecordingResult {
         guard let s = session else { throw RecorderError.notRecording }
         session = nil
+        suspended = false
         restarting?.cancel()
         restarting = nil
         s.input.onChange = nil

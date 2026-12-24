@@ -97,6 +97,16 @@ public final class RecordingModel {
         onStoppedUnexpectedly?(error ?? "")
     }
 
+    public static let stoppedByCall = "Recording stopped: a call or another app took the microphone. What was recorded is saved in the note."
+
+    /// A call, Siri or an alarm took the microphone (`began`), or let it go: with `resume` (the
+    /// system says to carry on) the same recording goes on, else it stops and keeps what there is.
+    public func interruption(began: Bool, resume: Bool = false) async {
+        recorder.suspended = began && state == .recording
+        guard !began, state == .recording else { return }
+        if resume { recorder.restartInput() } else { await interrupt(Self.stoppedByCall) }
+    }
+
     /// Record was pressed with the caret at `offset` of `text`, note `noteId`'s text.
     public func start(noteId: String, at offset: Int, in text: String) async {
         guard state == .idle else { return }
@@ -126,6 +136,7 @@ public final class RecordingModel {
     public func record() async {
         guard state != .idle, state != .recording, state != .saving else { return }
         state = .starting
+        library.audio.stop()   // playing takes the iPhone's audio session from the microphone
         guard await microphoneAllowed() else {
             (state, error) = (.idle, "Waymark isn't allowed to use the microphone. Allow it in \(settingsApp) › Privacy & Security › Microphone.")
             return

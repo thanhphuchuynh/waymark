@@ -213,3 +213,55 @@ private func length(_ lib: Library, _ hash: String) async throws -> TimeInterval
     let text = try await body(lib, id)
     #expect(text.contains("wm-audio://"), "\(text)")
 }
+
+/// During a call the hardware changes and can't be had: no restarts, no "disconnected" stop.
+/// When the call ends and the system says to carry on, the same recording goes on.
+@MainActor @Test func aCallHoldsOffRestartsUntilItEnds() async throws {
+    let lib = await openLibrary()
+    let input = FakeInput()
+    let m = model(lib, { input })
+    lib.recorder = m
+    await m.start(noteId: "x", at: 0, in: "")
+    try input.speak(seconds: 1)
+    await m.interruption(began: true)
+    input.gone = true   // the call holds the microphone
+    input.change(rate: 16000)
+    try await Task.sleep(for: .seconds(2))   // longer than the restart's retries
+    #expect(m.state == .recording && m.error == nil && input.starts == 1)
+    input.gone = false
+    await m.interruption(began: false, resume: true)
+    try await until { input.starts == 2 }
+    try input.speak(seconds: 1)
+    let result = try await m.recorder.stop()
+    let seconds = try await length(lib, result.hash)
+    #expect(abs(seconds - 2) < 0.15, "\(seconds)")
+}
+
+/// A call that doesn't hand the microphone back: stopped and saved, with the reason.
+@MainActor @Test func aCallWithoutResumeStopsAndSaysSo() async throws {
+    let lib = await openLibrary()
+    let m = model(lib, { FakeInput() })
+    lib.recorder = m
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await m.start(noteId: id, at: 0, in: "")
+    await m.interruption(began: true)
+    await m.interruption(began: false, resume: false)
+    #expect(m.state == .idle && m.error == RecordingModel.stoppedByCall)
+    #expect(try await body(lib, id).contains("wm-audio://"))
+}
+
+/// Playing would take the iPhone's audio session from the microphone: not while recording.
+@MainActor @Test func noPlaybackWhileRecording() async throws {
+    let lib = await openLibrary()
+    let m = model(lib, { ToneInput() })
+    lib.recorder = m
+    let data = wav(seconds: 2)
+    let hash = try await lib.run { try $0.addMedia(bytes: data).hash }
+    await m.start(noteId: "x", at: 0, in: "")
+    #expect(m.state == .recording)
+    await lib.audio.toggle(hash: hash)
+    #expect(lib.audio.playing == nil)
+    _ = try await m.recorder.stop()
+}
