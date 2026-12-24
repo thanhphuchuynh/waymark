@@ -71,7 +71,7 @@ Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) 
 
 **On this device only.** Audio is never sent to a server to be transcribed. If the language isn't available on the device, the recording is saved without a transcript. If it only needs a download (macOS and iOS 26), Waymark offers it, and the system fetches it from Apple. A card with no transcript has a **Transcribe** button for later.
 
-**Interrupted recordings.** If Waymark quits, crashes or is closed by iOS while recording, the next launch puts what was recorded in a new Inbox note, "Recovered recording <date>". If the microphone is disconnected and no other input takes over, recording stops and the audio is kept. On the Mac, quitting while recording asks first.
+**Interrupted recordings.** If Waymark crashes or is closed by iOS while recording, the next launch puts what was recorded in a new Inbox note, "Recovered recording <date>". If the microphone is disconnected and no other input takes over, recording stops and the audio is kept. On the Mac, quitting while recording asks first, then saves the recording into its note.
 
 **On the iPhone,** recording carries on with the screen locked or another app in front. After a call, it resumes into the same recording if iOS allows; otherwise it stops and keeps the audio. If Waymark was in the background, the whole recording is transcribed after you press Stop.
 
