@@ -192,3 +192,76 @@ fn media_text_round_trips_through_the_ffi_types() {
     let hits = s.search("zebra".into()).unwrap();
     assert_eq!(hits[0].found_in, Some(FoundIn::Image));
 }
+
+#[test]
+fn reminder_round_trips_through_the_ffi() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    s.set_time_zone("Europe/Berlin".into()).unwrap();
+    assert!(s.set_time_zone("Mars/Olympus".into()).is_err());
+    let id = s.create_note(None).unwrap().id;
+    let meta = s
+        .set_reminder(
+            id.clone(),
+            "2099-01-01T09:00".into(),
+            "Europe/Berlin".into(),
+            Repeat::None,
+            Some("call".into()),
+        )
+        .unwrap();
+    assert_eq!(meta.reminder.unwrap().message.as_deref(), Some("call"));
+
+    let listed = |s: &Session| s.list_notes(NoteFilter::default()).unwrap().remove(0);
+    let view = listed(&s).reminder.unwrap();
+    assert_eq!(view.bucket, ReminderBucket::Upcoming);
+
+    s.mark_reminder_done(id.clone(), view.next_key.unwrap())
+        .unwrap();
+    assert_eq!(listed(&s).reminder, None);
+    // Snooze an occurrence that has passed.
+    s.set_reminder(
+        id.clone(),
+        "2000-01-01T09:00".into(),
+        "Europe/Berlin".into(),
+        Repeat::None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(listed(&s).reminder.unwrap().bucket, ReminderBucket::Overdue);
+    let until = 4_000_000_000_000;
+    s.snooze_reminder(id.clone(), until).unwrap();
+    assert_eq!(listed(&s).reminder.unwrap().next_at, Some(until));
+    assert_eq!(s.clear_reminder(id.clone()).unwrap().reminder, None);
+
+    let meta = s
+        .set_due(id.clone(), Some("2099-01-02".into()), Some(true))
+        .unwrap();
+    assert_eq!(meta.due.as_deref(), Some("2099-01-02"));
+    assert_eq!(meta.reminder.unwrap().zone, "Europe/Berlin");
+    assert_eq!(listed(&s).due_bucket, Some(DueBucket::Later));
+
+    s.trash_note(id.clone()).unwrap();
+    assert!(matches!(
+        s.set_due(id, None, None),
+        Err(WaymarkError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn agent_due_date_is_listed_for_review() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    waymark_core::agent::call_app(
+        d.path(),
+        "Claude Code",
+        "set_due",
+        &json!({ "id": id, "date": "2099-01-02" }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        s.agent_meta_changes(id).unwrap(),
+        vec![AgentMetaChange::DueSet("2099-01-02".into())]
+    );
+}
