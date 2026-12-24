@@ -19,6 +19,9 @@ final class MarkdownFragment: NSTextLayoutFragment {
         return (img, CGRect(x: 5, y: last.typographicBounds.maxY + 4, width: size.width, height: size.height))
     }
 
+    /// Where the image is drawn (the editor puts its Live Text view there).
+    var imageFrame: CGRect? { imageRect?.1 }
+
     /// Where the paragraph's recording card goes (the editor puts a view there): under the text,
     /// like an image, and under the image if there is one.
     var cardFrame: CGRect? {

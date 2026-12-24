@@ -146,3 +146,49 @@ fn recordings_cross_the_ffi() {
         (b"ID3\x04\0\0talk".to_vec(), "audio/mpeg")
     );
 }
+
+#[test]
+fn media_text_round_trips_through_the_ffi_types() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    let (img, audio) = ("a".repeat(64), "b".repeat(64));
+    let body = format!("![x](wm-img://{img})\n![r](wm-audio://{audio})");
+    s.apply_edit(id.clone(), vec![edit(0, 0, &body)], None)
+        .unwrap();
+    let mut missing = s.missing_media_text().unwrap();
+    missing.sort_by(|a, b| a.hash.cmp(&b.hash));
+    assert_eq!(missing.len(), 2);
+    assert_eq!(missing[0].note_id, id);
+    assert_eq!(missing[1].kind, MediaKind::Audio);
+
+    let seen = MediaTextRecord::Image {
+        lines: vec![TextLine {
+            text: "zebra".into(),
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.4,
+        }],
+    };
+    let spoken = MediaTextRecord::Transcript {
+        language: "en-US".into(),
+        text: "hi".into(),
+        words: vec![Word {
+            start_ms: 1,
+            end_ms: 2,
+            from: 0,
+            to: 2,
+        }],
+    };
+    assert_eq!(s.media_text(id.clone(), img.clone()).unwrap(), None);
+    s.set_media_text(id.clone(), img.clone(), seen.clone())
+        .unwrap();
+    s.set_media_text(id.clone(), audio.clone(), spoken.clone())
+        .unwrap();
+    assert_eq!(s.media_text(id.clone(), img).unwrap(), Some(seen));
+    assert_eq!(s.media_text(id, audio).unwrap(), Some(spoken));
+    assert!(s.missing_media_text().unwrap().is_empty());
+    let hits = s.search("zebra".into()).unwrap();
+    assert_eq!(hits[0].found_in, Some(FoundIn::Image));
+}

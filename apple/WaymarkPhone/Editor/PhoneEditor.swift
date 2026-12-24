@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import VisionKit
 import WaymarkKit
 
 /// The Mac `StyledEditor` in UIKit: Markdown styled as you type, over TextKit 2. Styling only
@@ -49,8 +50,9 @@ struct PhoneEditor: UIViewRepresentable {
         tv.inputAccessoryView = bar
         tv.perform = { [weak c] in c?.perform($0) }
         tv.pasteImages = { [weak c] in c?.insertImages($0) }
-        tv.onLayout = { [weak c] in c?.placeCards() }
+        tv.onLayout = { [weak c] in c?.placeCards(); c?.placeImages() }
         handle?.insertImages = { [weak c] in c?.insertImages($0) }
+        handle?.insertText = { [weak c] in c?.insert($0, after: $1) ?? false }
         c.attach(tv, bar: bar)
         apply(tv, c)
         c.restyleAll()
@@ -72,7 +74,7 @@ struct PhoneEditor: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ tv: UITextView, coordinator: Coordinator) { coordinator.removeCards() }
+    static func dismantleUIView(_ tv: UITextView, coordinator: Coordinator) { coordinator.removeCards(); coordinator.removeOverlays() }
 
     private func apply(_ tv: UITextView, _ c: Coordinator) {
         let check: UITextSpellCheckingType = spellcheck ? .yes : .no
@@ -95,6 +97,11 @@ struct PhoneEditor: UIViewRepresentable {
         private var loading: Set<String> = []
         private var lengths: [String: TimeInterval] = [:]            // recordings, by hash
         private var cards: [String: (card: AudioCard, view: UIView & UIContentView)] = [:]
+        private var overlays: [String: PhoneImageOverlay] = [:]
+        private var analyses: [String: ImageAnalysis] = [:]
+        private var analysing: Set<String> = []
+        private let analyzer = ImageAnalyzer()
+        private var width: CGFloat = 0           // the column's width the image spacing was made for
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
         init(_ p: PhoneEditor) { parent = p }
@@ -192,6 +199,12 @@ struct PhoneEditor: UIViewRepresentable {
                         selection: NSRange(location: NSMaxRange(sel) + 2, length: 0), in: tv)
             case .hideKeyboard: tv.resignFirstResponder()
             case .find: tv.findInteraction?.presentFindNavigator(showingReplace: false)
+            case .record:
+                // The card goes where the caret is now, moved along by typing above it meanwhile.
+                let browser = parent.browser, id = parent.noteId
+                guard browser.openNote?.meta.id == id, browser.openNote?.meta.trashed == false else { return }
+                tv.resignFirstResponder()
+                Task { await browser.library.recorder.start(noteId: id, at: NSMaxRange(sel), in: t) }
             case .newNote:
                 let browser = parent.browser, open = parent.onOpenNote
                 Task {
@@ -241,6 +254,14 @@ struct PhoneEditor: UIViewRepresentable {
             }
         }
 
+        /// `text` as its own paragraph under recording `hash` (playback's Insert into Note).
+        func insert(_ text: String, after hash: String) -> Bool {
+            guard let tv, tv.markedTextRange == nil, let at = audioRange(hash, in: tv.text),
+                  let c = textInsertion(text, after: at, in: tv.text) else { return false }
+            apply(c)
+            return true
+        }
+
         // MARK: Links (wiki links, task boxes, URLs)
 
         private func link(at p: CGPoint) -> (URL, Int)? {
@@ -263,7 +284,7 @@ struct PhoneEditor: UIViewRepresentable {
         /// A tap on a link is only ours: the text view's own taps would move the caret.
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             guard let tv, let v = other.view else { return false }
-            return other is UITapGestureRecognizer && v.isDescendant(of: tv)
+            return other is UITapGestureRecognizer && v.isDescendant(of: tv) && !(v is PhoneImageOverlay)
         }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
@@ -368,6 +389,7 @@ struct PhoneEditor: UIViewRepresentable {
         private func image(_ hash: String, at r: NSRange, in storage: NSTextStorage, text: NSString) {
             if let img = images[hash] {
                 storage.addAttribute(.wmImage, value: img, range: r)
+                storage.addAttribute(.wmImageHash, value: hash, range: r)
                 let width = (tv?.textContainer.size.width ?? 360) - 10
                 let p = (storage.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle ?? theme.paragraph)
                     .mutableCopy() as! NSMutableParagraphStyle
@@ -414,11 +436,7 @@ struct PhoneEditor: UIViewRepresentable {
             var left = cards, stacked: [ObjectIdentifier: Int] = [:], seen: [String: Int] = [:]
             cards = [:]
             tv.textStorage.enumerateAttribute(.wmAudio, in: NSRange(location: 0, length: tv.textStorage.length)) { v, r, _ in
-                let start = content.documentRange.location
-                guard let card = v as? AudioCard, let at = content.location(start, offsetBy: r.location),
-                      let upTo = NSTextRange(location: start, end: at) else { return }
-                layout.ensureLayout(for: upTo)
-                guard let f = layout.textLayoutFragment(for: at) as? PhoneFragment, var frame = f.cardFrame else { return }
+                guard let card = v as? AudioCard, let f = fragment(at: r.location, layout, content), var frame = f.cardFrame else { return }
                 let n = stacked[ObjectIdentifier(f), default: 0]
                 stacked[ObjectIdentifier(f)] = n + 1
                 let origin = CGPoint(x: tv.textContainerInset.left, y: tv.textContainerInset.top)
@@ -427,7 +445,9 @@ struct PhoneEditor: UIViewRepresentable {
                 seen[card.hash, default: 0] += 1
                 let key = "\(card.hash)#\(seen[card.hash]!)"
                 let old = left.removeValue(forKey: key)
-                let content = AudioCardView(card: card, player: player)
+                let content = RecordingCard(card: card, noteId: parent.noteId, browser: parent.browser, player: player) { [weak tv] in
+                    tv?.resignFirstResponder()
+                }
                 let config = UIHostingConfiguration { content }.margins(.all, 0)
                 let view = old?.view ?? config.makeContentView()
                 if old != nil, old?.card != card { view.configuration = config }
@@ -436,6 +456,74 @@ struct PhoneEditor: UIViewRepresentable {
                 cards[key] = (card, view)
             }
             remove(left.values.map { $0 })
+        }
+
+        private func fragment(at offset: Int, _ layout: NSTextLayoutManager, _ content: NSTextContentManager) -> PhoneFragment? {
+            let start = content.documentRange.location
+            guard let at = content.location(start, offsetBy: offset), let upTo = NSTextRange(location: start, end: at) else { return nil }
+            layout.ensureLayout(for: upTo)
+            return layout.textLayoutFragment(for: at) as? PhoneFragment
+        }
+
+        // MARK: Live Text
+
+        /// Puts a Live Text view over each drawn image, at the fragment's `imageFrame`.
+        func placeImages() {
+            guard let tv, tv.markedTextRange == nil, let layout = tv.textLayoutManager,
+                  let content = layout.textContentManager else { return }
+            // The room under an image depends on the column's width: rotation changes it.
+            let w = tv.textContainer.size.width
+            if w != width {
+                if width != 0, !images.isEmpty { restyleAll() }
+                width = w
+            }
+            var left = overlays, done: Set<ObjectIdentifier> = [], seen: [String: Int] = [:]
+            overlays = [:]
+            tv.textStorage.enumerateAttribute(.wmImageHash, in: NSRange(location: 0, length: tv.textStorage.length)) { v, r, _ in
+                // A paragraph draws only its first image.
+                guard let hash = v as? String, let img = images[hash], let f = fragment(at: r.location, layout, content),
+                      var frame = f.imageFrame, done.insert(ObjectIdentifier(f)).inserted else { return }
+                frame = frame.offsetBy(dx: f.layoutFragmentFrame.minX + tv.textContainerInset.left,
+                                       dy: f.layoutFragmentFrame.minY + tv.textContainerInset.top)
+                seen[hash, default: 0] += 1
+                let key = "\(hash)#\(seen[hash]!)"
+                let view = left.removeValue(forKey: key) ?? PhoneImageOverlay(imageHash: hash, image: img) { [weak self] in
+                    self?.parent.browser.panel = .image(hash)
+                } copyAll: { [weak self] in
+                    self?.copyText(of: hash)
+                }
+                if view.superview == nil { tv.addSubview(view) }
+                if view.frame != frame { view.frame = frame }
+                view.analysis = analyses[hash]
+                if analyses[hash] == nil { analyse(hash) }
+                overlays[key] = view
+            }
+            left.values.forEach { $0.removeFromSuperview() }
+        }
+
+        private func copyText(of hash: String) {
+            let model = ImageViewerModel(library: parent.browser.library, noteId: parent.noteId, hash: hash)
+            Task { @MainActor in
+                await model.load()
+                if !model.copyText.isEmpty { UIPasteboard.general.string = model.copyText }
+                else { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+            }
+        }
+
+        /// On this iPhone; once per image while the editor lives.
+        private func analyse(_ hash: String) {
+            guard ImageAnalyzer.isSupported, let image = images[hash], analysing.insert(hash).inserted else { return }
+            Task { @MainActor in
+                // A failure stays in `analysing`: no retry on every layout.
+                guard let a = try? await analyzer.analyze(image, configuration: .init(.text)) else { return }
+                analyses[hash] = a
+                for o in overlays.values where o.imageHash == hash { o.analysis = a }
+            }
+        }
+
+        func removeOverlays() {
+            overlays.values.forEach { $0.removeFromSuperview() }
+            overlays = [:]
         }
 
         /// Takes card views away; a recording with no card left stops.
@@ -466,6 +554,8 @@ struct PhoneEditor: UIViewRepresentable {
 @MainActor
 final class EditorHandle {
     var insertImages: ([Data]) -> Void = { _ in }
+    /// Text under a recording's card; false if it couldn't go in.
+    var insertText: (String, String) -> Bool = { _, _ in false }
 }
 
 /// The editor's text view: ⌘ shortcuts as on the Mac, and pasted images become vault images.

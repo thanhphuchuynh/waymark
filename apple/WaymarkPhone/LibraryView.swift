@@ -57,6 +57,7 @@ struct LibraryView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape") { settings = true }
+                        .disabled(recorder.state != .idle)   // its sheet can't show over the recording's
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("New Notebook", systemImage: "folder.badge.plus") { naming = (nil, "") }
@@ -89,8 +90,15 @@ struct LibraryView: View {
             .sheet(isPresented: $settings) { SettingsView(library: library) }
             // A key from the Join screen; Settings shows its own while it's open.
             .recoveryKeySheet(library, shown: !settings)
+            // Here, not on the note: the recording goes on whichever screen is showing.
+            .sheet(isPresented: Binding(get: { recorder.state != .idle || recorder.error != nil },
+                                        set: { if !$0 { recorder.error = nil } })) {
+                RecordingSheet(model: recorder)
+            }
         }
     }
+
+    private var recorder: RecordingModel { library.recorder }
 
     private func row(_ item: SidebarItem, _ title: String, _ icon: String, tint: Color = .secondary) -> some View {
         NavigationLink(value: Route.list(item)) {

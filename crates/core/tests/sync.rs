@@ -656,3 +656,62 @@ fn imported_sources_sync() {
     t.b.sync(&t.folder, &t.key, "B").unwrap();
     assert!(t.b.was_imported("applenotes:A1"));
 }
+
+fn line(s: &str) -> MediaText {
+    MediaText::Image {
+        lines: vec![TextLine {
+            text: s.into(),
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 0.1,
+        }],
+    }
+}
+
+/// A note with an image reference, on both devices.
+fn shared_image_note(t: &mut Two, hash: &str) -> (String, String) {
+    let id = t.a.create_note(None).unwrap().id;
+    let body = format!("![x](wm-img://{hash})");
+    t.a.apply_edit(&id, &ins(0, &body)).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    // Past the send margin, so only the media write itself can get the note sent again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    (id, body)
+}
+
+#[test]
+fn media_text_alone_reaches_the_other_device() {
+    let mut t = two();
+    let hash = "a".repeat(64);
+    let (id, _) = shared_image_note(&mut t, &hash);
+    t.a.set_media_text(&id, &hash, &line("seen")).unwrap();
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.media_text(&id, &hash).unwrap(), Some(line("seen")));
+    // Once sent, it isn't sent again.
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+}
+
+#[test]
+fn two_devices_write_same_media_key() {
+    let mut t = two();
+    let hash = "a".repeat(64);
+    let (id, body) = shared_image_note(&mut t, &hash);
+    t.a.set_media_text(&id, &hash, &line("from A")).unwrap();
+    t.b.set_media_text(&id, &hash, &line("from B")).unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    let got = t.a.media_text(&id, &hash).unwrap().unwrap();
+    assert!(got == line("from A") || got == line("from B"));
+    assert_eq!(t.b.media_text(&id, &hash).unwrap(), Some(got));
+    assert_eq!(t.a.note(&id).unwrap().1, body);
+    assert_eq!(t.b.note(&id).unwrap().1, body);
+    assert!(t.a.missing_media_text().unwrap().is_empty());
+    assert!(t.b.missing_media_text().unwrap().is_empty());
+}

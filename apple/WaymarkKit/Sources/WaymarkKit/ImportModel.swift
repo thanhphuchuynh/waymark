@@ -130,6 +130,8 @@ public final class ImportModel: ObservableObject {
         await drop()
         if created > 0 { library.markStarted() }
         await library.refresh()
+        // Imported images and recordings get their text now, not at the next launch; not waited for.
+        if created > 0 { Task(priority: .utility) { [library] in await library.mediaText.backfill() } }
         // Saved before Done shows: opening one issue closes the sheet, and the list must survive that.
         if !issues.isEmpty { logId = await writeLog(created: created, issues: issues) }
         step = .done(created: created, issues: issues)

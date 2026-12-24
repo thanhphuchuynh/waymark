@@ -17,6 +17,9 @@ struct SettingsView: View {
                     }
                 }
                 NavigationLink { EditorSettings() } label: { Label("Editor", systemImage: "textformat") }
+                NavigationLink { RecordingSettingsView(model: library.recorder, transcriber: library.transcriber) } label: {
+                    Label("Recording", systemImage: "mic")
+                }
                 NavigationLink { AboutView() } label: { Label("About", systemImage: "info.circle") }
             }
             .navigationTitle("Settings")
@@ -24,6 +27,30 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .recoveryKeySheet(library)
+    }
+}
+
+/// The transcription language (this iPhone only).
+struct RecordingSettingsView: View {
+    @Bindable var model: RecordingModel
+    let transcriber: any Transcriber
+    @State private var languages: [String] = []
+    @State private var availability: Availability?
+
+    var body: some View {
+        Form {
+            Section {
+                LanguagePicker(language: $model.language, languages: languages)
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if availability == .unsupported { Text(Transcribers.unavailableMessage(language: model.language)) }
+                    Text("Recordings are transcribed on this iPhone. Audio is never sent anywhere to be transcribed.")
+                }
+            }
+        }
+        .navigationTitle("Recording")
+        .task { languages = await Transcribers.languages() }
+        .task(id: model.language) { availability = await transcriber.available(language: model.language) }
     }
 }
 

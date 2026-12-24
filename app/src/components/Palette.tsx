@@ -54,6 +54,9 @@ export default function Palette(props: { commands: Command[]; onOpen: (id: strin
                 style={{ width: '100%', display: 'flex', 'flex-direction': 'column', gap: '2px', padding: '8px 10px', 'border-radius': '7px', 'text-align': 'left', background: i() === active() ? 'var(--bg-sel)' : 'transparent' }}>
                 <Show when={it.kind === 'note'} fallback={<span style={{ color: 'var(--accent)' }}>{(it as { cmd: Command }).cmd.label}</span>}>
                   <span style={{ 'font-weight': 600 }}>{(it as { note: NoteSummary }).note.meta.title || 'Untitled'}</span>
+                  <Show when={(it as { note: NoteSummary }).note.foundIn}>{(found) => (
+                    <span style={{ 'font-size': '11px', color: 'var(--faint)' }}>Found in {found()}</span>
+                  )}</Show>
                   <span style={{ 'font-size': '12px', color: 'var(--muted)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{(it as { note: NoteSummary }).note.snippet}</span>
                 </Show>
               </button>

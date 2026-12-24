@@ -98,11 +98,22 @@ fn is_hash(s: &str) -> bool {
 
 /// Media hashes referenced from a Markdown body.
 pub(crate) fn references(body: &str) -> impl Iterator<Item = &str> {
-    ["wm-img://", "wm-audio://"]
-        .into_iter()
-        .flat_map(move |scheme| body.match_indices(scheme))
-        .filter_map(move |(i, m)| body.get(i + m.len()..i + m.len() + 64))
-        .filter(|h| is_hash(h))
+    typed_references(body).map(|(_, h)| h)
+}
+
+/// Like `references`, with the kind each reference's scheme says it is.
+pub(crate) fn typed_references(body: &str) -> impl Iterator<Item = (MediaKind, &str)> {
+    [
+        (MediaKind::Image, "wm-img://"),
+        (MediaKind::Audio, "wm-audio://"),
+    ]
+    .into_iter()
+    .flat_map(move |(kind, scheme)| {
+        body.match_indices(scheme)
+            .filter_map(move |(i, m)| body.get(i + m.len()..i + m.len() + 64))
+            .map(move |h| (kind, h))
+    })
+    .filter(|(_, h)| is_hash(h))
 }
 
 /// Stores an image or recording in `dir` (the vault's `images/`). Returns its hash and kind.

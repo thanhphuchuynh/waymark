@@ -323,6 +323,9 @@ impl Vault {
         self.mark_exported(&mut state, entries.iter().map(|(k, _)| k.clone()));
         // Persist at once: a later failure must never make the next round reuse this file number.
         self.store.write_sync_state(&state)?;
+        for id in entries.iter().filter_map(|(k, _)| k.strip_prefix("note:")) {
+            self.index.sent(id)?;
+        }
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
         let mut snapshots_read = false;

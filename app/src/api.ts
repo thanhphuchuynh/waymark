@@ -15,7 +15,12 @@ export interface NoteMeta {
   /** Last changed by an agent through MCP. */
   agent?: boolean
 }
-export interface NoteSummary { meta: NoteMeta; snippet: string }
+export interface NoteSummary {
+  meta: NoteMeta
+  snippet: string
+  /** Set when a search matched only text made from an image or recording. */
+  foundIn?: 'image' | 'recording' | null
+}
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
 export interface TextChange { from: number; to: number; insert: string }

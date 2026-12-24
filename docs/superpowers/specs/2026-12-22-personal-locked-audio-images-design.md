@@ -161,3 +161,20 @@ Four features, designed together because they share one idea: text that Waymark 
 - The card and panel's exact layout within the mockups.
 - How word timings are compressed in the `media` map.
 - How long the recognition queue waits before running on a busy Mac.
+
+## Calls made while building
+
+§3 and §4 (audio and text in images), 2026-12-24.
+
+- Media text that arrives without a note edit is tracked in an `unsent` table in the index, so sync sends it (sync otherwise only sends notes whose `updated_at` moved).
+- An agent that writes a whole note body back with the transcript and image-text sections `read_note` appended has an exact trailing copy of them stripped. Edits made inside those sections are still pasted into the body.
+- Images are recognised from one hook where the app adds an image, shared by the Mac and iPhone.
+- Quick Look and Open in Preview write a plain copy of the image to a private temporary folder, cleared at quit and launch. The locked-notes plan must forbid this for locked notes.
+- Image spacing in the Mac editor is recomputed when the column width changes, so the new side panel doesn't overlap images.
+- While recording, a PCM copy (`.caf`, about 350 MB an hour) is kept beside the M4A, because an M4A cut off mid-write can't be read. It's deleted at Stop.
+- Recordings can't be played while recording, on either platform: playing breaks the recording's input.
+- The iPhone has no ⌥⌘R or Space shortcut for a hardware keyboard.
+- The viewer's state, the card-position tracker and the current-word logic live in WaymarkKit, shared by both apps.
+- The Tauri app gets only the "Found in …" search label for now; playback and transcripts there wait for its own plan.
+
+Not built from §3 and §4: adding an audio file by drop or import into a note (Apple Notes import does bring recordings), and highlighting search matches on an image.

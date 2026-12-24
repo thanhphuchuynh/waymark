@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import WaymarkKit
 
@@ -9,6 +10,42 @@ struct NoteDetailView: View {
     @State private var editor = EditorController()
 
     var body: some View {
+        detail
+            .quickLookPreview($editor.preview)
+            .inspector(isPresented: Binding(get: { recorder.state != .idle || browser.panel != nil },
+                                            set: { if !$0 { browser.panel = nil } })) {
+                Group {
+                    // A recording under way comes first, whichever note is open.
+                    if recorder.state != .idle { RecordingPanel(model: recorder) } else { switch browser.panel {
+                    case .image(let hash):
+                        if let id = browser.openNote?.meta.id {
+                            ImageViewerPanel(browser: browser, editor: editor, noteId: id, hash: hash).id(id + hash)
+                        }
+                    case .recording(let hash):
+                        if let id = browser.openNote?.meta.id {
+                            PlaybackPanel(browser: browser, editor: editor, noteId: id, hash: hash,
+                                          player: browser.library.audio).id(id + hash)
+                        }
+                    case nil:
+                        EmptyView()
+                    } }
+                }
+                .inspectorColumnWidth(min: 280, ideal: 340, max: 480)
+            }
+            // A removed reference takes its image off screen.
+            .onChange(of: browser.openNote?.body) { _, body in
+                if case .image(let hash) = browser.panel, imageRange(hash, in: body ?? "") == nil { browser.panel = nil }
+                if case .recording(let hash) = browser.panel, audioRange(hash, in: body ?? "") == nil { browser.panel = nil }
+            }
+            .alert("Recording", isPresented: Binding(get: { recorder.error != nil && recorder.state == .idle },
+                                                     set: { if !$0 { recorder.error = nil } })) {} message: {
+                Text(recorder.error ?? "")
+            }
+    }
+
+    private var recorder: RecordingModel { browser.library.recorder }
+
+    @ViewBuilder private var detail: some View {
         if let note = browser.openNote {
             VStack(alignment: .leading, spacing: 0) {
                 TitleField(note: note, browser: browser)
@@ -28,7 +65,7 @@ struct NoteDetailView: View {
                              browser: browser, controller: editor)
                     .id(note.meta.id)
             }
-            .toolbar { NoteToolbar(note: note.meta, browser: browser) }
+            .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
             .focusedSceneValue(\.editor, editor)
             .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
                                         set: { browser.showingChanges = $0 })) {
@@ -75,11 +112,16 @@ struct TitleField: View {
 struct NoteToolbar: ToolbarContent {
     let note: NoteMeta
     let browser: Browser
+    let editor: EditorController
     @State private var tagsOpen = false
     @State private var infoOpen = false
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            Button { editor.record(in: browser) } label: { Label("Record", systemImage: "mic") }
+                .help("Record (⌥⌘R)")
+                .disabled(browser.library.recorder.state != .idle || note.trashed)
+
             Menu {
                 Picker("Status", selection: Binding(get: { note.status }, set: { s in Task { await browser.setStatus(s) } })) {
                     Text("None").tag(NoteStatus?.none)

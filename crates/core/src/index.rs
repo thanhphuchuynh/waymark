@@ -1,14 +1,18 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, params, params_from_iter, types::Value};
 
 use crate::query::Query;
-use crate::{NoteFilter, NoteMeta, NoteSummary, Result};
+use crate::{FoundIn, NoteFilter, NoteMeta, NoteSummary, Result};
 
 /// Search index: a disposable cache rebuilt from the note documents.
 pub struct Index {
     conn: Connection,
 }
+
+/// `user_version` of `SCHEMA`; an older index is dropped, and the vault rebuilds an empty one.
+const VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notes(
@@ -17,7 +21,8 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
-CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
+CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, image_text, transcript, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
 /// FTS5 string literal: user text is never parsed as FTS syntax.
@@ -71,7 +76,17 @@ impl Index {
         let conn = Connection::open(path)?;
         // A cache: WAL without fsync per write keeps per-keystroke updates cheap.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-        conn.execute_batch(SCHEMA)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < VERSION {
+            // `unsent` stays: it can't be rebuilt from the notes.
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts;",
+            )?;
+            conn.execute_batch(SCHEMA)?;
+            conn.pragma_update(None, "user_version", VERSION)?;
+        } else {
+            conn.execute_batch(SCHEMA)?;
+        }
         Ok(Index { conn })
     }
 
@@ -89,7 +104,13 @@ impl Index {
         Ok(())
     }
 
-    pub fn upsert(&self, meta: &NoteMeta, body: &str) -> Result<()> {
+    pub fn upsert(
+        &self,
+        meta: &NoteMeta,
+        body: &str,
+        image_text: &str,
+        transcript: &str,
+    ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for table in ["notes", "note_tags", "notes_fts"] {
             tx.execute(&format!("DELETE FROM {table} WHERE id = ?"), [&meta.id])?;
@@ -115,14 +136,13 @@ impl Index {
             )?;
         }
         tx.execute(
-            "INSERT INTO notes_fts(id, title, body) VALUES (?, ?, ?)",
-            params![meta.id, meta.title, body],
+            "INSERT INTO notes_fts(id, title, body, image_text, transcript) VALUES (?, ?, ?, ?, ?)",
+            params![meta.id, meta.title, body, image_text, transcript],
         )?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Marks a note as about to be rewritten; `upsert` clears it. A mark left after a crash means the row may be stale.
     /// Every note's body (live and trashed): used to find which images are still referenced.
     pub fn bodies(&self) -> Result<Vec<String>> {
         let mut st = self.conn.prepare("SELECT body FROM notes_fts")?;
@@ -141,17 +161,32 @@ impl Index {
             })?)
     }
 
-    /// Notes (live or trashed) updated at or after `ms`.
+    /// Notes (live or trashed) updated at or after `ms`, or marked unsent.
     pub fn changed_since(&self, ms: i64) -> Result<Vec<String>> {
         let mut st = self
             .conn
-            .prepare("SELECT id FROM notes WHERE updated_at >= ?")?;
+            .prepare("SELECT id FROM notes WHERE updated_at >= ? UNION SELECT id FROM unsent")?;
         let rows = st
             .query_map([ms], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
 
+    /// For changes that leave `updated_at` alone: keeps the note in `changed_since` until `sent`.
+    // ponytail: not rebuildable from the notes (`clear` leaves it); if index.db is deleted first,
+    // the change goes out with the note's next edit.
+    pub fn mark_unsent(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO unsent(id) VALUES (?)", [id])?;
+        Ok(())
+    }
+
+    pub fn sent(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM unsent WHERE id = ?", [id])?;
+        Ok(())
+    }
+
+    /// Marks a note as about to be rewritten; `clear_dirty` removes it. A mark left after a crash means the row may be stale.
     pub fn mark_dirty(&self, id: &str) -> Result<()> {
         self.conn
             .execute("INSERT OR IGNORE INTO dirty(id) VALUES (?)", [id])?;
@@ -199,7 +234,11 @@ impl Index {
         for row in rows {
             let (json, snippet) = row?;
             if let Ok(meta) = serde_json::from_str(&json) {
-                out.push(NoteSummary { meta, snippet });
+                out.push(NoteSummary {
+                    meta,
+                    snippet,
+                    found_in: None,
+                });
             }
         }
         Ok(out)
@@ -236,7 +275,56 @@ impl Index {
         if let Some(ids) = book_ids {
             w.books(ids);
         }
-        self.run(w, Some(200))
+        let mut hits = self.run(w, Some(200))?;
+        // A `title:` term is a title match by definition.
+        if q.title_terms.is_empty() && !positive.is_empty() {
+            self.mark_found_in(&mut hits, &positive.join(" OR "))?;
+        }
+        Ok(hits)
+    }
+
+    /// Labels the hits where none of the terms (`any`) is in the title or body, and shows
+    /// the matching image text or transcript as their snippet.
+    fn mark_found_in(&self, hits: &mut [NoteSummary], any: &str) -> Result<()> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id FROM notes_fts WHERE notes_fts MATCH ?")?;
+        let written: HashSet<String> = st
+            .query_map([format!("{{title body}} : ({any})")], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut rest: Vec<&mut NoteSummary> = hits
+            .iter_mut()
+            .filter(|h| !written.contains(&h.meta.id))
+            .collect();
+        // Image first: a hit keeps the first label it gets. `column` is the one `snippet()` reads.
+        for (kind, filter, column) in [
+            (FoundIn::Image, "{image_text}", 3),
+            (FoundIn::Recording, "{transcript}", 4),
+        ] {
+            if rest.is_empty() {
+                break;
+            }
+            // Only for these ids: `snippet()` is costly on a long text.
+            let mut st = self.conn.prepare(&format!(
+                "SELECT id, snippet(notes_fts, {column}, '', '', '…', 24) FROM notes_fts WHERE notes_fts MATCH ? AND id IN ({})",
+                vec!["?"; rest.len()].join(",")
+            ))?;
+            let matching = format!("{filter} : ({any})");
+            let params =
+                std::iter::once(matching.as_str()).chain(rest.iter().map(|h| h.meta.id.as_str()));
+            let found: HashMap<String, String> = st
+                .query_map(params_from_iter(params), |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            rest.retain_mut(|hit| {
+                let Some(text) = found.get(&hit.meta.id) else {
+                    return true;
+                };
+                hit.found_in = Some(kind);
+                hit.snippet = snippet(text);
+                false
+            });
+        }
+        Ok(())
     }
 
     /// Notes matching a sidebar filter. `f.notebook_id` is ignored here: the caller resolves

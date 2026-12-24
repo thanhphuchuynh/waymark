@@ -3,7 +3,7 @@ import UIKit
 /// What the formatting bar and the editor's ⌘ shortcuts ask the editor to do.
 enum EditorAction: Equatable, Sendable {
     case heading(Int), bold, italic, list, checkbox, wikiLink, code, indent, outdent, hideKeyboard
-    case link, newNote, find
+    case link, newNote, find, record
 }
 
 /// The keyboard's accessory view: note-title suggestions (after `[[`) above a row of
@@ -30,6 +30,7 @@ final class FormattingBar: UIInputView {
             button("Code", "chevron.left.forwardslash.chevron.right", .code),
             button("Indent", "increase.indent", .indent),
             button("Outdent", "decrease.indent", .outdent),
+            button("Record", "mic", .record),
             button("Hide Keyboard", "keyboard.chevron.compact.down", .hideKeyboard),
         ])
         row.distribution = .fillEqually

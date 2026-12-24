@@ -209,4 +209,21 @@ private func container() throws -> URL {
     #expect(log.meta.title.hasPrefix("Import log 2") && log.meta.notebookId == nil)
     #expect(log.body.hasPrefix("Imported 1 note\n") && log.body.contains("- Plan: Image not found: gone.png"))
 }
+@MainActor @Test func importStartsReadingTheImportedMedia() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    lib.transcriber = FakeTranscriber(text: "imported words")
+    try wav(seconds: 1).write(to: dir.appending(path: "talk.wav"))
+    try "![talk](talk.wav)".write(to: dir.appending(path: "Talk.md"), atomically: true, encoding: .utf8)
+    let model = ImportModel(library: lib, container: dir.appending(path: "unused"))
+    await model.chooseMarkdownFolder(dir)
+    await model.run(options: ImportOptionsRecord())
+    #expect(try done(model).created == 1)
+    // The queue runs in the background: give it a few seconds.
+    for _ in 0..<100 where try await !lib.run({ try $0.missingMediaText() }).isEmpty {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    let note = try #require(lib.allNotes.first { $0.meta.title == "Talk" })
+    let hash = try #require(try await body(lib, note.meta.id).firstMatch(of: /wm-audio:\/\/([0-9a-f]{64})/)).1
+    #expect(await lib.transcript(noteId: note.meta.id, hash: String(hash))?.text == "imported words")
+}
 #endif

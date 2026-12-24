@@ -27,6 +27,8 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         LSMinimumSystemVersion: "15.0"
         NSHumanReadableCopyright: "Waymark is open source (MIT or Apache-2.0)."
+        NSMicrophoneUsageDescription: Waymark uses the microphone when you record into a note.
+        NSSpeechRecognitionUsageDescription: Waymark turns your recordings into text on this Mac.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.waymark.mac
@@ -72,7 +74,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         BGTaskSchedulerPermittedIdentifiers: [app.waymark.ios.sync]
-        UIBackgroundModes: [fetch]
+        # audio: a recording carries on with the screen locked or another app in front.
+        UIBackgroundModes: [fetch, audio]
+        NSMicrophoneUsageDescription: Waymark uses the microphone when you record into a note.
+        NSSpeechRecognitionUsageDescription: Waymark turns your recordings into text on this iPhone.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

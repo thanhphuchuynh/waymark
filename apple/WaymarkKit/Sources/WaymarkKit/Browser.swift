@@ -16,6 +16,10 @@ public final class Browser {
     public let library: Library
     public var selection: SidebarItem = .allNotes
     public private(set) var query = ""
+    /// The search field's text (the list searches when it changes).
+    public var searchText = ""
+    /// The right panel: an image or a recording of the open note.
+    public var panel: SidePanel?
     public var searchAll = false
     public var sort: NoteSort {
         didSet { defaults.set(sort.rawValue, forKey: "sort") }
@@ -104,6 +108,7 @@ public final class Browser {
 
     public func selectNote(_ id: String?) async {
         await flush()
+        if id != selectedNoteId { panel = nil }
         selectedNoteId = id
         pendingReload = nil
         agentReview = nil
@@ -149,6 +154,7 @@ public final class Browser {
     /// keystroke is never behind a note switch or a quit.
     public func type(text: String, in id: String) {
         lastTyped = .now
+        library.recorder.typed(id, from: typed[id] ?? sent[id] ?? "", to: text)
         typed[id] = text
         enqueue { await self.send(id: id, text: text) }
     }
@@ -209,7 +215,7 @@ public final class Browser {
         await offerReload(open)
     }
 
-    private func offerReload(_ id: String) async {
+    func offerReload(_ id: String) async {
         guard id == selectedNoteId, let from = sent[id] else { return }
         guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
         openNote?.meta = n.meta
@@ -229,6 +235,7 @@ public final class Browser {
     public func acceptReload(_ r: Reload) -> Bool {
         guard pendingReload == r, sent[r.id] == r.from else { declineReload(r); return false }
         pendingReload = nil
+        library.recorder.changedElsewhere(r.id)
         sent[r.id] = r.text
         typed[r.id] = r.text
         versions[r.id] = r.version
@@ -276,8 +283,10 @@ public final class Browser {
 
     /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
     public func addImage(_ data: Data) async throws -> String {
+        let note = selectedNoteId
         let hash = try await library.run { try $0.addImage(bytes: data) }
         library.imageCache.setObject(data as NSData, forKey: hash as NSString)
+        if let note { await library.mediaText.enqueue(noteId: note, hash: hash, kind: .image) }
         return "![](wm-img://\(hash))"
     }
 
