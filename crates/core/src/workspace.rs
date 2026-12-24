@@ -224,6 +224,33 @@ impl WorkspaceDoc {
         self.doc.commit();
     }
 
+    /// Merged-away lock keys: each sealed with the key that took its place, so that what was
+    /// sealed with it (late edits, other devices' files) still opens.
+    pub(crate) fn retired_lock_keys(&self) -> Vec<(String, Vec<u8>)> {
+        let LoroValue::Map(m) = self.doc.get_map("retired_lock_keys").get_value() else {
+            return vec![];
+        };
+        m.iter()
+            .filter_map(|(id, v)| match v {
+                LoroValue::Binary(b) => Some((id.to_string(), b.to_vec())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn retire_lock_key(&mut self, id: &str, sealed: Vec<u8>) {
+        let retired = self.doc.get_map("retired_lock_keys");
+        retired.insert(id, sealed).unwrap();
+        self.doc.commit();
+    }
+
+    pub(crate) fn set_locked_key_id(&mut self, id: &str, key_id: &str) {
+        if let Some(rec) = self.locked_record(id) {
+            rec.insert("key_id", key_id).unwrap();
+            self.doc.commit();
+        }
+    }
+
     fn locked_record(&self, id: &str) -> Option<LoroMap> {
         match self.doc.get_map("locked_notes").get(id) {
             Some(ValueOrContainer::Container(Container::Map(m))) => Some(m),

@@ -842,3 +842,225 @@ fn a_failed_remove_lock_leaves_no_decrypted_media() {
     drop(reopen(dir.path(), v));
     assert!(plain(dir.path(), &hash).exists());
 }
+
+/// Two devices that each set up a lock password before syncing, and each locked one note with
+/// an image. A's key is the older one.
+struct Pair {
+    _d: Vec<tempfile::TempDir>,
+    folder: FolderStore,
+    key: waymark_core::crypto::Key,
+    a: Vault,
+    b: Vault,
+    keep: String,
+    gone: String,
+    na: String,
+    nb: String,
+    hash_b: String,
+}
+
+const PW_B: &str = "second password";
+
+impl Pair {
+    fn sync_a(&mut self) {
+        self.a.sync(&self.folder, &self.key, "A").unwrap();
+    }
+    fn sync_b(&mut self) {
+        self.b.sync(&self.folder, &self.key, "B").unwrap();
+    }
+    fn merge(&mut self) -> u32 {
+        self.a.unlock(PW).unwrap();
+        self.a.unlock(PW_B).unwrap();
+        self.a.merge_lock_keys(&self.keep, &self.gone).unwrap()
+    }
+}
+
+fn pair() -> Pair {
+    let d: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut a = Vault::open(d[0].path()).unwrap();
+    let mut b = Vault::open(d[1].path()).unwrap();
+    a.set_now_for_tests(Some(1_000));
+    a.set_up_lock(PW, None, None).unwrap();
+    b.set_now_for_tests(Some(2_000));
+    b.set_up_lock(PW_B, None, None).unwrap();
+    let (keep, gone) = (key_id(&a), key_id(&b));
+    // Real time again: sync sends what changed since the last round.
+    a.set_now_for_tests(None);
+    b.set_now_for_tests(None);
+    let na = a.create_note(None).unwrap().id;
+    a.apply_edit(&na, &ins("from a")).unwrap();
+    a.lock_note(&na).unwrap();
+    let nb = b.create_note(None).unwrap().id;
+    let hash_b = b.add_image(&png(2)).unwrap();
+    b.apply_edit(&nb, &ins(&link(&hash_b))).unwrap();
+    b.lock_note(&nb).unwrap();
+    let kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let mut p = Pair {
+        folder: FolderStore::new(d[2].path()),
+        key: VaultFile::create("pw", kdf).1,
+        a,
+        b,
+        keep,
+        gone,
+        na,
+        nb,
+        hash_b,
+        _d: d,
+    };
+    p.sync_b();
+    p.sync_a();
+    p.sync_b();
+    p.a.lock_now().unwrap();
+    p
+}
+
+fn prepend(v: &mut Vault, id: &str, text: &str) {
+    v.apply_edit(id, &ins(text)).unwrap();
+    v.flush().unwrap();
+}
+
+#[test]
+fn merge_reseals_and_removes_second_key() {
+    let mut p = pair();
+    // A waiting sealed edit under the old key is there at the merge.
+    prepend(&mut p.b, &p.nb, "late ");
+    p.sync_b();
+    p.sync_a();
+    assert_eq!(p.merge(), 1);
+    assert_eq!(p.a.lock_status().keys.len(), 1);
+    assert_eq!(p.a.lock_status().keys[0].notes, 2);
+    let dir = p._d[0].path().to_path_buf();
+    let mut a = reopen(&dir, p.a);
+    a.unlock(PW).unwrap();
+    assert_eq!(a.lock_status().keys.len(), 1);
+    assert_eq!(a.note(&p.na).unwrap().1, "from a");
+    assert!(a.note(&p.nb).unwrap().1.starts_with("late "));
+    assert!(matches!(a.unlock(PW_B), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn merge_needs_both_unlocked() {
+    let mut p = pair();
+    let locked = |r: Result<u32>| assert!(matches!(r, Err(Error::NoteLocked(_))), "{r:?}");
+    locked(p.a.merge_lock_keys(&p.keep, &p.gone));
+    p.a.unlock(PW).unwrap();
+    locked(p.a.merge_lock_keys(&p.keep, &p.gone));
+    p.a.lock_now().unwrap();
+    p.a.unlock(PW_B).unwrap();
+    locked(p.a.merge_lock_keys(&p.keep, &p.gone));
+    assert_eq!(p.a.lock_status().keys.len(), 2);
+}
+
+/// Two devices merging in opposite directions would leave no key at all: only the older one
+/// can be kept.
+#[test]
+fn merge_keeps_only_the_older_key() {
+    let mut p = pair();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    for (keep, gone) in [(&p.gone, &p.keep), (&p.keep, &p.keep)] {
+        assert!(matches!(
+            p.a.merge_lock_keys(keep, gone),
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert_eq!(p.a.lock_status().keys.len(), 2);
+}
+
+#[test]
+fn merged_media_readable_under_kept_key() {
+    let mut p = pair();
+    let media = p._d[0].path().join("media");
+    let old = |dir: &Path| {
+        let w = std::fs::read(dir.join("workspace.loro")).unwrap();
+        WorkspaceDoc::from_snapshot(&w).unwrap()
+    };
+    let before = old(p._d[0].path()).locked_media(&p.nb);
+    p.merge();
+    let after = old(p._d[0].path()).locked_media(&p.nb);
+    assert_ne!(before, after);
+    // The old copy is not what answers.
+    for id in before {
+        std::fs::remove_file(media.join(format!("{id}.locked"))).unwrap();
+    }
+    p.a.lock_now().unwrap();
+    p.a.unlock(PW).unwrap();
+    assert_eq!(p.a.media(&p.hash_b).unwrap().0, png(2));
+    assert!(!plain(p._d[0].path(), &p.hash_b).exists());
+}
+
+/// B hasn't seen the merge and keeps sealing with the old key.
+#[test]
+fn an_old_key_edit_arriving_after_the_merge_is_merged() {
+    for unlocked_on_arrival in [true, false] {
+        let mut p = pair();
+        p.merge();
+        prepend(&mut p.b, &p.nb, "late ");
+        if !unlocked_on_arrival {
+            p.a.lock_now().unwrap();
+        }
+        p.sync_b();
+        p.sync_a();
+        p.a.lock_now().unwrap();
+        p.a.unlock(PW).unwrap();
+        assert!(p.a.note(&p.nb).unwrap().1.starts_with("late "));
+    }
+}
+
+/// The lock keeps its generation through the merge, so Remove Lock still releases edits sealed
+/// with the old key into the plain note.
+#[test]
+fn an_old_key_edit_goes_plain_after_remove_lock_of_a_merged_note() {
+    let mut p = pair();
+    p.merge();
+    prepend(&mut p.b, &p.nb, "late ");
+    p.a.remove_lock(&p.nb).unwrap();
+    p.sync_b();
+    p.sync_a();
+    assert!(p.a.note(&p.nb).unwrap().1.starts_with("late "));
+}
+
+/// B, still holding its own sealed files, receives the merge: the kept password opens them,
+/// also while B is already unlocked.
+#[test]
+fn a_device_receiving_the_merge_opens_its_old_files_with_the_kept_password() {
+    for unlocked in [true, false] {
+        let mut p = pair();
+        p.merge();
+        p.sync_a();
+        p.b.lock_now().unwrap();
+        if unlocked {
+            p.b.unlock(PW).unwrap();
+        }
+        p.sync_b();
+        if !unlocked {
+            p.b.unlock(PW).unwrap();
+        }
+        assert_eq!(p.b.lock_status().keys.len(), 1);
+        assert_eq!(p.b.note(&p.na).unwrap().1, "from a");
+        assert_eq!(p.b.note(&p.nb).unwrap().1, link(&p.hash_b));
+        assert_eq!(p.b.media(&p.hash_b).unwrap().0, png(2));
+        prepend(&mut p.b, &p.nb, "after ");
+        p.sync_b();
+        p.sync_a();
+        assert!(p.a.note(&p.nb).unwrap().1.starts_with("after "));
+    }
+}
+
+#[test]
+fn a_merge_that_cannot_reseal_keeps_both_keys() {
+    let mut p = pair();
+    let notes = p._d[0].path().join("notes");
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    let r = read_only(&notes, || p.a.merge_lock_keys(&p.keep, &p.gone));
+    assert!(r.is_err());
+    assert_eq!(p.a.lock_status().keys.len(), 2);
+    assert_eq!(p.a.merge_lock_keys(&p.keep, &p.gone).unwrap(), 1);
+    p.a.lock_now().unwrap();
+    p.a.unlock(PW).unwrap();
+    assert_eq!(p.a.note(&p.nb).unwrap().1, link(&p.hash_b));
+}

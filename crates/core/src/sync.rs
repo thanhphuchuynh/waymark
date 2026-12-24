@@ -769,6 +769,7 @@ impl Vault {
                 .map_err(|e| Error::Loro(e.to_string()))?;
             if self.workspace.doc().oplog_vv() != before {
                 self.save_workspace()?;
+                self.hold_retired(); // lock keys may have been merged elsewhere
                 // Records may have come or changed: locked rows lose their text, get new titles.
                 self.index_locked_notes()?;
                 touched.push(k.clone());
@@ -869,11 +870,6 @@ impl Vault {
         }
         self.save(id)?;
         Ok(true)
-    }
-
-    /// Opens a locked note's sealed entry with whichever held key it was sealed with.
-    fn open_held(&self, id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
-        (self.unlocked.values()).find_map(|k| open(k, &locked_aad(id), sealed).ok())
     }
 
     /// An `lnote:` entry of lock generation `lock_gen`: merged when a held key opens it, into

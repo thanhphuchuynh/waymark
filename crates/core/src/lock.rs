@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::crypto::{Key, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
+use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
 use crate::vault::{index_note, locked_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
@@ -173,6 +173,84 @@ impl Vault {
         })
     }
 
+    /// Moves every note locked with `gone` under `keep` and removes `gone`, so one password
+    /// opens them all. Returns how many notes were sealed again. Both keys must be unlocked,
+    /// and `keep` must be the older: two devices merging opposite ways would otherwise leave
+    /// no key at all. A note that can't be sealed again stops it, with both keys still there.
+    pub fn merge_lock_keys(&mut self, keep: &str, gone: &str) -> Result<u32> {
+        let ids: Vec<String> = (self.workspace.lock_keys().into_iter())
+            .map(|(id, _)| id)
+            .collect();
+        let at = |key_id: &str| {
+            ids.iter()
+                .position(|id| id == key_id)
+                .ok_or_else(|| Error::Invalid("no such lock password".into()))
+        };
+        if at(keep)? >= at(gone)? {
+            return Err(Error::Invalid("keep the older lock password".into()));
+        }
+        let (Some(new), Some(old)) = (self.key_for(keep), self.key_for(gone)) else {
+            return Err(Error::NoteLocked("Unlock both lock passwords first".into()));
+        };
+        let new = Key(new.0);
+        // First, so that `keep` alone opens whatever an interrupted merge leaves, and whatever
+        // is sealed with `gone` from here on (other devices, edits still on their way).
+        let sealed = seal(&new, LOCK_AAD, &old.0);
+        self.change_workspace(|w| w.retire_lock_key(gone, sealed))?;
+        let mut resealed = 0;
+        for id in self.workspace.locked_ids() {
+            let under = self.workspace.locked_key_id(&id);
+            // Under `keep` by its record but not by its file: a merge cut short.
+            let cut_short = under.as_deref() == Some(keep)
+                && (self.store.read_locked(&id)?)
+                    .is_some_and(|b| open(&new, &locked_aad(&id), &b).is_err());
+            if under.as_deref() != Some(gone) && !cut_short {
+                continue;
+            }
+            // Read (and sealed pending entries merged) before anything changes. The lock
+            // generation stays: it is the same lock, only its key differs.
+            if self.doc(&id)?.meta().id != id {
+                return Err(Error::Invalid(
+                    "a locked note hasn't fully arrived yet".into(),
+                ));
+            }
+            self.change_workspace(|w| w.set_locked_key_id(&id, keep))?;
+            let was_dirty = self.dirty.contains(&id);
+            if let Err(e) = self.save(&id) {
+                if was_dirty {
+                    self.dirty.insert(id.clone());
+                }
+                self.change_workspace(|w| w.set_locked_key_id(&id, gone))?;
+                return Err(e);
+            }
+            resealed += 1;
+        }
+        self.change_workspace(|w| w.remove_lock_key(gone))?;
+        // Other devices get the newly sealed copies from a snapshot.
+        if let Some(mut state) = self.store.read_sync_state()? {
+            state.snapshot_due = true;
+            self.store.write_sync_state(&state)?;
+        }
+        Ok(resealed)
+    }
+
+    /// Holds every merged-away key that a held key opens (and those that one opens in turn).
+    pub(crate) fn hold_retired(&mut self) {
+        let mut retired = self.workspace.retired_lock_keys();
+        loop {
+            let found = retired.iter().enumerate().find_map(|(i, (_, sealed))| {
+                let bytes =
+                    (self.unlocked.values()).find_map(|k| open(k, LOCK_AAD, sealed).ok())?;
+                Some((i, Key(bytes.try_into().ok()?)))
+            });
+            let Some((i, key)) = found else {
+                return;
+            };
+            let (id, _) = retired.swap_remove(i);
+            self.unlocked.insert(id, key);
+        }
+    }
+
     /// Applies `change` to a copy of the workspace, which replaces the real one only once it is
     /// saved: a failed save changes nothing.
     fn change_workspace(&mut self, change: impl FnOnce(&mut WorkspaceDoc)) -> Result<()> {
@@ -300,7 +378,6 @@ impl Vault {
         let Some(record) = self.workspace.locked_fields(id) else {
             return self.meta_of(id);
         };
-        let key_id = self.workspace.locked_key_id(id).unwrap_or_default();
         let doc = self.doc(id)?;
         record.copy_into(&doc.fields());
         doc.doc().commit();
@@ -327,13 +404,11 @@ impl Vault {
         self.dirty.remove(id);
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
-        // The sealed ones `doc` merged (they open with this key). Plain ones (late edits) need
+        // The sealed ones `doc` merged (a held key opens them). Plain ones (late edits) need
         // the vault key, and any other sealed one another key: a later sync round merges them.
-        if let Some(key) = self.key_for(&key_id) {
-            self.store.remove_pending_where(id, |kind, bytes| {
-                kind == PendingKind::Sealed && open(key, &locked_aad(id), bytes).is_ok()
-            })?;
-        }
+        self.store.remove_pending_where(id, |kind, bytes| {
+            kind == PendingKind::Sealed && self.open_held(id, bytes).is_some()
+        })?;
         let listed = self.listed_media(); // by the other locked notes now
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
@@ -384,6 +459,7 @@ impl Vault {
 
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
+        self.hold_retired();
         // Sealed edits waiting here show at once, not at the next sync round. Not fatal: that
         // round tries again.
         let _ = self.fold_pending(None);

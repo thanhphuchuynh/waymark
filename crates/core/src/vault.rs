@@ -86,26 +86,6 @@ pub(crate) fn pending_aad(id: &str) -> Vec<u8> {
     format!("waymark pending {id}").into_bytes()
 }
 
-/// Merges the note's sealed pending entries into `doc`; returns the files merged.
-fn merge_sealed_pending(
-    store: &Store,
-    key: &Key,
-    id: &str,
-    doc: &NoteDoc,
-) -> Result<Vec<std::path::PathBuf>> {
-    let mut merged = vec![];
-    for (kind, path, bytes) in store.pending(id)? {
-        // One that won't open (another key, damaged) waits.
-        if kind == crate::PendingKind::Sealed
-            && let Ok(plain) = open(key, &locked_aad(id), &bytes)
-            && doc.doc().import(&plain).is_ok()
-        {
-            merged.push(path);
-        }
-    }
-    Ok(merged)
-}
-
 fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
     for b in books {
         out.push(b);
@@ -284,11 +264,37 @@ impl Vault {
         self.index_locked_notes()
     }
 
-    /// A locked note's document with its sealed pending entries merged, read with its key.
+    /// Opens a locked note's sealed bytes with whichever held key they were sealed with (after
+    /// a merge of lock keys that need not be the record's).
+    pub(crate) fn open_held(&self, id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        (self.unlocked.values()).find_map(|k| open(k, &locked_aad(id), sealed).ok())
+    }
+
+    fn open_locked(&self, id: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+        self.open_held(id, sealed)
+            .ok_or_else(|| Error::Invalid("the locked note can't be opened".into()))
+    }
+
+    /// Merges the note's sealed pending entries into `doc`; returns the files merged.
+    fn merge_sealed_pending(&self, id: &str, doc: &NoteDoc) -> Result<Vec<std::path::PathBuf>> {
+        let mut merged = vec![];
+        for (kind, path, bytes) in self.store.pending(id)? {
+            // One that won't open (key not held, damaged) waits.
+            if kind == crate::PendingKind::Sealed
+                && let Some(plain) = self.open_held(id, &bytes)
+                && doc.doc().import(&plain).is_ok()
+            {
+                merged.push(path);
+            }
+        }
+        Ok(merged)
+    }
+
+    /// A locked note's document with its sealed pending entries merged. Needs its key.
     pub(crate) fn read_locked_doc(&self, id: &str) -> Result<NoteDoc> {
-        let key = self.locked_key(id)?;
+        self.locked_key(id)?;
         let snapshot = match self.store.read_locked(id)? {
-            Some(sealed) => open(key, &locked_aad(id), &sealed)?,
+            Some(sealed) => self.open_locked(id, &sealed)?,
             // Locked elsewhere and not sealed here yet: the plain file is the full copy, and the
             // next save seals it.
             None => match self.store.read_note(id) {
@@ -296,14 +302,14 @@ impl Vault {
                 // Received while no key was held: only pending entries so far.
                 Err(Error::NotFound(_)) if !self.store.pending(id)?.is_empty() => {
                     let doc = NoteDoc::empty();
-                    merge_sealed_pending(&self.store, key, id, &doc)?;
+                    self.merge_sealed_pending(id, &doc)?;
                     return Ok(doc);
                 }
                 Err(e) => return Err(e),
             },
         };
         let doc = NoteDoc::from_snapshot(&snapshot)?;
-        merge_sealed_pending(&self.store, key, id, &doc)?;
+        self.merge_sealed_pending(id, &doc)?;
         Ok(doc)
     }
 
@@ -321,7 +327,7 @@ impl Vault {
                 let doc = self.read_locked_doc(id)?;
                 // Typing that couldn't be saved when the vault locked.
                 if let Some(held) = self.held_sealed.get(id) {
-                    let plain = open(self.locked_key(id)?, &locked_aad(id), held)?;
+                    let plain = self.open_locked(id, held)?;
                     doc.doc()
                         .import(&plain)
                         .map_err(|e| Error::Loro(e.to_string()))?;
@@ -371,7 +377,7 @@ impl Vault {
             .notes
             .get(id)
             .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
-        let merged = merge_sealed_pending(&self.store, key, id, doc)?;
+        let merged = self.merge_sealed_pending(id, doc)?;
         let media = self.seal_referenced(key, &doc.body())?;
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;

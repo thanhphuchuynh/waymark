@@ -117,7 +117,7 @@ pub struct VaultFile {
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const WRAP_AAD: &[u8] = b"waymark master key";
-const LOCK_AAD: &[u8] = b"waymark lock key";
+pub(crate) const LOCK_AAD: &[u8] = b"waymark lock key";
 const LOCK_CHECK: &[u8] = b"waymark lock check";
 
 fn random<const N: usize>() -> [u8; N] {
