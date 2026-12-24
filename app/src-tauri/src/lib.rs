@@ -12,6 +12,15 @@ use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime};
 /// The shared runtime: vault lock, agent endpoint, autosave, sync and export scheduling.
 pub type Rt = Arc<waymark_runtime::Runtime>;
 
+/// Brings the window to the front, from wherever it was.
+fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
 /// Writes edits still held in memory. Runs at exit: macOS Quit skips every earlier hook.
 pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(rt) = app.try_state::<Rt>() {
@@ -161,10 +170,7 @@ pub fn run() {
         tauri::Builder::default()
             // A second launch focuses the open window instead of fighting over the vault.
             .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                show_main(app)
             }))
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_notification::init()),

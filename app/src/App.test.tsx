@@ -177,6 +177,20 @@ test('changes arriving from elsewhere keep the cursor where the user is typing',
   expect(view.state.selection.main.head).toBe(8)
 })
 
+test('clicking a reminder notification opens its note', async () => {
+  const { emit } = await import('@tauri-apps/api/event')
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  fireEvent.click(screen.getByLabelText('Close Untitled'))
+  fireEvent.click(screen.getByLabelText('Trash'))
+  expect(screen.queryByRole('tab')).toBeNull()
+
+  await emit('waymark://open-note', [...vault.notes.keys()][0])
+  expect(await screen.findByRole('tab', { selected: true })).toBeTruthy()
+  expect(screen.getByLabelText('Notes').getAttribute('aria-pressed')).toBe('true')
+})
+
 test('notes that could not be read are reported when the app opens', async () => {
   vault.sync.unreadable = ['0198-bad']
   render(() => <App />)

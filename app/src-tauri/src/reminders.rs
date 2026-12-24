@@ -1,23 +1,36 @@
-//! Posts a system notification when a reminder falls due. Done and Snooze stay in the app's list.
+//! Posts a system notification when a reminder falls due; a click on it opens the note.
+//! Done and Snooze stay in the app's list.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use jiff::civil::Date;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{ActionPerformed, NotificationExt};
 use waymark_core::{DueBucket, NoteSummary, ReminderView};
 
 use crate::commands::VaultState;
 
 /// Where notifications go; tests use a fake.
 trait Notify {
-    fn post(&self, title: &str, body: &str);
+    fn post(&self, title: &str, body: &str, note: Option<&str>);
+}
+
+const NOTE_ID: &str = "noteId";
+
+/// The note a clicked notification was posted for; the launch summary has none.
+fn note_of(performed: &ActionPerformed) -> Option<String> {
+    let id = performed.notification()?.extra().get(NOTE_ID)?;
+    id.as_str().map(String::from)
 }
 
 impl<R: Runtime> Notify for AppHandle<R> {
-    fn post(&self, title: &str, body: &str) {
-        if let Err(e) = self.notification().builder().title(title).body(body).show() {
+    fn post(&self, title: &str, body: &str, note: Option<&str>) {
+        let mut n = self.notification().builder().title(title).body(body);
+        if let Some(id) = note {
+            n = n.extra(NOTE_ID, id);
+        }
+        if let Err(e) = n.show() {
             eprintln!("waymark: could not post a notification: {e}");
         }
     }
@@ -57,7 +70,7 @@ fn tick(notes: &[NoteSummary], seen: &mut HashSet<String>, launch: bool, out: &i
     let due = due_to_notify(notes, seen);
     if launch {
         if let Some(summary) = launch_summary(notes) {
-            out.post("Waymark", &summary);
+            out.post("Waymark", &summary, None);
         }
         return;
     }
@@ -70,7 +83,7 @@ fn tick(notes: &[NoteSummary], seen: &mut HashSet<String>, launch: bool, out: &i
             Some(message) => message,
             None => n.snippet.chars().take(80).collect(),
         };
-        out.post(title, &body);
+        out.post(title, &body, Some(&n.meta.id));
     }
 }
 
@@ -96,6 +109,17 @@ fn changed(last: &mut Option<Shown>, notes: &[NoteSummary], today: Date) -> bool
 
 /// Checks once a minute for the life of the process. Needs the vault to be managed.
 pub fn start<R: Runtime>(app: AppHandle<R>) {
+    // Before the first post: the plugin only reports clicks on notifications shown after this.
+    let handle = app.clone();
+    let listening = app.notification().on_action(move |performed| {
+        crate::show_main(&handle);
+        if let Some(id) = note_of(performed) {
+            let _ = handle.emit("waymark://open-note", id);
+        }
+    });
+    if let Err(e) = listening {
+        eprintln!("waymark: clicks on notifications won't be seen: {e}");
+    }
     std::thread::spawn(move || {
         let (mut seen, mut launch) = (HashSet::new(), true);
         let mut last = None;
@@ -131,11 +155,12 @@ mod tests {
     use waymark_core::{Repeat, Vault};
 
     #[derive(Default)]
-    struct Fake(RefCell<Vec<(String, String)>>);
+    struct Fake(RefCell<Vec<(String, String, Option<String>)>>);
 
     impl Notify for Fake {
-        fn post(&self, title: &str, body: &str) {
-            self.0.borrow_mut().push((title.into(), body.into()));
+        fn post(&self, title: &str, body: &str, note: Option<&str>) {
+            let note = note.map(String::from);
+            self.0.borrow_mut().push((title.into(), body.into(), note));
         }
     }
 
@@ -197,7 +222,11 @@ mod tests {
         tick(&live(&v), &mut seen, false, &out);
         assert_eq!(
             *out.0.borrow(),
-            [("Waymark".to_string(), "1 reminder is overdue".to_string())]
+            [(
+                "Waymark".to_string(),
+                "1 reminder is overdue".to_string(),
+                None
+            )]
         );
     }
 
@@ -232,8 +261,8 @@ mod tests {
         assert_eq!(
             posted,
             [
-                ("Bins".to_string(), "Out!".to_string()),
-                ("Untitled".to_string(), "x".repeat(80)),
+                ("Bins".to_string(), "Out!".to_string(), Some(ids[0].clone())),
+                ("Untitled".to_string(), "x".repeat(80), Some(ids[1].clone())),
             ]
         );
     }
@@ -269,5 +298,25 @@ mod tests {
         assert!(check(&v, monday), "a reminder became overdue");
         assert!(!check(&v, monday));
         assert!(check(&v, monday.tomorrow().unwrap()), "a new day");
+    }
+
+    #[test]
+    fn a_click_names_the_note_it_was_posted_for() {
+        // The shape the plugin sends back on desktop.
+        let clicked = |notification: serde_json::Value| {
+            let performed = serde_json::from_value(serde_json::json!({
+                "actionId": "tap",
+                "inputValue": null,
+                "notification": notification,
+            }));
+            note_of(&performed.unwrap())
+        };
+        assert_eq!(
+            clicked(serde_json::json!({ "id": 7, "extra": { "noteId": "n1" } })).as_deref(),
+            Some("n1")
+        );
+        // The launch summary is about no one note.
+        assert_eq!(clicked(serde_json::json!({ "id": 7, "extra": {} })), None);
+        assert_eq!(clicked(serde_json::Value::Null), None);
     }
 }

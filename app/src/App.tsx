@@ -127,12 +127,13 @@ export default function App() {
     refetchSync()
     panes().forEach((p) => p.active && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
+  const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); open(e.payload) }).catch(() => () => {})
   const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
   const [unreadable] = createResource(() => api.vaultProblems().catch(() => []))
   const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
   const poll = setInterval(() => { refetchSync(); refetchSave() }, 5000)
-  onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
+  onCleanup(() => { offSynced.then((f) => f()); offOpenNote.then((f) => f()).catch(() => {}); window.removeEventListener('focus', onFocus); clearInterval(poll) })
   const syncLabel = () => {
     const s = sync()
     if (s?.server) return { text: serverLine(s), color: isSignedOut(s) ? 'var(--accent)' : s.error ? 'var(--coral)' : 'var(--teal)' }
