@@ -56,7 +56,9 @@ Text extraction, also a choice:
   > — [ETS 2026 Test 3, Reading, p. 3](waymark://pdf/7k2m…?page=3&h=h4)
   ```
   The comment, if there is one, follows as a plain paragraph. In Waymark's editors, a blockquote whose last line is a `waymark://pdf` link shows as a quote card: a bar in the highlight's colour, then the quote, then a footer with the PDF title and page. Everywhere else it's an ordinary blockquote with a link.
-- **Make Note** creates a note in the PDF's notebook, titled with the first 60 characters of the quote. Its body is the quote Markdown, and the app opens the note. The highlight's `note_id` is set, so the menu then reads Open Note, and the highlights panel shows "↗ <note title>". Make Note on a highlight whose note has been deleted makes a new note.
+- **Reading note** (decided with the user, 2026-12-24): every PDF can have one companion note, its reading note, kept in the PDF item's meta as `reading_note_id`. It's created on first use in the PDF's notebook, titled "<PDF title> — notes", with a `waymark://pdf/<id>` card on its first line. Opening the PDF shows it beside the pages, split view: Mac, Tauri and iPad side by side (the divider is draggable, ⌃⌘R shows or hides it); iPhone as a sheet pulled up from the bottom. You write in it freely, like any note.
+- **Make Note** (⌃⌘N) appends the quote Markdown to the end of the reading note (creating it if needed), scrolls there, and puts the cursor on a new line under the quote so you can write your thought. The highlight's `note_id` is set to the reading note, so the menu reads Open in Notes and the panel shows "↗ in notes". **⌥ Make Note** (⌥⌃⌘N, or holding ⌥ in the menu) makes a separate note instead, as one note per highlight: titled with the first 60 characters of the quote, in the PDF's notebook. If the reading note was trashed, Make Note starts a new one.
+- **Later:** page notes, a sticky note pinned anywhere on a page without selecting text.
 - **Backlinks** also record `waymark://pdf/<id>` links; the panel shows "N notes link here".
 
 ### Mac
@@ -123,7 +125,7 @@ Text extraction, also a choice:
 - Colours stored as names; one normalised top-left rect per line, like `TextLine`.
 - Highlights move `updated_at`; PDF items aren't in version history.
 - Quote format (blockquote, `— [Title, p. N](link)`, then comment), shown as a quote card.
-- Make Note: PDF's notebook, titled from the quote, remembers `note_id`.
+- Make Note appends to the PDF's reading note (one companion note per PDF, shown beside the pages); ⌥ Make Note makes a separate note. Remembers `note_id`. (The reading note was the user's choice; the details are Claude's.)
 - Embed = a line holding only a `waymark://pdf/<id>` link.
 - "PDFs" Library item; shortcuts ⌃⌘H, ⌃⌘N, ⌃⌘P, ⇧⌘C.
 - Keep PDFs downloaded: on for Mac/Tauri, off for iPhone; 30-day local cleanup when off.

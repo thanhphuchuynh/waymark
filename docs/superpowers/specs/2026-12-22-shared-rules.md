@@ -71,7 +71,7 @@ macOS reserves ⌥⌘D (show/hide the Dock), so no Waymark command uses it.
 - ⌥⌘T insert table · ⌥⌘L line up columns
 - ⇧⌘I import · ⇧⌘E export
 - ⌃⌘1/2/3 List / Table / Board view · ⌃⌘B new whiteboard (on a board: V H N T S R C F I W tools, ⇧1 fit, ⇧0 100%, ⌘G section, ⌘D duplicate)
-- PDF: ⌃⌘H highlight · ⌃⌘N make note · ⌃⌘P highlights panel · ⇧⌘C copy quote with link
+- PDF: ⌃⌘H highlight · ⌃⌘N make note (⌥⌃⌘N separate note) · ⌃⌘P highlights panel · ⌃⌘R reading note · ⇧⌘C copy quote with link
 - ⇧⌘K clip from URL · ⌥⌘P insert drawing
 - ⌘J AI assistant · ⌃⌘S sidebar · ⌃⌥Space quick note (global)
 
