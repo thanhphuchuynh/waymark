@@ -51,6 +51,38 @@ Running it again adds only new notes; notes you already imported aren't updated.
 
 **Check against your own notes.** The reader follows an undocumented format, so check it once: open **File › Import… › Apple Notes**, stop at Preview, and compare the note and folder counts with Notes. Then import and spot-check a checklist, a table, a scan and a recording.
 
+## Text in images
+
+On the Mac and iPhone, Waymark reads the words in your images with Apple's Vision, on the device: when you paste, drop or import one, when one arrives through sync, and at launch for any it hasn't read. The text is stored in the note and syncs with it, so another device doesn't read it again. Reading it doesn't move the note to the top of the list.
+
+- **Search** finds these words, and a result that matched only there says **Found in image**. Agents get the text too, under a "Text in image" heading when they read the note.
+- **Live Text:** drag over an image in a Mac note to select the text in it. Right-click for Copy, Look Up and Translate, plus **Search Waymark**, **Copy All Text in Image** and **Open Image**; press Space for Quick Look. On the iPhone, press and hold the text to select it, or press and hold elsewhere on the image for **Copy All Text**.
+- **Viewer:** click or tap an image to see it large, with its text listed line by line and **Copy Text**. On the Mac it's a panel beside the note that also outlines the line you point at, and has **Insert into Note** and **Open in Preview**.
+
+## Recordings
+
+Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) or the iPhone (the **Record** button in the bar above the keyboard; there's no hardware-keyboard shortcut). The words appear as you speak, and **Stop** puts a card in the note where you pressed Record. A recording is one Markdown line, `![title](wm-audio://…)`, stored as AAC in M4A (mono, 64 kbps, about 29 MB an hour).
+
+**Playing.** Open a card to see the transcript with the spoken word highlighted; click or tap a word to jump there. Skip back or forward 15 seconds, play at 0.75× to 2×, **Copy Transcript** or **Insert into Note**. On the Mac, Space plays and pauses while the panel has focus. You can't play a recording while you're recording.
+
+**Search and agents.** Transcripts are searched like note text (**Found in recording**), and agents get them under a "Transcript" heading.
+
+**Permissions and language.** The first recording asks for the microphone and speech recognition. Without speech recognition you still get the audio, just no transcript. The language is your system's until you pick another in **Settings › Recording** or while recording.
+
+**On this device only.** Audio is never sent to a server to be transcribed. If the language isn't available on the device, the recording is saved without a transcript. If it only needs a download (macOS and iOS 26), Waymark offers it, and the system fetches it from Apple. A card with no transcript has a **Transcribe** button for later.
+
+**Interrupted recordings.** If Waymark quits, crashes or is closed by iOS while recording, the next launch puts what was recorded in a new Inbox note, "Recovered recording <date>". If the microphone is disconnected and no other input takes over, recording stops and the audio is kept. On the Mac, quitting while recording asks first.
+
+**On the iPhone,** recording carries on with the screen locked or another app in front. After a call, it resumes into the same recording if iOS allows; otherwise it stops and keeps the audio. If Waymark was in the background, the whole recording is transcribed after you press Stop.
+
+### Known limits of images and recordings
+
+- The Mac app isn't signed, so macOS may ask for the microphone and speech recognition again after an update.
+- The Tauri app (Windows, Linux) only searches this text: it doesn't read images, record, play recordings or show transcripts.
+- You can't add an audio file by dropping it into a note.
+- Search doesn't highlight the matched words on an image.
+- While recording, Waymark also keeps an uncompressed copy for crash recovery, about 350 MB an hour, deleted when you stop.
+
 ## Use it from Claude Code (or any MCP client)
 
 Download `waymark-mcp` for your OS from the same release and put it on your `PATH`. Then:
