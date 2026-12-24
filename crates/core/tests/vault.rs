@@ -765,3 +765,18 @@ fn trash_removes_reminder_and_restore_does_not_bring_it_back() {
     let meta = serde_json::to_value(doc.get_map("meta").get_deep_value()).unwrap();
     assert_eq!(meta["reminder_snooze"], serde_json::Value::Null);
 }
+
+#[test]
+fn setting_a_reminder_on_a_trashed_note_fails() {
+    let (dir, mut v, id) = vault();
+    v.trash_note(&id).unwrap();
+    let bytes = || Store::open(dir.path()).unwrap().read_note(&id).unwrap();
+    let before = bytes();
+    let r = v.set_reminder(&id, "2027-01-04T18:00", BERLIN, Repeat::None, None);
+    assert!(matches!(r, Err(Error::Invalid(_))));
+    for remind in [Some(true), None] {
+        let r = v.set_due(&id, Some("2027-01-05"), remind);
+        assert!(matches!(r, Err(Error::Invalid(_))), "{remind:?}");
+    }
+    assert_eq!(bytes(), before);
+}

@@ -719,9 +719,13 @@ fn two_devices_write_same_media_key() {
 /// A daily reminder both devices have, and its gen.
 fn shared_reminder(t: &mut Two) -> (String, String) {
     let id = t.a.create_note(None).unwrap().id;
+    // An old `updated_at`: Done and Snooze then reach the other device only if marked unsent,
+    // not through the 1 s margin of `changed_since`.
+    t.a.set_now_for_tests(Some(1_000));
     let r =
         t.a.set_reminder(&id, "2027-01-04T18:00", "UTC", Repeat::Daily, None);
     let gen_ = r.unwrap().reminder.unwrap().r#gen;
+    t.a.set_now_for_tests(None);
     both(t);
     (id, gen_)
 }
@@ -732,14 +736,13 @@ fn both(t: &mut Two) {
     }
 }
 /// The reminder state as written on each device (the same on both, or this panics).
-fn reminder_state(t: &Two, id: &str) -> ReminderState {
+fn reminder_state(t: &Two, id: &str) -> Option<ReminderState> {
     let [a, b] = [0, 1].map(|i| {
         let bytes = Store::open(t._d[i].path()).unwrap().read_note(id).unwrap();
-        let mut s = NoteDoc::from_snapshot(&bytes)
-            .unwrap()
-            .reminder_state()
-            .unwrap();
-        s.done.sort();
+        let mut s = NoteDoc::from_snapshot(&bytes).unwrap().reminder_state();
+        if let Some(s) = &mut s {
+            s.done.sort();
+        }
         s
     });
     assert_eq!(a, b);
@@ -758,7 +761,7 @@ fn done_on_one_device_snooze_on_other_merges() {
     t.b.mark_reminder_done(&id, &first).unwrap();
     t.b.snooze_reminder(&id, now - 60_000).unwrap();
     both(&mut t);
-    let s = reminder_state(&t, &id);
+    let s = reminder_state(&t, &id).unwrap();
     assert_eq!(s.done, [first, second]);
     assert!(s.snooze.is_some());
     assert_eq!(reminder_view(&s, now, "UTC").unwrap().due_at, None);
@@ -773,7 +776,7 @@ fn edit_on_one_device_done_on_other() {
     t.b.mark_reminder_done(&id, &occurrence_key(&g, "2027-01-04T18:00"))
         .unwrap();
     both(&mut t);
-    let s = reminder_state(&t, &id);
+    let s = reminder_state(&t, &id).unwrap();
     assert_eq!(s.reminder.at, "2027-01-04T19:00");
     assert!(s.done.is_empty());
 }
@@ -786,5 +789,75 @@ fn two_devices_done_same_occurrence() {
     t.a.mark_reminder_done(&id, &key).unwrap();
     t.b.mark_reminder_done(&id, &key).unwrap();
     both(&mut t);
-    assert_eq!(reminder_state(&t, &id).done, [key]);
+    assert_eq!(reminder_state(&t, &id).unwrap().done, [key]);
+}
+
+#[test]
+fn done_and_snooze_alone_reach_the_other_device() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    let key = occurrence_key(&g, "2027-01-04T18:00");
+    t.a.mark_reminder_done(&id, &key).unwrap();
+    both(&mut t);
+    assert_eq!(reminder_state(&t, &id).unwrap().done, [key]);
+    t.b.snooze_reminder(&id, 9_000).unwrap();
+    both(&mut t);
+    let snooze = reminder_state(&t, &id).unwrap().snooze;
+    assert_eq!(snooze.map(|s| s.until), Some(9_000));
+}
+
+#[test]
+fn clear_on_one_device_done_on_other() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    t.a.clear_reminder(&id).unwrap();
+    t.b.mark_reminder_done(&id, &occurrence_key(&g, "2027-01-04T18:00"))
+        .unwrap();
+    both(&mut t);
+    assert_eq!(reminder_state(&t, &id), None);
+}
+
+#[test]
+fn both_devices_set_a_reminder() {
+    let mut t = two();
+    let (id, _) = shared_reminder(&mut t);
+    let a =
+        t.a.set_reminder(&id, "2027-01-06T08:00", "UTC", Repeat::Weekly, Some("a"));
+    let b = t.b.set_reminder(
+        &id,
+        "2027-01-07T09:00",
+        "Europe/Berlin",
+        Repeat::None,
+        Some("b"),
+    );
+    let (a, b) = (a.unwrap().reminder.unwrap(), b.unwrap().reminder.unwrap());
+    both(&mut t);
+    let won = reminder_state(&t, &id).unwrap().reminder;
+    assert!(won == a || won == b, "one definition wins whole: {won:?}");
+}
+
+#[test]
+fn set_on_one_device_snooze_on_other() {
+    let mut t = two();
+    let (id, _) = shared_reminder(&mut t);
+    let new =
+        t.a.set_reminder(&id, "2027-01-04T19:00", "UTC", Repeat::Daily, None);
+    let new = new.unwrap().reminder.unwrap();
+    t.b.snooze_reminder(&id, 9_000).unwrap();
+    both(&mut t);
+    let s = reminder_state(&t, &id).unwrap();
+    assert_eq!(s.reminder, new);
+    assert_eq!(s.snooze, None, "the snooze was for the old reminder");
+}
+
+#[test]
+fn both_devices_snooze() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    t.a.snooze_reminder(&id, 9_000).unwrap();
+    t.b.snooze_reminder(&id, 12_000).unwrap();
+    both(&mut t);
+    let snooze = reminder_state(&t, &id).unwrap().snooze.unwrap();
+    assert_eq!(snooze.r#gen, g);
+    assert!([9_000, 12_000].contains(&snooze.until), "{snooze:?}");
 }

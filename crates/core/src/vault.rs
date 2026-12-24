@@ -402,6 +402,15 @@ impl Vault {
         (self.now.unwrap_or_else(now_ms), self.zone.clone())
     }
 
+    /// A note that may get a reminder or a due date: not one in Trash.
+    fn untrashed_doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        let doc = self.doc(id)?;
+        if doc.meta().trashed {
+            return Err(Error::Invalid("the note is in Trash".into()));
+        }
+        Ok(doc)
+    }
+
     /// Sets the note's one reminder, replacing any.
     pub fn set_reminder(
         &mut self,
@@ -427,7 +436,7 @@ impl Vault {
             from_due: false,
         };
         let now = self.clock().0;
-        self.doc(id)?.set_reminder(Some(&r), now);
+        self.untrashed_doc(id)?.set_reminder(Some(&r), now);
         self.save(id)
     }
 
@@ -484,7 +493,7 @@ impl Vault {
         if let Some(d) = due.filter(|d| due_bucket(d, now, &zone).is_none()) {
             return Err(Error::Invalid(format!("`{d}` is not a YYYY-MM-DD date")));
         }
-        let doc = self.doc(id)?;
+        let doc = self.untrashed_doc(id)?;
         let meta = doc.meta();
         let made = meta.reminder.filter(|r| r.from_due);
         let at = due.map(|d| format!("{d}T09:00"));
