@@ -286,4 +286,94 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         #expect(metaChangeLine(.dueRemoved) == "Removed the due date")
         #expect(metaChangeLine(.dueSet("2025-12-26"), now: now, locale: gb) == "Set the due date: Fri 26 Dec")
     }
+
+    // MARK: Review fixes
+
+    @Test func triggerUsesReminderZone() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Berlin")
+        let year = Calendar.current.component(.year, from: .now) + 1
+        _ = try await lib.run { try $0.setReminder(id: id, at: "\(year)-03-06T18:00", zone: "Europe/Berlin", repeat: .weekly, message: nil) }
+        await lib.refresh()
+        let r = try #require(center.requests["reminder.\(id)"])
+        #expect(r.zone.identifier == "Europe/Berlin")
+        let parts = triggerComponents(r.fireAt, zone: r.zone)
+        #expect(parts.timeZone?.identifier == "Europe/Berlin" && parts.hour == 18)
+        // Read in New York (after travel), the components still name the same instant.
+        var ny = Calendar(identifier: .gregorian)
+        ny.timeZone = TimeZone(identifier: "America/New_York")!
+        #expect(ny.date(from: parts) == r.fireAt)
+        #expect(r.fireAt == date("\(year)-03-06 18:00", "Europe/Berlin"))
+    }
+
+    @Test func noAddsWithoutAuthorization() async throws {
+        let center = FakeNotificationCenter(auth: .notDetermined)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Synced from the iPhone")
+        let zone = TimeZone.current
+        _ = try await lib.run { try $0.setReminder(id: id, at: localTime(minutes(60), in: zone), zone: zone.identifier, repeat: .none, message: nil) }
+        await lib.refresh()
+        await lib.refresh()
+        await lib.reminders.summarizeMissed()
+        #expect(center.added.isEmpty && center.asked == 0)
+        #expect(lib.lastError == nil && !lib.notificationsOff)
+
+        let denied = FakeNotificationCenter(auth: .denied)
+        let off = await reminderLibrary(denied)
+        let other = try await note(off, "Off")
+        _ = try await off.run { try $0.setReminder(id: other, at: localTime(minutes(60), in: zone), zone: zone.identifier, repeat: .none, message: nil) }
+        await off.refresh()
+        #expect(denied.added.isEmpty && off.notificationsOff && off.lastError == nil)
+    }
+
+    @Test func overlappingRefreshesUseLatest() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Trashed meanwhile")
+        let zone = TimeZone.current
+        _ = try await lib.run { try $0.setReminder(id: id, at: localTime(minutes(60), in: zone), zone: zone.identifier, repeat: .none, message: nil) }
+        center.delayNextPending(.milliseconds(300))
+        let first = Task { await lib.refresh() }   // its pass waits on the center
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try await lib.run { try $0.trashNote(id: id) }
+        await lib.refresh()
+        await first.value
+        #expect(center.requests.isEmpty)
+        #expect(center.added.isEmpty)
+        // Nothing changed since: a refresh doesn't reach the center at all.
+        let calls = center.calls
+        await lib.refresh()
+        #expect(center.calls == calls)
+    }
+
+    @Test func pastFireAtIsNotScheduled() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let zone = TimeZone.current
+        // It fired, the OS took it off the pending list, and a pass runs before the vault moves on.
+        let fired = try await note(lib, "Just fired")
+        await lib.setReminder(id: fired, at: minutes(30), repeat: .none, message: nil)
+        center.fire("reminder.\(fired)")
+        await lib.reminders.summarizeMissed()
+        #expect(center.requests["reminder.\(fired)"] == nil)
+        #expect(center.added.filter { $0.id == "reminder.\(fired)" }.count == 1)
+        // Its time passed while a pass was on the way.
+        let late = try await note(lib, "Late")
+        lib.reminders.now = { .now.addingTimeInterval(2 * 3600) }
+        _ = try await lib.run { try $0.setReminder(id: late, at: localTime(minutes(60), in: zone), zone: zone.identifier, repeat: .none, message: nil) }
+        await lib.refresh()
+        #expect(center.added.allSatisfy { $0.id != "reminder.\(late)" })
+    }
+
+    @Test func snoozeElsewhereMovesTheRequest() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Snoozed on the iPhone")
+        await lib.setReminder(id: id, at: minutes(60), repeat: .none, message: nil)
+        let until = minutes(120)
+        _ = try await lib.run { try $0.snoozeReminder(id: id, untilMs: Int64(until.timeIntervalSince1970 * 1000)) }
+        await lib.refresh()
+        #expect(center.requests["reminder.\(id)"]?.fireAt == until)
+    }
 }

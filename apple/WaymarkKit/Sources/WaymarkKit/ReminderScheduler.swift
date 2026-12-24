@@ -27,6 +27,18 @@ public struct ReminderRequest: Equatable, Sendable {
     public var title: String
     public var subtitle: String
     public var body: String
+    /// The reminder's zone: the trigger is pinned to it, so it fires at the same instant after travel.
+    public var zone: TimeZone = .current
+}
+
+/// A trigger's date, pinned to `zone`: one absolute instant, whatever zone the device is in later.
+func triggerComponents(_ fireAt: Date, zone: TimeZone) -> DateComponents {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = zone
+    var parts = cal.dateComponents([.era, .year, .month, .day, .hour, .minute, .second], from: fireAt)
+    parts.calendar = cal
+    parts.timeZone = zone
+    return parts
 }
 
 /// `UNUserNotificationCenter` behind a protocol, so tests never post real notifications.
@@ -48,6 +60,7 @@ private let reminderCategory = "reminder"
 public final class SystemNotificationCenter: NSObject, NotificationCenterClient, UNUserNotificationCenterDelegate, @unchecked Sendable {
     /// Read only when used: `current()` fails in a process without a bundle (tests).
     private var center: UNUserNotificationCenter { .current() }
+    private let lock = NSLock()
     private var handler: (@Sendable (ReminderAction, String, String) async -> Void)?
 
     public override init() {}
@@ -81,9 +94,16 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
         c.sound = .default
         c.categoryIdentifier = r.noteId.isEmpty ? summaryId : reminderCategory
         c.userInfo = ["noteId": r.noteId, "key": r.key, "fireAt": r.fireAt.timeIntervalSince1970]
-        // The OS doesn't repeat it: the next occurrence is scheduled after each change.
-        let parts = Calendar.current.dateComponents([.era, .year, .month, .day, .hour, .minute, .second], from: r.fireAt)
-        let trigger = r.fireAt > .now ? UNCalendarNotificationTrigger(dateMatching: parts, repeats: false) : nil
+        // Only the summary shows at once. A reminder whose time has passed is the summary's
+        // business: a nil trigger would show it again.
+        let trigger: UNNotificationTrigger?
+        if r.noteId.isEmpty {
+            trigger = nil
+        } else {
+            guard r.fireAt > .now else { return }
+            // The OS doesn't repeat it: the next occurrence is scheduled after each change.
+            trigger = UNCalendarNotificationTrigger(dateMatching: triggerComponents(r.fireAt, zone: r.zone), repeats: false)
+        }
         try await center.add(UNNotificationRequest(identifier: r.id, content: c, trigger: trigger))
     }
 
@@ -107,7 +127,7 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
     }
 
     public func listen(_ handler: @escaping @Sendable (ReminderAction, String, String) async -> Void) {
-        self.handler = handler
+        lock.withLock { self.handler = handler }
         center.delegate = self
     }
 
@@ -121,7 +141,7 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
         let id = response.actionIdentifier
         guard id != UNNotificationDismissActionIdentifier else { return }
         let action = id == UNNotificationDefaultActionIdentifier ? .open : ReminderAction(rawValue: id) ?? .open
-        await handler?(action, s.noteId, s.key)
+        await lock.withLock { handler }?(action, s.noteId, s.key)
     }
 }
 
@@ -135,6 +155,8 @@ public final class FakeNotificationCenter: NotificationCenterClient, @unchecked 
     private var _added: [ReminderRequest] = []
     private var _asked = 0
     private var _handler: (@Sendable (ReminderAction, String, String) async -> Void)?
+    private var _delay: Duration?
+    private var _calls = 0
 
     /// `grants`: the answer the user gives when asked.
     public init(auth: NotificationAuth = .notDetermined, grants: Bool = true) {
@@ -152,19 +174,28 @@ public final class FakeNotificationCenter: NotificationCenterClient, @unchecked 
     /// Shows a banner for a request, as the OS does when it fires.
     public func deliver(_ s: Scheduled) { locked { _delivered.append(s) } }
     public var deliveredIds: [String] { locked { _delivered.map(\.id) } }
+    /// The OS showed a pending request: it moves to the delivered banners.
+    public func fire(_ id: String) {
+        locked { if let r = _pending.removeValue(forKey: id) { _delivered.append(Scheduled(id: r.id, noteId: r.noteId, key: r.key)) } }
+    }
+    /// The next `pending()` answers only after `d` (to overlap reconciles in tests).
+    public func delayNextPending(_ d: Duration) { locked { _delay = d } }
+    /// Calls that would cross to the system's notification service.
+    public var calls: Int { locked { _calls } }
     /// Presses a notification button.
     public func respond(_ a: ReminderAction, noteId: String, key: String) async {
         await locked { _handler }?(a, noteId, key)
     }
 
-    public func authorization() async -> NotificationAuth { locked { _auth } }
+    public func authorization() async -> NotificationAuth { locked { _calls += 1; return _auth } }
     public func requestAuthorization() async -> Bool {
         locked { _asked += 1; _auth = _grants ? .allowed : .denied; return _grants }
     }
     public func pending() async -> [Scheduled] {
-        locked { _pending.values.map { Scheduled(id: $0.id, noteId: $0.noteId, key: $0.key, fireAt: $0.fireAt) } }
+        if let d = locked({ () -> Duration? in _calls += 1; defer { _delay = nil }; return _delay }) { try? await Task.sleep(for: d) }
+        return locked { _pending.values.map { Scheduled(id: $0.id, noteId: $0.noteId, key: $0.key, fireAt: $0.fireAt) } }
     }
-    public func delivered() async -> [Scheduled] { locked { _delivered } }
+    public func delivered() async -> [Scheduled] { locked { _calls += 1; return _delivered } }
     public func add(_ r: ReminderRequest) async throws { locked { _pending[r.id] = r; _added.append(r) } }
     public func remove(pending: [String], delivered: [String]) async {
         locked {
@@ -201,32 +232,77 @@ public final class ReminderScheduler {
 
     /// Schedules the next occurrence of the 60 soonest reminders, drops the rest, and takes
     /// down banners for occurrences that no longer apply (Done elsewhere, trashed, edited).
+    /// One pass at a time: a call during a pass waits for one more pass over the newest notes.
     public func reconcile() async {
-        guard started, let lib = library else { return }
-        if await center.authorization() == .denied { lib.notificationsOff = true }
-        let live = lib.allNotes.filter { !$0.meta.trashed && $0.reminder != nil }
-        let wanted = live.compactMap { n -> (NoteSummary, Int64, String)? in
-            guard let at = n.reminder?.nextAt, let key = n.reminder?.nextKey else { return nil }
-            return (n, at, key)
-        }.sorted { $0.1 < $1.1 }.prefix(Self.limit)
+        guard started, library != nil else { return }
+        dirty = true
+        if let running { await running.value; return }
+        let t = Task { @MainActor in
+            while dirty {
+                dirty = false
+                await pass()
+            }
+        }
+        running = t
+        await t.value
+        running = nil
+    }
 
+    /// What the scheduled set depends on; a pass with nothing changed skips the center.
+    private struct Mark: Equatable { var id: String, nextAt: Int64?, nextKey: String?, dueKey: String? }
+    private var lastMarks: [Mark]?
+    private var running: Task<Void, Never>?
+    private var dirty = false
+    /// The time now; tests move it.
+    var now: @MainActor () -> Date = { .now }
+
+    private func marks(_ live: [NoteSummary]) -> [Mark] {
+        live.map { Mark(id: $0.meta.id, nextAt: $0.reminder?.nextAt, nextKey: $0.reminder?.nextKey, dueKey: $0.reminder?.dueKey) }
+            .sorted { $0.id < $1.id }
+    }
+
+    private func live(_ lib: Library) -> [NoteSummary] { lib.allNotes.filter { !$0.meta.trashed && $0.reminder != nil } }
+
+    private func pass() async {
+        guard let lib = library else { return }
+        let seen = marks(live(lib))
+        if seen == lastMarks { return }
+        let auth = await center.authorization()
+        lib.notificationsOff = auth == .denied
+        // Nothing can be scheduled: wait for `ensurePermission` or `summarizeMissed` to look again.
+        guard auth == .allowed else { lastMarks = seen; return }
         let pending = await center.pending().filter { $0.id.hasPrefix("reminder.") }
+        let delivered = await center.delivered().filter { $0.id.hasPrefix("reminder.") }
+        if dirty { return }   // newer notes arrived meanwhile: the next pass uses them
+        // Read after the center's answers, so the pass works on the newest notes.
+        let notes = live(lib)
+        let at = now()
+        let shown = Set(delivered.map { "\($0.id)|\($0.key)" })
+        let wanted = notes.compactMap { n -> (NoteSummary, Date, String)? in
+            guard let ms = n.reminder?.nextAt, let key = n.reminder?.nextKey else { return nil }
+            return (n, instant(ms: ms), key)
+        }
+        // Past ones (just fired, or missed) belong to the summary, never to an immediate banner.
+        .filter { $0.1 > at && !shown.contains("reminder.\($0.0.meta.id)|\($0.2)") }
+        .sorted { ($0.1, $0.0.meta.id) < ($1.1, $1.0.meta.id) }
+        .prefix(Self.limit)
+
         let byId = Dictionary(pending.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var keep = Set<String>()
-        for (n, at, key) in wanted {
+        for (n, fireAt, key) in wanted {
             let id = "reminder.\(n.meta.id)"
             keep.insert(id)
-            let fireAt = instant(ms: at)
             if let p = byId[id], p.key == key, let f = p.fireAt, abs(f.timeIntervalSince(fireAt)) < 1 { continue }
             let r = await request(n, fireAt: fireAt, key: key, lib)
+            if dirty { return }   // superseded while reading the body
             do { try await center.add(r) } catch { lib.report(error) }
         }
         let stale = pending.map(\.id).filter { !keep.contains($0) }
-
-        let current = Dictionary(live.map { ($0.meta.id, Set([$0.reminder?.dueKey, $0.reminder?.nextKey].compactMap { $0 })) },
+        let current = Dictionary(notes.map { ($0.meta.id, Set([$0.reminder?.dueKey, $0.reminder?.nextKey].compactMap { $0 })) },
                                  uniquingKeysWith: { a, _ in a })
-        let gone = await center.delivered().filter { $0.id.hasPrefix("reminder.") && !(current[$0.noteId]?.contains($0.key) ?? false) }.map(\.id)
+        let gone = delivered.filter { !(current[$0.noteId]?.contains($0.key) ?? false) }.map(\.id)
         if !stale.isEmpty || !gone.isEmpty { await center.remove(pending: stale, delivered: gone) }
+        if !dirty { lastMarks = marks(notes) }
     }
 
     private func request(_ n: NoteSummary, fireAt: Date, key: String, _ lib: Library) async -> ReminderRequest {
@@ -237,12 +313,17 @@ public final class ReminderScheduler {
         return ReminderRequest(id: "reminder.\(m.id)", noteId: m.id, key: key, fireAt: fireAt,
                                title: m.title.isEmpty ? "Untitled" : m.title,
                                subtitle: [book, m.reminder.flatMap { repeatLabel($0.repeat) }].compactMap { $0 }.joined(separator: " · "),
-                               body: body)
+                               body: body,
+                               zone: m.reminder.flatMap { TimeZone(identifier: $0.zone) } ?? .current)
     }
 
     /// At launch and on wake: one notification for overdue occurrences nobody was shown yet.
     public func summarizeMissed() async {
         guard started, let lib = library else { return }
+        // Launch, wake or foreground: look at the center again (permission may have changed).
+        lastMarks = nil
+        await reconcile()
+        guard await center.authorization() == .allowed else { return }
         let due = Set(lib.allNotes.filter { !$0.meta.trashed }.compactMap { $0.reminder?.dueKey })
         let announced = Set(defaults.stringArray(forKey: "announcedReminders") ?? [])
         let shown = Set(await center.delivered().map(\.key))
@@ -265,6 +346,7 @@ public final class ReminderScheduler {
         case .notDetermined: await center.requestAuthorization()
         }
         library?.notificationsOff = !ok
+        lastMarks = nil   // allowed now: schedule what's there
         return ok
     }
 
