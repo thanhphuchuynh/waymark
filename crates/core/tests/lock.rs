@@ -578,21 +578,25 @@ fn undo_of_an_agent_due_date_on_a_locked_note_changes_the_record() {
 }
 
 #[test]
-fn a_remove_lock_cut_short_leaves_no_sealed_files() {
+fn a_remove_lock_cut_short_keeps_the_sealed_files_pending() {
     let (dir, mut v, id) = locked_note();
     let notes = dir.path().join("notes");
     let sealed = std::fs::read(notes.join(format!("{id}.locked"))).unwrap();
     v.remove_lock(&id).unwrap();
     drop(v);
     // As a crash between saving the workspace and deleting the sealed files leaves it.
-    std::fs::write(notes.join(format!("{id}.locked")), sealed).unwrap();
+    std::fs::write(notes.join(format!("{id}.locked")), &sealed).unwrap();
     Store::open(dir.path())
         .unwrap()
         .add_pending(&id, PendingKind::Sealed, b"sealed bytes")
         .unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
     assert!(!notes.join(format!("{id}.locked")).exists());
-    assert!(!dir.path().join("pending").join(&id).exists());
+    // Never dropped unmerged: the sealed file waits, still sealed, with the other entry.
+    let kept = Store::open(dir.path()).unwrap().pending(&id).unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|(kind, _, _)| *kind == PendingKind::Sealed));
+    assert!(kept.iter().any(|(_, _, b)| *b == sealed));
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
 }
 

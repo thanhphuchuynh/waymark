@@ -169,11 +169,15 @@ impl Store {
         Ok(ids)
     }
 
-    /// Removes the note's pending entries sealed with its lock key; the plain ones (vault key)
-    /// stay for the next sync round to merge.
-    pub fn remove_pending_sealed(&self, id: &str) -> Result<()> {
-        for (kind, path, _) in self.pending(id)? {
-            if kind == PendingKind::Sealed {
+    /// Removes the note's pending entries for which `merged(kind, bytes)` holds (their content
+    /// is in the note now); the rest stay.
+    pub(crate) fn remove_pending_where(
+        &self,
+        id: &str,
+        merged: impl Fn(PendingKind, &[u8]) -> bool,
+    ) -> Result<()> {
+        for (kind, path, bytes) in self.pending(id)? {
+            if merged(kind, &bytes) {
                 fs::remove_file(path)?;
             }
         }

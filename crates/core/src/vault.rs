@@ -147,10 +147,14 @@ impl Vault {
         }
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
-            // Finishes a Remove Lock cut short after the record was removed. Plain pending
-            // entries stay: the next sync round merges them (they need the vault key).
-            v.store.delete_locked(id)?;
-            v.store.remove_pending_sealed(id)?;
+            // Finishes a Remove Lock cut short after the record was removed (here or elsewhere).
+            // The sealed file may hold edits the plain one lacks: it waits as a pending entry
+            // until a key merges it, as do the pending entries (vault or lock key).
+            if let Some(sealed) = v.store.read_locked(id)? {
+                v.store
+                    .add_pending(id, crate::PendingKind::Sealed, &sealed)?;
+                v.store.delete_locked(id)?;
+            }
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;

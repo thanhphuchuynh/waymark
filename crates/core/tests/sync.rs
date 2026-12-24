@@ -1134,8 +1134,15 @@ fn remove_lock_reaches_keyless_device() {
     t.b.sync(&t.folder, &t.key, "B").unwrap();
     assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
     assert!(!t.b.note(&id).unwrap().0.locked);
-    assert!(pending_files(data(&t, 1), &id).is_empty());
     assert_eq!(t.b.search("zanzibar").unwrap().len(), 1);
+    // The sealed entries B got while locked wait for a key (never dropped unmerged).
+    for p in pending_files(data(&t, 1), &id) {
+        assert!(p.extension().is_some_and(|e| e == "sealed"), "{p:?}");
+    }
+    t.b.unlock(PW).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(pending_files(data(&t, 1), &id).is_empty());
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
 }
 
 #[test]
@@ -1295,5 +1302,87 @@ fn device_state_reports_version() {
     assert_eq!(devices.len(), 2);
     for d in devices {
         assert_eq!(d.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    }
+}
+
+/// Locked on both; B (key held) types "mine " into it and saves; returns the id.
+fn b_edits_locked(t: &mut Two) -> String {
+    let id = shared_note(t);
+    t.b.unlock(PW).unwrap();
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.apply_edit(&id, &ins(0, "mine ")).unwrap();
+    t.b.flush().unwrap();
+    id
+}
+
+#[test]
+fn idle_lock_then_remove_lock_elsewhere_keeps_the_edit() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // its lnote: goes out
+    t.b.lock_now().unwrap(); // idle lock: keys and open docs gone
+    t.a.remove_lock(&id).unwrap(); // before A read B's file
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // A gets an lnote: for a note with no record: merged with the key it still holds.
+    assert_eq!(t.a.note(&id).unwrap().1, "mine zanzibar");
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    assert_eq!(t.b.note(&id).unwrap().1, "mine zanzibar");
+}
+
+#[test]
+fn keyless_device_keeps_its_sealed_edit_after_remove_lock_elsewhere() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.b.lock_now().unwrap(); // the edit is only in B's sealed file
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar", "plain, from A");
+    let kept = pending_files(data(&t, 1), &id);
+    assert!(!kept.is_empty(), "the sealed edit waits");
+    for p in &kept {
+        assert!(!holds(p, b"mine"), "{p:?}");
+    }
+    t.b.unlock(PW).unwrap();
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "mine zanzibar");
+    }
+    assert!(pending_files(data(&t, 1), &id).is_empty());
+}
+
+#[test]
+fn a_crash_after_the_workspace_import_loses_no_sealed_edit() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // B crashed mid-import: the workspace (no record) and A's plain file landed, its own
+    // sealed file is still there, and the change file is unread.
+    let spare = tempfile::tempdir().unwrap();
+    drop(std::mem::replace(
+        &mut t.b,
+        Vault::open(spare.path()).unwrap(),
+    ));
+    for f in ["workspace.loro".to_string(), format!("notes/{id}.loro")] {
+        std::fs::copy(data(&t, 0).join(&f), data(&t, 1).join(&f)).unwrap();
+    }
+    t.b = Vault::open(data(&t, 1)).unwrap(); // the open-time cleanup runs
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.unlock(PW).unwrap();
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "mine zanzibar");
     }
 }

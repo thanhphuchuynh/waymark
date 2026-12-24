@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::crypto::{Key, LockWrap, keyed_hash, new_key, new_recovery_key, seal};
+use crate::crypto::{Key, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
 use crate::vault::{index_note, locked_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
@@ -299,6 +299,7 @@ impl Vault {
         let Some(record) = self.workspace.locked_fields(id) else {
             return self.meta_of(id);
         };
+        let key_id = self.workspace.locked_key_id(id).unwrap_or_default();
         let doc = self.doc(id)?;
         record.copy_into(&doc.fields());
         doc.doc().commit();
@@ -325,8 +326,13 @@ impl Vault {
         self.dirty.remove(id);
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
-        // Merged by `doc`. Plain ones (late edits) need the vault key: the next sync round.
-        self.store.remove_pending_sealed(id)?;
+        // The sealed ones `doc` merged (they open with this key). Plain ones (late edits) need
+        // the vault key, and any other sealed one another key: a later sync round merges them.
+        if let Some(key) = self.key_for(&key_id) {
+            self.store.remove_pending_where(id, |kind, bytes| {
+                kind == PendingKind::Sealed && open(key, &locked_aad(id), bytes).is_ok()
+            })?;
+        }
         let listed = self.listed_media(); // by the other locked notes now
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later

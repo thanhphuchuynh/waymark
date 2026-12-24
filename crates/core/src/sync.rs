@@ -369,6 +369,8 @@ impl Vault {
         self.flush()?;
         self.fold_pending(key)?;
         let mut state = self.own_sync_state()?;
+        // Also once per round: a record that came in a round cut short is converted here.
+        self.convert_plain_copies(key, &mut state)?;
         let me = state.device_id.clone();
         let round_start = now_ms();
         let mut report = SyncReport::default();
@@ -766,7 +768,9 @@ impl Vault {
                 self.purge_local(&id)?;
             }
         }
-        self.convert_plain_copies(key, state)?;
+        if !touched.is_empty() {
+            self.convert_plain_copies(key, state)?;
+        }
         for (k, bytes) in entries {
             let Some(id) = note_id(k) else {
                 continue;
@@ -836,19 +840,49 @@ impl Vault {
         Ok(true)
     }
 
-    /// An `lnote:` entry: merged with the key, else kept pending as received.
+    /// Opens a locked note's sealed entry with whichever held key it was sealed with.
+    fn open_held(&self, id: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        (self.unlocked.values()).find_map(|k| open(k, &locked_aad(id), sealed).ok())
+    }
+
+    /// An `lnote:` entry: merged when a held key opens it, into the locked note or, when the
+    /// lock was removed since, into the plain note (which then goes out). Otherwise it is kept
+    /// pending as received: a sealed entry is never dropped.
     fn import_sealed(&mut self, id: &str, sealed: &[u8]) -> Result<bool> {
-        if !self.workspace.is_locked(id) {
-            return Ok(false); // no record: the lock was removed, and the note comes plain
-        }
-        let opened = (self.locked_key(id).ok()).and_then(|k| open(k, &locked_aad(id), sealed).ok());
+        let opened = self.open_held(id, sealed);
         match opened {
-            Some(updates) => self.merge_locked(id, &updates),
-            None => {
+            Some(u) if self.workspace.is_locked(id) && self.locked_key(id).is_ok() => {
+                self.merge_locked(id, &u)
+            }
+            Some(u) if !self.workspace.is_locked(id) && self.has_plain_note(id) => {
+                self.merge_plain(id, &[u])?;
+                Ok(false) // not marked as received: this device sends it on as `note:`
+            }
+            _ => {
                 self.store.add_pending(id, PendingKind::Sealed, sealed)?;
                 Ok(false)
             }
         }
+    }
+
+    fn has_plain_note(&self, id: &str) -> bool {
+        self.notes.contains_key(id) || self.store.read_note(id).is_ok()
+    }
+
+    /// Imports `parts` into the plain note and saves it; it goes out next round.
+    fn merge_plain(&mut self, id: &str, parts: &[Vec<u8>]) -> Result<()> {
+        let doc = self.doc(id)?;
+        let before = doc.doc().oplog_vv();
+        for part in parts {
+            doc.doc()
+                .import(part)
+                .map_err(|e| Error::Loro(e.to_string()))?;
+        }
+        if doc.doc().oplog_vv() != before {
+            self.save(id)?;
+            self.index.mark_unsent(id)?;
+        }
+        Ok(())
     }
 
     /// A plain `note:` entry for a locked note (sent before its sender knew of the lock, or a
@@ -863,32 +897,34 @@ impl Vault {
     }
 
     /// A plain `note:` entry for a note with no record that still has sealed or pending files
-    /// here: Remove Lock happened elsewhere. Everything this device holds of it is merged into
-    /// the plain note before those files go, so no unsent locked edit is lost.
+    /// here: Remove Lock happened elsewhere (or a sealed entry came after it). The sealed file
+    /// becomes a pending entry, then all pending entries a held key (or the vault key) opens
+    /// are merged into the plain note, which is saved before they go. The rest wait, still
+    /// sealed, for a key: a sealed entry is never dropped unmerged.
     fn import_unlocked_elsewhere(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<()> {
-        let held = |sealed: &[u8]| {
-            (self.unlocked.values()).find_map(|k| open(k, &locked_aad(id), sealed).ok())
-        };
-        let sealed_copy = self.store.read_locked(id)?.and_then(|s| held(&s));
-        // Open already (it was locked a moment ago), else the sealed file, else these updates.
-        let doc = match (self.notes.remove(id), sealed_copy) {
-            (Some(doc), _) => doc,
-            (None, Some(snapshot)) => NoteDoc::from_snapshot(&snapshot)?,
-            (None, None) => NoteDoc::from_updates(updates)?,
-        };
-        let mut parts = vec![];
-        if let Ok(plain) = self.store.read_note(id) {
-            parts.push(plain);
+        if let Some(sealed) = self.store.read_locked(id)? {
+            self.store.add_pending(id, PendingKind::Sealed, &sealed)?;
+            self.store.delete_locked(id)?;
         }
-        for (kind, _, bytes) in self.store.pending(id)? {
-            let opened = match kind {
-                PendingKind::Plain => open(key, &pending_aad(id), &bytes).ok(),
-                // ponytail: one no held key opens is dropped with the rest (typing kept sealed at
-                // a failed lock, then the lock removed elsewhere before an unlock here).
-                PendingKind::Sealed => held(&bytes),
-            };
-            parts.extend(opened);
-        }
+        // Open already (it was locked a moment ago), else the plain file, else these updates.
+        let doc = match self.notes.remove(id) {
+            Some(doc) => doc,
+            None => match self.store.read_note(id) {
+                Ok(plain) => NoteDoc::from_snapshot(&plain)?,
+                Err(Error::NotFound(_)) => NoteDoc::from_updates(updates)?,
+                Err(e) => return Err(e),
+            },
+        };
+        let unlocked = &self.unlocked;
+        let opens = |kind: PendingKind, bytes: &[u8]| match kind {
+            PendingKind::Plain => open(key, &pending_aad(id), bytes).ok(),
+            PendingKind::Sealed => {
+                (unlocked.values()).find_map(|k| open(k, &locked_aad(id), bytes).ok())
+            }
+        };
+        let mut parts: Vec<Vec<u8>> = (self.store.pending(id)?.into_iter())
+            .filter_map(|(kind, _, bytes)| opens(kind, &bytes))
+            .collect();
         parts.push(updates.to_vec());
         for part in parts {
             doc.doc()
@@ -901,10 +937,16 @@ impl Vault {
             )));
         }
         self.notes.insert(id.to_string(), doc);
-        self.save(id)?; // the plain file first: a crash after it leaves stray files open removes
+        self.save(id)?; // the plain file first: what it merged goes only after
         self.held_sealed.remove(id);
-        self.store.delete_locked(id)?;
-        self.store.remove_pending(id)?;
+        let unlocked = &self.unlocked;
+        self.store
+            .remove_pending_where(id, |kind, bytes| match kind {
+                PendingKind::Plain => open(key, &pending_aad(id), bytes).is_ok(),
+                PendingKind::Sealed => {
+                    (unlocked.values()).any(|k| open(k, &locked_aad(id), bytes).is_ok())
+                }
+            })?;
         self.index.mark_unsent(id)?;
         Ok(())
     }
@@ -936,47 +978,39 @@ impl Vault {
     }
 
     /// Merges the pending entries this device can open now (run at the start of each round):
-    /// plain ones (vault key) into their notes, which then go out, and, with the lock key held,
-    /// sealed ones, which `doc` merged and the save removes.
+    /// plain ones with the vault key, sealed ones with a held lock key, into their notes
+    /// (locked or, once the lock was removed, plain), which then go out. The rest wait.
     fn fold_pending(&mut self, key: &Key) -> Result<()> {
         for id in self.store.pending_ids()? {
             let locked = self.workspace.is_locked(&id);
-            let lock = match locked {
-                true => match self.locked_key(&id) {
-                    Ok(k) => Some(k),
-                    Err(_) => continue, // waits for an unlock
-                },
-                false => None,
-            };
-            let mut plain = vec![];
-            let mut sealed_opens = false;
-            for (kind, path, bytes) in self.store.pending(&id)? {
-                match kind {
-                    PendingKind::Plain => {
-                        if let Ok(u) = open(key, &pending_aad(&id), &bytes) {
-                            plain.push((path, u));
-                        }
-                    }
-                    PendingKind::Sealed => {
-                        sealed_opens |=
-                            lock.is_some_and(|k| open(k, &locked_aad(&id), &bytes).is_ok());
-                    }
-                }
+            if locked && self.locked_key(&id).is_err() {
+                continue; // waits for an unlock
             }
-            if plain.is_empty() && !sealed_opens {
+            let mut merge = vec![];
+            for (kind, path, bytes) in self.store.pending(&id)? {
+                let opened = match kind {
+                    PendingKind::Plain => open(key, &pending_aad(&id), &bytes).ok(),
+                    PendingKind::Sealed => self.open_held(&id, &bytes),
+                };
+                merge.extend(opened.map(|u| (path, u)));
+            }
+            if merge.is_empty() {
                 continue;
             }
             if matches!(self.doc(&id), Err(Error::NotFound(_))) {
+                if !locked {
+                    continue; // the plain note hasn't come yet: the entries wait for it
+                }
                 self.notes.insert(id.clone(), NoteDoc::empty());
             }
             let doc = self.doc(&id)?;
-            for (_, u) in &plain {
+            for (_, u) in &merge {
                 doc.doc()
                     .import(u)
                     .map_err(|e| Error::Loro(e.to_string()))?;
             }
             self.save(&id)?;
-            for (path, _) in plain {
+            for (path, _) in merge {
                 let _ = fs::remove_file(path); // merged; a leftover merges again
             }
             // Gone once empty, so the note has no pending files left here.
