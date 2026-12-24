@@ -633,3 +633,135 @@ fn a_scrub_that_cannot_finish_is_done_at_the_next_open() {
         .unwrap();
     assert_eq!(due, 0);
 }
+
+fn png(seed: u8) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+    b.extend([seed; 64]);
+    b
+}
+
+fn link(hash: &str) -> String {
+    format!("![](wm-img://{hash})")
+}
+
+fn files(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir).map_or(vec![], |rd| rd.map(|e| e.unwrap().path()).collect())
+}
+
+fn plain(dir: &Path, hash: &str) -> std::path::PathBuf {
+    dir.join(format!("images/{hash}.png"))
+}
+
+/// Unlocked, with a note that references one image, not yet locked.
+fn note_with_image() -> (tempfile::TempDir, Vault, String, String) {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let hash = v.add_image(&png(1)).unwrap();
+    v.apply_edit(&id, &ins(&link(&hash))).unwrap();
+    (dir, v, id, hash)
+}
+
+#[test]
+fn locking_seals_images_and_drops_plain() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.lock_note(&id).unwrap();
+    assert!(!plain(dir.path(), &hash).exists());
+    let sealed = files(&dir.path().join("media"));
+    assert_eq!(sealed.len(), 1);
+    assert!(sealed[0].to_str().unwrap().ends_with(".locked"));
+    assert!(!sealed[0].to_str().unwrap().contains(&hash));
+    assert!(!has(&std::fs::read(&sealed[0]).unwrap(), &png(1)[8..]));
+}
+
+#[test]
+fn shared_image_keeps_plain_copy() {
+    let (dir, mut v, id, hash) = note_with_image();
+    let other = v.create_note(None).unwrap().id;
+    v.apply_edit(&other, &ins(&link(&hash))).unwrap();
+    v.lock_note(&id).unwrap();
+    assert!(plain(dir.path(), &hash).exists());
+    assert_eq!(files(&dir.path().join("media")).len(), 1);
+}
+
+#[test]
+fn add_media_for_locked_note_writes_no_plain_file() {
+    let (dir, mut v, id) = locked_note();
+    let (hash, kind) = v.add_media_for(&id, &png(2)).unwrap();
+    assert_eq!(kind, MediaKind::Image);
+    assert!(files(&dir.path().join("images")).is_empty());
+    assert_eq!(files(&dir.path().join("media")).len(), 1);
+    v.apply_edit(&id, &ins(&link(&hash))).unwrap();
+    v.flush().unwrap();
+    assert_eq!(v.media(&hash).unwrap(), (png(2), "image/png"));
+    assert!(v.add_media_for(&id, b"<svg/>").is_err());
+    let open = v.create_note(None).unwrap().id;
+    let hash = v.add_media_for(&open, &png(3)).unwrap().0;
+    assert!(plain(dir.path(), &hash).exists());
+    v.lock_now().unwrap();
+    assert!(matches!(
+        v.add_media_for(&id, &png(4)),
+        Err(Error::NoteLocked(_))
+    ));
+}
+
+#[test]
+fn media_readable_only_while_unlocked() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.lock_note(&id).unwrap();
+    assert_eq!(v.media(&hash).unwrap().0, png(1));
+    // An unlocked note naming the same file doesn't get it exported.
+    let other = v.create_note(None).unwrap().id;
+    v.apply_edit(&other, &ins(&link(&hash))).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    v.export_markdown(out.path()).unwrap();
+    assert!(files(&out.path().join("_images")).is_empty());
+    v.lock_now().unwrap();
+    assert!(matches!(v.media(&hash), Err(Error::NotFound(_))));
+    let mut v = reopen(dir.path(), v);
+    assert!(v.media(&hash).is_err());
+    v.unlock(PW).unwrap();
+    assert_eq!(v.media(&hash).unwrap().0, png(1));
+}
+
+#[test]
+fn remove_lock_restores_plain_media() {
+    let (dir, mut v, id, hash) = note_with_image();
+    let twin = v.create_note(None).unwrap().id;
+    v.apply_edit(&twin, &ins(&link(&hash))).unwrap();
+    v.lock_note(&id).unwrap();
+    v.lock_note(&twin).unwrap();
+    assert!(!plain(dir.path(), &hash).exists());
+    v.remove_lock(&id).unwrap();
+    assert!(plain(dir.path(), &hash).exists());
+    // The other locked note still needs the sealed copy.
+    assert_eq!(files(&dir.path().join("media")).len(), 1);
+    v.remove_lock(&twin).unwrap();
+    assert!(files(&dir.path().join("media")).is_empty());
+    v.lock_now().unwrap();
+    assert_eq!(v.media(&hash).unwrap().0, png(1));
+}
+
+#[test]
+fn a_new_lock_does_not_bring_back_old_media_or_done_keys() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.set_due(&id, Some("2027-01-05"), None).unwrap();
+    v.lock_note(&id).unwrap();
+    v.mark_reminder_done(&id, "1:old").unwrap();
+    v.remove_lock(&id).unwrap();
+    // Forget the Done key and the image while plain.
+    let body = v.note(&id).unwrap().1;
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: body.encode_utf16().count(),
+            insert: String::new(),
+        }],
+    )
+    .unwrap();
+    v.lock_note(&id).unwrap();
+    let w = WorkspaceDoc::from_snapshot(&std::fs::read(dir.path().join("workspace.loro")).unwrap())
+        .unwrap();
+    assert!(w.locked_media(&id).is_empty(), "{hash}");
+}

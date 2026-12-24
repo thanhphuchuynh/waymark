@@ -264,7 +264,7 @@ impl WorkspaceDoc {
         }
     }
 
-    /// An empty record for `id`, locked with `key_id`. Uncommitted. Mergeable: two devices
+    /// The record for `id`, locked with `key_id`. Uncommitted. Mergeable: two devices
     /// that lock the same note at once share one record.
     pub(crate) fn new_locked(&mut self, id: &str, key_id: &str) -> MetaFields {
         let rec = self
@@ -274,7 +274,18 @@ impl WorkspaceDoc {
             .expect("a map");
         rec.insert("key_id", key_id).unwrap();
         rec.ensure_mergeable_map("media").expect("a map");
-        self.locked_fields(id).expect("just made")
+        let fields = self.locked_fields(id).expect("just made");
+        // A mergeable map comes back with what an earlier lock of this note left in it. (The
+        // caller sets every other field, `media` included.)
+        for k in fields
+            .done
+            .keys()
+            .map(|k| k.to_string())
+            .collect::<Vec<_>>()
+        {
+            fields.done.delete(&k).unwrap();
+        }
+        fields
     }
 
     pub fn remove_locked(&mut self, id: &str) {

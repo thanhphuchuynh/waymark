@@ -282,7 +282,7 @@ impl Vault {
     }
 
     /// The key a locked note is sealed with, if it is held.
-    fn locked_key(&self, id: &str) -> Result<&Key> {
+    pub(crate) fn locked_key(&self, id: &str) -> Result<&Key> {
         self.workspace
             .locked_key_id(id)
             .and_then(|k| self.key_for(&k))
@@ -342,9 +342,11 @@ impl Vault {
             .get(id)
             .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
         let merged = merge_sealed_pending(&self.store, key, id, doc)?;
+        let media = self.seal_referenced(key, &doc.body())?;
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;
         self.store.delete_note(id)?; // a plain copy it was opened from
+        self.workspace.set_locked_media(id, &media);
         self.save_workspace()?;
         for path in merged {
             let _ = std::fs::remove_file(path); // in the sealed file now; a leftover merges again

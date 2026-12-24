@@ -1,12 +1,16 @@
 //! The media store: images and recordings, stored by content hash in `<data>/images`,
-//! referenced as `wm-img://<hash>` and `wm-audio://<hash>`.
+//! referenced as `wm-img://<hash>` and `wm-audio://<hash>`. A locked note's files are sealed
+//! with its lock key into `<data>/media/<blob_id>.locked`.
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Result, Vault};
+use crate::crypto::{Key, keyed_hash, open, seal};
+use crate::store::write_atomic;
+use crate::{Error, NoteDoc, Result, Vault};
 
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 200 * 1024 * 1024;
@@ -116,15 +120,20 @@ pub(crate) fn typed_references(body: &str) -> impl Iterator<Item = (MediaKind, &
     .filter(|(_, h)| is_hash(h))
 }
 
-/// Stores an image or recording in `dir` (the vault's `images/`). Returns its hash and kind.
-pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind)> {
+/// The `KINDS` index of bytes that may be stored: a known type within its size limit.
+fn check_media(bytes: &[u8]) -> Result<usize> {
     let i = sniff(bytes).ok_or_else(|| {
         Error::Invalid(
             "only PNG, JPEG, GIF and WebP images and M4A, MP3 and WAV audio can be added".into(),
         )
     })?;
-    let kind = kind_of(i);
-    check_size(kind, bytes.len())?;
+    check_size(kind_of(i), bytes.len())?;
+    Ok(i)
+}
+
+/// Stores an image or recording in `dir` (the vault's `images/`). Returns its hash and kind.
+pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind)> {
+    let i = check_media(bytes)?;
     let hash = sha256_hex(&[bytes]);
     let path = dir.join(format!("{hash}.{}", KINDS[i].0));
     if !path.exists() {
@@ -133,7 +142,35 @@ pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, &path)?;
     }
-    Ok((hash, kind))
+    Ok((hash, kind_of(i)))
+}
+
+fn media_aad(blob_id: &str) -> Vec<u8> {
+    format!("waymark locked media {blob_id}").into_bytes()
+}
+
+/// Records in the file's mtime that it was seen in use at `now_ms`, or removes it once it has
+/// not been for the grace period. True if removed.
+fn sweep(e: &fs::DirEntry, used: bool, now_ms: i64) -> Result<bool> {
+    let seen = e
+        .metadata()?
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_millis() as i64;
+    if used {
+        if now_ms - seen > 24 * 3600 * 1000 {
+            let t = UNIX_EPOCH + Duration::from_millis(now_ms.max(0) as u64);
+            let _ = fs::File::options()
+                .write(true)
+                .open(e.path())
+                .and_then(|f| f.set_modified(t));
+        }
+    } else if now_ms - seen > GRACE_MS {
+        fs::remove_file(e.path())?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub(crate) fn read_media(dir: &Path, hash: &str) -> Result<(Vec<u8>, &'static str)> {
@@ -171,9 +208,133 @@ impl Vault {
         self.media(hash)
     }
 
-    /// Bytes and mime type of a stored image or recording.
+    /// Bytes and mime type of a stored image or recording. A sealed one is opened in memory,
+    /// while its key is held: never write what this returns for a locked note to disk.
     pub fn media(&self, hash: &str) -> Result<(Vec<u8>, &'static str)> {
-        read_media(&self.images_dir(), hash)
+        let missing = match read_media(&self.images_dir(), hash) {
+            Err(e @ Error::NotFound(_)) => e,
+            found => return found,
+        };
+        for key in self.unlocked.values() {
+            let id = keyed_hash(key, hash.as_bytes());
+            let Ok(sealed) = fs::read(self.locked_media_path(&id)) else {
+                continue;
+            };
+            let bytes = open(key, &media_aad(&id), &sealed)?;
+            let i = check_media(&bytes)?;
+            return Ok((bytes, KINDS[i].1));
+        }
+        Err(missing)
+    }
+
+    /// `add_media` for the note it goes into: a locked note's file is only ever written sealed.
+    pub fn add_media_for(&mut self, note_id: &str, bytes: &[u8]) -> Result<(String, MediaKind)> {
+        if !self.workspace.is_locked(note_id) {
+            return self.add_media(bytes);
+        }
+        let key = self.locked_key(note_id)?;
+        let kind = kind_of(check_media(bytes)?);
+        let hash = sha256_hex(&[bytes]);
+        let id = keyed_hash(key, hash.as_bytes());
+        self.seal_media(key, &id, bytes)?;
+        let mut ids = self.workspace.locked_media(note_id);
+        ids.push(id);
+        self.workspace.set_locked_media(note_id, &ids);
+        self.save_workspace()?;
+        self.touch_unlocked();
+        Ok((hash, kind))
+    }
+
+    pub(crate) fn locked_media_path(&self, blob_id: &str) -> PathBuf {
+        let media = self.store.root().join("media");
+        media.join(format!("{blob_id}.locked"))
+    }
+
+    fn seal_media(&self, key: &Key, blob_id: &str, bytes: &[u8]) -> Result<()> {
+        fs::create_dir_all(self.store.root().join("media"))?;
+        write_atomic(
+            &self.locked_media_path(blob_id),
+            &seal(key, &media_aad(blob_id), bytes),
+        )
+    }
+
+    /// Seals with `key` each file `body` references that is here and not sealed with it yet.
+    /// Returns the blob ids of all it references, for the note's record.
+    pub(crate) fn seal_referenced(&self, key: &Key, body: &str) -> Result<Vec<String>> {
+        let hashes: BTreeSet<&str> = references(body).collect();
+        let mut ids = vec![];
+        for hash in hashes {
+            let id = keyed_hash(key, hash.as_bytes());
+            if !self.locked_media_path(&id).exists()
+                && let Ok((bytes, _)) = self.media(hash)
+            {
+                self.seal_media(key, &id, &bytes)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    /// Deletes the plain copy of each file `body` references that is sealed with `key` and
+    /// that no other note's row names.
+    pub(crate) fn drop_plain_media(&self, key: &Key, body: &str) -> Result<()> {
+        let bodies = self.index.bodies()?;
+        let used: HashSet<&str> = bodies.iter().flat_map(|b| references(b)).collect();
+        for hash in references(body).filter(|h| !used.contains(h)) {
+            let id = keyed_hash(key, hash.as_bytes());
+            if !self.locked_media_path(&id).exists() {
+                continue;
+            }
+            for (ext, _) in KINDS {
+                match fs::remove_file(self.images_dir().join(format!("{hash}.{ext}"))) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Blob ids of the sealed files on this device.
+    pub(crate) fn locked_media_ids(&self) -> Vec<String> {
+        let Ok(rd) = fs::read_dir(self.store.root().join("media")) else {
+            return vec![];
+        };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                name.strip_suffix(".locked").map(String::from)
+            })
+            .filter(|id| is_hash(id))
+            .collect()
+    }
+
+    /// Blob ids listed in any locked note's record.
+    pub(crate) fn listed_media(&self) -> HashSet<String> {
+        self.workspace
+            .locked_ids()
+            .iter()
+            .flat_map(|id| self.workspace.locked_media(id))
+            .collect()
+    }
+
+    /// Deletes sealed files no locked note has listed for 30 days. Returns their blob ids.
+    pub fn collect_locked_media(&mut self, now_ms: i64) -> Result<Vec<String>> {
+        let listed = self.listed_media();
+        let Ok(rd) = fs::read_dir(self.store.root().join("media")) else {
+            return Ok(vec![]);
+        };
+        let mut gone = vec![];
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".locked").filter(|id| is_hash(id)) else {
+                continue;
+            };
+            if sweep(&e, listed.contains(id), now_ms)? {
+                gone.push(id.to_string());
+            }
+        }
+        Ok(gone)
     }
 
     /// Hashes of all images stored on this device.
@@ -192,14 +353,27 @@ impl Vault {
             .collect()
     }
 
-    /// Deletes images no note (trashed ones included) has referenced for 30 days.
+    /// Deletes images no note (trashed and locked ones included) has referenced for 30 days.
     pub fn collect_images(&mut self, now_ms: i64) -> Result<Vec<String>> {
-        let used: std::collections::HashSet<String> = self
-            .index
-            .bodies()?
-            .iter()
-            .flat_map(|b| references(b).map(String::from).collect::<Vec<_>>())
-            .collect();
+        let mut bodies = self.index.bodies()?;
+        // A locked note's row has no text. One locked elsewhere and not sealed here yet still
+        // has its plain file.
+        for id in self.workspace.locked_ids() {
+            if let Ok(doc) = self
+                .store
+                .read_note(&id)
+                .and_then(|b| NoteDoc::from_snapshot(&b))
+            {
+                bodies.push(doc.body());
+            }
+        }
+        let used: HashSet<&str> = bodies.iter().flat_map(|b| references(b)).collect();
+        // A listed file whose sealed copy isn't here may be any of the plain ones, and telling
+        // which takes the key: none goes until it has arrived.
+        // ponytail: a reference to a file that exists nowhere keeps this on; match by key if
+        // unused images pile up.
+        let here: HashSet<String> = self.locked_media_ids().into_iter().collect();
+        let keep_all = !self.listed_media().is_subset(&here);
         let mut gone = vec![];
         for (ext, _) in KINDS {
             let Ok(rd) = fs::read_dir(self.store.root().join("images")) else {
@@ -210,23 +384,8 @@ impl Vault {
                 let Some(hash) = name.strip_suffix(&format!(".{ext}")) else {
                     continue;
                 };
-                let seen = e
-                    .metadata()?
-                    .modified()?
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or(Duration::ZERO)
-                    .as_millis() as i64;
-                if used.contains(hash) {
-                    // The file's mtime records "last seen in use", so the grace period starts when it stops being used.
-                    if now_ms - seen > 24 * 3600 * 1000 {
-                        let t = UNIX_EPOCH + Duration::from_millis(now_ms.max(0) as u64);
-                        let _ = fs::File::options()
-                            .write(true)
-                            .open(e.path())
-                            .and_then(|f| f.set_modified(t));
-                    }
-                } else if is_hash(hash) && now_ms - seen > GRACE_MS {
-                    fs::remove_file(e.path())?;
+                let in_use = used.contains(hash);
+                if is_hash(hash) && (in_use || !keep_all) && sweep(&e, in_use, now_ms)? {
                     gone.push(hash.to_string());
                 }
             }

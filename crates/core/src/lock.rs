@@ -2,7 +2,8 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::crypto::{Key, LockWrap, new_key, new_recovery_key, seal};
+use crate::crypto::{Key, LockWrap, keyed_hash, new_key, new_recovery_key, seal};
+use crate::images::{references, store_media};
 use crate::vault::{index_note, locked_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
@@ -261,7 +262,9 @@ impl Vault {
         let doc = self.doc(id)?;
         let fields = doc.fields();
         let snapshot = doc.snapshot();
+        let body = doc.body();
         let key = self.key_for(&key_id).expect("found unlocked");
+        let media = self.seal_referenced(key, &body)?;
         // Sealed copy, then record, then the plain file goes: a crash in between leaves the note
         // plain (a stray sealed file), or locked with a plain file that the next open deletes.
         self.store
@@ -271,6 +274,7 @@ impl Vault {
         let recorded = self.change_workspace(|w| {
             let record = w.new_locked(id, &key_id);
             fields.copy_into(&record);
+            w.set_locked_media(id, &media);
             w.doc().commit();
         });
         if let Err(e) = recorded {
@@ -280,9 +284,13 @@ impl Vault {
         // Locked now. What's left is redone at the next open if it fails here: the plain file
         // goes, and a row still holding text is rewritten and scrubbed.
         let _ = self.store.delete_note(id);
-        let _ = self
-            .index_locked(id)
-            .and_then(|_| self.index.scrub_if_due());
+        // The plain files go only once this note's row no longer names them. One left behind
+        // is collected later.
+        let _ = self.index_locked(id).and_then(|_| {
+            self.index.scrub_if_due()?;
+            let key = self.key_for(&key_id).expect("found unlocked");
+            self.drop_plain_media(key, &body)
+        });
         Ok(self.locked_meta(id).expect("just locked"))
     }
 
@@ -295,6 +303,8 @@ impl Vault {
         record.copy_into(&doc.fields());
         doc.doc().commit();
         let snapshot = doc.snapshot();
+        let body = doc.body();
+        let restored = self.restore_media(id, &body)?;
         // Plain file, then record, then the sealed files go: a crash in between leaves the note
         // locked (the next open deletes the plain file), or plain with a stray sealed file.
         self.store.write_note(id, &snapshot)?;
@@ -306,12 +316,31 @@ impl Vault {
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
         self.store.remove_pending(id)?;
+        let listed = self.listed_media(); // by the other locked notes now
+        for blob in restored.iter().filter(|b| !listed.contains(*b)) {
+            let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
+        }
         // Sent again in full, so a device without the key can rebuild it.
         self.forget_exported(id, false)?;
         self.index.mark_unsent(id)?;
         let doc = &self.notes[id];
         index_note(&self.index, doc)?;
         Ok(doc.meta())
+    }
+
+    /// Writes back to `images/` what the locked note's body references. Returns the blob ids of
+    /// those now there.
+    fn restore_media(&self, id: &str, body: &str) -> Result<Vec<String>> {
+        let key = self.locked_key(id)?;
+        let mut restored = vec![];
+        for hash in references(body) {
+            // One that isn't on this device is left as it is.
+            if let Ok((bytes, _)) = self.media(hash) {
+                store_media(&self.images_dir(), &bytes)?;
+                restored.push(keyed_hash(key, hash.as_bytes()));
+            }
+        }
+        Ok(restored)
     }
 
     /// Drops what sync last sent of the plain note; `snapshot` asks for a snapshot next round.
@@ -371,6 +400,26 @@ mod tests {
         v.unlock("open sesame").unwrap();
         v.flush().unwrap();
         assert_eq!(v.note(&id).unwrap().1, "kept");
+    }
+
+    #[test]
+    fn a_new_lock_starts_without_the_old_records_done_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.lock_note(&id).unwrap();
+        let f = v.workspace.locked_fields(&id).unwrap();
+        f.done.insert("stale", true).unwrap();
+        v.workspace.doc().commit();
+        v.remove_lock(&id).unwrap();
+        let doc = v.doc(&id).unwrap();
+        doc.fields().done.delete("stale").unwrap();
+        doc.doc().commit();
+        v.save(&id).unwrap();
+        v.lock_note(&id).unwrap();
+        let f = v.workspace.locked_fields(&id).unwrap();
+        assert!(f.done.get("stale").is_none());
     }
 
     /// Typing that can't be saved (no key) doesn't stop the other notes from saving.
