@@ -248,6 +248,8 @@ impl WorkspaceDoc {
             }
             None => TreeParentId::Root,
         };
+        // Read before the move: an inherited flag is lost with the parent.
+        let keep = new_parent.is_none() && self.is_personal(id);
         let tree = self.tree();
         let n = tree.children_num(p).unwrap_or(0);
         tree.mov_to(t, p, n).map_err(loro_err)?;
@@ -255,6 +257,11 @@ impl WorkspaceDoc {
         if new_parent.is_some() && self.flagged(t) {
             let meta = tree.get_meta(t).map_err(loro_err)?;
             meta.delete("personal").map_err(loro_err)?;
+        }
+        // At the top level nothing is inherited: keep agents and export out.
+        if keep {
+            let meta = tree.get_meta(t).map_err(loro_err)?;
+            meta.insert("personal", true).map_err(loro_err)?;
         }
         self.doc.commit();
         Ok(())

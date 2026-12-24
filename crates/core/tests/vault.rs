@@ -1046,3 +1046,20 @@ fn agents_setting_defaults_off_and_round_trips() {
     v.set_agents_see_personal(false).unwrap();
     assert!(!v.agents_see_personal());
 }
+
+#[test]
+fn moving_to_top_level_keeps_personal() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = WorkspaceDoc::new();
+    let home = w.create_notebook("Home", None).unwrap();
+    w.set_personal(&home, true).unwrap();
+    let kid = w.create_notebook("Kid", Some(&home)).unwrap();
+    w.move_notebook(&kid, None).unwrap();
+    assert!(w.is_personal(&kid));
+    let mut v = Vault::open(d.path()).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let kid = v.create_notebook("Kid", Some(&home)).unwrap();
+    v.move_notebook(&kid, None).unwrap();
+    assert!(personal(&v, &kid));
+}
