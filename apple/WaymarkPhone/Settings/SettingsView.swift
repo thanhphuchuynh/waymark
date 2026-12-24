@@ -16,6 +16,7 @@ struct SettingsView: View {
                         Label("Sync", systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
+                NavigationLink { LockedNotesSettings(library: library) } label: { Label("Locked Notes", systemImage: "lock") }
                 NavigationLink { EditorSettings() } label: { Label("Editor", systemImage: "textformat") }
                 NavigationLink { RecordingSettingsView(model: library.recorder, transcriber: library.transcriber) } label: {
                     Label("Recording", systemImage: "mic")

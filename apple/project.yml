@@ -78,6 +78,7 @@ targets:
         UIBackgroundModes: [fetch, audio]
         NSMicrophoneUsageDescription: Waymark uses the microphone when you record into a note.
         NSSpeechRecognitionUsageDescription: Waymark turns your recordings into text on this iPhone.
+        NSFaceIDUsageDescription: Waymark uses Face ID to open your locked notes.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

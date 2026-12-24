@@ -80,6 +80,10 @@ struct PhoneEditor: UIViewRepresentable {
         let check: UITextSpellCheckingType = spellcheck ? .yes : .no
         if tv.spellCheckingType != check { tv.spellCheckingType = check }
         if tv.markedTextRange == nil { tv.typingAttributes = c.theme.base }
+        // A locked note: no recording, and no plain copy dragged out.
+        let allowed = browser.openNotePreviewAllowed
+        (tv.inputAccessoryView as? FormattingBar)?.recordLocked = !allowed
+        tv.textDragInteraction?.isEnabled = allowed
     }
 
     @MainActor
@@ -138,6 +142,12 @@ struct PhoneEditor: UIViewRepresentable {
         }
 
         func textViewDidChange(_ tv: UITextView) { changed() }
+
+        /// A locked note's text isn't handed to Share.
+        func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard !parent.browser.openNotePreviewAllowed else { return nil }
+            return UIMenu(children: suggestedActions.filter { ($0 as? UIMenu)?.identifier != .share })
+        }
 
         /// Queues the text if it changed since it was last sent. Also runs on selection changes:
         /// committing marked text (IME) can leave the text as it was, with no change callback.
@@ -202,8 +212,9 @@ struct PhoneEditor: UIViewRepresentable {
             case .record:
                 // The card goes where the caret is now, moved along by typing above it meanwhile.
                 let browser = parent.browser, id = parent.noteId
-                guard browser.openNote?.meta.id == id, browser.openNote?.meta.trashed == false else { return }
+                guard let meta = browser.openNote?.meta, meta.id == id, !meta.trashed else { return }
                 tv.resignFirstResponder()
+                guard RecordingModel.canRecord(in: meta) else { browser.library.recorder.error = lockedRecordMessage; return }
                 Task { await browser.library.recorder.start(noteId: id, at: NSMaxRange(sel), in: t) }
             case .newNote:
                 let browser = parent.browser, open = parent.onOpenNote

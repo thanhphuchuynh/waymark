@@ -1,4 +1,5 @@
 import UIKit
+import WaymarkKit
 
 /// What the formatting bar and the editor's ⌘ shortcuts ask the editor to do.
 enum EditorAction: Equatable, Sendable {
@@ -11,6 +12,16 @@ enum EditorAction: Equatable, Sendable {
 final class FormattingBar: UIInputView {
     var onAction: (EditorAction) -> Void = { _ in }
     let suggestions = LinkSuggestions()
+    private var record: UIButton!
+    /// A locked note: Record looks disabled, says why, and its tap says it again.
+    var recordLocked = false {
+        didSet {
+            guard recordLocked != oldValue else { return }
+            record.configuration?.baseForegroundColor = recordLocked ? .tertiaryLabel : .label
+            record.accessibilityHint = recordLocked ? lockedRecordMessage : nil
+            record.accessibilityTraits = recordLocked ? [.button, .notEnabled] : .button
+        }
+    }
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 44), inputViewStyle: .keyboard)
@@ -20,6 +31,7 @@ final class FormattingBar: UIInputView {
             UIAction(title: "Heading \(n)") { [weak self] _ in self?.onAction(.heading(n)) }
         })
         heading.showsMenuAsPrimaryAction = true
+        record = button("Record", "mic", .record)
         let row = UIStackView(arrangedSubviews: [
             heading,
             button("Bold", "bold", .bold),
@@ -30,7 +42,7 @@ final class FormattingBar: UIInputView {
             button("Code", "chevron.left.forwardslash.chevron.right", .code),
             button("Indent", "increase.indent", .indent),
             button("Outdent", "decrease.indent", .outdent),
-            button("Record", "mic", .record),
+            record,
             button("Hide Keyboard", "keyboard.chevron.compact.down", .hideKeyboard),
         ])
         row.distribution = .fillEqually

@@ -32,16 +32,14 @@ struct LibraryView: View {
                         remindersRow
                         row(.trash, "Trash", "trash")
                     }
-                    if !library.notebooks.isEmpty {
-                        Section("Notebooks") {
-                            ForEach(flatNotebooks(library.notebooks), id: \.0.id) { book, depth in
-                                row(.notebook(book.id), book.name, "folder")
-                                    .padding(.leading, CGFloat(depth) * 20)
-                                    .contextMenu {
-                                        Button("New Notebook Inside…", systemImage: "folder.badge.plus") { naming = (book.id, "") }
-                                    }
-                            }
-                        }
+                    Section("Personal") {
+                        Text(library.agentsSeePersonal ? "Agents can see Personal" : "Agents can't see Personal")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        notebookRows(personalNotebooks(library.notebooks))
+                    }
+                    let work = workNotebooks(library.notebooks)
+                    if !work.isEmpty {
+                        Section("Notebooks") { notebookRows(work) }
                     }
                     Section("Statuses") {
                         ForEach(noteStatuses, id: \.self) { s in row(.status(s), s.label, s.icon, tint: s.color) }
@@ -112,6 +110,22 @@ struct LibraryView: View {
     }
 
     private var recorder: RecordingModel { library.recorder }
+
+    /// A section's notebooks; a top-level one moves between Personal and Notebooks.
+    private func notebookRows(_ books: [Notebook]) -> some View {
+        ForEach(flatNotebooks(books), id: \.0.id) { book, depth in
+            row(.notebook(book.id), book.name, "folder")
+                .padding(.leading, CGFloat(depth) * 20)
+                .contextMenu {
+                    Button("New Notebook Inside…", systemImage: "folder.badge.plus") { naming = (book.id, "") }
+                    if depth == 0 {
+                        Button(book.personal ? "Move to Notebooks" : "Move to Personal", systemImage: book.personal ? "folder" : "person") {
+                            Task { await library.setNotebookPersonal(book.id, !book.personal) }
+                        }
+                    }
+                }
+        }
+    }
 
     /// Overdue plus today's, red when anything is overdue.
     private var remindersRow: some View {
