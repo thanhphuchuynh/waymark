@@ -151,6 +151,7 @@ impl Vault {
         } else {
             v.reconcile_index(&ids)?;
         }
+        let _ = v.index.scrub_if_due(); // an earlier lock's scrub that didn't finish
         Ok(v)
     }
 
@@ -173,14 +174,11 @@ impl Vault {
     /// Rewrites every locked note's row from its record. A row that still held a note's text
     /// (locked elsewhere, or a lock cut short) is scrubbed out of the index file too.
     pub(crate) fn index_locked_notes(&self) -> Result<()> {
-        let mut stale = false;
         for id in self.workspace.locked_ids() {
-            stale |= self.index.row_locked(&id)? == Some(false);
             self.index_locked(&id)?;
         }
-        if stale {
-            self.index.scrub()?;
-        }
+        // Not fatal: the mark stays, and the next call or open tries again.
+        let _ = self.index.scrub_if_due();
         Ok(())
     }
 
@@ -189,6 +187,9 @@ impl Vault {
         let Some(f) = self.workspace.locked_fields(id) else {
             return Ok(());
         };
+        if self.index.row_locked(id)? == Some(false) {
+            self.index.mark_scrub()?; // the row being replaced held the note's text
+        }
         let meta = NoteMeta {
             locked: true,
             ..f.meta(id)
@@ -368,14 +369,16 @@ impl Vault {
                 self.held_sealed.remove(&id);
             }
         }
+        // Every note gets its try: one that can't be saved (no key, bad file) blocks no other.
         let ids: Vec<String> = self.dirty.iter().cloned().collect();
+        let mut first = Ok(());
         for id in ids {
             if let Err(e) = self.save(&id) {
                 self.dirty.insert(id);
-                return Err(e);
+                first = first.and(Err(e));
             }
         }
-        Ok(())
+        first
     }
 
     /// When any note last changed (ms), for scheduling sync after a pause in editing.

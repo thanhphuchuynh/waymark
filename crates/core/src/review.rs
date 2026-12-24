@@ -283,7 +283,8 @@ impl Vault {
         if due != meta.due {
             f.set_due(due.as_deref(), now_ms());
         }
-        // Commits the note's own fields; a locked note's record is saved with it by `save`.
+        // Commits a locked note's record (a plain note's fields are committed with the body
+        // below); `save` writes it either way.
         self.workspace.doc().commit();
         let doc = self.doc(id)?;
         doc.set_body(&text, now_ms());

@@ -280,7 +280,9 @@ impl Vault {
         // Locked now. What's left is redone at the next open if it fails here: the plain file
         // goes, and a row still holding text is rewritten and scrubbed.
         let _ = self.store.delete_note(id);
-        let _ = self.index_locked(id).and_then(|_| self.index.scrub());
+        let _ = self
+            .index_locked(id)
+            .and_then(|_| self.index.scrub_if_due());
         Ok(self.locked_meta(id).expect("just locked"))
     }
 
@@ -369,5 +371,33 @@ mod tests {
         v.unlock("open sesame").unwrap();
         v.flush().unwrap();
         assert_eq!(v.note(&id).unwrap().1, "kept");
+    }
+
+    /// Typing that can't be saved (no key) doesn't stop the other notes from saving.
+    #[test]
+    fn a_keyless_locked_note_does_not_block_saving_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.lock_note(&id).unwrap();
+        let typed = || TextChange {
+            from: 0,
+            to: 0,
+            insert: "kept".into(),
+        };
+        v.apply_edit(&id, &[typed()]).unwrap();
+        let f = v.workspace.locked_fields(&id).unwrap();
+        f.meta.insert("key_id", "ffffffffffffffff").unwrap();
+        v.workspace.doc().commit();
+        let plain: Vec<String> = (0..8).map(|_| v.create_note(None).unwrap().id).collect();
+        for p in &plain {
+            v.apply_edit(p, &[typed()]).unwrap();
+        }
+        assert!(v.flush().is_err());
+        for p in &plain {
+            assert!(!v.dirty.contains(p), "plain note saved");
+        }
+        assert!(v.dirty.contains(&id), "the locked one waits");
     }
 }

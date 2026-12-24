@@ -595,3 +595,41 @@ fn a_remove_lock_cut_short_leaves_no_sealed_files() {
     assert!(!dir.path().join("pending").join(&id).exists());
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
 }
+
+#[test]
+fn a_scrub_that_cannot_finish_is_done_at_the_next_open() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // A reader on an old snapshot keeps the write-ahead log from being emptied.
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM notes;")
+        .unwrap();
+    assert!(
+        v.lock_note(&id).unwrap().locked,
+        "locked even though the scrub failed"
+    );
+    drop(reader);
+    drop(v);
+    let due: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM scrub_due", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(due, 1, "the mark survives");
+    let v = Vault::open(dir.path()).unwrap();
+    drop(v);
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", path.display())) {
+            assert!(!has(&bytes, b"zanzibar"), "index{ext}");
+        }
+    }
+    let due: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM scrub_due", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(due, 0);
+}
