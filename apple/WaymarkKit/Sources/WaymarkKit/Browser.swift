@@ -41,6 +41,11 @@ public final class Browser {
     public var showingImport = false
     /// The reminder or due date panel, for the note it names.
     public var metaSheet: MetaSheet?
+    /// The lock's set-up or password sheet, which Lock Note, Remove Lock or a locked note asked for.
+    public var lockSheet: LockSheet?
+    /// Why Lock Note or Remove Lock failed.
+    public var lockError: String?
+    @ObservationIgnored private var afterLockSheet: (@MainActor () async throws -> Void)?
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -249,6 +254,46 @@ public final class Browser {
         }
     }
 
+    /// Quick Look, Open in Preview, drag-out and Share write or hand over plain copies: only
+    /// for an open note that isn't locked.
+    public var openNotePreviewAllowed: Bool {
+        guard let note = openNote else { return false }
+        return previewAllowed(note.meta) && !isLocked(note.meta.id)
+    }
+
+    /// Note › Lock Note. The first time it sets the lock up, and with the keys away it asks for
+    /// the password (`lockSheet`); the note locks once that sheet is done.
+    public func lockSelectedNote() async {
+        guard let id = selectedNoteId else { return }
+        await withKeys(setUp: true) { try await self.library.lockNote(id) }
+    }
+
+    /// Note › Remove Lock: asks for the password first if the keys are away.
+    public func removeLockFromSelectedNote() async {
+        guard let id = selectedNoteId else { return }
+        await withKeys(setUp: false) { try await self.library.removeLock(id) }
+    }
+
+    /// The set-up or password sheet closed; `done`: it worked. Runs what was waiting for it.
+    public func lockSheetDone(_ done: Bool) async {
+        let action = afterLockSheet
+        (lockSheet, afterLockSheet) = (nil, nil)
+        if done, let action { await lockAction(action) }
+    }
+
+    private func withKeys(setUp: Bool, _ action: @escaping @MainActor () async throws -> Void) async {
+        let lock = library.lock
+        if lock.setUp && lock.unlocked { await lockAction(action); return }
+        guard lock.setUp || setUp else { return }
+        afterLockSheet = action
+        lockSheet = lock.setUp ? .unlock : .setUp
+    }
+
+    private func lockAction(_ action: @MainActor () async throws -> Void) async {
+        lockError = nil
+        do { try await action() } catch { lockError = describe(error) }
+    }
+
     /// The keys are back: typing a lock held up is saved.
     func saveKeptText() {
         enqueue {
@@ -397,6 +442,11 @@ public final class Browser {
         await selectNote(nil)
     }
     public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+}
+
+public enum LockSheet: String, Identifiable, Sendable {
+    case setUp, unlock
+    public var id: String { rawValue }
 }
 
 public enum MetaSheet: Hashable, Identifiable, Sendable {

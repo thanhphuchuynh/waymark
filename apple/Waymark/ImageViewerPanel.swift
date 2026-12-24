@@ -56,8 +56,10 @@ struct ImageViewerPanel: View {
                     applyCommand(c, in: tv)
                 }
                 .disabled(model.copyText.isEmpty)
-                Button("Open in Preview") { openInPreview() }
-                    .disabled(model.data == nil)
+                if browser.openNotePreviewAllowed {   // a plain copy on disk: not for a locked note
+                    Button("Open in Preview") { openInPreview() }
+                        .disabled(model.data == nil)
+                }
             }
             .buttonStyle(.link).font(.callout)
         }
@@ -115,7 +117,7 @@ struct ImageViewerPanel: View {
     private func clamped(_ z: Double) -> Double { min(8, max(1, z)) }
 
     private func openInPreview() {
-        guard let data = model.data, let url = PreviewFile.write(data, hash: model.hash),
+        guard browser.openNotePreviewAllowed, let data = model.data, let url = PreviewFile.write(data, hash: model.hash),
               let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else { NSSound.beep(); return }
         NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: NSWorkspace.OpenConfiguration())
     }

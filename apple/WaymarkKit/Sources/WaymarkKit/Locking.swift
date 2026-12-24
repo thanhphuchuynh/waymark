@@ -91,6 +91,10 @@ public final class MemoryLockKeychain: LockKeychain, @unchecked Sendable {
 /// Quick Look, Open in Preview and drag-out write plain copies: not for locked notes.
 public func previewAllowed(_ meta: NoteMeta) -> Bool { !meta.locked }
 
+public func outdatedDevicesMessage(_ names: [String]) -> String {
+    "Update Waymark on \(names.formatted(.list(type: .and))) before locking notes"
+}
+
 // MARK: Locked notes and Personal
 
 extension Library {
@@ -188,13 +192,21 @@ extension Library {
         await saveKeys()
     }
 
-    /// Other syncing devices too old for locked notes. Empty too when they can't be checked
-    /// (the reason is reported; `lockNote` refuses then).
-    public func lockBlockers() async -> [String] {
-        do { return try await runNetwork { try $0.lockBlockers() } } catch {
-            report(error)
-            return []
-        }
+    /// What keeps the lock from being set up, to show: other syncing devices too old for
+    /// locked notes, or why they can't be checked (fails closed). Nil when nothing does.
+    public func lockSetUpProblem() async -> String? {
+        do {
+            let names = try await runNetwork { try $0.lockBlockers() }
+            return names.isEmpty ? nil : outdatedDevicesMessage(names)
+        } catch { return describe(error) }
+    }
+
+    /// Before quitting: saves now, then says what still couldn't be saved, if anything.
+    public func unsavedBeforeQuit() async -> String? {
+        await drain()
+        _ = try? await run { $0.saveNow() }
+        await refresh()
+        return saveError
     }
 
     public func setNotebookPersonal(_ id: String, _ on: Bool) async { await act { try $0.setNotebookPersonal(id: id, personal: on) } }

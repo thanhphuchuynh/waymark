@@ -96,7 +96,9 @@ final class ImageOverlay: ImageFocusView, ImageAnalysisOverlayViewDelegate {
         NSPasteboard.general.setString(live.text, forType: .string)
     }
 
+    /// Quick Look needs a plain copy on disk: a locked note's image opens in the panel instead.
     override func previewImage() {
+        guard browser?.openNotePreviewAllowed == true else { open(); return }
         Task { @MainActor in
             if let d = await browser?.library.image(imageHash), let url = PreviewFile.write(d, hash: imageHash) { quickLook(url) }
         }

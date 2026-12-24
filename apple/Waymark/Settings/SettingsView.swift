@@ -50,9 +50,59 @@ struct GeneralPane: View {
                 }
             }
             if let shortcutError { Text(shortcutError).font(.caption).foregroundStyle(.red) }
+            LockedNotesSection()
         }
         .formStyle(.grouped)
     }
+}
+
+/// Settings › General › Locked Notes (ruling 21).
+private struct LockedNotesSection: View {
+    @State private var changing = false
+    @State private var unlocking = false
+    @State private var merging = false
+    @State private var error: String?
+
+    var body: some View {
+        let lock = library.lock
+        Section("Locked Notes") {
+            Toggle("Use Touch ID", isOn: Binding(get: { library.useTouchID }, set: { on in Task { await library.setTouchID(on) } }))
+                .disabled(!library.biometrics.available)
+            if lock.setUp {
+                LabeledContent("Lock password") {
+                    Button("Change Password…") { changing = true }
+                    Button("Lock Now") { Task { await library.lockNow() } }.disabled(!lock.unlocked)
+                }
+                if lock.keys.count == 2 {
+                    LabeledContent("Two lock passwords are in use") {
+                        // Both keys must be held: the other password first if not.
+                        Button("Merge") { if lock.keys.allSatisfy(\.unlocked) { merging = true } else { unlocking = true } }
+                    }
+                }
+            } else {
+                Text("Lock a note from the Note menu to set a lock password.").foregroundStyle(.secondary)
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .sheet(isPresented: $changing) { ChangeLockPasswordSheet() }
+        .sheet(isPresented: $unlocking) {
+            UnlockSheet { ok in
+                unlocking = false
+                if ok { if library.lock.keys.allSatisfy(\.unlocked) { merging = true } else { error = "Enter the other lock password too to merge." } }
+            }
+        }
+        .alert("Merge lock passwords?", isPresented: $merging) {
+            Button("Cancel", role: .cancel) {}
+            Button("Merge") {
+                error = nil
+                Task { do { try await library.mergeLockKeys() } catch { self.error = describe(error) } }
+            }
+        } message: {
+            Text("Notes locked with the newer password move to the older one\(hintText(lock.keys.first)). The newer password stops working, and so does its lock recovery key: keep the older one's.")
+        }
+    }
+
+    private func hintText(_ key: LockKeyInfo?) -> String { key?.hint.map { " (hint: \($0))" } ?? "" }
 }
 
 struct EditorPane: View {
