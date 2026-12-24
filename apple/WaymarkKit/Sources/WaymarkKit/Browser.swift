@@ -236,18 +236,20 @@ public final class Browser {
     private func isLocked(_ id: String) -> Bool { library.allNotes.contains { $0.meta.id == id && $0.meta.locked } }
     private func unsaved(_ id: String) -> Bool { typed[id] != nil && typed[id] != sent[id] }
 
-    var holdsUnsavedLockedText: Bool { typed.keys.contains { isLocked($0) && unsaved($0) } }
+    /// Locked, and no held key opens it.
+    private func isAway(_ id: String) -> Bool { library.lockedAway.contains(id) }
 
-    /// The keys are gone: after the saves still queued, forget locked notes' text. Typing that
-    /// couldn't be saved stays.
+    var holdsUnsavedLockedText: Bool { typed.keys.contains { isAway($0) && unsaved($0) } }
+
+    /// Notes no held key opens: after the saves still queued, forget their text and close
+    /// their image or recording. Typing that couldn't be saved stays.
     func dropLockedText() {
         enqueue {
-            guard !self.library.lock.unlocked else { return }
-            for id in Set(self.sent.keys).union(self.typed.keys) where self.isLocked(id) && !self.unsaved(id) {
+            for id in Set(self.sent.keys).union(self.typed.keys) where self.isAway(id) && !self.unsaved(id) {
                 (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
             }
-            if let id = self.selectedNoteId, self.isLocked(id) {
-                (self.agentReview, self.pendingReload, self.showingChanges) = (nil, nil, false)
+            if let id = self.selectedNoteId, self.isAway(id) {
+                (self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, false, nil)
                 if !self.unsaved(id) { self.openNote = nil }
             }
             self.library.keepUnsavedError()
@@ -265,13 +267,14 @@ public final class Browser {
     /// the password (`lockSheet`); the note locks once that sheet is done.
     public func lockSelectedNote() async {
         guard let id = selectedNoteId else { return }
-        await withKeys(setUp: true) { try await self.library.lockNote(id) }
+        let lock = library.lock
+        await withKeys(lock.setUp && lock.unlocked, setUp: true) { try await self.library.lockNote(id) }
     }
 
     /// Note › Remove Lock: asks for the password first if the keys are away.
     public func removeLockFromSelectedNote() async {
         guard let id = selectedNoteId else { return }
-        await withKeys(setUp: false) { try await self.library.removeLock(id) }
+        await withKeys(library.lock.setUp && !isAway(id), setUp: false) { try await self.library.removeLock(id) }
     }
 
     /// The set-up or password sheet closed; `done`: it worked. Runs what was waiting for it.
@@ -281,12 +284,12 @@ public final class Browser {
         if done, let action { await lockAction(action) }
     }
 
-    private func withKeys(setUp: Bool, _ action: @escaping @MainActor () async throws -> Void) async {
-        let lock = library.lock
-        if lock.setUp && lock.unlocked { await lockAction(action); return }
-        guard lock.setUp || setUp else { return }
+    /// `ready`: the keys it needs are held. Else the set-up (`setUp`, the first time) or password sheet first.
+    private func withKeys(_ ready: Bool, setUp: Bool, _ action: @escaping @MainActor () async throws -> Void) async {
+        if ready { await lockAction(action); return }
+        guard library.lock.setUp || setUp else { return }
         afterLockSheet = action
-        lockSheet = lock.setUp ? .unlock : .setUp
+        lockSheet = library.lock.setUp ? .unlock : .setUp
     }
 
     private func lockAction(_ action: @MainActor () async throws -> Void) async {
@@ -294,13 +297,14 @@ public final class Browser {
         do { try await action() } catch { lockError = describe(error) }
     }
 
-    /// The keys are back: typing a lock held up is saved.
-    func saveKeptText() {
+    /// Keys for notes `ids` are back: typing a lock held up is saved, and the selected one opens again.
+    func keysBack(_ ids: Set<String>) async {
         enqueue {
-            for (id, text) in self.typed where self.isLocked(id) && self.unsaved(id) {
+            for (id, text) in self.typed where ids.contains(id) && self.unsaved(id) {
                 await self.send(id: id, text: text)
             }
         }
+        if let id = selectedNoteId, ids.contains(id), openNote == nil { await selectNote(id) }
     }
 
     // MARK: Changes from elsewhere (agents, sync, other windows)

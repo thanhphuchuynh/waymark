@@ -116,9 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             sender.reply(toApplicationShouldTerminate: quit)
         }
-        Task { @MainActor in
-            await library.recorder.stop()   // or waits for a stop under way
-            guard let unsaved = await library.unsavedBeforeQuit(), !replied else { finish(true); return }
+        let ask = { (unsaved: String) in
+            guard !replied, !asking else { return }
             asking = true
             let alert = NSAlert()
             alert.messageText = "Quit without saving everything?"
@@ -127,8 +126,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Quit Anyway")
             finish(alert.runModal() == .alertSecondButtonReturn)
         }
-        // A stuck sync folder mustn't keep Waymark from quitting (but the question waits).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if !asking { finish(true) } }
+        Task { @MainActor in
+            await library.recorder.stop()   // or waits for a stop under way
+            if let unsaved = await library.unsavedBeforeQuit() { ask(unsaved) } else if !asking { finish(true) }
+        }
+        // A stuck sync folder mustn't keep Waymark from quitting, but what is known unsaved is asked.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if let unsaved = library.saveError { ask(unsaved) } else if !asking { finish(true) }
+        }
         return .terminateLater
     }
 }

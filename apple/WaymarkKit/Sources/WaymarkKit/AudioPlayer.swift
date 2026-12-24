@@ -90,6 +90,11 @@ public final class AudioPlayer: ObservableObject {
         duration = 0
     }
 
+    /// Stops the current recording if `gone` says so (its note can't be opened any more).
+    func stop(if gone: (String) -> Bool) {
+        if let current, gone(current) { stop() }
+    }
+
     /// The notes locked: a locked note's recording stops and leaves memory.
     func stopIfLocked() {
         if currentLocked { stop() }

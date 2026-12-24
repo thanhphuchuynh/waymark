@@ -122,7 +122,16 @@ extension Library {
     }
 
     /// Touch ID / Face ID. False, without a prompt, when it is off, missing or nothing is saved.
+    /// Asked again while its prompt shows (two windows), it gives that prompt's answer.
     public func unlockWithBiometrics() async -> Bool {
+        if let asking = biometricUnlock { return await asking.value }
+        let t = Task { await biometricUnlockOnce() }
+        biometricUnlock = t
+        defer { biometricUnlock = nil }
+        return await t.value
+    }
+
+    private func biometricUnlockOnce() async -> Bool {
         guard useTouchID, biometrics.available else { return false }
         let saved = lock.keys.map(\.keyId).filter { lockKeychain.contains(id: $0) }   // read only once allowed
         guard !saved.isEmpty, await biometrics.evaluate(reason: "open your locked notes") else { return false }

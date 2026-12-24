@@ -924,6 +924,11 @@ impl Session {
     }
 
     // Locked notes. Passwords and keys pass straight through: no copy is kept, none is logged.
+    /// Locked notes no held key opens (shown as locked; their content is dropped).
+    pub fn locked_away(&self) -> Vec<String> {
+        self.v().locked_away()
+    }
+
     pub fn lock_status(&self) -> LockStatus {
         let s = self.v().lock_status();
         LockStatus {

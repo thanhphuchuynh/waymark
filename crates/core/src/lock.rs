@@ -377,6 +377,20 @@ impl Vault {
         !self.unlocked.is_empty()
     }
 
+    /// Locked notes no held key opens: the apps show these as locked.
+    pub fn locked_away(&self) -> Vec<String> {
+        let held = |id: &String| {
+            self.workspace
+                .locked_key_id(id)
+                .is_some_and(|k| self.key_for(&k).is_some())
+        };
+        self.workspace
+            .locked_ids()
+            .into_iter()
+            .filter(|id| !held(id))
+            .collect()
+    }
+
     /// A locked note was used: the idle time starts again.
     pub fn touch_unlocked(&mut self) {
         self.last_locked_use = self.clock().0;
@@ -591,6 +605,31 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use crate::{TextChange, Vault};
+
+    #[test]
+    fn locked_away_lists_notes_no_held_key_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let (a, b) = (
+            v.create_note(None).unwrap().id,
+            v.create_note(None).unwrap().id,
+        );
+        v.create_note(None).unwrap(); // plain: never listed
+        v.lock_note(&a).unwrap();
+        v.lock_note(&b).unwrap();
+        assert!(v.locked_away().is_empty());
+        let f = v.workspace.locked_fields(&b).unwrap();
+        f.meta.insert("key_id", "ffffffffffffffff").unwrap();
+        v.workspace.doc().commit();
+        assert_eq!(v.locked_away(), vec![b.clone()]);
+        let _ = v.lock_now();
+        let mut away = v.locked_away();
+        away.sort();
+        let mut both = vec![a, b];
+        both.sort();
+        assert_eq!(away, both);
+    }
 
     /// A locked note whose key isn't held (its record names another key) keeps its typing.
     #[test]

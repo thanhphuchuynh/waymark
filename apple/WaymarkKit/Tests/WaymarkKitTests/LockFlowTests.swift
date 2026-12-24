@@ -136,6 +136,68 @@ import Testing
         #expect(b.openNote == nil)
     }
 
+    /// A lock made on another device reaches a window that never held the key.
+    @Test func aLockBySyncDropsTheNotesTextImagesAudioAndPanel() async throws {
+        let (a, b) = try await syncedPair()
+        let ab = Browser(library: a), bb = Browser(library: b)
+        await ab.createNote()
+        let id = try #require(ab.selectedNoteId)
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
+        let image = try await ab.addImage(png)
+        let audio = try await a.run { try $0.addMediaFor(noteId: id, bytes: wav(seconds: 10)).hash }
+        await ab.edit(text: "secret words\n\(image)\n\(audio)")
+        await a.syncRound(); await b.syncRound()
+        await bb.selectNote(id)
+        let hash = String(image.dropFirst("![](wm-img://".count).dropLast())
+        #expect(await b.image(hash) != nil && b.imageCache.object(forKey: hash as NSString) != nil)
+        bb.panel = .image(hash)
+        await b.audio.toggle(hash: audio)
+        #expect(b.audio.current == audio && bb.openNote != nil)
+
+        _ = try await a.setUpLock(password: password, hint: nil, vaultRecoveryKey: nil)
+        try await a.lockNote(id)
+        await a.syncRound(); await b.syncRound()
+        await b.refresh()   // what the listener does after the round
+        await bb.flush()
+        #expect(b.lockedAway.contains(id))
+        #expect(bb.openNote == nil && bb.latestText(for: id) == nil && bb.panel == nil)
+        #expect(b.imageCache.object(forKey: hash as NSString) == nil && b.audio.current == nil)
+    }
+
+    /// Two lock passwords, one held: the other's note is locked here, and opens from itself.
+    @Test func aNoteOfTheKeyNotHeldIsLockedAndUnlocksFromItsPlaceholder() async throws {
+        let (a, b) = try await syncedPair()
+        _ = try await a.setUpLock(password: password, hint: nil, vaultRecoveryKey: nil)
+        _ = try await b.setUpLock(password: "battery staple", hint: nil, vaultRecoveryKey: nil)
+        let bb = Browser(library: b)
+        let id = try await note(bb, "the other key's words")
+        try await b.lockNote(id)
+        await b.syncRound(); await a.syncRound()
+        let ab = Browser(library: a)
+        await ab.selectNote(id)
+        #expect(a.lock.unlocked && a.lockedAway.contains(id) && ab.openNote == nil)
+        await ab.removeLockFromSelectedNote()
+        #expect(ab.lockSheet == .unlock && isLocked(a, id))
+        try await a.unlock(password: "battery staple")
+        await ab.lockSheetDone(true)
+        #expect(!a.lockedAway.contains(id) && !isLocked(a, id))
+        #expect(ab.openNote?.body == "the other key's words")   // opened again after the unlock
+    }
+
+    @Test func oneTouchIDPromptForMany() async throws {
+        let gate = FakeBiometricGate(available: true, result: true)
+        let lib = Library(defaults: suite(), notifications: FakeNotificationCenter(auth: .allowed),
+                          biometrics: gate, lockKeychain: MemoryLockKeychain())
+        await lib.open(dataDir: tempVault(), keychain: false)
+        await lib.setTouchID(true)
+        _ = try await lib.setUpLock(password: password, hint: nil, vaultRecoveryKey: nil)
+        await lib.lockNow()
+        async let one = lib.unlockWithBiometrics()
+        async let two = lib.unlockWithBiometrics()
+        #expect(await (one, two) == (true, true))
+        #expect(gate.calls == 1 && lib.lock.unlocked)
+    }
+
     @Test func quittingSaysWhatIsntSaved() async throws {
         let lib = await library()
         let b = Browser(library: lib)

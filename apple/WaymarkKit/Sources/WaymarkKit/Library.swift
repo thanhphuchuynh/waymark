@@ -20,6 +20,8 @@ public final class Library {
     public private(set) var saveError: String?
     public private(set) var lastError: String?
     public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
+    /// Locked notes no held key opens: shown locked, and nothing of them is kept.
+    public private(set) var lockedAway: Set<String> = []
     public private(set) var agentsSeePersonal = false
     /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
     public private(set) var useTouchID: Bool {
@@ -48,6 +50,8 @@ public final class Library {
     @ObservationIgnored private var browsers: [WeakBrowser] = []
     /// Notes being locked: no recording starts in them.
     @ObservationIgnored var locking: Set<String> = []
+    /// The Touch ID prompt showing: other asks wait for its answer instead of a second prompt.
+    @ObservationIgnored var biometricUnlock: Task<Bool, Never>?
     @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
     @ObservationIgnored private var reopening = false
     /// Refreshes when the next reminder fires or the day changes, so the lists move along.
@@ -197,18 +201,22 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal())
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
             }
-            let was = lock.unlocked
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal) = r
-            // Locked (idle, Lock Now): what was decrypted for showing and playing goes too.
-            if was && !lock.unlocked {
+            let wasAway = lockedAway
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
+            // what was decrypted of them for showing and playing goes too.
+            let away = lockedAway.subtracting(wasAway), back = wasAway.subtracting(lockedAway)
+            if !away.isEmpty {
+                // ponytail: every image, not just theirs; the cache refills as images show.
                 imageCache.removeAllObjects()
-                audio.stopIfLocked()
+                let open = openNotes.filter { away.contains($0.meta.id) }
+                audio.stop { hash in open.contains { $0.body.contains(hash) } }
+                if !lock.unlocked { audio.stopIfLocked() }
                 for w in browsers { w.browser?.dropLockedText() }
-            } else if !was && lock.unlocked {
-                for w in browsers { w.browser?.saveKeptText() }
             }
+            for w in browsers where !back.isEmpty { await w.browser?.keysBack(back) }
             keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
             if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
@@ -331,7 +339,7 @@ public final class Library {
 
     /// Typing a lock kept from being saved is said in `saveError` until it is.
     func keepUnsavedError() {
-        guard !lock.unlocked, browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
+        guard browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
         saveError = saveError ?? "Typing in a locked note isn't saved yet. Unlock to save it."
     }
 
