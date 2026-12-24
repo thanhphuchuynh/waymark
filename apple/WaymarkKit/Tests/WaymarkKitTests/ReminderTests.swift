@@ -409,28 +409,62 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
 
     // MARK: Mac app
 
-    @Test func dueFormLeavesAnUnchangedToggleAlone() async throws {
-        let made = Reminder(gen: "g", at: "2026-12-26T09:00", zone: "UTC", repeat: .none, message: nil, fromDue: true)
-        let hand = Reminder(gen: "h", at: "2026-12-26T18:00", zone: "UTC", repeat: .none, message: nil, fromDue: false)
-        #expect(DueForm.remindChoice(toggle: true, reminder: made) == nil)   // re-saved: keeps it, and its Done
-        #expect(DueForm.remindChoice(toggle: false, reminder: made) == false)
-        #expect(DueForm.remindChoice(toggle: true, reminder: nil) == true)   // nothing to keep: the toggle makes it
-        #expect(DueForm.remindChoice(toggle: false, reminder: hand) == nil)
-        #expect(DueForm.remindChoice(toggle: true, reminder: hand) == true)
+    private static let made = Reminder(gen: "g", at: "2026-12-26T09:00", zone: "UTC", repeat: .none, message: nil, fromDue: true)
+    private static let hand = Reminder(gen: "h", at: "2026-12-26T18:00", zone: "UTC", repeat: .none, message: nil, fromDue: false)
 
+    @Test func dueFormStartsFromSavedChoice() {
+        // A due date: whether a reminder made from it exists.
+        #expect(DueForm.toggleStartsOn(due: "2026-12-26", reminder: Self.made))
+        #expect(!DueForm.toggleStartsOn(due: "2026-12-26", reminder: nil))   // saved with the toggle off
+        #expect(!DueForm.toggleStartsOn(due: "2026-12-26", reminder: Self.hand))
+        // No due date: on, unless a hand-set reminder.
+        #expect(DueForm.toggleStartsOn(due: nil, reminder: nil))
+        #expect(!DueForm.toggleStartsOn(due: nil, reminder: Self.hand))
+    }
+
+    @Test func untouchedToggleOnExistingDueSendsNil() async throws {
+        let due = "2026-12-26"
+        for r in [Self.made, Self.hand, nil] as [Reminder?] {
+            let start = DueForm.toggleStartsOn(due: due, reminder: r)
+            #expect(DueForm.remindChoice(toggle: start, due: due, reminder: r) == nil)
+            #expect(DueForm.remindChoice(toggle: !start, due: due, reminder: r) == !start)
+        }
+
+        // Re-saving unchanged keeps the reminder made from the due date, and its Done.
         let center = FakeNotificationCenter(auth: .allowed)
         let lib = await reminderLibrary(center)
         let id = try await note(lib, "Due yesterday")
         let yesterday = Calendar.current.dateComponents([.year, .month, .day], from: .now.addingTimeInterval(-86400))
-        await lib.setDue(id: id, date: yesterday, remind: DueForm.remindChoice(toggle: true, reminder: nil))
+        await lib.setDue(id: id, date: yesterday, remind: true)
         let key = try #require(summary(lib, id)?.reminder?.dueKey)
         await lib.markDone(id: id, key: key)
-        #expect(summary(lib, id)?.reminder == nil)
-        // The panel opened again and saved as it was: the Done occurrence stays Done.
-        let r = try #require(summary(lib, id)?.meta.reminder)
-        await lib.setDue(id: id, date: yesterday, remind: DueForm.remindChoice(toggle: true, reminder: r))
+        let m = try #require(summary(lib, id)?.meta)
+        let r = try #require(m.reminder)
+        let start = DueForm.toggleStartsOn(due: m.due, reminder: r)
+        await lib.setDue(id: id, date: yesterday, remind: DueForm.remindChoice(toggle: start, due: m.due, reminder: r))
         #expect(summary(lib, id)?.reminder == nil)
         #expect(summary(lib, id)?.meta.reminder?.gen == r.gen)
+
+        // A due date saved with the toggle off stays without a reminder.
+        let off = try await note(lib, "Due, no reminder")
+        await lib.setDue(id: off, date: yesterday, remind: false)
+        let mo = try #require(summary(lib, off)?.meta)
+        let so = DueForm.toggleStartsOn(due: mo.due, reminder: mo.reminder)
+        await lib.setDue(id: off, date: yesterday, remind: DueForm.remindChoice(toggle: so, due: mo.due, reminder: mo.reminder))
+        #expect(summary(lib, off)?.meta.reminder == nil)
+    }
+
+    @Test func newDueWithToggleOnCreatesReminder() async throws {
+        #expect(DueForm.remindChoice(toggle: true, due: nil, reminder: nil) == true)
+        #expect(DueForm.remindChoice(toggle: false, due: nil, reminder: Self.hand) == false)   // a no-op for a hand-set one
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "New due date")
+        let tomorrow = Calendar.current.dateComponents([.year, .month, .day], from: .now.addingTimeInterval(86400))
+        let start = DueForm.toggleStartsOn(due: nil, reminder: nil)
+        await lib.setDue(id: id, date: tomorrow, remind: DueForm.remindChoice(toggle: start, due: nil, reminder: nil))
+        let r = try #require(summary(lib, id)?.meta.reminder)
+        #expect(r.fromDue && r.at.hasSuffix("T09:00"))
     }
 
     @Test func actionBeforeTheVaultOpensIsKept() async throws {
