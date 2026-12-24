@@ -4,6 +4,8 @@ import WaymarkKit
 /// Title, two lines of text, then the date and marks.
 struct NoteRow: View {
     let note: NoteSummary
+    /// The Reminders list: where the note lives.
+    var notebook: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -28,8 +30,15 @@ struct NoteRow: View {
                     Label("Agent", systemImage: "sparkle").font(.caption2.weight(.semibold)).foregroundStyle(agentAmber)
                         .accessibilityLabel("Changed by an agent")
                 }
+                if let notebook { Text(notebook) }
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if note.reminder != nil || note.meta.due != nil {
+                HStack(spacing: 4) {
+                    if note.reminder != nil { ReminderChip(note: note) }
+                    DueChip(note: note)
+                }
+            }
         }
         .padding(.vertical, 2)
     }

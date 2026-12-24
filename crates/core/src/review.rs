@@ -1,7 +1,7 @@
 //! Show changes / Undo agent edit: what the agent's unreviewed edits did to a note's text.
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, NoteMeta, Result, Vault, now_ms};
+use crate::{Error, NoteMeta, Reminder, Result, Vault, now_ms};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +23,35 @@ pub enum UndoCheck {
     Ready,
     UserEditedSince,
     NothingToUndo,
+}
+
+/// An unreviewed agent change to a note's due date or reminder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentMetaChange {
+    ReminderSet(Reminder),
+    ReminderRemoved,
+    DueSet(String),
+    DueRemoved,
+}
+
+/// `current` with the agents' changes to one field taken back, newest first. It stops at the
+/// first value an agent didn't leave there: the user set that one, so it stays.
+fn unwind<T: PartialEq + Clone>(
+    current: &T,
+    edits: &[(NoteMeta, NoteMeta)],
+    field: fn(&NoteMeta) -> &T,
+) -> T {
+    let mut value = current.clone();
+    for (before, after) in edits.iter().rev() {
+        if field(before) == field(after) {
+            continue;
+        }
+        if *field(after) != value {
+            break;
+        }
+        value = field(before).clone();
+    }
+    value
 }
 
 const REFUSED: &str = "You've edited these lines since; undo them by hand.";
@@ -129,6 +158,47 @@ impl Vault {
         Ok(Some(text))
     }
 
+    /// The current meta, and what the reminder and due date were before the agent changes that
+    /// still stand (equal to the current value when there are none).
+    fn without_agent_meta(
+        &mut self,
+        id: &str,
+    ) -> Result<(NoteMeta, Option<Reminder>, Option<String>)> {
+        let doc = self.doc(id)?;
+        let edits = doc
+            .agent_edits()
+            .iter()
+            .map(|e| Ok((doc.meta_at(&e.before)?, doc.meta_at(&e.after)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let meta = doc.meta();
+        let reminder = unwind(&meta.reminder, &edits, |m| &m.reminder);
+        let due = unwind(&meta.due, &edits, |m| &m.due);
+        Ok((meta, reminder, due))
+    }
+
+    /// The due date and reminder changes to review; none for a note an agent created.
+    pub fn agent_meta_changes(&mut self, id: &str) -> Result<Vec<AgentMetaChange>> {
+        if self
+            .agent_edits(id)?
+            .first()
+            .is_none_or(|e| e.before.is_empty())
+        {
+            return Ok(vec![]);
+        }
+        let (meta, old_reminder, old_due) = self.without_agent_meta(id)?;
+        let reminder = (old_reminder != meta.reminder).then(|| {
+            meta.reminder.map_or(
+                AgentMetaChange::ReminderRemoved,
+                AgentMetaChange::ReminderSet,
+            )
+        });
+        let due = (old_due != meta.due).then(|| {
+            meta.due
+                .map_or(AgentMetaChange::DueRemoved, AgentMetaChange::DueSet)
+        });
+        Ok(reminder.into_iter().chain(due).collect())
+    }
+
     /// The agent's unreviewed changes as lines, with one unchanged line around each change.
     pub fn agent_changes(&mut self, id: &str) -> Result<Vec<DiffLine>> {
         let edits = self.agent_edits(id)?;
@@ -194,7 +264,7 @@ impl Vault {
         })
     }
 
-    /// Takes back the agents' unreviewed text changes, keeping the user's edits. A note an
+    /// Takes back the agents' unreviewed text, due date and reminder changes, keeping the user's edits. A note an
     /// agent created that holds nothing of the user's goes to Trash.
     pub fn undo_agent_edit(&mut self, id: &str) -> Result<NoteMeta> {
         if self.agent_edits(id)?.is_empty() {
@@ -204,7 +274,15 @@ impl Vault {
             return Err(Error::Invalid(REFUSED.into()));
         };
         let created = self.agent_edits(id)?[0].before.is_empty();
+        let (meta, reminder, due) = self.without_agent_meta(id)?;
         let doc = self.doc(id)?;
+        // A note in Trash gets no reminder back.
+        if reminder != meta.reminder && !meta.trashed {
+            doc.set_reminder(reminder.as_ref(), now_ms());
+        }
+        if due != meta.due {
+            doc.set_due(due.as_deref(), now_ms());
+        }
         doc.set_body(&text, now_ms());
         doc.review_agent_edits();
         if created && text.trim().is_empty() {

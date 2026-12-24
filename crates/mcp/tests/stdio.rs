@@ -53,7 +53,7 @@ fn agent_session_over_stdio() {
     assert_eq!(out[0]["id"], 1);
     assert_eq!(out[0]["result"]["serverInfo"]["name"], "waymark");
     assert!(out[0]["result"]["capabilities"]["tools"].is_object());
-    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 10);
     assert!(text(&out[2]).starts_with("Created note"));
     assert!(text(&out[3]).contains("From the agent"));
     assert_eq!(out[4]["result"]["isError"], true);

@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use tauri::State;
 use waymark_core::{
-    MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, TagDef, TextChange, Vault,
+    MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, Repeat, TagDef, TextChange, Vault,
 };
 
 pub type VaultState = std::sync::Arc<Mutex<Vault>>;
@@ -97,6 +97,57 @@ pub fn set_title(v: State<VaultState>, id: String, title: String) -> Res<NoteMet
 pub fn update_meta(v: State<VaultState>, id: String, patch: MetaPatch) -> Res<NoteMeta> {
     with(&v, |v| {
         v.update_meta(&id, &patch).and_then(|m| accept(v, &id, m))
+    })
+}
+
+#[tauri::command(async)]
+pub fn set_reminder(
+    v: State<VaultState>,
+    id: String,
+    at: String,
+    zone: String,
+    repeat: Repeat,
+    message: Option<String>,
+) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.set_reminder(&id, &at, &zone, repeat, message.as_deref())
+            .and_then(|m| accept(v, &id, m))
+    })
+}
+
+#[tauri::command(async)]
+pub fn clear_reminder(v: State<VaultState>, id: String) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.clear_reminder(&id).and_then(|m| accept(v, &id, m))
+    })
+}
+
+#[tauri::command(async)]
+pub fn mark_reminder_done(v: State<VaultState>, id: String, key: String) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.mark_reminder_done(&id, &key)
+            .and_then(|m| accept(v, &id, m))
+    })
+}
+
+#[tauri::command(async)]
+pub fn snooze_reminder(v: State<VaultState>, id: String, until: i64) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.snooze_reminder(&id, until)
+            .and_then(|m| accept(v, &id, m))
+    })
+}
+
+#[tauri::command(async)]
+pub fn set_due(
+    v: State<VaultState>,
+    id: String,
+    due: Option<String>,
+    remind: Option<bool>,
+) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.set_due(&id, due.as_deref(), remind)
+            .and_then(|m| accept(v, &id, m))
     })
 }
 

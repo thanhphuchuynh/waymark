@@ -21,6 +21,12 @@ public final class Library {
     public private(set) var lastError: String?
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
+    /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
+    public var openReminders = false
+    /// The user turned Waymark's notifications off: reminders still show in the list.
+    public internal(set) var notificationsOff = false
+    /// Schedules reminder notifications. The app calls `reminders.start()` at launch.
+    @ObservationIgnored public let reminders: ReminderScheduler
     /// Runs after each successful refresh (the app keeps Spotlight current from it).
     @ObservationIgnored public var onRefresh: (@MainActor () -> Void)?
 
@@ -32,6 +38,8 @@ public final class Library {
     @ObservationIgnored private var browsers: [WeakBrowser] = []
     @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
     @ObservationIgnored private var reopening = false
+    /// Refreshes when the next reminder fires or the day changes, so the lists move along.
+    @ObservationIgnored private var wake: Task<Void, Never>?
     /// Background saves under way (`SyncRunner`): no round starts, it would hold the save up.
     @ObservationIgnored var goingToBackground = 0
     @ObservationIgnored let imageCache = NSCache<NSString, NSData>()
@@ -49,11 +57,29 @@ public final class Library {
     /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
     @ObservationIgnored public private(set) lazy var mediaText = MediaTextQueue(library: self, transcriber: transcriber)
 
-    public init(defaults: UserDefaults = .standard) {
+    /// `notifications`: the system center unless given (tests and UI tests pass a fake).
+    public init(defaults: UserDefaults = .standard, notifications: (any NotificationCenterClient)? = nil) {
         self.defaults = defaults
         relay = Relay()
         listener = relay
+        reminders = ReminderScheduler(center: notifications ?? SystemNotificationCenter(), defaults: defaults)
         relay.library = self
+        reminders.library = self
+        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.timeZoneChanged() }
+        }
+    }
+
+    /// "Today" in the core follows the device's zone.
+    private func sendTimeZone() async {
+        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { report(error) }
+    }
+
+    private func timeZoneChanged() async {
+        NSTimeZone.resetSystemTimeZone()
+        guard store != nil else { return }
+        await sendTimeZone()
+        await refresh()
     }
 
     public func open(dataDir: URL, keychain: Bool, options: SessionOptions? = nil) async {
@@ -76,8 +102,12 @@ public final class Library {
         let listener = self.listener
         // Opening can wait up to 5 s for the vault lock: never on the main thread.
         store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
+        await sendTimeZone()
         await refresh()
+        await reminders.applyQueued()
     }
+
+    var isOpen: Bool { store != nil }
 
     /// Opens the vault again with new options, keeping the phase: the iPhone saves a new device
     /// name just before signing in, and the runtime reads it only when the vault opens.
@@ -135,12 +165,15 @@ public final class Library {
             // Notes arrived (an agent, sync): the welcome screen has done its job.
             if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
             onRefresh?()
+            await reminders.reconcile()
+            scheduleWake()
         } catch {
             lastError = String(describing: error)
         }
     }
 
     public func count(_ item: SidebarItem) -> Int {
+        if item == .reminders { return allNotes.filter { !$0.meta.trashed && $0.reminder != nil }.count }
         let ids: Set<String> = if case .notebook(let id) = item { descendantIds(of: id, in: notebooks) } else { [] }
         return allNotes.filter { matches($0.meta, item, descendants: ids) }.count
     }
@@ -314,5 +347,71 @@ extension Library {
     /// The newest untrashed notes, for the menu bar.
     public func recentNotes(_ n: Int) -> [NoteSummary] {
         Array(allNotes.filter { !$0.meta.trashed }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
+    }
+}
+
+// MARK: Reminders and due dates
+
+extension Library {
+    /// `at` is stored as wall-clock time in the device's zone, with that zone.
+    public func setReminder(id: String, at: Date, repeat rep: Repeat, message: String?) async {
+        _ = await reminders.ensurePermission()
+        let zone = TimeZone.current
+        await metaAction(id) { _ = try $0.setReminder(id: id, at: localTime(at, in: zone), zone: zone.identifier, repeat: rep, message: message) }
+    }
+
+    public func clearReminder(id: String) async { await metaAction(id) { _ = try $0.clearReminder(id: id) } }
+    public func markDone(id: String, key: String) async { await metaAction(id) { _ = try $0.markReminderDone(id: id, key: key) } }
+    public func snooze(id: String, until: Date) async {
+        await metaAction(id) { _ = try $0.snoozeReminder(id: id, untilMs: Int64(until.timeIntervalSince1970 * 1000)) }
+    }
+
+    /// `date` nil removes it. `remind`: true reminds at 09:00 that day, false drops that
+    /// reminder, nil moves it along with the date.
+    public func setDue(id: String, date: DateComponents?, remind: Bool?) async {
+        if remind == true { _ = await reminders.ensurePermission() }
+        let due = date.map { String(format: "%04d-%02d-%02d", $0.year ?? 0, $0.month ?? 0, $0.day ?? 0) }
+        await metaAction(id) { _ = try $0.setDue(id: id, due: due, remind: remind) }
+    }
+
+    /// `act`, then windows showing the note pick up its new details.
+    private func metaAction(_ id: String, _ body: @Sendable (Session) throws -> Void) async {
+        await act(body)
+        await noteReplaced(id)
+    }
+
+    /// Overdue (oldest first), Today and Upcoming (soonest first); empty groups left out.
+    public func reminderGroups() -> [(ReminderBucket, [NoteSummary])] {
+        let live = allNotes.filter { !$0.meta.trashed && $0.reminder != nil }
+        func when(_ n: NoteSummary, due: Bool) -> Int64 {
+            let v = n.reminder!
+            return (due ? v.dueAt ?? v.nextAt : v.nextAt ?? v.dueAt) ?? .max
+        }
+        return [ReminderBucket.overdue, .today, .upcoming].compactMap { b in
+            let n = live.filter { $0.reminder?.bucket == b }.sorted { when($0, due: b == .overdue) < when($1, due: b == .overdue) }
+            return n.isEmpty ? nil : (b, n)
+        }
+    }
+
+    /// The sidebar badge: overdue plus today's, red when anything is overdue.
+    public var reminderBadge: (count: Int, overdue: Bool) {
+        let buckets = allNotes.filter { !$0.meta.trashed }.compactMap { $0.reminder?.bucket }
+        return (buckets.filter { $0 != .upcoming }.count, buckets.contains(.overdue))
+    }
+
+    /// Sleeps until the earliest next occurrence or midnight, whichever comes first, then refreshes.
+    func scheduleWake() {
+        wake?.cancel()
+        let now = Date.now
+        let cal = Calendar.current
+        let midnight = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now))!
+        let next = allNotes.filter { !$0.meta.trashed }.compactMap { $0.reminder?.nextAt }.min().map { instant(ms: $0) }
+        let at = min(next ?? midnight, midnight)
+        wake = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(1, at.timeIntervalSince(now) + 1)))
+            guard !Task.isCancelled else { return }
+            self?.wake = nil
+            await self?.refresh()
+        }
     }
 }

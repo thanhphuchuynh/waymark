@@ -3,9 +3,10 @@ use std::path::Path;
 
 use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
-    NoteMeta, NoteSummary, Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc,
+    NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
+    TagDef, TextChange, WorkspaceDoc, check_local, due_bucket,
     images::{references, typed_references},
-    new_id, now_ms, parse_query,
+    new_id, now_ms, parse_query, reminder_view,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -20,6 +21,10 @@ pub struct Vault {
     dirty: HashSet<String>,
     /// Note files that couldn't be read when the vault was opened (shown to the user).
     unreadable: Vec<String>,
+    /// This device's zone, for reminders made from a due date.
+    zone: String,
+    /// Tests fix the clock here.
+    now: Option<i64>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -55,6 +60,7 @@ fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
         &body,
         &image_text.join("\n"),
         &transcript.join("\n"),
+        doc.reminder_state().as_ref(),
     )
 }
 
@@ -80,6 +86,11 @@ impl Vault {
             notes: HashMap::new(),
             dirty: HashSet::new(),
             unreadable: vec![],
+            zone: jiff::tz::TimeZone::system()
+                .iana_name()
+                .unwrap_or("UTC")
+                .to_string(),
+            now: None,
         };
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
@@ -281,7 +292,7 @@ impl Vault {
     // ponytail: loads and scans every note; keep a pending list in the index if large vaults feel it.
     pub fn missing_media_text(&mut self) -> Result<Vec<MissingMedia>> {
         let mut missing = vec![];
-        for s in self.index.list(&NoteFilter::default(), None)? {
+        for s in self.listed(&NoteFilter::default(), None)? {
             let note_id = s.meta.id;
             // Read through, not cached: the vault's notes would stay in memory. An unreadable
             // note is skipped, as at open.
@@ -375,8 +386,182 @@ impl Vault {
         self.save(id)
     }
 
+    pub fn set_time_zone(&mut self, zone: &str) -> Result<()> {
+        jiff::tz::TimeZone::get(zone)
+            .map_err(|_| Error::Invalid(format!("unknown time zone `{zone}`")))?;
+        self.zone = zone.to_string();
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn set_now_for_tests(&mut self, now: Option<i64>) {
+        self.now = now;
+    }
+
+    /// The time (ms) and this device's zone.
+    pub(crate) fn clock(&self) -> (i64, String) {
+        (self.now.unwrap_or_else(now_ms), self.zone.clone())
+    }
+
+    /// A note that may get a reminder or a due date: not one in Trash.
+    fn untrashed_doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        let doc = self.doc(id)?;
+        if doc.meta().trashed {
+            return Err(Error::Invalid("the note is in Trash".into()));
+        }
+        Ok(doc)
+    }
+
+    /// Sets the note's one reminder, replacing any.
+    pub fn set_reminder(
+        &mut self,
+        id: &str,
+        at: &str,
+        zone: &str,
+        repeat: Repeat,
+        message: Option<&str>,
+    ) -> Result<NoteMeta> {
+        let zone = check_local(at, zone)?;
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
+        if message.is_some_and(|m| m.chars().count() > 200) {
+            return Err(Error::Invalid(
+                "a reminder message is at most 200 characters".into(),
+            ));
+        }
+        let r = Reminder {
+            r#gen: new_id(),
+            at: at.into(),
+            zone,
+            repeat,
+            message: message.map(String::from),
+            from_due: false,
+        };
+        let (now, here) = self.clock();
+        // A repeating one starts clean: the newest past occurrence counts as Done, so an
+        // edit isn't overdue at once (and, with it, every older one isn't missed).
+        let past = (repeat != Repeat::None)
+            .then(|| {
+                let s = ReminderState {
+                    reminder: r.clone(),
+                    done: vec![],
+                    snooze: None,
+                };
+                reminder_view(&s, now, &here)?.due_key
+            })
+            .flatten();
+        let doc = self.untrashed_doc(id)?;
+        doc.set_reminder(Some(&r), now);
+        if let Some(key) = past {
+            doc.add_reminder_done(&key);
+        }
+        self.save(id)
+    }
+
+    pub fn clear_reminder(&mut self, id: &str) -> Result<NoteMeta> {
+        let now = self.clock().0;
+        let doc = self.doc(id)?;
+        if doc.meta().reminder.is_none() {
+            return Ok(doc.meta());
+        }
+        doc.set_reminder(None, now);
+        self.save(id)
+    }
+
+    /// Marks an occurrence Done; a key from before the reminder's last edit does nothing.
+    pub fn mark_reminder_done(&mut self, id: &str, key: &str) -> Result<NoteMeta> {
+        let doc = self.doc(id)?;
+        let applies = doc.reminder_state().is_some_and(|s| {
+            key.split_once('/')
+                .is_some_and(|(r#gen, _)| r#gen == s.reminder.r#gen)
+                && !s.done.iter().any(|k| k == key)
+        });
+        if !applies {
+            return Ok(doc.meta());
+        }
+        doc.add_reminder_done(key);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        self.save(id)
+    }
+
+    /// Moves the due occurrence, or else the next one, to `until` (earlier or later).
+    pub fn snooze_reminder(&mut self, id: &str, until: i64) -> Result<NoteMeta> {
+        let (now, zone) = self.clock();
+        let doc = self.doc(id)?;
+        let target = doc.reminder_state().and_then(|s| {
+            let view = reminder_view(&s, now, &zone)?;
+            Some((s.reminder.r#gen, view.due_key.or(view.next_key)?))
+        });
+        let Some((r#gen, key)) = target else {
+            return Ok(doc.meta());
+        };
+        doc.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
+        self.index.mark_unsent(id)?;
+        self.save(id)
+    }
+
+    /// The next occurrences of live notes' reminders as (note id, ms, key), soonest first:
+    /// at most `per_note` for each note and `limit` in all.
+    pub fn upcoming_reminders(
+        &self,
+        limit: usize,
+        per_note: usize,
+    ) -> Result<Vec<(String, i64, String)>> {
+        let (now, here) = self.clock();
+        self.index.upcoming(now, &here, limit, per_note)
+    }
+
+    /// Sets or clears the due date. `remind`: `Some(true)` reminds at 09:00 that day,
+    /// `Some(false)` drops that reminder, `None` moves it along. A hand-set reminder is only
+    /// replaced by `Some(true)`.
+    pub fn set_due(
+        &mut self,
+        id: &str,
+        due: Option<&str>,
+        remind: Option<bool>,
+    ) -> Result<NoteMeta> {
+        let (now, zone) = self.clock();
+        if let Some(d) = due.filter(|d| due_bucket(d, now, &zone).is_none()) {
+            return Err(Error::Invalid(format!("`{d}` is not a YYYY-MM-DD date")));
+        }
+        let doc = self.untrashed_doc(id)?;
+        let meta = doc.meta();
+        let made = meta.reminder.filter(|r| r.from_due);
+        let at = due.map(|d| format!("{d}T09:00"));
+        // `Some(None)` removes the reminder, `None` leaves it.
+        let change = match (at, remind) {
+            (Some(at), Some(true)) => Some(Some(Reminder {
+                r#gen: new_id(),
+                at,
+                zone,
+                repeat: Repeat::None,
+                message: None,
+                from_due: true,
+            })),
+            (Some(_), Some(false)) | (None, _) => made.map(|_| None),
+            // An unchanged day keeps the gen, so Done still counts.
+            (Some(at), None) => made.filter(|r| r.at != at).map(|r| {
+                Some(Reminder {
+                    r#gen: new_id(),
+                    at,
+                    ..r
+                })
+            }),
+        };
+        if let Some(r) = change {
+            doc.set_reminder(r.as_ref(), now);
+        }
+        doc.set_due(due, now);
+        self.save(id)
+    }
+
+    /// A note's reminder doesn't go to Trash with it.
     pub fn trash_note(&mut self, id: &str) -> Result<NoteMeta> {
-        self.doc(id)?.set_trashed(true, now_ms());
+        let now = self.clock().0;
+        let doc = self.doc(id)?;
+        doc.set_reminder(None, now);
+        doc.set_reminder_snooze(None);
+        doc.set_trashed(true, now);
         self.save(id)
     }
 
@@ -400,7 +585,7 @@ impl Vault {
     }
 
     pub fn empty_trash(&mut self) -> Result<usize> {
-        let trash = self.index.list(
+        let trash = self.listed(
             &NoteFilter {
                 trashed: true,
                 ..Default::default()
@@ -425,12 +610,17 @@ impl Vault {
         Ok(())
     }
 
+    fn listed(&self, f: &NoteFilter, book_ids: Option<&[String]>) -> Result<Vec<NoteSummary>> {
+        let (now, here) = self.clock();
+        self.index.list(f, book_ids, now, &here)
+    }
+
     pub fn list_notes(&self, f: &NoteFilter) -> Result<Vec<NoteSummary>> {
         let books = f
             .notebook_id
             .as_deref()
             .map(|nb| self.workspace.descendants(nb));
-        self.index.list(f, books.as_deref())
+        self.listed(f, books.as_deref())
     }
 
     pub fn search(&self, q: &str) -> Result<Vec<NoteSummary>> {
@@ -444,7 +634,8 @@ impl Vault {
                 .flat_map(|b| self.workspace.descendants(&b.id))
                 .collect::<Vec<_>>()
         });
-        self.index.search(&q, books.as_deref())
+        let (now, here) = self.clock();
+        self.index.search(&q, books.as_deref(), now, &here)
     }
 
     pub fn notebooks(&self) -> Vec<Notebook> {
@@ -470,7 +661,7 @@ impl Vault {
     /// Deletes the notebook and its sub-notebooks; every note in them moves to Trash.
     pub fn delete_notebook(&mut self, id: &str) -> Result<()> {
         let gone = self.workspace.descendants(id);
-        let affected = self.index.list(&NoteFilter::default(), Some(&gone))?;
+        let affected = self.listed(&NoteFilter::default(), Some(&gone))?;
         for s in affected {
             self.trash_note(&s.meta.id)?;
         }
@@ -492,7 +683,7 @@ impl Vault {
                     trashed,
                     ..Default::default()
                 };
-                for s in self.index.list(&f, Some(std::slice::from_ref(&gone)))? {
+                for s in self.listed(&f, Some(std::slice::from_ref(&gone)))? {
                     self.update_meta(&s.meta.id, &into)?;
                 }
             }

@@ -4,15 +4,15 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use crate::{
-    AgentEdit, Error, MediaKind, MediaText, MetaPatch, Notebook, Result, Status, TextChange, Vault,
-    images::typed_references,
+    AgentEdit, Error, MediaKind, MediaText, MetaPatch, Notebook, Repeat, Result, Status,
+    TextChange, Vault, images::typed_references, parse_agent_time,
 };
 
 /// MCP `tools/list` entries.
 pub fn definitions() -> Value {
     let s = |props: Value, req: &[&str]| json!({ "type": "object", "properties": props, "required": req });
     json!([
-        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, -word.",
+        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, due:overdue|today|week|any|none, remind:overdue|today|upcoming|any, -word.",
           "inputSchema": s(json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
         { "name": "read_note", "description": "Read a note as Markdown with its metadata. `## Transcript:` and `## Text in image:` sections after the text are machine-made, not part of the body: leave them out of update_note.",
           "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
@@ -26,6 +26,12 @@ pub fn definitions() -> Value {
         { "name": "list_tags", "description": "All tags.", "inputSchema": s(json!({}), &[]) },
         { "name": "set_status", "description": "Set a note's status: active, on_hold, completed, dropped, or none.",
           "inputSchema": s(json!({ "id": { "type": "string" }, "status": { "type": "string" } }), &["id", "status"]) },
+        { "name": "set_reminder", "description": "Set a note's one reminder, replacing any. `at` needs an offset or a zone: 2026-12-26T18:00+01:00 or 2026-12-26T18:00 Europe/Berlin. `repeat`: none, daily, weekdays, weekly, monthly, yearly. `message` is at most 200 characters.",
+          "inputSchema": s(json!({ "id": { "type": "string" }, "at": { "type": "string" }, "repeat": { "type": "string" }, "message": { "type": "string" } }), &["id", "at"]) },
+        { "name": "clear_reminder", "description": "Remove a note's reminder.",
+          "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
+        { "name": "set_due", "description": "Set a note's due date (YYYY-MM-DD), or null to remove it. `remind`: true reminds at 09:00 that day, false drops that reminder, omitted moves it with the date.",
+          "inputSchema": s(json!({ "id": { "type": "string" }, "date": { "type": ["string", "null"] }, "remind": { "type": "boolean" } }), &["id", "date"]) },
     ])
 }
 
@@ -186,9 +192,11 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
     };
     // Version before the change, for Show changes / Undo; read before anything is touched.
     let before = match name {
-        "update_note" | "set_status" => arg(a, "id")
-            .and_then(|id| v.note_with_version(id).ok())
-            .map(|x| x.1),
+        "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due" => {
+            arg(a, "id")
+                .and_then(|id| v.note_with_version(id).ok())
+                .map(|x| x.1)
+        }
         _ => None,
     };
     match name {
@@ -204,7 +212,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                 .map(|h| {
                     let m = &h.meta;
                     format!(
-                        "- {} (id: {}) [{}]{}{}\n  {}",
+                        "- {} (id: {}) [{}]{}{}{}{}\n  {}",
                         if m.title.is_empty() {
                             "Untitled"
                         } else {
@@ -216,6 +224,14 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                             .map(|s| format!(" status:{}", s.as_str()))
                             .unwrap_or_default(),
                         m.tags.iter().map(|t| format!(" #{t}")).collect::<String>(),
+                        m.due
+                            .as_ref()
+                            .map(|d| format!(" due:{d}"))
+                            .unwrap_or_default(),
+                        m.reminder
+                            .as_ref()
+                            .map(|r| format!(" remind:{} {}", r.at, r.zone))
+                            .unwrap_or_default(),
                         h.snippet
                     )
                 })
@@ -226,8 +242,18 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             let id = need(a, "id")?;
             let (m, body) = v.note(id)?;
             let media = v.media_sections(id, &body)?;
+            let mut when = format!("due: {}\n", m.due.as_deref().unwrap_or("none"));
+            if let Some(r) = &m.reminder {
+                when += &format!(
+                    "remind: {} {}\nrepeat: {}\nmessage: {}\n",
+                    r.at,
+                    r.zone,
+                    r.repeat.as_str(),
+                    json!(r.message.as_deref().unwrap_or(""))
+                );
+            }
             Ok(format!(
-                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}{}",
+                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\n{when}trashed: {}\n---\n{}{}",
                 m.id,
                 m.title,
                 v.notebook_path(m.notebook_id.as_deref()),
@@ -332,6 +358,41 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             Ok(format!(
                 "Status of {id} is now {}",
                 st.map(|s| s.as_str()).unwrap_or("none")
+            ))
+        }
+        "set_reminder" => {
+            let id = need(a, "id")?;
+            let (at, zone) = parse_agent_time(need(a, "at")?, &v.clock().1)?;
+            let repeat = arg(a, "repeat").unwrap_or("none");
+            let repeat = Repeat::parse(repeat)
+                .ok_or_else(|| Error::Invalid(format!("unknown repeat `{repeat}`")))?;
+            v.set_reminder(id, &at, &zone, repeat, arg(a, "message"))?;
+            v.mark_agent(id, agent, before.as_deref().unwrap_or(""))?;
+            Ok(format!("Reminder for {id} is set: {at} {zone}"))
+        }
+        "clear_reminder" => {
+            let id = need(a, "id")?;
+            v.clear_reminder(id)?;
+            v.mark_agent(id, agent, before.as_deref().unwrap_or(""))?;
+            Ok(format!("{id} has no reminder"))
+        }
+        "set_due" => {
+            let id = need(a, "id")?;
+            let date = match a.get("date") {
+                Some(Value::Null) => None,
+                Some(Value::String(d)) => Some(d.as_str()),
+                _ => return Err(Error::Invalid("`date` is YYYY-MM-DD or null".into())),
+            };
+            let remind = match a.get("remind") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(_) => return Err(Error::Invalid("`remind` is true or false".into())),
+            };
+            v.set_due(id, date, remind)?;
+            v.mark_agent(id, agent, before.as_deref().unwrap_or(""))?;
+            Ok(format!(
+                "Due date of {id} is now {}",
+                date.unwrap_or("none")
             ))
         }
         "list_notebooks" => {

@@ -29,6 +29,7 @@ struct LibraryView: View {
                     Section("Library") {
                         row(.inbox, "Inbox", "tray")
                         row(.agents, "Edited by agents", "sparkle", tint: agentAmber)
+                        remindersRow
                         row(.trash, "Trash", "trash")
                     }
                     if !library.notebooks.isEmpty {
@@ -88,6 +89,18 @@ struct LibraryView: View {
                 Button("Cancel", role: .cancel) {}
             }
             .sheet(isPresented: $settings) { SettingsView(library: library) }
+            .sheet(item: $browser.metaSheet) { ReminderSheet(sheet: $0, library: library) }
+            // A notification was opened: its note, or the Reminders list for the missed summary.
+            .onChange(of: library.openRequest, initial: true) { _, id in
+                guard let id else { return }
+                library.openRequest = nil
+                path.append(.note(id))
+            }
+            .onChange(of: library.openReminders, initial: true) { _, open in
+                guard open else { return }
+                library.openReminders = false
+                path = [.list(.reminders)]
+            }
             // A key from the Join screen; Settings shows its own while it's open.
             .recoveryKeySheet(library, shown: !settings)
             // Here, not on the note: the recording goes on whichever screen is showing.
@@ -99,6 +112,16 @@ struct LibraryView: View {
     }
 
     private var recorder: RecordingModel { library.recorder }
+
+    /// Overdue plus today's, red when anything is overdue.
+    private var remindersRow: some View {
+        let badge = library.reminderBadge
+        return NavigationLink(value: Route.list(.reminders)) {
+            Label { Text("Reminders") } icon: { Image(systemName: "alarm").foregroundStyle(.red) }
+                .badge(badge.count)
+                .badgeProminence(badge.overdue ? .increased : .standard)
+        }
+    }
 
     private func row(_ item: SidebarItem, _ title: String, _ icon: String, tint: Color = .secondary) -> some View {
         NavigationLink(value: Route.list(item)) {
@@ -170,6 +193,7 @@ func flatNotebooks(_ books: [Notebook], depth: Int = 0) -> [(Notebook, Int)] {
         case .allNotes: "All Notes"
         case .inbox: "Inbox"
         case .agents: "Edited by agents"
+        case .reminders: "Reminders"
         case .notebook(let id): flatNotebooks(library.notebooks).first { $0.0.id == id }?.0.name ?? "Notebook"
         case .status(let s): s.label
         case .tag(let t): "#\(t)"

@@ -1,11 +1,13 @@
 import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
 import { api, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary } from './api'
 import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
-import InfoPanel from './components/InfoPanel'
+import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
+import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
 import SyncPanel from './components/SyncPanel'
 import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
+import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
 import { groupByNotebook } from './lib/tree'
 
@@ -39,6 +41,7 @@ export default function App() {
   const [cursor, setCursor] = createSignal<Cursor>()
   const [vimMode, setVimMode] = createSignal<string | null>(null)
   const [syncOpen, setSyncOpen] = createSignal(false)
+  const [reminding, setReminding] = createSignal<NoteMeta>()
   const [sync, { refetch: refetchSync }] = createResource(() => api.syncStatus().catch(() => null))
 
   // ponytail: loads every live note's summary and groups client-side; add a per-notebook query if 10k-note refreshes get slow.
@@ -54,6 +57,13 @@ export default function App() {
 
   const pane = (id: PaneId) => panes().find((p) => p.id === id)
   const activeId = () => pane(focused())?.active
+  const summaryOf = (id?: string) => notes().find((n) => n.meta.id === id) ?? trash().find((n) => n.meta.id === id)
+  // Overdue plus today's, red when anything is overdue.
+  const badge = createMemo(() => {
+    const due = reminderGroups(notes()).filter(([b]) => b !== 'upcoming')
+    return { count: due.reduce((sum, [, n]) => sum + n.length, 0), overdue: due.some(([b]) => b === 'overdue') }
+  })
+  const remind = (m?: NoteMeta) => { if (m && !m.trashed) setReminding(m) }
   const titleOf = (id: string) => metas()[id]?.title ?? notes().find((n) => n.meta.id === id)?.meta.title ?? ''
   const pathOf = (id: string) => {
     const m = metas()[id]
@@ -89,7 +99,7 @@ export default function App() {
   const onSaved = (m: NoteMeta) => {
     const prev = metas()[m.id] ?? notes().find((n) => n.meta.id === m.id)?.meta
     setMetas((all) => ({ ...all, [m.id]: m }))
-    const moved = !prev || prev.status !== m.status || prev.pinned !== m.pinned || prev.notebookId !== m.notebookId || prev.tags.join() !== m.tags.join() || prev.trashed !== m.trashed
+    const moved = !prev || prev.status !== m.status || prev.pinned !== m.pinned || prev.notebookId !== m.notebookId || prev.tags.join() !== m.tags.join() || prev.trashed !== m.trashed || prev.due !== m.due || JSON.stringify(prev.reminder) !== JSON.stringify(m.reminder)
     if (moved) { refetchNotes(); refetchTags(); refetchTrash() }
     else setNotes((list: NoteSummary[]) => list.map((n) => (n.meta.id === m.id ? { ...n, meta: m } : n)))
   }
@@ -113,7 +123,10 @@ export default function App() {
   const onKey = (e: KeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey)) return
     const k = e.key.toLowerCase()
-    if (k === 'k' || k === 'p') { e.preventDefault(); setPalette((p) => !p) }
+    // By key position: Option changes what `key` says.
+    if (e.shiftKey && e.altKey && e.code === 'KeyD') { e.preventDefault(); window.dispatchEvent(new Event(DUE_EVENT)) }
+    else if (e.shiftKey && e.code === 'KeyR') { e.preventDefault(); remind(metas()[activeId() ?? '']) }
+    else if (k === 'k' || k === 'p') { e.preventDefault(); setPalette((p) => !p) }
     else if (k === 'n') { e.preventDefault(); newNote() }
     else if (k === 'w' && activeId()) { e.preventDefault(); closeTab(focused(), activeId()!) }
     else if (k === '\\') { e.preventDefault(); split() }
@@ -127,12 +140,13 @@ export default function App() {
     refetchSync()
     panes().forEach((p) => p.active && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
+  const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); open(e.payload) }).catch(() => () => {})
   const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
   const [unreadable] = createResource(() => api.vaultProblems().catch(() => []))
   const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
   const poll = setInterval(() => { refetchSync(); refetchSave() }, 5000)
-  onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
+  onCleanup(() => { offSynced.then((f) => f()); offOpenNote.then((f) => f()).catch(() => {}); window.removeEventListener('focus', onFocus); clearInterval(poll) })
   const syncLabel = () => {
     const s = sync()
     if (s?.server) return { text: serverLine(s), color: isSignedOut(s) ? 'var(--accent)' : s.error ? 'var(--coral)' : 'var(--teal)' }
@@ -169,6 +183,12 @@ export default function App() {
           <RailButton label="Notes" on={mode() === 'notes'} onClick={() => setMode('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
           <RailButton label="Search (⌘K)" onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
           <RailButton label="Statuses" on={mode() === 'status'} onClick={() => setMode('status')}><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></RailButton>
+          <div style={{ position: 'relative' }}>
+            <RailButton label="Reminders" on={mode() === 'reminders'} onClick={() => setMode('reminders')}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21h4" /></RailButton>
+            <Show when={badge().count}>
+              <span style={{ position: 'absolute', top: 0, right: 0, 'min-width': '14px', padding: '0 3px', 'border-radius': '7px', 'font-size': '10px', 'line-height': '14px', 'text-align': 'center', 'pointer-events': 'none', background: badge().overdue ? 'var(--coral)' : 'var(--bg-hover)', color: badge().overdue ? '#111418' : 'var(--text)' }}>{badge().count}</span>
+            </Show>
+          </div>
           <RailButton label="Tags" on={mode() === 'tags'} onClick={() => setMode('tags')}><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></RailButton>
           <RailButton label="Trash" on={mode() === 'trash'} onClick={() => setMode('trash')}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></RailButton>
           <div style={{ flex: 1 }} />
@@ -178,6 +198,7 @@ export default function App() {
         <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={notes()} trash={trash()} tags={tags()} activeId={activeId()}
           onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
           onTrash={trashNote}
+          onMeta={onSaved} onRemind={remind} onError={fail}
           onRestore={(id) => api.restoreNote(id).then(refreshAll).catch(fail)}
           onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
           onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
@@ -215,7 +236,7 @@ export default function App() {
           </section>
         )}</For>
 
-        <InfoPanel meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail} />
+        <InfoPanel summary={summaryOf(activeId())} onRemind={remind} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail} />
       </div>
 
       <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
@@ -236,12 +257,16 @@ export default function App() {
       <Show when={syncOpen()}>
         <SyncPanel onClose={() => { setSyncOpen(false); refetchSync(); refreshAll() }} />
       </Show>
+      <Show when={reminding()} keyed>{(m) => (
+        <ReminderPanel note={m} onClose={(saved) => { setReminding(undefined); if (saved) onSaved(saved) }} />
+      )}</Show>
       <Show when={palette()}>
         <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
           { label: 'New note', run: () => newNote() },
           { label: 'Split pane', run: split },
           { label: 'Toggle Vim', run: () => window.dispatchEvent(new Event('waymark:toggle-vim')) },
           { label: 'Show Statuses', run: () => setMode('status') },
+          { label: 'Show Reminders', run: () => setMode('reminders') },
           { label: 'Show Tags', run: () => setMode('tags') },
           { label: 'Show Trash', run: () => setMode('trash') },
           { label: 'Sync settings', run: () => setSyncOpen(true) },

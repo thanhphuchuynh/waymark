@@ -24,6 +24,10 @@ public final class Browser {
     public var sort: NoteSort {
         didSet { defaults.set(sort.rawValue, forKey: "sort") }
     }
+    /// Group by Due Date: the list shows `dueSections(visibleNotes)`.
+    public var groupByDue: Bool {
+        didSet { defaults.set(groupByDue, forKey: "groupByDue") }
+    }
     public private(set) var selectedNoteId: String?
     public private(set) var openNote: NoteWithVersion?
     public private(set) var pendingReload: Reload?
@@ -33,6 +37,8 @@ public final class Browser {
     public var showingChanges = false
     /// The Mac's import sheet (File › Import…).
     public var showingImport = false
+    /// The reminder or due date panel, for the note it names.
+    public var metaSheet: MetaSheet?
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -52,12 +58,15 @@ public final class Browser {
         self.library = library
         self.defaults = defaults
         sort = NoteSort(rawValue: defaults.string(forKey: "sort") ?? "") ?? .edited
+        groupByDue = defaults.bool(forKey: "groupByDue")
         library.register(self)
     }
 
     public var visibleNotes: [NoteSummary] {
         let ids: Set<String> = if case .notebook(let id) = selection { descendantIds(of: id, in: library.notebooks) } else { [] }
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            // In the order of its groups.
+            if selection == .reminders { return library.reminderGroups().flatMap(\.1) }
             return sorted(library.allNotes.filter { matches($0.meta, selection, descendants: ids) }, by: sort)
         }
         // Search results keep their ranking.
@@ -94,6 +103,7 @@ public final class Browser {
         case .notebook(let id): notebookName(id).map { " book:\"\($0)\"" } ?? ""
         case .tag(let t): " tag:\"\(t)\""
         case .status(let s): " status:" + (s == .onHold ? "on_hold" : "\(s)")
+        case .reminders: " remind:any"
         default: ""
         }
     }
@@ -335,4 +345,10 @@ public final class Browser {
         await selectNote(nil)
     }
     public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+}
+
+public enum MetaSheet: Hashable, Identifiable, Sendable {
+    case reminder(String), due(String)
+    public var id: Self { self }
+    public var noteId: String { switch self { case .reminder(let id), .due(let id): id } }
 }

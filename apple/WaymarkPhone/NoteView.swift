@@ -16,6 +16,7 @@ struct NoteView: View {
             if let note = browser.openNote, note.meta.id == id {
                 VStack(alignment: .leading, spacing: 0) {
                     TitleField(note: note, browser: browser)
+                    MetaChips(browser: browser, id: id)
                     if let r = browser.agentReview {
                         AgentBar(review: r) { browser.showingChanges = true }
                     }
@@ -77,6 +78,45 @@ private struct TitleField: View {
     }
 }
 
+/// The reminder and due date under the title: a tap edits, × removes. Read-only in the Trash.
+private struct MetaChips: View {
+    let browser: Browser
+    let id: String
+
+    var body: some View {
+        let library = browser.library
+        if let n = library.allNotes.first(where: { $0.meta.id == id }), n.reminder != nil || n.meta.due != nil {
+            let live = !n.meta.trashed
+            HStack(spacing: 8) {
+                if n.reminder != nil {
+                    target(ReminderChip(note: n, onRemove: live ? { Task { await library.clearReminder(id: id) } } : nil),
+                           "reminder-chip", live ? .reminder(id) : nil, "Edit reminder")
+                }
+                if n.meta.due != nil {
+                    target(DueChip(note: n, onRemove: live ? { Task { await library.setDue(id: id, date: nil, remind: nil) } } : nil),
+                           "due-chip", live ? .due(id) : nil, "Edit due date")
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    /// A 44 pt target around the chip (the capsule keeps its size) that opens `sheet`.
+    @ViewBuilder private func target(_ chip: some View, _ identifier: String, _ sheet: MetaSheet?, _ action: String) -> some View {
+        let sized = chip.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        Group {
+            if let sheet {
+                sized.onTapGesture { browser.metaSheet = sheet }
+                    .accessibilityAction(named: action) { browser.metaSheet = sheet }
+            } else {
+                sized
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 /// Status, and a More menu with tags, notebook, pin, info and trash (the Mac's toolbar).
 private struct NoteToolbar: ToolbarContent {
     let note: NoteMeta
@@ -106,6 +146,10 @@ private struct NoteToolbar: ToolbarContent {
                     Task { await browser.setPinned(!note.pinned) }
                 }
                 Button("Tags…", systemImage: "number") { tagsOpen = true }
+                if !note.trashed {
+                    Button("Remind Me…", systemImage: "alarm") { browser.metaSheet = .reminder(note.id) }
+                    Button("Due Date…", systemImage: "calendar") { browser.metaSheet = .due(note.id) }
+                }
                 Button("Add Photo", systemImage: "photo") { photosOpen = true }
                 Menu("Move to Notebook", systemImage: "folder") {
                     Button("Inbox") { Task { await browser.move(toNotebook: nil) } }

@@ -19,6 +19,10 @@ struct AgentReviewView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
+                    ForEach(Array(review.metaChanges.enumerated()), id: \.offset) { _, change in
+                        Label(metaChangeLine(change), systemImage: "calendar.badge.clock").font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if review.undo == .userEditedSince {
                         Text(undoRefused).font(.callout).foregroundStyle(.secondary)
                     }

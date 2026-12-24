@@ -7,8 +7,10 @@ public struct AgentReview: Equatable, Sendable {
     public let lines: [Int]         // current-text line indices to tint
     public let changes: [DiffLine]  // for the review sheet
     public let undo: UndoCheck
-    public init(agent: String, at: Int64, lines: [Int], changes: [DiffLine], undo: UndoCheck) {
-        self.agent = agent; self.at = at; self.lines = lines; self.changes = changes; self.undo = undo
+    /// Due date and reminder changes, for the review sheet (`metaChangeLine`).
+    public let metaChanges: [AgentMetaChange]
+    public init(agent: String, at: Int64, lines: [Int], changes: [DiffLine], undo: UndoCheck, metaChanges: [AgentMetaChange] = []) {
+        self.agent = agent; self.at = at; self.lines = lines; self.changes = changes; self.undo = undo; self.metaChanges = metaChanges
     }
 }
 
@@ -29,6 +31,7 @@ extension Session {
                            at: last.at,
                            lines: try agentLines(id: id).map(Int.init),
                            changes: try agentChanges(id: id),
-                           undo: try canUndoAgentEdit(id: id))
+                           undo: try canUndoAgentEdit(id: id),
+                           metaChanges: try agentMetaChanges(id: id))
     }
 }

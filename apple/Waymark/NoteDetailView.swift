@@ -53,6 +53,15 @@ struct NoteDetailView: View {
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
+                if let summary = library.allNotes.first(where: { $0.meta.id == note.meta.id }), summary.reminder != nil {
+                    ReminderChip(note: summary) { Task { await library.clearReminder(id: note.meta.id) } }
+                        .onTapGesture { browser.metaSheet = .reminder(note.meta.id) }
+                        .accessibilityAction(named: "Edit reminder") { browser.metaSheet = .reminder(note.meta.id) }
+                        .help("Edit reminder (⇧⌘R)")
+                        .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity, alignment: .leading)
+                        .padding(.horizontal, 24).padding(.bottom, 6)
+                        .frame(maxWidth: .infinity)
+                }
                 if let r = browser.agentReview {
                     AgentBar(review: r, browser: browser, showChanges: $browser.showingChanges)
                         .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity, alignment: .leading)
@@ -135,6 +144,16 @@ struct NoteToolbar: ToolbarContent {
                 .labelStyle(.titleAndIcon)
             }
             .help("Status")
+
+            Button { browser.metaSheet = .due(note.id) } label: {
+                Label(note.due.map { dueLabel($0) } ?? "Due Date", systemImage: "calendar").labelStyle(.titleAndIcon)
+            }
+            .help("Due date (⇧⌥⌘D)")
+            .disabled(note.trashed)
+
+            Button { browser.metaSheet = .reminder(note.id) } label: { Label("Remind Me", systemImage: "alarm") }
+                .help("Remind me (⇧⌘R)")
+                .disabled(note.trashed)
 
             Button { tagsOpen = true } label: {
                 Label(note.tags.isEmpty ? "Tags" : note.tags.map { "#\($0)" }.joined(separator: " "), systemImage: "number")

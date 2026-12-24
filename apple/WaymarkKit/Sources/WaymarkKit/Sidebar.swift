@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SidebarItem: Hashable, Sendable {
-    case allNotes, inbox, agents, notebook(String), status(NoteStatus), tag(String), trash
+    case allNotes, inbox, agents, reminders, notebook(String), status(NoteStatus), tag(String), trash
 }
 
 /// `id` and every notebook nested under it.
@@ -21,6 +21,7 @@ public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>
     case .allNotes: return true
     case .inbox: return m.notebookId == nil
     case .agents: return m.agent
+    case .reminders: return m.reminder != nil   // the list itself goes by `Library.reminderGroups`
     case .notebook: return m.notebookId.map(descendants.contains) ?? false
     case .status(let s): return m.status == s
     case .tag(let t): return m.tags.contains(t)
@@ -28,7 +29,7 @@ public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>
     }
 }
 
-public enum NoteSort: String, CaseIterable, Sendable { case edited, created, title }
+public enum NoteSort: String, CaseIterable, Sendable { case edited, created, title, due }
 
 public func sorted(_ notes: [NoteSummary], by sort: NoteSort) -> [NoteSummary] {
     notes.sorted { a, b in
@@ -37,6 +38,10 @@ public func sorted(_ notes: [NoteSummary], by sort: NoteSort) -> [NoteSummary] {
         case .edited: return a.meta.updatedAt > b.meta.updatedAt
         case .created: return a.meta.createdAt > b.meta.createdAt
         case .title: return a.meta.title.localizedCaseInsensitiveCompare(b.meta.title) == .orderedAscending
+        case .due:
+            // `YYYY-MM-DD` sorts as text; no due date last, ties by edited time.
+            if a.meta.due != b.meta.due { return (a.meta.due ?? "~") < (b.meta.due ?? "~") }
+            return a.meta.updatedAt > b.meta.updatedAt
         }
     }
 }

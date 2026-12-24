@@ -14,12 +14,41 @@ export interface NoteMeta {
   updatedAt: number
   /** Last changed by an agent through MCP. */
   agent?: boolean
+  /** `YYYY-MM-DD`. */
+  due?: string | null
+  reminder?: Reminder | null
 }
+export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
+export interface Reminder {
+  /** Changes on every edit. */
+  gen: string
+  /** The first occurrence, `YYYY-MM-DDTHH:MM` in `zone`. */
+  at: string
+  zone: string
+  repeat: Repeat
+  message: string | null
+  /** Made from the due date, and follows it. */
+  fromDue: boolean
+}
+export type ReminderBucket = 'overdue' | 'today' | 'upcoming'
+/** What a reminder is doing now; times are ms since the epoch. */
+export interface ReminderView {
+  dueAt: number | null
+  dueKey: string | null
+  nextAt: number | null
+  nextKey: string | null
+  missed: number
+  bucket: ReminderBucket
+}
+export type DueBucket = 'overdue' | 'today' | 'week' | 'later'
 export interface NoteSummary {
   meta: NoteMeta
   snippet: string
   /** Set when a search matched only text made from an image or recording. */
   foundIn?: 'image' | 'recording' | null
+  /** Null when there is no reminder or it is finished. */
+  reminder?: ReminderView | null
+  dueBucket?: DueBucket | null
 }
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
@@ -50,6 +79,13 @@ export const api = {
     invoke<{ meta: NoteMeta; version: string }>('apply_edit', { id, changes, base: base ?? null }),
   setTitle: (id: string, title: string) => invoke<NoteMeta>('set_title', { id, title }),
   updateMeta: (id: string, patch: MetaPatch) => invoke<NoteMeta>('update_meta', { id, patch }),
+  setReminder: (id: string, at: string, zone: string, repeat: Repeat, message: string | null) =>
+    invoke<NoteMeta>('set_reminder', { id, at, zone, repeat, message }),
+  clearReminder: (id: string) => invoke<NoteMeta>('clear_reminder', { id }),
+  markReminderDone: (id: string, key: string) => invoke<NoteMeta>('mark_reminder_done', { id, key }),
+  snoozeReminder: (id: string, until: number) => invoke<NoteMeta>('snooze_reminder', { id, until }),
+  /** `remind` null leaves the choice as it is: a due-made reminder moves, a hand-set one stays. */
+  setDue: (id: string, due: string | null, remind: boolean | null) => invoke<NoteMeta>('set_due', { id, due, remind }),
   trashNote: (id: string) => invoke<NoteMeta>('trash_note', { id }),
   restoreNote: (id: string) => invoke<NoteMeta>('restore_note', { id }),
   emptyTrash: () => invoke<number>('empty_trash'),

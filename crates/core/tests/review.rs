@@ -317,3 +317,149 @@ fn a_user_line_between_two_agent_edits_is_not_tinted() {
     .unwrap();
     assert_eq!(v.agent_lines(&id).unwrap(), vec![1, 5]);
 }
+
+fn agent(v: &mut Vault, tool: &str, args: serde_json::Value) {
+    tools::call_as(v, "Claude Code", tool, &args).unwrap();
+}
+
+fn reviewed_note(v: &mut Vault) -> String {
+    v.set_time_zone("Europe/Berlin").unwrap();
+    v.create_note(None).unwrap().id
+}
+
+fn remind(v: &mut Vault, id: &str, at: &str) {
+    v.set_reminder(id, at, "Europe/Berlin", Repeat::None, None)
+        .unwrap();
+}
+
+#[test]
+fn undo_puts_previous_reminder_back() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    remind(&mut v, &id, "2026-12-26T18:00");
+    v.set_due(&id, Some("2026-12-26"), None).unwrap();
+    let before = v.note(&id).unwrap().0;
+    agent(
+        &mut v,
+        "set_reminder",
+        json!({ "id": id, "at": "2027-01-01T10:00Z" }),
+    );
+    agent(&mut v, "set_due", json!({ "id": id, "date": null }));
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert_eq!((m.reminder, m.due), (before.reminder, before.due));
+    assert!(!m.agent);
+}
+
+#[test]
+fn undo_leaves_reminder_the_user_changed_since() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    agent(
+        &mut v,
+        "set_reminder",
+        json!({ "id": id, "at": "2027-01-01T10:00Z" }),
+    );
+    remind(&mut v, &id, "2027-02-02T08:00");
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert_eq!(m.reminder.unwrap().at, "2027-02-02T08:00");
+
+    // Set by the user between two agent edits that never touched it.
+    let id = reviewed_note(&mut v);
+    agent(&mut v, "update_note", json!({ "id": id, "append": "one" }));
+    remind(&mut v, &id, "2027-02-02T08:00");
+    v.set_due(&id, Some("2027-02-02"), None).unwrap();
+    agent(&mut v, "update_note", json!({ "id": id, "append": "two" }));
+    assert!(v.agent_meta_changes(&id).unwrap().is_empty());
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert!(m.reminder.is_some() && m.due.is_some());
+
+    // Undo never puts a reminder on a note in Trash.
+    let id = reviewed_note(&mut v);
+    remind(&mut v, &id, "2027-02-02T08:00");
+    agent(&mut v, "clear_reminder", json!({ "id": id }));
+    v.trash_note(&id).unwrap();
+    assert!(v.undo_agent_edit(&id).unwrap().reminder.is_none());
+}
+
+#[test]
+fn meta_changes_list_set_and_removed() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    agent(
+        &mut v,
+        "set_reminder",
+        json!({ "id": id, "at": "2027-01-01T10:00Z" }),
+    );
+    agent(&mut v, "set_due", json!({ "id": id, "date": "2027-01-01" }));
+    let r = v.note(&id).unwrap().0.reminder.unwrap();
+    assert_eq!(
+        v.agent_meta_changes(&id).unwrap(),
+        vec![
+            AgentMetaChange::ReminderSet(r),
+            AgentMetaChange::DueSet("2027-01-01".into())
+        ]
+    );
+    v.keep_agent_edits(&id).unwrap();
+    agent(&mut v, "clear_reminder", json!({ "id": id }));
+    agent(&mut v, "set_due", json!({ "id": id, "date": null }));
+    assert_eq!(
+        v.agent_meta_changes(&id).unwrap(),
+        vec![
+            AgentMetaChange::ReminderRemoved,
+            AgentMetaChange::DueRemoved
+        ]
+    );
+    // A note an agent created has nothing to list.
+    let out = tools::call(&mut v, "create_note", &json!({ "title": "t" })).unwrap();
+    let id = out.trim_start_matches("Created note ");
+    agent(&mut v, "set_due", json!({ "id": id, "date": "2027-01-01" }));
+    assert!(v.agent_meta_changes(id).unwrap().is_empty());
+}
+
+#[test]
+fn undo_keeps_user_edit_between_agent_edits() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    let set = |v: &mut Vault, day: &str| {
+        agent(
+            v,
+            "set_reminder",
+            json!({ "id": id, "at": format!("{day}T10:00 Europe/Berlin") }),
+        );
+        agent(v, "set_due", json!({ "id": id, "date": day }));
+    };
+    set(&mut v, "2027-01-01");
+    remind(&mut v, &id, "2027-02-02T08:00");
+    v.set_due(&id, Some("2027-02-02"), None).unwrap();
+    let mine = v.note(&id).unwrap().0;
+    set(&mut v, "2027-03-03");
+    let now = v.note(&id).unwrap().0;
+    assert_eq!(
+        v.agent_meta_changes(&id).unwrap(),
+        vec![
+            AgentMetaChange::ReminderSet(now.reminder.unwrap()),
+            AgentMetaChange::DueSet("2027-03-03".into())
+        ]
+    );
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert_eq!((m.reminder, m.due), (mine.reminder, mine.due));
+}
+
+#[test]
+fn review_hides_field_user_replaced() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    agent(&mut v, "set_due", json!({ "id": id, "date": "2027-01-01" }));
+    agent(&mut v, "set_due", json!({ "id": id, "date": "2027-03-03" }));
+    agent(
+        &mut v,
+        "set_reminder",
+        json!({ "id": id, "at": "2027-01-01T10:00Z" }),
+    );
+    // The user goes back to the agent's older date: still their choice, not the agent's.
+    v.set_due(&id, Some("2027-01-01"), None).unwrap();
+    v.clear_reminder(&id).unwrap();
+    assert!(v.agent_meta_changes(&id).unwrap().is_empty());
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert_eq!((m.due.as_deref(), m.reminder), (Some("2027-01-01"), None));
+}

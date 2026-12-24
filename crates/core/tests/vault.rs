@@ -210,6 +210,7 @@ fn edit_written_but_not_indexed_is_reindexed() {
         "",
         "",
         "",
+        None,
     )
     .unwrap();
     ix.mark_dirty(&meta.id).unwrap();
@@ -380,6 +381,8 @@ fn complete_note_is_one_save_with_given_fields() {
             updated_at: 1_600_000_500_000,
             agent: false,
             source: Some("applenotes:A1".into()),
+            due: None,
+            reminder: None,
         }
     );
     assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);
@@ -533,4 +536,429 @@ fn media_missing_lists_unrecognised_references() {
             missing(audio, MediaKind::Audio)
         ]
     );
+}
+
+const BERLIN: &str = "Europe/Berlin";
+
+fn vault() -> (tempfile::TempDir, Vault, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    v.set_time_zone(BERLIN).unwrap();
+    v.set_now_for_tests(Some(1_000));
+    let id = v.create_note(None).unwrap().id;
+    (dir, v, id)
+}
+
+fn remind(v: &mut Vault, id: &str, at: &str) -> Reminder {
+    v.set_reminder(id, at, BERLIN, Repeat::Daily, None)
+        .unwrap()
+        .reminder
+        .unwrap()
+}
+
+fn state(dir: &tempfile::TempDir, id: &str) -> Option<ReminderState> {
+    let bytes = Store::open(dir.path()).unwrap().read_note(id).unwrap();
+    NoteDoc::from_snapshot(&bytes).unwrap().reminder_state()
+}
+
+#[test]
+fn due_and_reminder_round_trip() {
+    let (dir, mut v, id) = vault();
+    v.set_due(&id, Some("2027-01-05"), None).unwrap();
+    let m = v
+        .set_reminder(
+            &id,
+            "2027-01-04T18:00",
+            BERLIN,
+            Repeat::Weekly,
+            Some("  call  "),
+        )
+        .unwrap();
+    let r = m.reminder.clone().unwrap();
+    assert_eq!(
+        (r.at.as_str(), r.zone.as_str(), r.repeat, r.from_due),
+        ("2027-01-04T18:00", BERLIN, Repeat::Weekly, false)
+    );
+    assert_eq!(r.message.as_deref(), Some("call"));
+    assert_eq!(m.due.as_deref(), Some("2027-01-05"));
+    drop(v);
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.note(&id).unwrap().0, m);
+    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);
+    let m = v.clear_reminder(&id).unwrap();
+    assert_eq!(m.reminder, None);
+}
+
+#[test]
+fn setting_reminder_moves_updated_at() {
+    let (_dir, mut v, id) = vault();
+    v.set_now_for_tests(Some(2_000));
+    let m = v
+        .set_reminder(&id, "2027-01-04T18:00", BERLIN, Repeat::None, Some("   "))
+        .unwrap();
+    assert_eq!(m.updated_at, 2_000);
+    assert_eq!(m.reminder.unwrap().message, None);
+    v.set_now_for_tests(Some(3_000));
+    assert_eq!(v.clear_reminder(&id).unwrap().updated_at, 3_000);
+    v.set_now_for_tests(Some(4_000));
+    let m = v.set_due(&id, Some("2027-01-05"), None).unwrap();
+    assert_eq!(m.updated_at, 4_000);
+    v.set_now_for_tests(Some(5_000));
+    assert_eq!(v.set_due(&id, None, None).unwrap().updated_at, 5_000);
+}
+
+#[test]
+fn done_and_snooze_keep_updated_at() {
+    let (dir, mut v, id) = vault();
+    let r = remind(&mut v, &id, "2027-01-04T18:00");
+    v.set_now_for_tests(Some(2_000));
+    let other = v.create_note(None).unwrap().id;
+    v.set_now_for_tests(Some(3_000));
+    let key = occurrence_key(&r.r#gen, "2027-01-04T18:00");
+    assert_eq!(v.mark_reminder_done(&id, &key).unwrap().updated_at, 1_000);
+    assert_eq!(v.snooze_reminder(&id, 9_000).unwrap().updated_at, 1_000);
+    let order: Vec<_> = v
+        .list_notes(&NoteFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|s| s.meta.id)
+        .collect();
+    assert_eq!(order, [other, id.clone()]);
+    let s = state(&dir, &id).unwrap();
+    assert_eq!(s.done, [key]);
+    assert_eq!(
+        s.snooze,
+        Some(Snooze {
+            key: occurrence_key(&r.r#gen, "2027-01-05T18:00"),
+            r#gen: r.r#gen,
+            until: 9_000
+        })
+    );
+}
+
+#[test]
+fn editing_makes_new_gen() {
+    let (dir, mut v, id) = vault();
+    let first = remind(&mut v, &id, "2027-01-04T18:00");
+    v.mark_reminder_done(&id, &occurrence_key(&first.r#gen, "2027-01-04T18:00"))
+        .unwrap();
+    v.snooze_reminder(&id, 9_000).unwrap();
+    let second = remind(&mut v, &id, "2027-01-04T18:00");
+    assert_ne!(first.r#gen, second.r#gen);
+    let s = state(&dir, &id).unwrap();
+    assert!(s.done.is_empty());
+    assert_eq!(s.snooze, None);
+}
+
+#[test]
+fn done_for_old_gen_is_ignored() {
+    let (dir, mut v, id) = vault();
+    let old = remind(&mut v, &id, "2027-01-04T18:00");
+    remind(&mut v, &id, "2027-01-04T19:00");
+    let bytes = || Store::open(dir.path()).unwrap().read_note(&id).unwrap();
+    let before = bytes();
+    v.mark_reminder_done(&id, &occurrence_key(&old.r#gen, "2027-01-04T18:00"))
+        .unwrap();
+    v.mark_reminder_done(&id, "nonsense").unwrap();
+    assert_eq!(bytes(), before);
+}
+
+#[test]
+fn message_over_200_is_refused() {
+    let (_dir, mut v, id) = vault();
+    let mut set = |n: usize| {
+        v.set_reminder(
+            &id,
+            "2027-01-04T18:00",
+            BERLIN,
+            Repeat::None,
+            Some(&"é".repeat(n)),
+        )
+    };
+    assert!(set(200).is_ok());
+    assert!(matches!(set(201), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn bad_zone_is_refused() {
+    let (_dir, mut v, id) = vault();
+    for (at, zone) in [("2027-01-04T18:00", "Mars/Olympus"), ("soon", BERLIN)] {
+        let r = v.set_reminder(&id, at, zone, Repeat::None, None);
+        assert!(matches!(r, Err(Error::Invalid(_))), "{at} {zone}");
+    }
+    assert!(matches!(
+        v.set_time_zone("Mars/Olympus"),
+        Err(Error::Invalid(_))
+    ));
+    for due in ["soon", "2027-02-30", "2027-01-04T18:00"] {
+        let r = v.set_due(&id, Some(due), None);
+        assert!(matches!(r, Err(Error::Invalid(_))), "{due}");
+    }
+    assert_eq!(v.note(&id).unwrap().0.reminder, None);
+}
+
+#[test]
+fn due_with_remind_sets_0900_reminder() {
+    let (_dir, mut v, id) = vault();
+    remind(&mut v, &id, "2027-01-04T18:00");
+    let m = v.set_due(&id, Some("2027-01-05"), Some(true)).unwrap();
+    let r = m.reminder.unwrap();
+    assert_eq!(
+        (r.at.as_str(), r.zone.as_str(), r.repeat, r.from_due),
+        ("2027-01-05T09:00", BERLIN, Repeat::None, true)
+    );
+    let m = v.set_due(&id, Some("2027-01-05"), Some(false)).unwrap();
+    assert_eq!(m.reminder, None);
+    let hand = remind(&mut v, &id, "2027-01-04T18:00");
+    let m = v.set_due(&id, Some("2027-01-05"), Some(false)).unwrap();
+    assert_eq!(m.reminder, Some(hand));
+}
+
+#[test]
+fn changing_due_moves_only_due_made_reminder() {
+    let (_dir, mut v, made) = vault();
+    let old = v
+        .set_due(&made, Some("2027-01-05"), Some(true))
+        .unwrap()
+        .reminder
+        .unwrap();
+    let same = v.set_due(&made, Some("2027-01-05"), None).unwrap();
+    assert_eq!(same.reminder.as_ref(), Some(&old), "same day keeps the gen");
+    let r = v
+        .set_due(&made, Some("2027-01-08"), None)
+        .unwrap()
+        .reminder
+        .unwrap();
+    assert_eq!((r.at.as_str(), r.from_due), ("2027-01-08T09:00", true));
+    assert_ne!(r.r#gen, old.r#gen);
+
+    let hand = v.create_note(None).unwrap().id;
+    let r = remind(&mut v, &hand, "2027-01-04T18:00");
+    v.set_due(&hand, Some("2027-01-05"), None).unwrap();
+    let m = v.set_due(&hand, Some("2027-01-08"), None).unwrap();
+    assert_eq!(m.reminder, Some(r));
+}
+
+#[test]
+fn clearing_due_removes_due_made_reminder() {
+    let (_dir, mut v, id) = vault();
+    v.set_due(&id, Some("2027-01-05"), Some(true)).unwrap();
+    let m = v.set_due(&id, None, None).unwrap();
+    assert_eq!((m.due, m.reminder), (None, None));
+    let r = remind(&mut v, &id, "2027-01-04T18:00");
+    v.set_due(&id, Some("2027-01-05"), None).unwrap();
+    let m = v.set_due(&id, None, None).unwrap();
+    assert_eq!((m.due, m.reminder), (None, Some(r)));
+}
+
+#[test]
+fn trash_removes_reminder_and_restore_does_not_bring_it_back() {
+    let (dir, mut v, id) = vault();
+    v.set_due(&id, Some("2027-01-05"), None).unwrap();
+    remind(&mut v, &id, "2027-01-04T18:00");
+    v.snooze_reminder(&id, 9_000).unwrap();
+    assert_eq!(v.trash_note(&id).unwrap().reminder, None);
+    let m = v.restore_note(&id).unwrap();
+    assert_eq!(m.reminder, None);
+    assert_eq!(m.due.as_deref(), Some("2027-01-05"));
+    assert_eq!(state(&dir, &id), None);
+    let bytes = Store::open(dir.path()).unwrap().read_note(&id).unwrap();
+    let doc = loro::LoroDoc::from_snapshot(&bytes).unwrap();
+    let meta = serde_json::to_value(doc.get_map("meta").get_deep_value()).unwrap();
+    assert_eq!(meta["reminder_snooze"], serde_json::Value::Null);
+}
+
+#[test]
+fn setting_a_reminder_on_a_trashed_note_fails() {
+    let (dir, mut v, id) = vault();
+    v.trash_note(&id).unwrap();
+    let bytes = || Store::open(dir.path()).unwrap().read_note(&id).unwrap();
+    let before = bytes();
+    let r = v.set_reminder(&id, "2027-01-04T18:00", BERLIN, Repeat::None, None);
+    assert!(matches!(r, Err(Error::Invalid(_))));
+    for remind in [Some(true), None] {
+        let r = v.set_due(&id, Some("2027-01-05"), remind);
+        assert!(matches!(r, Err(Error::Invalid(_))), "{remind:?}");
+    }
+    assert_eq!(bytes(), before);
+}
+
+/// The view of the one note at `now`, with a reminder first set for 2027-01-04T18:00 UTC.
+fn view_at(v: &mut Vault, now: i64) -> Option<ReminderView> {
+    v.set_now_for_tests(Some(now));
+    v.list_notes(&NoteFilter::default()).unwrap()[0]
+        .reminder
+        .clone()
+}
+
+/// A vault at noon on 2027-01-04 (UTC) with a reminder at 18:00 that hasn't fired.
+fn upcoming(repeat: Repeat) -> (tempfile::TempDir, Vault, String, String, i64) {
+    let (dir, mut v, id) = vault();
+    v.set_time_zone("UTC").unwrap();
+    let r = v
+        .set_reminder(&id, "2027-01-04T18:00", "UTC", repeat, None)
+        .unwrap()
+        .reminder
+        .unwrap();
+    let noon = "2027-01-04T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond();
+    v.set_now_for_tests(Some(noon));
+    (dir, v, id, r.r#gen, noon)
+}
+
+const HOUR: i64 = 3_600_000;
+
+#[test]
+fn snooze_upcoming_moves_next_later() {
+    let (_dir, mut v, id, r#gen, noon) = upcoming(Repeat::None);
+    let key = occurrence_key(&r#gen, "2027-01-04T18:00");
+    let until = noon + 8 * HOUR; // 20:00
+    v.snooze_reminder(&id, until).unwrap();
+
+    // Before and after the time it was first set for.
+    for now in [noon, noon + 7 * HOUR] {
+        let view = view_at(&mut v, now).unwrap();
+        assert_eq!((view.next_at, view.due_at), (Some(until), None));
+        assert_eq!(view.next_key.as_ref(), Some(&key));
+    }
+
+    let view = view_at(&mut v, until + HOUR).unwrap();
+    assert_eq!(view.due_key.as_ref(), Some(&key));
+    assert_eq!((view.next_at, view.missed), (None, 0));
+    v.mark_reminder_done(&id, &key).unwrap();
+    assert_eq!(view_at(&mut v, until + HOUR), None);
+}
+
+#[test]
+fn snooze_upcoming_moves_next_earlier() {
+    let (_dir, mut v, id, r#gen, noon) = upcoming(Repeat::None);
+    let key = occurrence_key(&r#gen, "2027-01-04T18:00");
+    let until = noon + HOUR; // 13:00
+    v.snooze_reminder(&id, until).unwrap();
+
+    let view = view_at(&mut v, noon).unwrap();
+    assert_eq!((view.next_at, view.due_at), (Some(until), None));
+    assert_eq!(view.next_key.as_ref(), Some(&key));
+
+    // Due from 13:00, before and after the time it was first set for.
+    for now in [until + HOUR, noon + 7 * HOUR] {
+        let view = view_at(&mut v, now).unwrap();
+        assert_eq!(view.due_at, Some(until));
+        assert_eq!(view.due_key.as_ref(), Some(&key));
+        assert_eq!((view.next_at, view.missed), (None, 0));
+    }
+    // Snoozing it again once due works as before.
+    let again = noon + 9 * HOUR;
+    v.snooze_reminder(&id, again).unwrap();
+    assert_eq!(
+        view_at(&mut v, noon + 8 * HOUR).unwrap().next_at,
+        Some(again)
+    );
+    v.mark_reminder_done(&id, &key).unwrap();
+    assert_eq!(view_at(&mut v, noon + 8 * HOUR), None);
+}
+
+#[test]
+fn snoozed_upcoming_done_then_repeat_continues() {
+    let tomorrow = |noon| noon + 30 * HOUR; // 2027-01-05T18:00
+    for offset in [1, 8] {
+        let (_dir, mut v, id, r#gen, noon) = upcoming(Repeat::Daily);
+        let key = occurrence_key(&r#gen, "2027-01-04T18:00");
+        let until = noon + offset * HOUR;
+        v.snooze_reminder(&id, until).unwrap();
+        assert_eq!(view_at(&mut v, noon).unwrap().next_at, Some(until));
+        v.mark_reminder_done(&id, &key).unwrap();
+        for now in [noon, until, noon + 9 * HOUR] {
+            let view = view_at(&mut v, now).unwrap();
+            assert_eq!(view.due_at, None, "snoozed by {offset} h");
+            assert_eq!(view.next_at, Some(tomorrow(noon)));
+        }
+    }
+}
+
+fn ms_utc(s: &str) -> i64 {
+    s.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+}
+
+#[test]
+fn editing_a_repeating_reminder_starts_clean() {
+    let (_dir, mut v, id) = vault();
+    v.set_time_zone("UTC").unwrap();
+    // Fri 2027-01-29 noon; the reminder started three Fridays ago.
+    let now = ms_utc("2027-01-29T12:00:00Z");
+    v.set_now_for_tests(Some(now));
+    v.set_reminder(&id, "2027-01-08T09:00", "UTC", Repeat::Weekly, Some("old"))
+        .unwrap();
+    v.set_reminder(&id, "2027-01-08T09:00", "UTC", Repeat::Weekly, Some("new"))
+        .unwrap();
+    let view = view_at(&mut v, now).unwrap();
+    assert_eq!((view.due_key, view.missed), (None, 0));
+    assert_eq!(view.next_at, Some(ms_utc("2027-02-05T09:00:00Z")));
+    // A one-off set in the past is still overdue.
+    v.set_reminder(&id, "2027-01-08T09:00", "UTC", Repeat::None, None)
+        .unwrap();
+    assert!(view_at(&mut v, now).unwrap().due_key.is_some());
+}
+
+#[test]
+fn zone_is_stored_by_its_canonical_name() {
+    let (_dir, mut v, id) = vault();
+    let m = v
+        .set_reminder(&id, "2027-01-04T18:00", "europe/berlin", Repeat::None, None)
+        .unwrap();
+    assert_eq!(m.reminder.unwrap().zone, BERLIN);
+    assert_eq!(
+        parse_agent_time("2027-01-04T18:00 europe/berlin", "UTC").unwrap(),
+        ("2027-01-04T18:00".to_string(), BERLIN.to_string())
+    );
+    assert_eq!(
+        parse_agent_time("2027-01-04T18:00+01:00", "europe/berlin")
+            .unwrap()
+            .1,
+        BERLIN
+    );
+}
+
+#[test]
+fn upcoming_reminders_soonest_first_with_caps() {
+    let (_dir, mut v, daily) = vault();
+    v.set_time_zone("UTC").unwrap();
+    v.set_now_for_tests(Some(ms_utc("2027-01-04T12:00:00Z")));
+    v.set_reminder(&daily, "2027-01-04T18:00", "UTC", Repeat::Daily, None)
+        .unwrap();
+    let once = v.create_note(None).unwrap().id;
+    v.set_reminder(&once, "2027-01-05T08:00", "UTC", Repeat::None, None)
+        .unwrap();
+    let trashed = v.create_note(None).unwrap().id;
+    v.set_reminder(&trashed, "2027-01-04T13:00", "UTC", Repeat::None, None)
+        .unwrap();
+    v.trash_note(&trashed).unwrap();
+
+    let all = v.upcoming_reminders(60, 3).unwrap();
+    let got: Vec<_> = all.iter().map(|u| (u.0.as_str(), u.1)).collect();
+    assert_eq!(
+        got,
+        [
+            (daily.as_str(), ms_utc("2027-01-04T18:00:00Z")),
+            (once.as_str(), ms_utc("2027-01-05T08:00:00Z")),
+            (daily.as_str(), ms_utc("2027-01-05T18:00:00Z")),
+            (daily.as_str(), ms_utc("2027-01-06T18:00:00Z")),
+        ]
+    );
+    assert!(all[0].2.ends_with("/2027-01-04T18:00"));
+    assert_eq!(v.upcoming_reminders(2, 8).unwrap().len(), 2);
+
+    // Done of the first drops only that one.
+    v.mark_reminder_done(&daily, &all[0].2).unwrap();
+    let keys: Vec<_> = v
+        .upcoming_reminders(60, 3)
+        .unwrap()
+        .into_iter()
+        .filter(|u| u.0 == daily)
+        .map(|u| u.2)
+        .collect();
+    assert_eq!(keys, [all[2].2.clone(), all[3].2.clone(), keys[2].clone()]);
+    assert!(keys[2].ends_with("/2027-01-07T18:00"));
 }

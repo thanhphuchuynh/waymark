@@ -109,6 +109,162 @@ pub enum UndoCheck {
     NothingToUndo,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Repeat {
+    None,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl From<waymark_core::Repeat> for Repeat {
+    fn from(v: waymark_core::Repeat) -> Self {
+        use waymark_core::Repeat as C;
+        match v {
+            C::None => Repeat::None,
+            C::Daily => Repeat::Daily,
+            C::Weekdays => Repeat::Weekdays,
+            C::Weekly => Repeat::Weekly,
+            C::Monthly => Repeat::Monthly,
+            C::Yearly => Repeat::Yearly,
+        }
+    }
+}
+
+impl From<Repeat> for waymark_core::Repeat {
+    fn from(v: Repeat) -> Self {
+        use waymark_core::Repeat as C;
+        match v {
+            Repeat::None => C::None,
+            Repeat::Daily => C::Daily,
+            Repeat::Weekdays => C::Weekdays,
+            Repeat::Weekly => C::Weekly,
+            Repeat::Monthly => C::Monthly,
+            Repeat::Yearly => C::Yearly,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Reminder {
+    /// Changes on every edit; the first part of an occurrence key.
+    pub r#gen: String,
+    /// The first occurrence, `YYYY-MM-DDTHH:MM` in `zone`.
+    pub at: String,
+    pub zone: String,
+    pub repeat: Repeat,
+    pub message: Option<String>,
+    /// Made from the due date, and follows it.
+    pub from_due: bool,
+}
+
+impl From<waymark_core::Reminder> for Reminder {
+    fn from(r: waymark_core::Reminder) -> Self {
+        Reminder {
+            r#gen: r.r#gen,
+            at: r.at,
+            zone: r.zone,
+            repeat: r.repeat.into(),
+            message: r.message,
+            from_due: r.from_due,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ReminderBucket {
+    Overdue,
+    Today,
+    Upcoming,
+}
+
+impl From<waymark_core::ReminderBucket> for ReminderBucket {
+    fn from(v: waymark_core::ReminderBucket) -> Self {
+        use waymark_core::ReminderBucket as C;
+        match v {
+            C::Overdue => ReminderBucket::Overdue,
+            C::Today => ReminderBucket::Today,
+            C::Upcoming => ReminderBucket::Upcoming,
+        }
+    }
+}
+
+/// What a reminder is doing now. Times are ms since the Unix epoch; keys are for Done.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ReminderView {
+    pub due_at: Option<i64>,
+    pub due_key: Option<String>,
+    pub next_at: Option<i64>,
+    pub next_key: Option<String>,
+    /// Older occurrences that passed without a Done, besides the due one.
+    pub missed: u32,
+    pub bucket: ReminderBucket,
+}
+
+impl From<waymark_core::ReminderView> for ReminderView {
+    fn from(v: waymark_core::ReminderView) -> Self {
+        ReminderView {
+            due_at: v.due_at,
+            due_key: v.due_key,
+            next_at: v.next_at,
+            next_key: v.next_key,
+            missed: v.missed,
+            bucket: v.bucket.into(),
+        }
+    }
+}
+
+/// One occurrence to hand to the system's notification center.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct UpcomingReminder {
+    pub note_id: String,
+    pub at_ms: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DueBucket {
+    Overdue,
+    Today,
+    Week,
+    Later,
+}
+
+impl From<waymark_core::DueBucket> for DueBucket {
+    fn from(v: waymark_core::DueBucket) -> Self {
+        use waymark_core::DueBucket as C;
+        match v {
+            C::Overdue => DueBucket::Overdue,
+            C::Today => DueBucket::Today,
+            C::Week => DueBucket::Week,
+            C::Later => DueBucket::Later,
+        }
+    }
+}
+
+/// An unreviewed agent change to a note's due date or reminder.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AgentMetaChange {
+    ReminderSet(Reminder),
+    ReminderRemoved,
+    DueSet(String),
+    DueRemoved,
+}
+
+impl From<waymark_core::AgentMetaChange> for AgentMetaChange {
+    fn from(c: waymark_core::AgentMetaChange) -> Self {
+        use waymark_core::AgentMetaChange as C;
+        match c {
+            C::ReminderSet(r) => AgentMetaChange::ReminderSet(r.into()),
+            C::ReminderRemoved => AgentMetaChange::ReminderRemoved,
+            C::DueSet(d) => AgentMetaChange::DueSet(d),
+            C::DueRemoved => AgentMetaChange::DueRemoved,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct NoteMeta {
     pub id: String,
@@ -125,6 +281,11 @@ pub struct NoteMeta {
     /// Where an imported note came from, e.g. `applenotes:<uuid>`.
     #[uniffi(default = None)]
     pub source: Option<String>,
+    /// `YYYY-MM-DD`.
+    #[uniffi(default = None)]
+    pub due: Option<String>,
+    #[uniffi(default = None)]
+    pub reminder: Option<Reminder>,
 }
 
 impl From<waymark_core::NoteMeta> for NoteMeta {
@@ -141,6 +302,8 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
             updated_at: m.updated_at,
             agent: m.agent,
             source: m.source,
+            due: m.due,
+            reminder: m.reminder.map(Into::into),
         }
     }
 }
@@ -152,6 +315,11 @@ pub struct NoteSummary {
     /// Set when a search matched only text made from an image or recording.
     #[uniffi(default = None)]
     pub found_in: Option<FoundIn>,
+    /// `None` when the note has no reminder or it is finished.
+    #[uniffi(default = None)]
+    pub reminder: Option<ReminderView>,
+    #[uniffi(default = None)]
+    pub due_bucket: Option<DueBucket>,
 }
 
 impl From<waymark_core::NoteSummary> for NoteSummary {
@@ -163,6 +331,8 @@ impl From<waymark_core::NoteSummary> for NoteSummary {
                 waymark_core::FoundIn::Image => FoundIn::Image,
                 waymark_core::FoundIn::Recording => FoundIn::Recording,
             }),
+            reminder: s.reminder.map(Into::into),
+            due_bucket: s.due_bucket.map(Into::into),
         }
     }
 }
@@ -653,6 +823,59 @@ impl Session {
         Ok(self.v().empty_trash()? as u32)
     }
 
+    // Reminders and due dates
+    /// The device's zone, which decides "today": call on open and whenever it changes.
+    pub fn set_time_zone(&self, zone: String) -> Res<()> {
+        Ok(self.v().set_time_zone(&zone)?)
+    }
+
+    /// `at` is `YYYY-MM-DDTHH:MM` in `zone`. Replaces the note's reminder.
+    pub fn set_reminder(
+        &self,
+        id: String,
+        at: String,
+        zone: String,
+        repeat: Repeat,
+        message: Option<String>,
+    ) -> Res<NoteMeta> {
+        Ok(self
+            .v()
+            .set_reminder(&id, &at, &zone, repeat.into(), message.as_deref())?
+            .into())
+    }
+
+    pub fn clear_reminder(&self, id: String) -> Res<NoteMeta> {
+        Ok(self.v().clear_reminder(&id)?.into())
+    }
+
+    pub fn mark_reminder_done(&self, id: String, key: String) -> Res<NoteMeta> {
+        Ok(self.v().mark_reminder_done(&id, &key)?.into())
+    }
+
+    pub fn snooze_reminder(&self, id: String, until_ms: i64) -> Res<NoteMeta> {
+        Ok(self.v().snooze_reminder(&id, until_ms)?.into())
+    }
+
+    /// The next occurrences of live notes' reminders, soonest first: at most `per_note`
+    /// for each note and `limit` in all.
+    pub fn upcoming_reminders(&self, limit: u32, per_note: u32) -> Res<Vec<UpcomingReminder>> {
+        Ok(self
+            .v()
+            .upcoming_reminders(limit as usize, per_note as usize)?
+            .into_iter()
+            .map(|(note_id, at_ms, key)| UpcomingReminder {
+                note_id,
+                at_ms,
+                key,
+            })
+            .collect())
+    }
+
+    /// `remind`: true reminds at 09:00 that day, false drops that reminder, `None` moves it along.
+    pub fn set_due(&self, id: String, due: Option<String>, remind: Option<bool>) -> Res<NoteMeta> {
+        Ok(self.v().set_due(&id, due.as_deref(), remind)?.into())
+    }
+
     // Notebooks and tags
     pub fn notebooks(&self) -> Vec<Notebook> {
         self.v().notebooks().into_iter().map(Into::into).collect()
@@ -777,6 +1000,15 @@ impl Session {
             U::UserEditedSince => UndoCheck::UserEditedSince,
             U::NothingToUndo => UndoCheck::NothingToUndo,
         })
+    }
+
+    pub fn agent_meta_changes(&self, id: String) -> Res<Vec<AgentMetaChange>> {
+        Ok(self
+            .v()
+            .agent_meta_changes(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub fn undo_agent_edit(&self, id: String) -> Res<NoteMeta> {

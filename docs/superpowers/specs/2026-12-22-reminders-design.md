@@ -45,7 +45,7 @@ The user wants Waymark to tell them when to come back to a note, the way Apple N
     - `repeat`: none, daily, weekdays (Mon–Fri), weekly (same weekday), monthly (same day; a 31st falls back to the month's last day), yearly.
     - `message`: optional, up to 200 characters.
   - `reminder_done`: a Loro map used as a set: key `<gen>/<occurrence>` → true. Marking Done adds the occurrence being acknowledged (not "now"). Sets merge by union, so a Done from any device is never lost, and a Done for an old `gen` simply doesn't apply to the new definition.
-  - `reminder_snooze`: `{gen, until}` (last writer wins), ignored if its `gen` is old or it's earlier than an occurrence already Done.
+  - `reminder_snooze`: `{gen, until, key}` (last writer wins; `key` is the snoozed occurrence, which fires at `until` whether that is earlier or later), ignored if its `gen` is old or it's earlier than an occurrence already Done.
 - **Occurrences roll forward** (my call): missing a Friday doesn't stop next Friday.
   - **Due now** = the newest past occurrence that isn't Done (only the newest one; older missed ones are counted, "missed 3 times", not listed).
   - **Next** = the first future occurrence, or the snooze time if snoozed. That's what's scheduled with the system, whether or not an older one is still overdue.
@@ -60,7 +60,7 @@ The user wants Waymark to tell them when to come back to a note, the way Apple N
 - **Setting** (mockup "Set reminder"): ⏰ Remind Me in the toolbar, Note › Remind Me… (⇧⌘R), and the note list's context menu. The panel has quick choices (Later today 18:00 or in 3 hours if it's past 15:00; Tomorrow 09:00; This weekend Sat 09:00; Next week Mon 09:00), a date and time field, Repeat, Message, Cancel and Set Reminder. A note that already has a reminder opens the same panel with Remove Reminder.
 - **Chip** under the title: "⏰ Fri 26 Dec, 18:00 · every week"; amber when due today, red when overdue, × removes. Clicking it opens the panel.
 - **Reminders list** (mockup "Reminders list"): a Library item with a count of overdue plus today's reminders, red when anything is overdue. Groups: Overdue (oldest first), Today, Upcoming (soonest first), then nothing further than that. Each row shows the title, the chip, the repeat and the notebook. Right-click: Done, Snooze, Edit, Remove.
-- **Notifications** (mockup "Notification"): `UNUserNotificationCenter`, one scheduled request per note with a reminder, identified by note id, rescheduled whenever the reminder changes or a sync brings a change. Title = note title, body = message (or the first line of the note if no message; neither for locked notes), subtitle = notebook and repeat. Actions: Open, Done, Snooze 10 Minutes, Snooze 1 Hour, Tomorrow 09:00 (the system shows them under a menu). Personal notes notify like any other; they're the user's own.
+- **Notifications** (mockup "Notification"): `UNUserNotificationCenter`, the next occurrences of each note's reminder (at most 8 per note, the 60 soonest in all) as one request each, identified by note id and occurrence, rescheduled whenever the reminder changes or a sync brings a change. Title = note title, body = message (or the first line of the note if no message; neither for locked notes), subtitle = notebook and repeat. Actions: Open, Done, Snooze 10 Minutes, Snooze 1 Hour, Tomorrow 09:00 (the system shows them under a menu). Personal notes notify like any other; they're the user's own.
 - **When the change comes from another device,** the Mac removes its pending and delivered notification for that note and schedules the new next occurrence. That's how Done on the iPhone clears the banner on the Mac once both have synced.
 - **Missed reminders.** At launch and on wake, any reminder whose next occurrence is in the past and not Done shows under Overdue. If there are any that weren't delivered while the app was asleep or quit, one notification says "2 reminders are overdue" and opens the Reminders list. Overdue reminders don't notify again until snoozed.
 - **Permission.** The first reminder asks for notification permission. If it's refused, the panel says "Notifications are off for Waymark" with a button to System Settings, and reminders still appear in the list. Known risk of the unsigned (ad-hoc) build: confirm early in the build that scheduled notifications and their actions work without a developer signature; if they don't, fall back to approach (b), the app's own timer while the menu-bar part runs, and say so in the README.
@@ -93,3 +93,22 @@ Reminders don't depend on Personal or locked notes and can be built first. Which
 - Exact quick-choice times beyond the ones named.
 - How often the Tauri timer checks (a minute is enough).
 - The wording of the overdue summary for one vs several reminders.
+
+## Calls made while building
+
+- Where this design left gaps, the choices made in the implementation plan stand (the lines below marked "plan").
+- Plan: agents have no `list_notes`, so search results show a note's reminder and due date.
+- Plan: the agent tools name a note by its id.
+- Plan: Done and Snooze don't change the note's edited time, but they still sync.
+- Plan: a snooze is dropped if the reminder was edited since, or if a later occurrence is already Done.
+- Plan: each device shows the overdue summary for itself, once (the Windows and Linux app shows it at every start).
+- Plan: the apps tell the core which time zone the device is in.
+- Two new libraries are part of the build: one for time zones (with its own zone data) and one for notifications in the Windows and Linux app. The app is larger for it.
+- The live check of notifications from the unsigned Mac app was not run, because it needs someone to allow notifications and click a banner; the Mac relies on scheduled system notifications with no timer fallback, so check this by hand (README).
+- The next occurrence skips ones already marked Done, so nothing notifies again after Done.
+- A note in the Trash can't be given a reminder; trying is an error.
+- Review and Undo cover only what an agent changed after your own last change to the reminder; Undo puts back the value you last had, and a reminder you have since replaced isn't listed.
+- Snooze on an upcoming reminder moves when that occurrence fires, earlier or later; then it is due, Done clears it, and the repeat carries on.
+- The stored snooze also records which occurrence was snoozed; snoozes saved without it are still read.
+- A single missed occurrence before the newest one reads "missed 1 time".
+- Clicking a notification in the Windows and Linux app brings Waymark forward and opens the note.

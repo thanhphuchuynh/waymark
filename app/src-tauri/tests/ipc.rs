@@ -442,3 +442,42 @@ fn server_commands_accept_camel_case_args() {
     fails("server_devices", json!({}), signed_out);
     fails("server_revoke_device", json!({ "id": "x" }), signed_out);
 }
+
+#[test]
+fn reminder_commands_accept_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let m = invoke(&w, "create_note", json!({ "notebookId": null }));
+    let id = m["id"].as_str().unwrap();
+    let m = invoke(
+        &w,
+        "set_reminder",
+        json!({ "id": id, "at": "2099-01-01T09:00", "zone": "UTC", "repeat": "weekly", "message": "hi" }),
+    );
+    assert_eq!(m["reminder"]["repeat"], "weekly");
+    let key = format!(
+        "{}/2099-01-01T09:00",
+        m["reminder"]["gen"].as_str().unwrap()
+    );
+    invoke(
+        &w,
+        "snooze_reminder",
+        json!({ "id": id, "until": 4_070_908_800_000_i64 }),
+    );
+    invoke(&w, "mark_reminder_done", json!({ "id": id, "key": key }));
+    let m = invoke(&w, "clear_reminder", json!({ "id": id }));
+    assert!(m["reminder"].is_null());
+    let m = invoke(
+        &w,
+        "set_due",
+        json!({ "id": id, "due": "2099-01-01", "remind": true }),
+    );
+    assert_eq!(m["due"], "2099-01-01");
+    assert_eq!(m["reminder"]["at"], "2099-01-01T09:00");
+    let m = invoke(
+        &w,
+        "set_due",
+        json!({ "id": id, "due": null, "remind": null }),
+    );
+    assert!(m["due"].is_null() && m["reminder"].is_null());
+}

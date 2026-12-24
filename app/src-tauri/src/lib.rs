@@ -1,5 +1,6 @@
 mod commands;
 pub mod export;
+mod reminders;
 mod sync;
 
 use std::path::PathBuf;
@@ -10,6 +11,15 @@ use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime};
 
 /// The shared runtime: vault lock, agent endpoint, autosave, sync and export scheduling.
 pub type Rt = Arc<waymark_runtime::Runtime>;
+
+/// Brings the window to the front, from wherever it was.
+fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
 
 /// Writes edits still held in memory. Runs at exit: macOS Quit skips every earlier hook.
 pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
@@ -119,6 +129,11 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         commands::apply_edit,
         commands::set_title,
         commands::update_meta,
+        commands::set_reminder,
+        commands::clear_reminder,
+        commands::mark_reminder_done,
+        commands::snooze_reminder,
+        commands::set_due,
         commands::trash_note,
         commands::restore_note,
         commands::empty_trash,
@@ -151,21 +166,21 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WAYMARK_DATA_DIR points the app at another vault folder (testing, or a second library).
-    builder(
+    let app = builder(
         tauri::Builder::default()
             // A second launch focuses the open window instead of fighting over the vault.
             .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                show_main(app)
             }))
-            .plugin(tauri_plugin_dialog::init()),
+            .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_notification::init()),
         std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from),
     )
     .build(tauri::generate_context!())
-    .expect("error while building Waymark")
-    .run(|app, e| {
+    .expect("error while building Waymark");
+    // Here rather than in `builder`, so that tests never post real notifications.
+    reminders::start(app.handle().clone());
+    app.run(|app, e| {
         if let RunEvent::Exit = e {
             on_exit(app);
         }

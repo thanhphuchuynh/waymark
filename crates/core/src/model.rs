@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::MediaKind;
+use crate::{DueBucket, MediaKind, Reminder, ReminderView};
 
 pub type NoteId = String;
 
@@ -52,6 +52,11 @@ pub struct NoteMeta {
     /// Where an imported note came from, e.g. `applenotes:<uuid>`.
     #[serde(default)]
     pub source: Option<String>,
+    /// `YYYY-MM-DD`.
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub reminder: Option<Reminder>,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.
@@ -121,6 +126,9 @@ pub struct NoteSummary {
     pub snippet: String,
     /// Set when a search matched no title or body text, only text made from an image or recording.
     pub found_in: Option<FoundIn>,
+    /// What the reminder is doing now; `None` when there is none or it is finished.
+    pub reminder: Option<ReminderView>,
+    pub due_bucket: Option<DueBucket>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
