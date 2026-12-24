@@ -28,3 +28,21 @@ func wav(seconds: Double) -> Data {
     player.stop()
     #expect(player.playing == nil && player.current == nil)
 }
+
+@MainActor @Test func lockedRecordingKeepsTheNotesUnlockedAndStopsOnLock() async throws {
+    let data = wav(seconds: 10)
+    let player = AudioPlayer { _ in data }
+    var used = 0
+    player.locked = { $0 == "locked" }
+    player.stillUsed = { used += 1 }
+    player.useInterval = .milliseconds(300)
+    await player.toggle(hash: "plain")
+    try await Task.sleep(for: .milliseconds(400))
+    player.stopIfLocked()
+    #expect(used == 0 && player.current == "plain")
+    await player.toggle(hash: "locked")
+    for _ in 0..<500 where used < 2 { try await Task.sleep(for: .milliseconds(10)) }   // ticks lag under load
+    #expect(used >= 2)
+    player.stopIfLocked()
+    #expect(player.current == nil && player.playing == nil)
+}

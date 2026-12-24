@@ -12,8 +12,10 @@ public struct Scheduled: Equatable, Sendable {
     public var noteId: String
     public var key: String
     public var fireAt: Date?
-    public init(id: String, noteId: String, key: String, fireAt: Date? = nil) {
-        self.id = id; self.noteId = noteId; self.key = key; self.fireAt = fireAt
+    /// Made while the note was locked: its body says nothing of the note.
+    public var locked: Bool
+    public init(id: String, noteId: String, key: String, fireAt: Date? = nil, locked: Bool = false) {
+        self.id = id; self.noteId = noteId; self.key = key; self.fireAt = fireAt; self.locked = locked
     }
 }
 
@@ -29,6 +31,7 @@ public struct ReminderRequest: Equatable, Sendable {
     public var body: String
     /// The reminder's zone: the trigger is pinned to it, so it fires at the same instant after travel.
     public var zone: TimeZone = .current
+    public var locked = false
 }
 
 /// A reminder occurrence's request id. Older builds used `reminder.<noteId>`: any id with the
@@ -84,7 +87,8 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
     private static func scheduled(_ r: UNNotificationRequest) -> Scheduled {
         let info = r.content.userInfo
         return Scheduled(id: r.identifier, noteId: info["noteId"] as? String ?? "", key: info["key"] as? String ?? "",
-                         fireAt: (info["fireAt"] as? Double).map { Date(timeIntervalSince1970: $0) })
+                         fireAt: (info["fireAt"] as? Double).map { Date(timeIntervalSince1970: $0) },
+                         locked: info["locked"] as? Bool ?? false)
     }
 
     public func pending() async -> [Scheduled] { await center.pendingNotificationRequests().map(Self.scheduled) }
@@ -97,7 +101,7 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
         c.body = r.body
         c.sound = .default
         c.categoryIdentifier = r.noteId.isEmpty ? summaryId : reminderCategory
-        c.userInfo = ["noteId": r.noteId, "key": r.key, "fireAt": r.fireAt.timeIntervalSince1970]
+        c.userInfo = ["noteId": r.noteId, "key": r.key, "fireAt": r.fireAt.timeIntervalSince1970, "locked": r.locked]
         // Only the summary shows at once. A reminder whose time has passed is the summary's
         // business: a nil trigger would show it again.
         let trigger: UNNotificationTrigger?
@@ -183,7 +187,7 @@ public final class FakeNotificationCenter: NotificationCenterClient, @unchecked 
     public var deliveredIds: [String] { locked { _delivered.map(\.id) } }
     /// The OS showed a pending request: it moves to the delivered banners.
     public func fire(_ id: String) {
-        locked { if let r = _pending.removeValue(forKey: id) { _delivered.append(Scheduled(id: r.id, noteId: r.noteId, key: r.key, fireAt: r.fireAt)) } }
+        locked { if let r = _pending.removeValue(forKey: id) { _delivered.append(Scheduled(id: r.id, noteId: r.noteId, key: r.key, fireAt: r.fireAt, locked: r.locked)) } }
     }
     /// The next `pending()` answers only after `d` (to overlap reconciles in tests).
     public func delayNextPending(_ d: Duration) { locked { _delay = d } }
@@ -200,7 +204,7 @@ public final class FakeNotificationCenter: NotificationCenterClient, @unchecked 
     }
     public func pending() async -> [Scheduled] {
         if let d = locked({ () -> Duration? in _calls += 1; defer { _delay = nil }; return _delay }) { try? await Task.sleep(for: d) }
-        return locked { _pending.values.map { Scheduled(id: $0.id, noteId: $0.noteId, key: $0.key, fireAt: $0.fireAt) } }
+        return locked { _pending.values.map { Scheduled(id: $0.id, noteId: $0.noteId, key: $0.key, fireAt: $0.fireAt, locked: $0.locked) } }
     }
     public func delivered() async -> [Scheduled] { locked { _calls += 1; return _delivered } }
     public func add(_ r: ReminderRequest) async throws { locked { _pending[r.id] = r; _added.append(r) } }
@@ -264,7 +268,7 @@ public final class ReminderScheduler {
     }
 
     /// What the scheduled set depends on; a pass with nothing changed skips the center.
-    private struct Mark: Equatable { var id: String, nextAt: Int64?, nextKey: String?, dueKey: String? }
+    private struct Mark: Equatable { var id: String, nextAt: Int64?, nextKey: String?, dueKey: String?, locked: Bool }
     private var lastMarks: [Mark]?
     /// The marks the pass under way started from.
     private var passMarks: [Mark]?
@@ -278,7 +282,7 @@ public final class ReminderScheduler {
     var now: @MainActor () -> Date = { .now }
 
     private func marks(_ live: [NoteSummary]) -> [Mark] {
-        live.map { Mark(id: $0.meta.id, nextAt: $0.reminder?.nextAt, nextKey: $0.reminder?.nextKey, dueKey: $0.reminder?.dueKey) }
+        live.map { Mark(id: $0.meta.id, nextAt: $0.reminder?.nextAt, nextKey: $0.reminder?.nextKey, dueKey: $0.reminder?.dueKey, locked: $0.meta.locked) }
             .sorted { $0.id < $1.id }
     }
 
@@ -323,7 +327,7 @@ public final class ReminderScheduler {
         for (n, fireAt, key) in wanted {
             let id = reminderRequestId(n.meta.id, key)
             keep.insert(id)
-            if let p = byId[id], p.key == key, let f = p.fireAt, abs(f.timeIntervalSince(fireAt)) < 1 { continue }
+            if let p = byId[id], p.key == key, p.locked == n.meta.locked, let f = p.fireAt, abs(f.timeIntervalSince(fireAt)) < 1 { continue }
             var r: ReminderRequest
             if let m = made[n.meta.id] { r = m } else {
                 r = await request(n, lib)
@@ -336,7 +340,8 @@ public final class ReminderScheduler {
         let stale = pending.map(\.id).filter { !keep.contains($0) }
         let current = Dictionary(notes.map { ($0.meta.id, Set([$0.reminder?.dueKey, $0.reminder?.nextKey].compactMap { $0 })) },
                                  uniquingKeysWith: { a, _ in a })
-        let gone = delivered.filter { !(current[$0.noteId]?.contains($0.key) ?? false) }.map(\.id)
+        // A banner from before the note was locked may show its words.
+        let gone = delivered.filter { !(current[$0.noteId]?.contains($0.key) ?? false) || (byNote[$0.noteId]?.meta.locked == true && !$0.locked) }.map(\.id)
         if !stale.isEmpty || !gone.isEmpty { await center.remove(pending: stale, delivered: gone) }
         // A failed add is tried again on the next pass.
         if !dirty { lastMarks = failed ? nil : marks(notes) }
@@ -346,13 +351,18 @@ public final class ReminderScheduler {
     private func request(_ n: NoteSummary, _ lib: Library) async -> ReminderRequest {
         let m = n.meta
         let book = m.notebookId.flatMap { notebookName($0, in: lib.notebooks) } ?? "Inbox"
-        var body = m.reminder?.message ?? ""
-        if body.isEmpty, let text = try? await lib.run({ try $0.note(id: m.id).body }) { body = firstPlainLine(text) }
+        var body = m.locked ? "Locked note" : m.reminder?.message ?? ""
+        var locked = m.locked
+        if body.isEmpty, let note = try? await lib.run({ try $0.note(id: m.id) }) {
+            locked = note.meta.locked   // locked since the list was read
+            body = locked ? "Locked note" : firstPlainLine(note.body)
+        }
         return ReminderRequest(id: "", noteId: m.id, key: "", fireAt: .distantPast,
                                title: m.title.isEmpty ? "Untitled" : m.title,
                                subtitle: [book, m.reminder.flatMap { repeatLabel($0.repeat) }].compactMap { $0 }.joined(separator: " · "),
                                body: body,
-                               zone: m.reminder.flatMap { TimeZone(identifier: $0.zone) } ?? .current)
+                               zone: m.reminder.flatMap { TimeZone(identifier: $0.zone) } ?? .current,
+                               locked: locked)
     }
 
     /// At launch and on wake: one notification for overdue occurrences nobody was shown yet.

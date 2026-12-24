@@ -19,6 +19,16 @@ public final class Library {
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
+    public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
+    public private(set) var agentsSeePersonal = false
+    /// Touch ID / Face ID opens locked notes on this device. `setTouchID` also saves or deletes the keys.
+    public var useTouchID: Bool {
+        didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
+    }
+    @ObservationIgnored public let biometrics: any BiometricGate
+    @ObservationIgnored private let givenKeychain: (any LockKeychain)?
+    /// Set by `open`: the system's, or in memory with the Keychain off.
+    @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
@@ -46,6 +56,8 @@ public final class Library {
     @ObservationIgnored public private(set) lazy var audio: AudioPlayer = {
         let player = AudioPlayer { [weak self] in await self?.recording($0) }
         player.allowed = { [weak self] in self?.recorder.state == .idle }   // not over a recording
+        player.locked = { [weak self] in self?.inLockedNote($0) == true }
+        player.stillUsed = { [weak self] in try? await self?.run { $0.touchUnlocked() } }
         return player
     }()
     /// Speech to text for recordings. Set before the first use of `mediaText` or `recorder`.
@@ -57,9 +69,14 @@ public final class Library {
     /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
     @ObservationIgnored public private(set) lazy var mediaText = MediaTextQueue(library: self, transcriber: transcriber)
 
-    /// `notifications`: the system center unless given (tests and UI tests pass a fake).
-    public init(defaults: UserDefaults = .standard, notifications: (any NotificationCenterClient)? = nil) {
+    /// `notifications`, `biometrics`, `lockKeychain`: the system's unless given (tests and UI
+    /// tests pass fakes).
+    public init(defaults: UserDefaults = .standard, notifications: (any NotificationCenterClient)? = nil,
+                biometrics: any BiometricGate = SystemBiometricGate(), lockKeychain: (any LockKeychain)? = nil) {
         self.defaults = defaults
+        self.biometrics = biometrics
+        givenKeychain = lockKeychain
+        useTouchID = defaults.bool(forKey: "lockTouchID")
         relay = Relay()
         listener = relay
         reminders = ReminderScheduler(center: notifications ?? SystemNotificationCenter(), defaults: defaults)
@@ -84,6 +101,7 @@ public final class Library {
 
     public func open(dataDir: URL, keychain: Bool, options: SessionOptions? = nil) async {
         location = (dataDir, keychain, options)
+        lockKeychain = givenKeychain ?? (keychain ? SystemLockKeychain() : MemoryLockKeychain())
         phase = .opening
         do {
             try await load(dataDir, keychain, options)
@@ -159,9 +177,14 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError())
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal())
             }
-            (notebooks, tags, allNotes, sync, unreadable, saveError) = r
+            // Locked (idle, Lock Now): what was decrypted for showing and playing goes too.
+            if lock.unlocked && !r.6.unlocked {
+                imageCache.removeAllObjects()
+                audio.stopIfLocked()
+            }
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal) = r
             // Notes arrived (an agent, sync): the welcome screen has done its job.
             if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
             onRefresh?()
@@ -276,6 +299,9 @@ public final class Library {
     }
 
     func report(_ error: Error) { lastError = String(describing: error) }
+
+    /// What the windows have open.
+    var openNotes: [NoteWithVersion] { browsers.compactMap { $0.browser?.openNote } }
 
     /// Waits until every window's queued typing and title changes are saved (for quitting).
     public func drain() async {

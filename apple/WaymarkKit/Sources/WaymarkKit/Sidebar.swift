@@ -51,3 +51,17 @@ public func noteCount(in id: String, books: [Notebook], notes: [NoteSummary]) ->
     let ids = descendantIds(of: id, in: books)
     return notes.filter { matches($0.meta, .notebook(id), descendants: ids) }.count
 }
+
+/// The Personal section: each personal notebook that isn't inside another one.
+public func personalNotebooks(_ books: [Notebook]) -> [Notebook] {
+    books.flatMap { $0.personal ? [$0] : personalNotebooks($0.children) }
+}
+
+/// The Notebooks section: the tree without the Personal ones.
+public func workNotebooks(_ books: [Notebook]) -> [Notebook] {
+    books.filter { !$0.personal }.map { b in
+        var b = b
+        b.children = workNotebooks(b.children)
+        return b
+    }
+}

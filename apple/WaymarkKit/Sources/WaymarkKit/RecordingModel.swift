@@ -46,6 +46,8 @@ public struct CardPosition: Equatable, Sendable {
     }
 }
 
+public let lockedRecordMessage = "Remove the lock to record, or record in another note and move it in."
+
 /// The one recording under way, whichever note or window is showing.
 @Observable @MainActor
 public final class RecordingModel {
@@ -107,11 +109,21 @@ public final class RecordingModel {
         if resume { recorder.restartInput() } else { await interrupt(Self.stoppedByCall) }
     }
 
+    /// A recording is written to disk as it goes: never into a locked note.
+    public static func canRecord(in meta: NoteMeta) -> Bool { !meta.locked }
+
+    private func refuseLocked() -> Bool {
+        guard let meta = library.allNotes.first(where: { $0.meta.id == noteId })?.meta, !Self.canRecord(in: meta) else { return false }
+        (state, error) = (.idle, lockedRecordMessage)
+        return true
+    }
+
     /// Record was pressed with the caret at `offset` of `text`, note `noteId`'s text.
     public func start(noteId: String, at offset: Int, in text: String) async {
         guard state == .idle else { return }
         state = .starting
         (self.noteId, position, error, interrupted, transcribeFileAfterStop) = (noteId, CardPosition(offset: offset, text: text), nil, nil, false)
+        if refuseLocked() { return }
         if !library.transcriber.permitted { _ = await requestPermission() }
         if library.transcriber.permitted, await library.transcriber.available(language: language) == .needsDownload {
             state = .offerDownload
@@ -135,6 +147,7 @@ public final class RecordingModel {
     /// "Record without transcript" (or with one, if a language picked meanwhile can).
     public func record() async {
         guard state != .idle, state != .recording, state != .saving else { return }
+        if refuseLocked() { return }   // locked while the download was offered
         state = .starting
         library.audio.stop()   // playing takes the iPhone's audio session from the microphone
         guard await microphoneAllowed() else {

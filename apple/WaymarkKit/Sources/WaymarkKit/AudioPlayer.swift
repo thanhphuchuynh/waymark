@@ -25,6 +25,13 @@ public final class AudioPlayer: ObservableObject {
 
     /// Whether playing may start now (not while recording).
     public var allowed: @MainActor () -> Bool = { true }
+    /// Whether a recording is a locked note's.
+    var locked: @MainActor (String) -> Bool = { _ in false }
+    /// Called as a locked note's recording starts and every `useInterval` while it plays, so
+    /// the idle lock waits for it.
+    var stillUsed: @MainActor () async -> Void = {}
+    var useInterval: Duration = .seconds(60)
+    private var currentLocked = false
 
     public init(load: @escaping (String) async -> Data?) { self.load = load }
 
@@ -63,6 +70,7 @@ public final class AudioPlayer: ObservableObject {
     private func open(_ hash: String) async -> Bool {
         stop()
         current = hash
+        currentLocked = locked(hash)
         let data = await load(hash)
         guard current == hash, player == nil else { return false }   // another one was tapped meanwhile
         guard let data, let p = try? AVAudioPlayer(data: data) else { current = nil; return false }
@@ -82,6 +90,11 @@ public final class AudioPlayer: ObservableObject {
         duration = 0
     }
 
+    /// The notes locked: a locked note's recording stops and leaves memory.
+    func stopIfLocked() {
+        if currentLocked { stop() }
+    }
+
     private func pause() {
         ticker?.cancel()
         player?.pause()
@@ -97,7 +110,12 @@ public final class AudioPlayer: ObservableObject {
         guard let player, player.play() else { return }
         playing = current
         ticker = Task { [weak self] in
+            var nextUse = ContinuousClock.now
             while !Task.isCancelled {
+                if let self, self.currentLocked, .now >= nextUse {
+                    nextUse = .now + self.useInterval
+                    await self.stillUsed()
+                }
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self, let p = self.player else { return }
                 // A finished player is back at 0: the bar empties by itself.

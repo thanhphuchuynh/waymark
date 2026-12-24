@@ -74,7 +74,8 @@ public final class SpotlightSync {
             lastMode = mode
         }
         guard mode != .off else { return }
-        let live = library.allNotes.filter { !$0.meta.trashed }
+        // Locked notes are never in Spotlight: one just locked is deleted with the trashed ones.
+        let live = library.allNotes.filter { !$0.meta.trashed && !$0.meta.locked }
         let ids = Set(live.map(\.meta.id))
         let gone = indexed.keys.filter { !ids.contains($0) }
         if !gone.isEmpty {
@@ -88,7 +89,7 @@ public final class SpotlightSync {
             let want = changed.map(\.meta.id)
             previews = (try? await library.run { s in
                 var out: [String: String] = [:]
-                for id in want { if let n = try? s.note(id: id) { out[id] = String(n.body.prefix(300)) } }
+                for id in want { if let n = try? s.note(id: id), !n.meta.locked { out[id] = String(n.body.prefix(300)) } }
                 return out
             }) ?? [:]
         }
