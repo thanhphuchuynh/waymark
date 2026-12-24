@@ -65,6 +65,7 @@ macOS reserves ⌥⌘D (show/hide the Dock), so no Waymark command uses it.
 - ⌘N new note (a template in the Templates view) · ⇧⌘N new window · ⌘T new tab · ⌘W close
 - ⌘1–3 headings · ⌘B ⌘I ⌘E ⌘K formatting and link · ⇧⌘L checkbox
 - ⌥⌘1–9 new note from template 1–9 · ⇧⌘D Today's Note
+- ⌘0 Journal (again: today) · ⌘[ / ⌘] previous / next day in the Journal
 - ⇧⌘R Remind Me… · ⇧⌥⌘D Due Date…
 - ⌥⌘R record · ⌃⌘L lock now · ⌥⌘Y version history
 - ⌥⌘T insert table · ⌥⌘L line up columns
