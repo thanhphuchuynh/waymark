@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use loro::{ExportMode, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId};
 
 use crate::{Error, Notebook, Result, TagDef};
 
 /// The workspace document: notebook tree (`notebooks`), tag colors (`tags`), purged note ids
-/// (`purged`) and imported source ids (`imported_sources`).
+/// (`purged`), imported source ids (`imported_sources`) and vault-wide `settings`.
 pub struct WorkspaceDoc {
     doc: LoroDoc,
 }
@@ -120,23 +120,93 @@ impl WorkspaceDoc {
         self.tree().children(parent).unwrap_or_default()
     }
 
-    fn build(&self, id: TreeID) -> Notebook {
+    /// The node's own flag, not the inherited one.
+    fn flagged(&self, id: TreeID) -> bool {
+        match self.tree().get_meta(id).map(|m| m.get_value()) {
+            Ok(LoroValue::Map(m)) => matches!(m.get("personal"), Some(LoroValue::Bool(true))),
+            _ => false,
+        }
+    }
+
+    /// Flagged itself or under a flagged notebook.
+    pub fn is_personal(&self, id: &str) -> bool {
+        let Ok(mut t) = self.live(id) else {
+            return false;
+        };
+        loop {
+            if self.flagged(t) {
+                return true;
+            }
+            match self.tree().parent(t) {
+                Some(TreeParentId::Node(p)) => t = p,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Every notebook in a Personal subtree.
+    pub fn personal_ids(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut stack = self.notebooks();
+        while let Some(b) = stack.pop() {
+            if b.personal {
+                out.insert(b.id);
+            }
+            stack.extend(b.children);
+        }
+        out
+    }
+
+    /// Personal is a top-level property: the notebook moves to the root either way.
+    pub fn set_personal(&mut self, id: &str, on: bool) -> Result<()> {
+        let t = self.live(id)?;
+        if self.tree().parent(t) != Some(TreeParentId::Root) {
+            self.move_notebook(id, None)?;
+        }
+        let meta = self.tree().get_meta(t).map_err(loro_err)?;
+        if on {
+            meta.insert("personal", true).map_err(loro_err)?;
+        } else {
+            meta.delete("personal").map_err(loro_err)?;
+        }
+        self.doc.commit();
+        Ok(())
+    }
+
+    pub fn agents_see_personal(&self) -> bool {
+        matches!(
+            self.doc.get_map("settings").get_value(),
+            LoroValue::Map(m) if matches!(m.get("agents_see_personal"), Some(LoroValue::Bool(true)))
+        )
+    }
+
+    pub fn set_agents_see_personal(&mut self, on: bool) {
+        self.doc
+            .get_map("settings")
+            .insert("agents_see_personal", on)
+            .unwrap();
+        self.doc.commit();
+    }
+
+    fn build(&self, id: TreeID, inherited: bool) -> Notebook {
         let sid = id.to_string();
+        let personal = inherited || self.flagged(id);
         Notebook {
             name: self.name(&sid).unwrap_or_default(),
             children: self
                 .children_of(TreeParentId::Node(id))
                 .into_iter()
-                .map(|c| self.build(c))
+                .map(|c| self.build(c, personal))
                 .collect(),
             id: sid,
+            personal,
         }
     }
 
     pub fn notebooks(&self) -> Vec<Notebook> {
         self.children_of(TreeParentId::Root)
             .into_iter()
-            .map(|r| self.build(r))
+            .map(|r| self.build(r, false))
             .collect()
     }
 
@@ -181,6 +251,11 @@ impl WorkspaceDoc {
         let tree = self.tree();
         let n = tree.children_num(p).unwrap_or(0);
         tree.mov_to(t, p, n).map_err(loro_err)?;
+        // Under a parent the section is inherited; an own flag would override it.
+        if new_parent.is_some() && self.flagged(t) {
+            let meta = tree.get_meta(t).map_err(loro_err)?;
+            meta.delete("personal").map_err(loro_err)?;
+        }
         self.doc.commit();
         Ok(())
     }
@@ -204,17 +279,23 @@ impl WorkspaceDoc {
         }
     }
 
-    /// Two sibling notebooks whose names differ only in case: `(older, newer)`.
+    /// Two sibling notebooks of the same section whose names differ only in case:
+    /// `(older, newer)`.
     pub fn same_name_pair(&self) -> Option<(String, String)> {
-        let mut levels = vec![TreeParentId::Root];
-        while let Some(parent) = levels.pop() {
-            let mut kids: Vec<(String, i64, String)> = self
+        let mut levels = vec![(TreeParentId::Root, false)];
+        while let Some((parent, inherited)) = levels.pop() {
+            let mut kids: Vec<((String, bool), i64, String)> = self
                 .children_of(parent)
                 .into_iter()
                 .map(|c| {
-                    levels.push(TreeParentId::Node(c));
+                    let personal = inherited || self.flagged(c);
+                    levels.push((TreeParentId::Node(c), personal));
                     let name = self.name(&c.to_string()).unwrap_or_default();
-                    (name.to_lowercase(), self.created(c), c.to_string())
+                    (
+                        (name.to_lowercase(), personal),
+                        self.created(c),
+                        c.to_string(),
+                    )
                 })
                 .collect();
             kids.sort();

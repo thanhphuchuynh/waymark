@@ -163,6 +163,9 @@ pub struct Notebook {
     pub id: String,
     pub name: String,
     pub children: Vec<Notebook>,
+    /// In the Personal space: set on this notebook or inherited from one above it.
+    #[serde(default)]
+    pub personal: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -653,6 +653,25 @@ impl Vault {
         self.save_workspace()
     }
 
+    pub fn set_notebook_personal(&mut self, id: &str, on: bool) -> Result<()> {
+        self.workspace.set_personal(id, on)?;
+        self.save_workspace()
+    }
+
+    pub fn agents_see_personal(&self) -> bool {
+        self.workspace.agents_see_personal()
+    }
+
+    pub fn set_agents_see_personal(&mut self, on: bool) -> Result<()> {
+        self.workspace.set_agents_see_personal(on);
+        self.save_workspace()
+    }
+
+    #[allow(dead_code)] // first caller: the agent tools (next task of the plan)
+    pub(crate) fn personal_books(&self) -> HashSet<String> {
+        self.workspace.personal_ids()
+    }
+
     pub fn move_notebook(&mut self, id: &str, new_parent: Option<&str>) -> Result<()> {
         self.workspace.move_notebook(id, new_parent)?;
         self.save_workspace()

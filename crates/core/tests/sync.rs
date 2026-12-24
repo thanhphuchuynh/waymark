@@ -883,3 +883,15 @@ fn clear_vs_set_merges_whole() {
         "a mix: {merged:?}"
     );
 }
+
+#[test]
+fn personal_flag_and_setting_sync() {
+    let mut t = two();
+    let nb = t.a.create_notebook("Diary", None).unwrap();
+    t.a.set_notebook_personal(&nb, true).unwrap();
+    t.a.set_agents_see_personal(true).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.notebooks()[0].personal);
+    assert!(t.b.agents_see_personal());
+}
