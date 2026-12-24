@@ -62,6 +62,9 @@ public final class RecordingModel {
     }
     /// The language the live transcript is in.
     public private(set) var liveLanguage = ""
+    /// The live transcript may have stopped part way (the iPhone app was in the background):
+    /// Stop transcribes the whole file instead.
+    @ObservationIgnored public var transcribeFileAfterStop = false
     /// Level, time and the live transcript.
     @ObservationIgnored public let recorder: Recorder
 
@@ -70,7 +73,7 @@ public final class RecordingModel {
     @ObservationIgnored private let requestPermission: @Sendable () async -> Bool
     @ObservationIgnored private var noteId = ""
     @ObservationIgnored private var position = CardPosition(offset: 0, text: "")
-    @ObservationIgnored private var interrupted = false
+    @ObservationIgnored private var interrupted: String?
     @ObservationIgnored private var saving: Task<Void, Never>?
 
     public init(library: Library,
@@ -84,13 +87,13 @@ public final class RecordingModel {
         recorder.onInputLost = { [weak self] in Task { await self?.interrupt() } }
     }
 
-    /// Recording stopped by itself: keep what there is, and say so.
-    private func interrupt() async {
-        if state == .starting { interrupted = true }
+    /// Recording stopped by itself (the microphone went away, a call kept it): keep what there is, and say `why`.
+    public func interrupt(_ why: String = "Recording stopped: the microphone was disconnected. What was recorded is saved in the note.") async {
+        if state == .starting { interrupted = why }
         guard state == .recording else { return }
         await stop()
         // A failed save already says why.
-        if error == nil { error = "Recording stopped: the microphone was disconnected. What was recorded is saved in the note." }
+        if error == nil { error = why }
         onStoppedUnexpectedly?(error ?? "")
     }
 
@@ -98,7 +101,7 @@ public final class RecordingModel {
     public func start(noteId: String, at offset: Int, in text: String) async {
         guard state == .idle else { return }
         state = .starting
-        (self.noteId, position, error, interrupted) = (noteId, CardPosition(offset: offset, text: text), nil, false)
+        (self.noteId, position, error, interrupted, transcribeFileAfterStop) = (noteId, CardPosition(offset: offset, text: text), nil, nil, false)
         if !library.transcriber.permitted { _ = await requestPermission() }
         if library.transcriber.permitted, await library.transcriber.available(language: language) == .needsDownload {
             state = .offerDownload
@@ -124,14 +127,14 @@ public final class RecordingModel {
         guard state != .idle, state != .recording, state != .saving else { return }
         state = .starting
         guard await microphoneAllowed() else {
-            (state, error) = (.idle, "Waymark isn't allowed to use the microphone. Allow it in System Settings › Privacy & Security › Microphone.")
+            (state, error) = (.idle, "Waymark isn't allowed to use the microphone. Allow it in \(settingsApp) › Privacy & Security › Microphone.")
             return
         }
         do {
             liveLanguage = language
             try await recorder.start(noteId: noteId, language: liveLanguage)
             state = .recording
-            if interrupted { await interrupt() }
+            if let interrupted { await interrupt(interrupted) }
         } catch {
             (state, self.error) = (.idle, "Recording couldn't start. Check that a microphone is connected.")
         }
@@ -154,7 +157,7 @@ public final class RecordingModel {
     private func save() async {
         defer { state = .idle }
         // A language changed mid-way: the live text is in the old one, so transcribe the file instead.
-        guard let result = try? await recorder.stop(keepTranscript: language == liveLanguage) else {
+        guard let result = try? await recorder.stop(keepTranscript: language == liveLanguage && !transcribeFileAfterStop) else {
             error = "The recording couldn't be saved. Waymark will try to recover it next time it opens."
             return
         }
@@ -181,7 +184,7 @@ public final class RecordingModel {
     public func transcribe(noteId: String, hash: String) async -> String? {
         let t = library.transcriber
         if !t.permitted { _ = await requestPermission() }
-        guard t.permitted else { return "Speech recognition isn't allowed. Allow it in System Settings › Privacy & Security." }
+        guard t.permitted else { return "Speech recognition isn't allowed. Allow it in \(settingsApp) › Privacy & Security." }
         switch await t.available(language: language) {
         case .unsupported: return Transcribers.unavailableMessage(language: language)
         case .needsDownload:
@@ -223,6 +226,12 @@ extension Library {
         return (text, words)
     }
 }
+
+#if os(iOS)
+private let settingsApp = "Settings"
+#else
+private let settingsApp = "System Settings"
+#endif
 
 // MARK: Showing transcripts
 

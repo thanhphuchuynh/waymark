@@ -177,7 +177,7 @@ public final class Recorder: ObservableObject {
                     (self.level, self.elapsed) = (level, seconds)
                 }
             }
-            input.onChange = { [weak self] in Task { @MainActor in self?.inputChanged() } }
+            input.onChange = { [weak self] in Task { @MainActor in self?.restartInput() } }
             do {
                 try input.start(deliver)
             } catch {
@@ -197,9 +197,9 @@ public final class Recorder: ObservableObject {
         }
     }
 
-    /// The hardware changed (AirPods, headphones, a call taking the device): carry on into the
-    /// same files. A device can take a moment to appear, so it's tried a few times.
-    private func inputChanged() {
+    /// The hardware changed (AirPods, headphones), or a call that stopped the input has ended:
+    /// carry on into the same files. A device can take a moment to appear, so it's tried a few times.
+    public func restartInput() {
         guard session != nil, restarting == nil else { return }
         restarting = Task { [weak self] in
             for _ in 0..<5 {

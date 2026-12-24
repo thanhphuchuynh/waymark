@@ -178,3 +178,38 @@ private func length(_ lib: Library, _ hash: String) async throws -> TimeInterval
     m.cancel()
     #expect(m.state == .idle)
 }
+
+/// A call ended and the system says to carry on: the same recording goes on.
+@MainActor @Test func resumeAfterACallKeepsOneRecording() async throws {
+    let lib = await openLibrary()
+    let input = FakeInput()
+    let r = Recorder(library: lib, transcriber: FakeTranscriber(), input: { input })
+    try await r.start(noteId: "x", language: "en-US")
+    try input.speak(seconds: 1)
+    input.stop()   // the system stopped the engine for the call
+    r.restartInput()
+    try await until { input.starts == 2 }
+    try input.speak(seconds: 1)
+    let result = try await r.stop()
+    let seconds = try await length(lib, result.hash)
+    #expect(abs(seconds - 2) < 0.15, "\(seconds)")
+}
+
+/// A call that doesn't hand the microphone back: stopped, saved, and the reason shown.
+@MainActor @Test func interruptionStopsKeepsAudioAndSaysWhy() async throws {
+    let lib = await openLibrary()
+    let input = FakeInput()
+    let m = model(lib, { input })
+    lib.recorder = m
+    var told: [String] = []
+    m.onStoppedUnexpectedly = { told.append($0) }
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await m.start(noteId: id, at: 0, in: "")
+    try input.speak(seconds: 1)
+    await m.interrupt("Recording stopped: a call.")
+    #expect(m.state == .idle && m.error == "Recording stopped: a call." && told == ["Recording stopped: a call."])
+    let text = try await body(lib, id)
+    #expect(text.contains("wm-audio://"), "\(text)")
+}

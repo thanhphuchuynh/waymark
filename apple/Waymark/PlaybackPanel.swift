@@ -81,7 +81,7 @@ struct PlaybackPanel: View {
                     if let transcript {
                         if lines.isEmpty { Text(transcript.text.isEmpty ? "No speech found" : transcript.text).textSelection(.enabled) }
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            Text(attributed(line, transcript, word: word))
+                            Text(transcriptLine(line, transcript.text, transcript.words, current: word))
                                 .tint(i < (current ?? 0) ? Color.secondary : Color.primary)
                                 .id(i)
                         }
@@ -100,25 +100,6 @@ struct PlaybackPanel: View {
             }
             return .handled
         })
-    }
-
-    /// Each word a link.
-    private func attributed(_ line: Range<Int>, _ t: (text: String, words: [Word]), word: Int?) -> AttributedString {
-        let s = t.text as NSString
-        var out = AttributedString(), at = line.lowerBound == 0 ? 0 : Int(t.words[line.lowerBound].from)
-        for i in line {
-            let w = t.words[i]
-            let from = max(at, min(Int(w.from), s.length)), to = max(from, min(Int(w.to), s.length))
-            out += AttributedString(s.substring(with: NSRange(location: at, length: from - at)))
-            var piece = AttributedString(s.substring(with: NSRange(location: from, length: to - from)))
-            piece.link = URL(string: "wm-word:/\(i)")
-            if i == word { piece.backgroundColor = Color.accentColor.opacity(0.35) }
-            out += piece
-            at = to
-        }
-        let end = line.upperBound < t.words.count ? Int(t.words[line.upperBound].from) : s.length
-        out += AttributedString(s.substring(with: NSRange(location: at, length: max(0, end - at))).trimmingCharacters(in: .whitespacesAndNewlines))
-        return out
     }
 
     private func toggle() { Task { await player.toggle(hash: hash) } }

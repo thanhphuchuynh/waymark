@@ -72,4 +72,108 @@ final class RecordingTests: XCTestCase {
         XCTAssertLessThanOrEqual(play.frame.maxY, text.frame.maxY)
         XCTAssertTrue(play.isHittable)
     }
+
+    // MARK: Recording (DEBUG -fakeRecorder: a tone and made-up words, never the microphone)
+
+    /// A note "Plan" with two lines of text, open, the fake recorder in place of the microphone.
+    private func openPlan() async throws -> XCUIApplication {
+        continueAfterFailure = false
+        let vault = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: vault) }
+        try await seedPlan(vault)
+        let app = XCUIApplication()
+        app.launchArguments = ["--data-dir", vault.path, "-didStart", "YES", "-fakeRecorder"]
+        app.launch()
+        app.staticTexts["Inbox"].tap()
+        app.staticTexts["Plan"].firstMatch.tap()
+        XCTAssertTrue(app.textViews["body"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    /// Its own function: the store lets go of the vault only when it's gone.
+    private func seedPlan(_ vault: URL) async throws {
+        let store = try VaultStore(dataDir: vault, keychain: false, listener: Silent())
+        try await store.run { s in
+            let id = try s.createNote(notebookId: nil).id
+            _ = try s.setTitle(id: id, title: "Plan")
+            _ = try s.applyEdit(id: id, edits: [TextEdit(from: 0, to: 0, insert: "first line\nsecond line")], baseVersion: nil)
+            _ = s.saveNow()
+        }
+        store.shutdown()
+    }
+
+    /// Record from the formatting bar; returns once the sheet says it's recording.
+    private func record(_ app: XCUIApplication, seconds: UInt32) {
+        // Below the text: the caret goes to the end (a plain tap() lands it at the start).
+        app.textViews["body"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        let record = app.buttons["Record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 5))
+        record.tap()
+        let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Recording… · Transcribing on this iPhone'")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Stop"].isHittable)
+        sleep(seconds)
+    }
+
+    func testRecordStopInsertsCard() async throws {
+        let app = try await openPlan()
+        record(app, seconds: 2)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "recording sheet"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["Stop"].tap()
+        // The card, with its transcript's first line.
+        XCTAssertTrue(app.buttons["Hello from the fake recorder."].waitForExistence(timeout: 10))
+        let body = app.textViews["body"].value as? String ?? ""
+        // The tap below the text put the caret at the end: the card is there, on its own line.
+        XCTAssertNotNil(body.wholeMatch(of: /first line\nsecond line\n!\[Recording [^\]]*\]\(wm-audio:\/\/[0-9a-f]{64}\)\n?/), body)
+    }
+
+    func testPlaybackHighlightsWord() async throws {
+        let app = try await openPlan()
+        record(app, seconds: 4)
+        app.buttons["Stop"].tap()
+        let line = app.buttons["Hello from the fake recorder."]
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        let before = app.textViews["body"].value as? String
+        line.tap()   // the card opens playback
+
+        XCTAssertTrue(app.buttons["Back 15 seconds"].waitForExistence(timeout: 5))
+        for name in ["Back 15 seconds", "Forward 15 seconds", "Speed", "Copy Transcript", "Insert into Note"] {
+            let b = app.buttons[name]
+            XCTAssertTrue(b.exists, name)
+            XCTAssertGreaterThanOrEqual(b.frame.height, 43.5, name)
+            XCTAssertGreaterThanOrEqual(b.frame.width, 43.5, name)
+        }
+        XCTAssertEqual(app.textViews["body"].value as? String, before)   // the tap didn't edit the note
+        let toggle = app.buttons.matching(identifier: "playbackToggle").firstMatch
+        toggle.tap()
+        // Half a second a word: the highlight moves on from "Hello".
+        let moved = app.staticTexts.matching(NSPredicate(format: "value BEGINSWITH 'Speaking: ' AND value != 'Speaking: Hello'")).firstMatch
+        XCTAssertTrue(moved.waitForExistence(timeout: 8))
+        toggle.tap()   // pause: the time stays where a tap puts it
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "playback"
+        shot.lifetime = .keepAlways
+        add(shot)
+        // A word moves playback there ("made", the 9th word, at 4 s).
+        app.staticTexts["These words are made up."].coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value == 'Speaking: made'")).firstMatch.waitForExistence(timeout: 5))
+        // Back 15 seconds: the start.
+        app.buttons["Back 15 seconds"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value == 'Speaking: Hello'")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testInterruptionKeepsAudio() async throws {
+        let app = try await openPlan()
+        record(app, seconds: 2)
+        app.buttons["Simulate Interruption"].tap()   // DEBUG: a call that doesn't hand the microphone back
+        // Said on the sheet, where the recording was.
+        let why = app.staticTexts["Recording stopped: a call or another app took the microphone. What was recorded is saved in the note."]
+        XCTAssertTrue(why.waitForExistence(timeout: 10))
+        app.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["Hello from the fake recorder."].waitForExistence(timeout: 10))
+        XCTAssertTrue((app.textViews["body"].value as? String ?? "").contains("wm-audio://"))
+    }
 }

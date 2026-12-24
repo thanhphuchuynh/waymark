@@ -7,7 +7,15 @@ struct WaymarkPhoneApp: App {
     @Environment(\.scenePhase) private var scenePhase
     private var library: Library { driver.library }
 
-    init() { driver.registerRefresh() }
+    init() {
+        driver.registerRefresh()
+        #if DEBUG
+        if CommandLine.arguments.contains("-fakeRecorder") { AudioInterruptions.useFakeRecorder(driver.library) }
+        #endif
+        // A recording cut short (a crash, iOS ending the app) becomes a "Recovered recording" note
+        // in Inbox as the vault opens (`Library.open`).
+        AudioInterruptions.watch(driver.library)
+    }
 
     var body: some Scene {
         WindowGroup {

@@ -149,8 +149,9 @@ public struct AudioCardView: View {
         Group {
             if let open {
                 HStack(spacing: 12) {
-                    Button(action: toggle) { icon }
+                    Button(action: toggle) { icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                         .accessibilityLabel(playing ? "Pause" : "Play")
+                        .accessibilityValue("\(card.name), \(recordingTime(card.length))")
                     details
                         .contentShape(Rectangle())
                         .onTapGesture(perform: open)
@@ -196,4 +197,79 @@ private struct CardBackground: ViewModifier {
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
     }
+}
+
+/// The card with its transcript's first line, or a Transcribe button.
+public struct RecordingCard: View {
+    public let card: AudioCard
+    public let noteId: String
+    public weak var browser: Browser?
+    let player: AudioPlayer
+    /// Before playback opens (the iPhone leaves the text, so no key reaches a caret out of sight).
+    var opening: () -> Void
+    @State private var line: String?
+    @State private var loaded = false
+    @State private var busy = false
+    @State private var problem: String?
+
+    public init(card: AudioCard, noteId: String, browser: Browser?, player: AudioPlayer, opening: @escaping () -> Void = {}) {
+        self.opening = opening
+        self.card = card
+        self.noteId = noteId
+        self.browser = browser
+        self.player = player
+    }
+
+    public var body: some View {
+        AudioCardView(card: card, player: player,
+                      line: busy ? "Transcribing…" : problem ?? line,
+                      transcribe: loaded && line == nil && !busy ? { transcribe() } : nil,
+                      open: { opening(); browser?.panel = .recording(card.hash) })
+            .task(id: browser?.library.mediaTextRevision) { await load() }
+    }
+
+    private func load() async {
+        if let t = await browser?.library.transcript(noteId: noteId, hash: card.hash) {
+            let first = transcriptLines(t.text, t.words).first.map { lineText($0, t.text, t.words) }
+            line = first ?? (t.text.isEmpty ? "No speech found" : t.text)
+        }
+        loaded = true
+    }
+
+    private func transcribe() {
+        guard let library = browser?.library else { return }
+        busy = true
+        problem = nil
+        Task {
+            problem = await library.recorder.transcribe(noteId: noteId, hash: card.hash)
+            busy = false
+        }
+    }
+}
+
+/// The text of the words in `range`.
+public func lineText(_ range: Range<Int>, _ text: String, _ words: [Word]) -> String {
+    let s = text as NSString
+    let from = range.lowerBound == 0 ? 0 : Int(words[range.lowerBound].from)
+    let to = range.upperBound < words.count ? Int(words[range.upperBound].from) : s.length
+    return s.substring(with: NSRange(location: from, length: max(0, to - from))).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// The words in `line` of a transcript, each a `wm-word:/<index>` link, `current` highlighted.
+public func transcriptLine(_ line: Range<Int>, _ text: String, _ words: [Word], current: Int?) -> AttributedString {
+    let s = text as NSString
+    var out = AttributedString(), at = line.lowerBound == 0 ? 0 : Int(words[line.lowerBound].from)
+    for i in line {
+        let w = words[i]
+        let from = max(at, min(Int(w.from), s.length)), to = max(from, min(Int(w.to), s.length))
+        out += AttributedString(s.substring(with: NSRange(location: at, length: from - at)))
+        var piece = AttributedString(s.substring(with: NSRange(location: from, length: to - from)))
+        piece.link = URL(string: "wm-word:/\(i)")
+        if i == current { piece.backgroundColor = Color.accentColor.opacity(0.35) }
+        out += piece
+        at = to
+    }
+    let end = line.upperBound < words.count ? Int(words[line.upperBound].from) : s.length
+    out += AttributedString(s.substring(with: NSRange(location: at, length: max(0, end - at))).trimmingCharacters(in: .whitespacesAndNewlines))
+    return out
 }

@@ -76,17 +76,3 @@ struct RecordingPanel: View {
 
     private var languageMenu: some View { LanguagePicker(language: $model.language, languages: languages) }
 }
-
-struct LanguagePicker: View {
-    @Binding var language: String
-    let languages: [String]
-
-    var body: some View {
-        Picker("Language", selection: $language) {
-            // The current choice is listed even before (or without) the system's list.
-            ForEach(languages.contains(language) ? languages : [language] + languages, id: \.self) {
-                Text(RecordingSettings.name(of: $0)).tag($0)
-            }
-        }
-    }
-}

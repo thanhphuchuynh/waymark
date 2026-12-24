@@ -52,6 +52,7 @@ struct PhoneEditor: UIViewRepresentable {
         tv.pasteImages = { [weak c] in c?.insertImages($0) }
         tv.onLayout = { [weak c] in c?.placeCards(); c?.placeImages() }
         handle?.insertImages = { [weak c] in c?.insertImages($0) }
+        handle?.insertText = { [weak c] in c?.insert($0, after: $1) ?? false }
         c.attach(tv, bar: bar)
         apply(tv, c)
         c.restyleAll()
@@ -198,6 +199,12 @@ struct PhoneEditor: UIViewRepresentable {
                         selection: NSRange(location: NSMaxRange(sel) + 2, length: 0), in: tv)
             case .hideKeyboard: tv.resignFirstResponder()
             case .find: tv.findInteraction?.presentFindNavigator(showingReplace: false)
+            case .record:
+                // The card goes where the caret is now, moved along by typing above it meanwhile.
+                let browser = parent.browser, id = parent.noteId
+                guard browser.openNote?.meta.id == id, browser.openNote?.meta.trashed == false else { return }
+                tv.resignFirstResponder()
+                Task { await browser.library.recorder.start(noteId: id, at: NSMaxRange(sel), in: t) }
             case .newNote:
                 let browser = parent.browser, open = parent.onOpenNote
                 Task {
@@ -245,6 +252,14 @@ struct PhoneEditor: UIViewRepresentable {
                 self.replace(TextEdit(from: UInt32(at), to: UInt32(at), insert: text),
                              selection: NSRange(location: at + (text as NSString).length, length: 0), in: tv)
             }
+        }
+
+        /// `text` as its own paragraph under recording `hash` (playback's Insert into Note).
+        func insert(_ text: String, after hash: String) -> Bool {
+            guard let tv, tv.markedTextRange == nil, let at = audioRange(hash, in: tv.text),
+                  let c = textInsertion(text, after: at, in: tv.text) else { return false }
+            apply(c)
+            return true
         }
 
         // MARK: Links (wiki links, task boxes, URLs)
@@ -430,7 +445,9 @@ struct PhoneEditor: UIViewRepresentable {
                 seen[card.hash, default: 0] += 1
                 let key = "\(card.hash)#\(seen[card.hash]!)"
                 let old = left.removeValue(forKey: key)
-                let content = AudioCardView(card: card, player: player)
+                let content = RecordingCard(card: card, noteId: parent.noteId, browser: parent.browser, player: player) { [weak tv] in
+                    tv?.resignFirstResponder()
+                }
                 let config = UIHostingConfiguration { content }.margins(.all, 0)
                 let view = old?.view ?? config.makeContentView()
                 if old != nil, old?.card != card { view.configuration = config }
@@ -537,6 +554,8 @@ struct PhoneEditor: UIViewRepresentable {
 @MainActor
 final class EditorHandle {
     var insertImages: ([Data]) -> Void = { _ in }
+    /// Text under a recording's card; false if it couldn't go in.
+    var insertText: (String, String) -> Bool = { _, _ in false }
 }
 
 /// The editor's text view: ⌘ shortcuts as on the Mac, and pasted images become vault images.
