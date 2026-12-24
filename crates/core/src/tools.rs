@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use crate::{
-    AgentEdit, Error, MediaKind, MediaText, MetaPatch, Notebook, Repeat, Result, Status,
+    AgentEdit, Error, MediaKind, MediaText, MetaPatch, NoteMeta, Notebook, Repeat, Result, Status,
     TextChange, Vault, images::typed_references, parse_agent_time,
 };
 
@@ -71,8 +71,18 @@ fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
 }
 
 impl Vault {
-    /// Notebook id for a path like `Work/infra`, creating missing parts.
-    pub fn ensure_notebook_path(&mut self, path: &str) -> Result<Option<String>> {
+    /// Agents don't get this note: its notebook is private and the setting is off.
+    pub fn hidden_from_agents(&self, meta: &NoteMeta) -> bool {
+        !self.agents_see_personal() && self.in_private_notebook(meta)
+    }
+
+    /// Notebook id for a path like `Work/infra`, creating missing parts. With `skip_personal`,
+    /// Personal notebooks don't count as existing.
+    pub fn ensure_notebook_path(
+        &mut self,
+        path: &str,
+        skip_personal: bool,
+    ) -> Result<Option<String>> {
         let mut parent: Option<String> = None;
         for part in path.split('/').map(str::trim).filter(|p| !p.is_empty()) {
             let siblings = match &parent {
@@ -82,7 +92,10 @@ impl Vault {
                     .unwrap_or_default(),
             };
             parent = Some(
-                match siblings.iter().find(|b| b.name.eq_ignore_ascii_case(part)) {
+                match siblings
+                    .iter()
+                    .find(|b| b.name.eq_ignore_ascii_case(part) && !(skip_personal && b.personal))
+                {
                     Some(b) => b.id.clone(),
                     None => self.create_notebook(part, parent.as_deref())?,
                 },
@@ -190,6 +203,16 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         "" => UNKNOWN_AGENT,
         n => n,
     };
+    // A hidden note answers like a missing one; checked before anything reads it for the tool.
+    if matches!(
+        name,
+        "read_note" | "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due"
+    ) && let Some(id) = arg(a, "id")
+        && let Ok((meta, _)) = v.note(id)
+        && v.hidden_from_agents(&meta)
+    {
+        return Err(Error::NotFound(format!("note {id}")));
+    }
     // Version before the change, for Show changes / Undo; read before anything is touched.
     let before = match name {
         "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due" => {
@@ -202,7 +225,8 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
     match name {
         "search_notes" => {
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let hits = v.search(need(a, "query")?)?;
+            let mut hits = v.search(need(a, "query")?)?;
+            hits.retain(|h| !v.hidden_from_agents(&h.meta));
             if hits.is_empty() {
                 return Ok("No notes match.".into());
             }
@@ -268,7 +292,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             let title = need(a, "title")?;
             let st = arg(a, "status").map(status).transpose()?.flatten();
             let nb = match arg(a, "notebook") {
-                Some(p) => v.ensure_notebook_path(p)?,
+                Some(p) => v.ensure_notebook_path(p, !v.agents_see_personal())?,
                 None => None,
             };
             let id = v.create_note(nb.as_deref())?.id;
@@ -330,7 +354,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                 )?;
             }
             let nb = match arg(a, "notebook") {
-                Some(p) => Some(v.ensure_notebook_path(p)?),
+                Some(p) => Some(v.ensure_notebook_path(p, !v.agents_see_personal())?),
                 None => None,
             };
             v.update_meta(
@@ -398,6 +422,10 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         "list_notebooks" => {
             let mut all = vec![];
             paths(&v.notebooks(), "", &mut all);
+            if !v.agents_see_personal() {
+                let personal = v.personal_books();
+                all.retain(|(id, _)| !personal.contains(id));
+            }
             Ok(if all.is_empty() {
                 "No notebooks.".into()
             } else {

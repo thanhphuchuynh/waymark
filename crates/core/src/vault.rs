@@ -667,7 +667,14 @@ impl Vault {
         self.save_workspace()
     }
 
-    #[allow(dead_code)] // first caller: the agent tools (next task of the plan)
+    /// In a Personal notebook, or one that isn't there (deleted, not synced yet): unknown
+    /// counts as Personal. Unfiled notes aren't.
+    pub(crate) fn in_private_notebook(&self, meta: &NoteMeta) -> bool {
+        meta.notebook_id
+            .as_deref()
+            .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
+    }
+
     pub(crate) fn personal_books(&self) -> HashSet<String> {
         self.workspace.personal_ids()
     }

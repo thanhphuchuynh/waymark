@@ -266,3 +266,45 @@ fn front_matter_has_due_remind_repeat() {
     let once = read("once.md");
     assert!(once.contains(want) && !once.contains("repeat:"), "{once}");
 }
+
+#[test]
+fn export_skips_personal() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    let sub = v.create_notebook("sub", Some(&home)).unwrap();
+    let h = v
+        .add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[1; 16]].concat())
+        .unwrap();
+    let mut note = |title: &str, nb: Option<&str>| {
+        let id = v.create_note(nb).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        id
+    };
+    let diary = note("diary", Some(&sub));
+    note("work", None);
+    v.apply_edit(&diary, &ins(&format!("![x](wm-img://{h})")))
+        .unwrap();
+    // Exported while still work: the next run takes the files away.
+    v.export_markdown(out.path()).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    // The agents setting does not open export.
+    v.set_agents_see_personal(true).unwrap();
+    let r = v.export_markdown(out.path()).unwrap();
+    assert_eq!(r.written, 1);
+    assert_eq!(files(out.path()), [".waymark-export.json", "work.md"]);
+}
+
+#[test]
+fn export_skips_a_note_in_an_unknown_notebook() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let nb = v.create_notebook("Work", None).unwrap();
+    let id = v.create_note(Some(&nb)).unwrap().id;
+    v.set_title(&id, "stray").unwrap();
+    // As a sync can leave it: the note is here, its notebook isn't.
+    drop(v);
+    std::fs::remove_file(data.path().join("workspace.loro")).unwrap();
+    let mut v = Vault::open(data.path()).unwrap();
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 0);
+}

@@ -1,4 +1,4 @@
-//! One-way Markdown export: every live note as `<notebook path>/<title>.md` with YAML frontmatter.
+//! One-way Markdown export: every live note outside Personal as `<notebook path>/<title>.md` with YAML frontmatter.
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
@@ -121,7 +121,7 @@ fn ours(dest: &Path, rel: &str) -> bool {
 }
 
 impl Vault {
-    /// Writes every live note under `dest`. Edits made to the files are not read back (one-way).
+    /// Writes every live note outside Personal under `dest`. Edits made to the files are not read back (one-way).
     pub fn export_markdown(&mut self, dest: &Path) -> Result<ExportReport> {
         let mut dirs = vec![];
         folders(&self.notebooks(), "", &mut dirs);
@@ -142,6 +142,10 @@ impl Vault {
         let res: Result<()> = (|| {
             for s in notes {
                 let (meta, body) = self.note(&s.meta.id)?;
+                // Personal never leaves the app, whatever the agents setting says.
+                if self.in_private_notebook(&meta) {
+                    continue;
+                }
                 let (dir, label) = dirs
                     .iter()
                     .find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref())
