@@ -6,7 +6,7 @@ use crate::{
     NoteMeta, NoteSummary, Notebook, Reminder, Repeat, Result, Snooze, Store, TagDef, TextChange,
     WorkspaceDoc, check_local, due_bucket,
     images::{references, typed_references},
-    new_id, now_ms, parse_query,
+    new_id, now_ms, parse_query, reminder_view,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -468,15 +468,18 @@ impl Vault {
         self.save(id)
     }
 
+    /// Moves the due occurrence, or else the next one, to `until` (earlier or later).
     pub fn snooze_reminder(&mut self, id: &str, until: i64) -> Result<NoteMeta> {
+        let (now, zone) = self.clock();
         let doc = self.doc(id)?;
-        let Some(r) = doc.meta().reminder else {
+        let target = doc.reminder_state().and_then(|s| {
+            let view = reminder_view(&s, now, &zone)?;
+            Some((s.reminder.r#gen, view.due_key.or(view.next_key)?))
+        });
+        let Some((r#gen, key)) = target else {
             return Ok(doc.meta());
         };
-        doc.set_reminder_snooze(Some(&Snooze {
-            r#gen: r.r#gen,
-            until,
-        }));
+        doc.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
         self.index.mark_unsent(id)?;
         self.save(id)
     }

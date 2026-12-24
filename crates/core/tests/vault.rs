@@ -629,6 +629,7 @@ fn done_and_snooze_keep_updated_at() {
     assert_eq!(
         s.snooze,
         Some(Snooze {
+            key: occurrence_key(&r.r#gen, "2027-01-05T18:00"),
             r#gen: r.r#gen,
             until: 9_000
         })
@@ -780,4 +781,99 @@ fn setting_a_reminder_on_a_trashed_note_fails() {
         assert!(matches!(r, Err(Error::Invalid(_))), "{remind:?}");
     }
     assert_eq!(bytes(), before);
+}
+
+/// The view of the one note at `now`, with a reminder first set for 2027-01-04T18:00 UTC.
+fn view_at(v: &mut Vault, now: i64) -> Option<ReminderView> {
+    v.set_now_for_tests(Some(now));
+    v.list_notes(&NoteFilter::default()).unwrap()[0]
+        .reminder
+        .clone()
+}
+
+/// A vault at noon on 2027-01-04 (UTC) with a reminder at 18:00 that hasn't fired.
+fn upcoming(repeat: Repeat) -> (tempfile::TempDir, Vault, String, String, i64) {
+    let (dir, mut v, id) = vault();
+    v.set_time_zone("UTC").unwrap();
+    let r = v
+        .set_reminder(&id, "2027-01-04T18:00", "UTC", repeat, None)
+        .unwrap()
+        .reminder
+        .unwrap();
+    let noon = "2027-01-04T12:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond();
+    v.set_now_for_tests(Some(noon));
+    (dir, v, id, r.r#gen, noon)
+}
+
+const HOUR: i64 = 3_600_000;
+
+#[test]
+fn snooze_upcoming_moves_next_later() {
+    let (_dir, mut v, id, r#gen, noon) = upcoming(Repeat::None);
+    let key = occurrence_key(&r#gen, "2027-01-04T18:00");
+    let until = noon + 8 * HOUR; // 20:00
+    v.snooze_reminder(&id, until).unwrap();
+
+    // Before and after the time it was first set for.
+    for now in [noon, noon + 7 * HOUR] {
+        let view = view_at(&mut v, now).unwrap();
+        assert_eq!((view.next_at, view.due_at), (Some(until), None));
+        assert_eq!(view.next_key.as_ref(), Some(&key));
+    }
+
+    let view = view_at(&mut v, until + HOUR).unwrap();
+    assert_eq!(view.due_key.as_ref(), Some(&key));
+    assert_eq!((view.next_at, view.missed), (None, 0));
+    v.mark_reminder_done(&id, &key).unwrap();
+    assert_eq!(view_at(&mut v, until + HOUR), None);
+}
+
+#[test]
+fn snooze_upcoming_moves_next_earlier() {
+    let (_dir, mut v, id, r#gen, noon) = upcoming(Repeat::None);
+    let key = occurrence_key(&r#gen, "2027-01-04T18:00");
+    let until = noon + HOUR; // 13:00
+    v.snooze_reminder(&id, until).unwrap();
+
+    let view = view_at(&mut v, noon).unwrap();
+    assert_eq!((view.next_at, view.due_at), (Some(until), None));
+    assert_eq!(view.next_key.as_ref(), Some(&key));
+
+    // Due from 13:00, before and after the time it was first set for.
+    for now in [until + HOUR, noon + 7 * HOUR] {
+        let view = view_at(&mut v, now).unwrap();
+        assert_eq!(view.due_at, Some(until));
+        assert_eq!(view.due_key.as_ref(), Some(&key));
+        assert_eq!((view.next_at, view.missed), (None, 0));
+    }
+    // Snoozing it again once due works as before.
+    let again = noon + 9 * HOUR;
+    v.snooze_reminder(&id, again).unwrap();
+    assert_eq!(
+        view_at(&mut v, noon + 8 * HOUR).unwrap().next_at,
+        Some(again)
+    );
+    v.mark_reminder_done(&id, &key).unwrap();
+    assert_eq!(view_at(&mut v, noon + 8 * HOUR), None);
+}
+
+#[test]
+fn snoozed_upcoming_done_then_repeat_continues() {
+    let tomorrow = |noon| noon + 30 * HOUR; // 2027-01-05T18:00
+    for offset in [1, 8] {
+        let (_dir, mut v, id, r#gen, noon) = upcoming(Repeat::Daily);
+        let key = occurrence_key(&r#gen, "2027-01-04T18:00");
+        let until = noon + offset * HOUR;
+        v.snooze_reminder(&id, until).unwrap();
+        assert_eq!(view_at(&mut v, noon).unwrap().next_at, Some(until));
+        v.mark_reminder_done(&id, &key).unwrap();
+        for now in [noon, until, noon + 9 * HOUR] {
+            let view = view_at(&mut v, now).unwrap();
+            assert_eq!(view.due_at, None, "snoozed by {offset} h");
+            assert_eq!(view.next_at, Some(tomorrow(noon)));
+        }
+    }
 }

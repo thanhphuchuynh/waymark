@@ -45,7 +45,7 @@ The user wants Waymark to tell them when to come back to a note, the way Apple N
     - `repeat`: none, daily, weekdays (Mon–Fri), weekly (same weekday), monthly (same day; a 31st falls back to the month's last day), yearly.
     - `message`: optional, up to 200 characters.
   - `reminder_done`: a Loro map used as a set: key `<gen>/<occurrence>` → true. Marking Done adds the occurrence being acknowledged (not "now"). Sets merge by union, so a Done from any device is never lost, and a Done for an old `gen` simply doesn't apply to the new definition.
-  - `reminder_snooze`: `{gen, until}` (last writer wins), ignored if its `gen` is old or it's earlier than an occurrence already Done.
+  - `reminder_snooze`: `{gen, until, key}` (last writer wins; `key` is the snoozed occurrence, which fires at `until` whether that is earlier or later), ignored if its `gen` is old or it's earlier than an occurrence already Done.
 - **Occurrences roll forward** (my call): missing a Friday doesn't stop next Friday.
   - **Due now** = the newest past occurrence that isn't Done (only the newest one; older missed ones are counted, "missed 3 times", not listed).
   - **Next** = the first future occurrence, or the snooze time if snoozed. That's what's scheduled with the system, whether or not an older one is still overdue.

@@ -62,6 +62,9 @@ pub struct Snooze {
     pub r#gen: String,
     /// Milliseconds since the Unix epoch.
     pub until: i64,
+    /// The occurrence key that was snoozed.
+    #[serde(default)]
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,15 +196,19 @@ pub fn reminder_view(s: &ReminderState, now: i64, here: &str) -> Option<Reminder
     let mut next = None;
     let mut undone = 0u32; // past occurrences since the newest Done
     for local in occurrences(parse_local(&r.at)?, r.repeat) {
-        let at = local
+        let mut at = local
             .to_zoned(tz.clone())
             .ok()?
             .timestamp()
             .as_millisecond();
+        let key = occurrence_key(&r.r#gen, &local.strftime(LOCAL).to_string());
+        // Snoozed to before its time: it fires at `until` instead.
+        if snooze.is_some_and(|z| z.key == key) {
+            at = at.min(until);
+        }
         if at > now && at > until && next.is_some() {
             break;
         }
-        let key = occurrence_key(&r.r#gen, &local.strftime(LOCAL).to_string());
         let done = s.done.contains(&key);
         if at <= until {
             snoozed = (!done).then(|| key.clone());
@@ -216,7 +223,11 @@ pub fn reminder_view(s: &ReminderState, now: i64, here: &str) -> Option<Reminder
 
     if let Some(key) = snoozed.filter(|_| until > now) {
         due = None;
-        if next.as_ref().is_none_or(|(at, _)| until < *at) {
+        // `next` is the snoozed one when it hadn't fired yet: it moves, even to later.
+        if next
+            .as_ref()
+            .is_none_or(|(at, k)| until < *at || snooze.is_some_and(|z| z.key == *k))
+        {
             next = Some((until, key));
         }
     }
@@ -304,6 +315,7 @@ mod tests {
         Some(Snooze {
             r#gen: r#gen.into(),
             until,
+            key: String::new(),
         })
     }
 
