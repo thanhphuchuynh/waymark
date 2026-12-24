@@ -415,3 +415,51 @@ fn meta_changes_list_set_and_removed() {
     agent(&mut v, "set_due", json!({ "id": id, "date": "2027-01-01" }));
     assert!(v.agent_meta_changes(id).unwrap().is_empty());
 }
+
+#[test]
+fn undo_keeps_user_edit_between_agent_edits() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    let set = |v: &mut Vault, day: &str| {
+        agent(
+            v,
+            "set_reminder",
+            json!({ "id": id, "at": format!("{day}T10:00 Europe/Berlin") }),
+        );
+        agent(v, "set_due", json!({ "id": id, "date": day }));
+    };
+    set(&mut v, "2027-01-01");
+    remind(&mut v, &id, "2027-02-02T08:00");
+    v.set_due(&id, Some("2027-02-02"), None).unwrap();
+    let mine = v.note(&id).unwrap().0;
+    set(&mut v, "2027-03-03");
+    let now = v.note(&id).unwrap().0;
+    assert_eq!(
+        v.agent_meta_changes(&id).unwrap(),
+        vec![
+            AgentMetaChange::ReminderSet(now.reminder.unwrap()),
+            AgentMetaChange::DueSet("2027-03-03".into())
+        ]
+    );
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert_eq!((m.reminder, m.due), (mine.reminder, mine.due));
+}
+
+#[test]
+fn review_hides_field_user_replaced() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    agent(&mut v, "set_due", json!({ "id": id, "date": "2027-01-01" }));
+    agent(&mut v, "set_due", json!({ "id": id, "date": "2027-03-03" }));
+    agent(
+        &mut v,
+        "set_reminder",
+        json!({ "id": id, "at": "2027-01-01T10:00Z" }),
+    );
+    // The user goes back to the agent's older date: still their choice, not the agent's.
+    v.set_due(&id, Some("2027-01-01"), None).unwrap();
+    v.clear_reminder(&id).unwrap();
+    assert!(v.agent_meta_changes(&id).unwrap().is_empty());
+    let m = v.undo_agent_edit(&id).unwrap();
+    assert_eq!((m.due.as_deref(), m.reminder), (Some("2027-01-01"), None));
+}

@@ -34,20 +34,25 @@ pub enum AgentMetaChange {
     DueRemoved,
 }
 
-/// A field before the agents first changed it and after they last did.
-type Span<T> = Option<(T, T)>;
-
-fn span<T: PartialEq>(s: &mut Span<T>, before: T, after: T) {
-    if before == after {
-        return;
+/// `current` with the agents' changes to one field taken back, newest first. It stops at the
+/// first value an agent didn't leave there: the user set that one, so it stays.
+fn unwind<T: PartialEq + Clone>(
+    current: &T,
+    edits: &[(NoteMeta, NoteMeta)],
+    field: fn(&NoteMeta) -> &T,
+) -> T {
+    let mut value = current.clone();
+    for (before, after) in edits.iter().rev() {
+        if field(before) == field(after) {
+            continue;
+        }
+        if *field(after) != value {
+            break;
+        }
+        value = field(before).clone();
     }
-    match s {
-        Some((_, to)) => *to = after,
-        None => *s = Some((before, after)),
-    }
+    value
 }
-
-type MetaSpans = (Span<Option<Reminder>>, Span<Option<String>>);
 
 const REFUSED: &str = "You've edited these lines since; undo them by hand.";
 
@@ -153,17 +158,22 @@ impl Vault {
         Ok(Some(text))
     }
 
-    /// What unreviewed agent edits did to the reminder and the due date. Only edits that changed
-    /// a field count, so one the user set between two of them isn't taken for the agent's.
-    fn agent_meta_spans(&mut self, id: &str) -> Result<MetaSpans> {
+    /// The current meta, and what the reminder and due date were before the agent changes that
+    /// still stand (equal to the current value when there are none).
+    fn without_agent_meta(
+        &mut self,
+        id: &str,
+    ) -> Result<(NoteMeta, Option<Reminder>, Option<String>)> {
         let doc = self.doc(id)?;
-        let (mut reminder, mut due) = (None, None);
-        for e in doc.agent_edits() {
-            let (a, b) = (doc.meta_at(&e.before)?, doc.meta_at(&e.after)?);
-            span(&mut reminder, a.reminder, b.reminder);
-            span(&mut due, a.due, b.due);
-        }
-        Ok((reminder, due))
+        let edits = doc
+            .agent_edits()
+            .iter()
+            .map(|e| Ok((doc.meta_at(&e.before)?, doc.meta_at(&e.after)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let meta = doc.meta();
+        let reminder = unwind(&meta.reminder, &edits, |m| &m.reminder);
+        let due = unwind(&meta.due, &edits, |m| &m.due);
+        Ok((meta, reminder, due))
     }
 
     /// The due date and reminder changes to review; none for a note an agent created.
@@ -175,16 +185,17 @@ impl Vault {
         {
             return Ok(vec![]);
         }
-        let (reminder, due) = self.agent_meta_spans(id)?;
-        let reminder = reminder.filter(|(a, b)| a != b).map(|(_, to)| {
-            to.map_or(
+        let (meta, old_reminder, old_due) = self.without_agent_meta(id)?;
+        let reminder = (old_reminder != meta.reminder).then(|| {
+            meta.reminder.map_or(
                 AgentMetaChange::ReminderRemoved,
                 AgentMetaChange::ReminderSet,
             )
         });
-        let due = due
-            .filter(|(a, b)| a != b)
-            .map(|(_, to)| to.map_or(AgentMetaChange::DueRemoved, AgentMetaChange::DueSet));
+        let due = (old_due != meta.due).then(|| {
+            meta.due
+                .map_or(AgentMetaChange::DueRemoved, AgentMetaChange::DueSet)
+        });
         Ok(reminder.into_iter().chain(due).collect())
     }
 
@@ -263,20 +274,14 @@ impl Vault {
             return Err(Error::Invalid(REFUSED.into()));
         };
         let created = self.agent_edits(id)?[0].before.is_empty();
-        let (reminder, due) = self.agent_meta_spans(id)?;
+        let (meta, reminder, due) = self.without_agent_meta(id)?;
         let doc = self.doc(id)?;
-        let meta = doc.meta();
-        // Only what is still as the agents left it; a note in Trash gets no reminder back.
-        if let Some((from, to)) = reminder
-            && meta.reminder == to
-            && !meta.trashed
-        {
-            doc.set_reminder(from.as_ref(), now_ms());
+        // A note in Trash gets no reminder back.
+        if reminder != meta.reminder && !meta.trashed {
+            doc.set_reminder(reminder.as_ref(), now_ms());
         }
-        if let Some((from, to)) = due
-            && meta.due == to
-        {
-            doc.set_due(from.as_deref(), now_ms());
+        if due != meta.due {
+            doc.set_due(due.as_deref(), now_ms());
         }
         doc.set_body(&text, now_ms());
         doc.review_agent_edits();
