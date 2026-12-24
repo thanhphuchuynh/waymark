@@ -1,11 +1,12 @@
 //! Posts a system notification when a reminder falls due. Done and Snooze stay in the app's list.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
+use jiff::civil::Date;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
-use waymark_core::NoteSummary;
+use waymark_core::{DueBucket, NoteSummary, ReminderView};
 
 use crate::commands::VaultState;
 
@@ -73,10 +74,31 @@ fn tick(notes: &[NoteSummary], seen: &mut HashSet<String>, launch: bool, out: &i
     }
 }
 
+/// The part of the lists that moves with the clock: the day, and each note's reminder and due state.
+type Shown = (
+    Date,
+    BTreeMap<String, (Option<ReminderView>, Option<DueBucket>)>,
+);
+
+/// Whether `Shown` differs from the last check. Refreshing the UI when nothing did would
+/// throw away what is being typed into a notebook name.
+fn changed(last: &mut Option<Shown>, notes: &[NoteSummary], today: Date) -> bool {
+    let states = notes
+        .iter()
+        .filter(|n| n.reminder.is_some() || n.due_bucket.is_some())
+        .map(|n| (n.meta.id.clone(), (n.reminder.clone(), n.due_bucket)))
+        .collect();
+    let now = (today, states);
+    let differs = last.as_ref().is_some_and(|l| *l != now);
+    *last = Some(now);
+    differs
+}
+
 /// Checks once a minute for the life of the process. Needs the vault to be managed.
 pub fn start<R: Runtime>(app: AppHandle<R>) {
     std::thread::spawn(move || {
         let (mut seen, mut launch) = (HashSet::new(), true);
+        let mut last = None;
         loop {
             let notes = {
                 let vault = app.state::<VaultState>();
@@ -91,10 +113,12 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
                 Ok(notes) => {
                     tick(&notes, &mut seen, launch, &app);
                     launch = false;
+                    if changed(&mut last, &notes, jiff::Zoned::now().date()) {
+                        let _ = app.emit("waymark://synced", ());
+                    }
                 }
                 Err(e) => eprintln!("waymark: could not check reminders: {e}"),
             }
-            let _ = app.emit("waymark://synced", ()); // Overdue and Today move with the clock
             std::thread::sleep(Duration::from_secs(60));
         }
     });
@@ -227,5 +251,23 @@ mod tests {
         tick(&live(&v), &mut seen, false, &out);
         tick(&live(&v), &mut seen, false, &out);
         assert_eq!(out.0.borrow().len(), 2);
+    }
+
+    #[test]
+    fn refreshes_only_when_what_is_shown_changes() {
+        let (_dir, mut v, ids) = vault(&["2027-05-10T12:01", "2027-05-10T13:00"]);
+        let monday = jiff::civil::date(2027, 5, 10);
+        let mut last = None;
+        let mut check = |v: &Vault, day| changed(&mut last, &live(v), day);
+        assert!(!check(&v, monday), "the UI has just loaded");
+        assert!(!check(&v, monday));
+        // Neither a new plain note nor a reordered list is a reminder change.
+        v.create_note(None).unwrap();
+        v.set_title(&ids[0], "Bins").unwrap();
+        assert!(!check(&v, monday));
+        v.set_now_for_tests(Some(NOON + 2 * MINUTE));
+        assert!(check(&v, monday), "a reminder became overdue");
+        assert!(!check(&v, monday));
+        assert!(check(&v, monday.tomorrow().unwrap()), "a new day");
     }
 }

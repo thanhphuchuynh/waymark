@@ -6204,6 +6204,7 @@ name = "waymark-app"
 version = "0.1.0"
 dependencies = [
  "iana-time-zone",
+ "jiff",
  "serde",
  "serde_json",
  "tauri",
