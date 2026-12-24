@@ -884,6 +884,7 @@ impl Runtime {
                     name: d.name,
                     last_seen: seen,
                     this_device: d.this_device,
+                    version: None,
                 }),
             }
         }

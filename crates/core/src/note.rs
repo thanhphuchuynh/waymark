@@ -78,6 +78,13 @@ impl NoteDoc {
         Ok(NoteDoc { doc })
     }
 
+    /// A note with no content yet, for updates to be imported into.
+    pub(crate) fn empty() -> NoteDoc {
+        NoteDoc {
+            doc: LoroDoc::new(),
+        }
+    }
+
     pub(crate) fn doc(&self) -> &LoroDoc {
         &self.doc
     }

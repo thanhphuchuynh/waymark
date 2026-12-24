@@ -81,6 +81,11 @@ pub(crate) fn locked_aad(id: &str) -> Vec<u8> {
     format!("waymark locked note {id}").into_bytes()
 }
 
+/// What seals a pending plain entry (with the vault key).
+pub(crate) fn pending_aad(id: &str) -> Vec<u8> {
+    format!("waymark pending {id}").into_bytes()
+}
+
 /// Merges the note's sealed pending entries into `doc`; returns the files merged.
 fn merge_sealed_pending(
     store: &Store,
@@ -142,9 +147,10 @@ impl Vault {
         }
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
-            // Finishes a Remove Lock cut short after the record was removed.
+            // Finishes a Remove Lock cut short after the record was removed. Plain pending
+            // entries stay: the next sync round merges them (they need the vault key).
             v.store.delete_locked(id)?;
-            v.store.remove_pending(id)?;
+            v.store.remove_pending_sealed(id)?;
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
@@ -275,7 +281,16 @@ impl Vault {
             Some(sealed) => open(key, &locked_aad(id), &sealed)?,
             // Locked elsewhere and not sealed here yet: the plain file is the full copy, and the
             // next save seals it.
-            None => self.store.read_note(id)?,
+            None => match self.store.read_note(id) {
+                Ok(plain) => plain,
+                // Received while no key was held: only pending entries so far.
+                Err(Error::NotFound(_)) if !self.store.pending(id)?.is_empty() => {
+                    let doc = NoteDoc::empty();
+                    merge_sealed_pending(&self.store, key, id, &doc)?;
+                    return Ok(doc);
+                }
+                Err(e) => return Err(e),
+            },
         };
         let doc = NoteDoc::from_snapshot(&snapshot)?;
         merge_sealed_pending(&self.store, key, id, &doc)?;

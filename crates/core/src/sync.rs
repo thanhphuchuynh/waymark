@@ -1,13 +1,18 @@
 //! Sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
 //! and imports everyone else's. Loro merges; files never conflict because each
 //! device writes only its own directory.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::PathBuf;
 
 use loro::{ExportMode, LoroDoc, VersionVector};
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{Key, open, seal};
-use crate::{Error, NoteDoc, Result, StoreError, SyncStore, Vault, new_id, now_ms};
+use crate::crypto::{Key, keyed_hash, open, seal};
+use crate::images::{media_aad, sha256_hex};
+use crate::store::write_atomic;
+use crate::vault::{locked_aad, pending_aad};
+use crate::{Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, Vault, new_id, now_ms};
 
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
 pub const SNAPSHOT_EVERY: u64 = 50;
@@ -17,16 +22,42 @@ pub const SNAPSHOT_EVERY: u64 = 50;
 #[must_use]
 pub struct ImageWork {
     device_id: String,
-    images: std::path::PathBuf,
+    images: PathBuf,
+    /// Where sealed media of locked notes live (`media/<blob id>.locked`).
+    media_dir: PathBuf,
     /// (blob id, image hash) to upload.
     up: Vec<(String, String)>,
     /// Blob ids to download.
     down: Vec<String>,
+    /// Blob ids of sealed media files to upload, as they are (already sealed with a lock key).
+    up_locked: Vec<String>,
+    /// Sealed media to download, with the lock key that names it when that key is held.
+    down_locked: Vec<(String, Option<Key>)>,
 }
 
 /// The blob name hides the image hash: without the key nobody can test for a known picture.
 fn blob_id(key: &Key, hash: &str) -> String {
     crate::images::sha256_hex(&[&key.0, hash.as_bytes()])
+}
+
+/// A blob's bytes, opened with the vault key; `None` (counted as skipped) if it is gone since
+/// the listing, still uploading or damaged: retried next round.
+fn fetch_blob(
+    store: &dyn SyncStore,
+    key: &Key,
+    id: &str,
+    report: &mut SyncReport,
+) -> Result<Option<Vec<u8>>> {
+    let rel = format!("blobs/{id}.bin");
+    let opened = match store.read(&rel) {
+        Ok(sealed) => open(key, rel.as_bytes(), &sealed).ok(),
+        Err(StoreError::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+    if opened.is_none() {
+        report.skipped += 1;
+    }
+    Ok(opened)
 }
 
 impl ImageWork {
@@ -39,33 +70,48 @@ impl ImageWork {
         report: &mut SyncReport,
         mut done: impl FnMut(&str, &str) -> Result<()>,
     ) -> Result<()> {
-        for (id, hash) in &self.up {
-            let rel = format!("blobs/{id}.bin");
-            let Ok((bytes, _)) = crate::images::read_media(&self.images, hash) else {
+        let locked_path = |id: &str| self.media_dir.join(format!("{id}.locked"));
+        let uploads = self.up.iter().map(|(id, hash)| {
+            let bytes = crate::images::read_media(&self.images, hash).map(|(b, _)| b);
+            (id, bytes.ok())
+        });
+        let locked_uploads = (self.up_locked.iter()).map(|id| (id, fs::read(locked_path(id)).ok()));
+        for (id, bytes) in uploads.chain(locked_uploads) {
+            let Some(bytes) = bytes else {
                 report.skipped += 1;
                 continue;
             };
+            let rel = format!("blobs/{id}.bin");
             store.write(&rel, &seal(key, rel.as_bytes(), &bytes))?;
             done(&self.device_id, id)?;
         }
         for id in &self.down {
-            let rel = format!("blobs/{id}.bin");
-            let sealed = match store.read(&rel) {
-                Ok(sealed) => sealed,
-                Err(StoreError::NotFound) => {
-                    report.skipped += 1; // gone since the listing: retried next round
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
+            let Some(bytes) = fetch_blob(store, key, id, report)? else {
+                continue;
             };
-            match open(key, rel.as_bytes(), &sealed) {
-                // A blob that isn't an image or recording, or doesn't match its name is skipped, never fatal.
-                Ok(bytes) => match crate::images::store_media(&self.images, &bytes) {
-                    Ok((hash, _)) if blob_id(key, &hash) == *id => done(&self.device_id, id)?,
-                    _ => report.skipped += 1,
-                },
-                Err(_) => report.skipped += 1, // still uploading or damaged: retried next round
+            // A blob that isn't an image or recording, or doesn't match its name is skipped, never fatal.
+            match crate::images::store_media(&self.images, &bytes) {
+                Ok((hash, _)) if blob_id(key, &hash) == *id => done(&self.device_id, id)?,
+                _ => report.skipped += 1,
             }
+        }
+        for (id, lock) in &self.down_locked {
+            let Some(sealed) = fetch_blob(store, key, id, report)? else {
+                continue;
+            };
+            // With the lock key, the file must be the one its name says; without it, the vault
+            // key's seal is all there is to check.
+            let fits = lock.as_ref().is_none_or(|k| {
+                open(k, &media_aad(id), &sealed)
+                    .is_ok_and(|b| keyed_hash(k, sha256_hex(&[&b]).as_bytes()) == *id)
+            });
+            if !fits {
+                report.skipped += 1;
+                continue;
+            }
+            fs::create_dir_all(&self.media_dir)?;
+            write_atomic(&locked_path(id), &sealed)?;
+            done(&self.device_id, id)?;
         }
         Ok(())
     }
@@ -82,7 +128,7 @@ pub struct SyncState {
     pub last_round_ms: i64,
     /// Image blobs already uploaded or downloaded (blob ids).
     #[serde(default)]
-    pub blobs: std::collections::BTreeSet<String>,
+    pub blobs: BTreeSet<String>,
     /// Last image clean-up (Unix ms).
     #[serde(default)]
     pub last_gc_ms: i64,
@@ -107,6 +153,9 @@ struct DeviceState {
     name: String,
     last_seen: i64,
     read_upto: BTreeMap<String, u64>,
+    /// The app version that wrote this; none from versions before locked notes.
+    #[serde(default)]
+    version: Option<String>,
 }
 
 /// A device that syncs through the store, for the settings list.
@@ -118,6 +167,8 @@ pub struct DeviceInfo {
     /// Unix ms of its last round; 0 if its state file can't be read.
     pub last_seen: i64,
     pub this_device: bool,
+    /// The app version of its last round; `None` for one too old to say (or unreadable).
+    pub version: Option<String>,
 }
 
 impl Vault {
@@ -139,7 +190,8 @@ impl Vault {
                         .as_ref()
                         .map(|d| d.name.clone())
                         .unwrap_or_else(|| "Unknown device".into()),
-                    last_seen: ds.map(|d| d.last_seen).unwrap_or(0),
+                    last_seen: ds.as_ref().map(|d| d.last_seen).unwrap_or(0),
+                    version: ds.and_then(|d| d.version),
                     id,
                 }
             })
@@ -188,6 +240,12 @@ fn decode(mut b: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         out.push((k, take(&mut b)?));
     }
     Ok(out)
+}
+
+/// The note a `note:<id>` or `lnote:<id>` entry is for.
+fn note_id(key: &str) -> Option<&str> {
+    key.strip_prefix("note:")
+        .or_else(|| key.strip_prefix("lnote:"))
 }
 
 fn vv_of(state: &SyncState, key: &str) -> VersionVector {
@@ -295,7 +353,21 @@ impl Vault {
         key: &Key,
         device_name: &str,
     ) -> Result<(SyncReport, ImageWork)> {
+        // Opening locked notes to send or merge them is not use: the idle lock keeps its time.
+        let idle = self.last_locked_use;
+        let round = self.round(store, key, device_name);
+        self.last_locked_use = idle;
+        round
+    }
+
+    fn round(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        device_name: &str,
+    ) -> Result<(SyncReport, ImageWork)> {
         self.flush()?;
+        self.fold_pending(key)?;
         let mut state = self.own_sync_state()?;
         let me = state.device_id.clone();
         let round_start = now_ms();
@@ -308,17 +380,23 @@ impl Vault {
         }
         // ponytail: a 1 s margin covers clock steps between rounds; a persisted outbox would be exact.
         for id in self.index.changed_since(state.last_round_ms - 1000)? {
-            // ponytail: a locked note sends nothing until it gets its own sealed entries (Task 7).
-            if self.workspace.is_locked(&id) {
+            // A locked note goes sealed with its lock key; without the key, nothing goes (its
+            // metadata rides in the workspace).
+            let locked = self.workspace.is_locked(&id);
+            if locked && self.locked_key(&id).is_err() {
                 continue;
             }
-            let k = format!("note:{id}");
+            let k = format!("{}note:{id}", if locked { "l" } else { "" });
             let sent = vv_of(&state, &k);
-            if let Ok(doc) = self.doc(&id)
-                && let Some(u) = updates_since(doc.doc(), &sent)
-            {
-                entries.push((k, u));
-            }
+            let Ok(doc) = self.doc(&id) else { continue };
+            let Some(u) = updates_since(doc.doc(), &sent) else {
+                continue;
+            };
+            let u = match locked {
+                true => seal(self.locked_key(&id)?, &locked_aad(&id), &u),
+                false => u,
+            };
+            entries.push((k, u));
         }
         if !entries.is_empty() {
             self.skip_landed_files(store, &mut state)?;
@@ -330,8 +408,10 @@ impl Vault {
         self.mark_exported(&mut state, entries.iter().map(|(k, _)| k.clone()));
         // Persist at once: a later failure must never make the next round reuse this file number.
         self.store.write_sync_state(&state)?;
-        for id in entries.iter().filter_map(|(k, _)| k.strip_prefix("note:")) {
-            self.index.sent(id)?;
+        for (k, _) in &entries {
+            if let Some(id) = note_id(k) {
+                self.index.sent(id)?;
+            }
         }
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
@@ -367,8 +447,7 @@ impl Vault {
                     report.skipped += 1;
                     break;
                 };
-                let touched = self.import_entries(&entries)?;
-                self.mark_exported(&mut state, touched.into_iter());
+                self.import_entries(&entries, key, &mut state)?;
                 state.read_upto.insert(dev.clone(), next);
                 self.store.write_sync_state(&state)?;
                 report.received += 1;
@@ -378,8 +457,11 @@ impl Vault {
 
         let images = self.plan_images(store, key, &mut state)?;
 
-        if report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY) {
+        // A lock asks for one at once, so the plain copy leaves the folder with the pruning.
+        if state.snapshot_due || (report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY)) {
             self.write_snapshot(store, key, &me, &state)?;
+            state.snapshot_due = false;
+            self.store.write_sync_state(&state)?;
         }
         self.prune(store, key, &me)?;
 
@@ -389,6 +471,7 @@ impl Vault {
             name: device_name.into(),
             last_seen: now_ms(),
             read_upto: state.read_upto.clone(),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
         };
         store.write(
             &rel,
@@ -442,9 +525,31 @@ impl Vault {
             serde_json::to_vec(&covered).expect("json"),
         )];
         entries.push(("workspace".into(), self.workspace.snapshot()));
+        let locked = self.workspace.locked_ids();
         for id in self.store.note_ids()? {
-            if let Ok(doc) = self.doc(&id) {
+            // A locked note's plain file (not converted yet) never goes out.
+            if !locked.contains(&id)
+                && let Ok(doc) = self.doc(&id)
+            {
                 entries.push((format!("note:{id}"), doc.snapshot()));
+            }
+        }
+        // Locked notes as they are here, sealed: no key needed. Plain pending entries go as
+        // plain ones, which the snapshot's seal covers.
+        for id in &locked {
+            let lnote = format!("lnote:{id}");
+            if let Some(sealed) = self.store.read_locked(id)? {
+                entries.push((lnote.clone(), sealed));
+            }
+            for (kind, _, bytes) in self.store.pending(id)? {
+                match kind {
+                    PendingKind::Sealed => entries.push((lnote.clone(), bytes)),
+                    PendingKind::Plain => {
+                        if let Ok(u) = open(key, &pending_aad(id), &bytes) {
+                            entries.push((format!("note:{id}"), u));
+                        }
+                    }
+                }
             }
         }
         let rel = format!("snapshots/{me}-{}", file_name(state.seq));
@@ -483,8 +588,7 @@ impl Vault {
             };
             let covered: BTreeMap<String, u64> =
                 serde_json::from_slice(cov).map_err(|e| Error::Invalid(e.to_string()))?;
-            let touched = self.import_entries(&entries)?;
-            self.mark_exported(state, touched.into_iter());
+            self.import_entries(&entries, key, state)?;
             for (dev, seq) in covered.into_iter().filter(|(d, _)| d != me) {
                 let cur = state.read_upto.entry(dev).or_insert(0);
                 if seq > *cur {
@@ -538,8 +642,8 @@ impl Vault {
         Ok(())
     }
 
-    /// Removes blobs of collected images; lists new local images to upload and unknown
-    /// blobs to download.
+    /// Removes blobs of collected images and sealed media; lists new local ones to upload and
+    /// unknown blobs to download.
     fn plan_images(
         &mut self,
         store: &dyn SyncStore,
@@ -548,19 +652,19 @@ impl Vault {
     ) -> Result<ImageWork> {
         // Clean-up reads every note body: once a day is plenty for a 30-day grace period.
         let gc_due = now_ms() - state.last_gc_ms >= 24 * 3600 * 1000;
+        let mut gone = vec![];
         if gc_due {
             state.last_gc_ms = now_ms();
+            for hash in self.collect_images(now_ms())? {
+                gone.push(blob_id(key, &hash));
+            }
+            gone.extend(self.collect_locked_media(now_ms())?);
         }
-        for hash in if gc_due {
-            self.collect_images(now_ms())?
-        } else {
-            vec![]
-        } {
-            let id = blob_id(key, &hash);
+        for id in gone {
             store.remove(&format!("blobs/{id}.bin"))?;
             state.blobs.remove(&id);
         }
-        let present: std::collections::BTreeSet<String> = store
+        let present: BTreeSet<String> = store
             .list("blobs")?
             .into_iter()
             .map(|n| n.trim_end_matches(".bin").to_string())
@@ -575,21 +679,51 @@ impl Vault {
                 up.push((id, hash));
             }
         }
+        let here: BTreeSet<String> = self.locked_media_ids().into_iter().collect();
+        let mut up_locked = vec![];
+        for id in &here {
+            if present.contains(id) {
+                state.blobs.insert(id.clone());
+            } else {
+                up_locked.push(id.clone());
+            }
+        }
+        // Each listed blob id with the key of a record that lists it, when that key is held.
+        let mut listed: HashMap<String, Option<Key>> = HashMap::new();
+        for note in self.workspace.locked_ids() {
+            let lock = self.locked_key(&note).ok();
+            for id in self.workspace.locked_media(&note) {
+                let slot = listed.entry(id).or_default();
+                if slot.is_none() {
+                    *slot = lock.map(|k| Key(k.0));
+                }
+            }
+        }
         let down = present
+            .iter()
+            .filter(|id| {
+                !state.blobs.contains(*id) && !here.contains(*id) && !listed.contains_key(*id)
+            })
+            .cloned()
+            .collect();
+        let down_locked = listed
             .into_iter()
-            .filter(|id| !state.blobs.contains(id))
+            .filter(|(id, _)| present.contains(id) && !here.contains(id))
             .collect();
         Ok(ImageWork {
             device_id: state.device_id.clone(),
             images: self.images_dir(),
+            media_dir: self.store.root().join("media"),
             up,
             down,
+            up_locked,
+            down_locked,
         })
     }
 
     fn mark_exported(&mut self, state: &mut SyncState, keys: impl Iterator<Item = String>) {
         for k in keys {
-            let vv = match k.strip_prefix("note:") {
+            let vv = match note_id(&k) {
                 Some(id) => self.notes.get(id).map(|d| d.doc().oplog_vv()),
                 None => Some(self.workspace.doc().oplog_vv()),
             };
@@ -599,8 +733,14 @@ impl Vault {
         }
     }
 
-    /// Imports one change file. Returns the doc keys it touched.
-    fn import_entries(&mut self, entries: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
+    /// Imports one change file (or snapshot); `key` is the vault key, which seals what this
+    /// device keeps pending.
+    fn import_entries(
+        &mut self,
+        entries: &[(String, Vec<u8>)],
+        key: &Key,
+        state: &mut SyncState,
+    ) -> Result<()> {
         let mut touched = vec![];
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
@@ -626,37 +766,223 @@ impl Vault {
                 self.purge_local(&id)?;
             }
         }
+        self.convert_plain_copies(key, state)?;
         for (k, bytes) in entries {
-            let Some(id) = k.strip_prefix("note:") else {
+            let Some(id) = note_id(k) else {
                 continue;
             };
             if self.workspace.is_purged(id) {
                 continue;
             }
-            match self.doc(id) {
-                Ok(doc) => {
-                    let before = doc.doc().oplog_vv();
-                    doc.doc()
-                        .import(bytes)
-                        .map_err(|e| Error::Loro(e.to_string()))?;
-                    if doc.doc().oplog_vv() == before {
-                        continue; // already had all of it (e.g. from a snapshot): nothing to write
-                    }
-                }
-                Err(Error::NotFound(_)) => {
-                    let doc = NoteDoc::from_updates(bytes)?;
-                    if doc.meta().id != id {
-                        return Err(Error::Invalid(format!(
-                            "change file entry {k} holds another note"
-                        )));
-                    }
-                    self.notes.insert(id.to_string(), doc);
-                }
-                Err(e) => return Err(e),
+            let merged = if k.starts_with("lnote:") {
+                self.import_sealed(id, bytes)?
+            } else if self.workspace.is_locked(id) {
+                self.import_plain_for_locked(id, bytes, key)?
+            } else if self.store.read_locked(id)?.is_some() || !self.store.pending(id)?.is_empty() {
+                self.import_unlocked_elsewhere(id, bytes, key)?;
+                false // what this device had sealed isn't sent yet: `mark_unsent` sends it
+            } else {
+                self.import_plain(k, id, bytes)?
+            };
+            if merged {
+                touched.push(k.clone());
             }
-            self.save(id)?;
-            touched.push(k.clone());
         }
-        Ok(touched)
+        self.mark_exported(state, touched.into_iter());
+        Ok(())
+    }
+
+    fn import_plain(&mut self, k: &str, id: &str, bytes: &[u8]) -> Result<bool> {
+        match self.doc(id) {
+            Ok(doc) => {
+                let before = doc.doc().oplog_vv();
+                doc.doc()
+                    .import(bytes)
+                    .map_err(|e| Error::Loro(e.to_string()))?;
+                if doc.doc().oplog_vv() == before {
+                    return Ok(false); // already had all of it (e.g. from a snapshot): nothing to write
+                }
+            }
+            Err(Error::NotFound(_)) => {
+                let doc = NoteDoc::from_updates(bytes)?;
+                if doc.meta().id != id {
+                    return Err(Error::Invalid(format!(
+                        "change file entry {k} holds another note"
+                    )));
+                }
+                self.notes.insert(id.to_string(), doc);
+            }
+            Err(e) => return Err(e),
+        }
+        self.save(id)?;
+        Ok(true)
+    }
+
+    /// Imports `updates` into the locked note (key held) and saves it sealed. Its record keeps
+    /// its fields (ruling 8): the document's own metadata isn't read while it is locked.
+    fn merge_locked(&mut self, id: &str, updates: &[u8]) -> Result<bool> {
+        if matches!(self.doc(id), Err(Error::NotFound(_))) {
+            self.notes.insert(id.to_string(), NoteDoc::empty()); // first seen here
+        }
+        let doc = self.doc(id)?;
+        let before = doc.doc().oplog_vv();
+        doc.doc()
+            .import(updates)
+            .map_err(|e| Error::Loro(e.to_string()))?;
+        if doc.doc().oplog_vv() == before {
+            return Ok(false);
+        }
+        self.save(id)?;
+        Ok(true)
+    }
+
+    /// An `lnote:` entry: merged with the key, else kept pending as received.
+    fn import_sealed(&mut self, id: &str, sealed: &[u8]) -> Result<bool> {
+        if !self.workspace.is_locked(id) {
+            return Ok(false); // no record: the lock was removed, and the note comes plain
+        }
+        let opened = (self.locked_key(id).ok()).and_then(|k| open(k, &locked_aad(id), sealed).ok());
+        match opened {
+            Some(updates) => self.merge_locked(id, &updates),
+            None => {
+                self.store.add_pending(id, PendingKind::Sealed, sealed)?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// A plain `note:` entry for a locked note (sent before its sender knew of the lock, or a
+    /// snapshot's pending plain entry): merged with the key, else kept pending under the vault key.
+    fn import_plain_for_locked(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<bool> {
+        if self.locked_key(id).is_ok() {
+            return self.merge_locked(id, updates);
+        }
+        let sealed = seal(key, &pending_aad(id), updates);
+        self.store.add_pending(id, PendingKind::Plain, &sealed)?;
+        Ok(false)
+    }
+
+    /// A plain `note:` entry for a note with no record that still has sealed or pending files
+    /// here: Remove Lock happened elsewhere. Everything this device holds of it is merged into
+    /// the plain note before those files go, so no unsent locked edit is lost.
+    fn import_unlocked_elsewhere(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<()> {
+        let held = |sealed: &[u8]| {
+            (self.unlocked.values()).find_map(|k| open(k, &locked_aad(id), sealed).ok())
+        };
+        let sealed_copy = self.store.read_locked(id)?.and_then(|s| held(&s));
+        // Open already (it was locked a moment ago), else the sealed file, else these updates.
+        let doc = match (self.notes.remove(id), sealed_copy) {
+            (Some(doc), _) => doc,
+            (None, Some(snapshot)) => NoteDoc::from_snapshot(&snapshot)?,
+            (None, None) => NoteDoc::from_updates(updates)?,
+        };
+        let mut parts = vec![];
+        if let Ok(plain) = self.store.read_note(id) {
+            parts.push(plain);
+        }
+        for (kind, _, bytes) in self.store.pending(id)? {
+            let opened = match kind {
+                PendingKind::Plain => open(key, &pending_aad(id), &bytes).ok(),
+                // ponytail: one no held key opens is dropped with the rest (typing kept sealed at
+                // a failed lock, then the lock removed elsewhere before an unlock here).
+                PendingKind::Sealed => held(&bytes),
+            };
+            parts.extend(opened);
+        }
+        parts.push(updates.to_vec());
+        for part in parts {
+            doc.doc()
+                .import(&part)
+                .map_err(|e| Error::Loro(e.to_string()))?;
+        }
+        if doc.meta().id != id {
+            return Err(Error::Invalid(format!(
+                "change file entry note:{id} holds another note"
+            )));
+        }
+        self.notes.insert(id.to_string(), doc);
+        self.save(id)?; // the plain file first: a crash after it leaves stray files open removes
+        self.held_sealed.remove(id);
+        self.store.delete_locked(id)?;
+        self.store.remove_pending(id)?;
+        self.index.mark_unsent(id)?;
+        Ok(())
+    }
+
+    /// A locked note's plain `.loro` (here from before the lock was known) leaves the device:
+    /// with the key merged into the sealed note, without it kept pending under the vault key.
+    /// Either way the next snapshot takes this device's plain copy out of the folder.
+    fn convert_plain_copies(&mut self, key: &Key, state: &mut SyncState) -> Result<()> {
+        for id in self.workspace.locked_ids() {
+            let Ok(plain) = self.store.read_note(&id) else {
+                continue;
+            };
+            // A plain document opened before the record came is no longer this note's state.
+            self.notes.remove(&id);
+            if self.locked_key(&id).is_ok() {
+                // Saved sealed even with nothing new: the sealed file may not exist yet, and the
+                // save deletes the plain one.
+                if !self.merge_locked(&id, &plain)? {
+                    self.save(&id)?;
+                }
+            } else {
+                let sealed = seal(key, &pending_aad(&id), &plain);
+                self.store.add_pending(&id, PendingKind::Plain, &sealed)?;
+                self.store.delete_note(&id)?;
+            }
+            state.snapshot_due = true;
+        }
+        Ok(())
+    }
+
+    /// Merges the pending entries this device can open now (run at the start of each round):
+    /// plain ones (vault key) into their notes, which then go out, and, with the lock key held,
+    /// sealed ones, which `doc` merged and the save removes.
+    fn fold_pending(&mut self, key: &Key) -> Result<()> {
+        for id in self.store.pending_ids()? {
+            let locked = self.workspace.is_locked(&id);
+            let lock = match locked {
+                true => match self.locked_key(&id) {
+                    Ok(k) => Some(k),
+                    Err(_) => continue, // waits for an unlock
+                },
+                false => None,
+            };
+            let mut plain = vec![];
+            let mut sealed_opens = false;
+            for (kind, path, bytes) in self.store.pending(&id)? {
+                match kind {
+                    PendingKind::Plain => {
+                        if let Ok(u) = open(key, &pending_aad(&id), &bytes) {
+                            plain.push((path, u));
+                        }
+                    }
+                    PendingKind::Sealed => {
+                        sealed_opens |=
+                            lock.is_some_and(|k| open(k, &locked_aad(&id), &bytes).is_ok());
+                    }
+                }
+            }
+            if plain.is_empty() && !sealed_opens {
+                continue;
+            }
+            if matches!(self.doc(&id), Err(Error::NotFound(_))) {
+                self.notes.insert(id.clone(), NoteDoc::empty());
+            }
+            let doc = self.doc(&id)?;
+            for (_, u) in &plain {
+                doc.doc()
+                    .import(u)
+                    .map_err(|e| Error::Loro(e.to_string()))?;
+            }
+            self.save(&id)?;
+            for (path, _) in plain {
+                let _ = fs::remove_file(path); // merged; a leftover merges again
+            }
+            // Gone once empty, so the note has no pending files left here.
+            let _ = fs::remove_dir(self.store.root().join("pending").join(&id));
+            self.index.mark_unsent(&id)?;
+        }
+        Ok(())
     }
 }

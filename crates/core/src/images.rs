@@ -145,7 +145,7 @@ pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind
     Ok((hash, kind_of(i)))
 }
 
-fn media_aad(blob_id: &str) -> Vec<u8> {
+pub(crate) fn media_aad(blob_id: &str) -> Vec<u8> {
     format!("waymark locked media {blob_id}").into_bytes()
 }
 

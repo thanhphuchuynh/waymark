@@ -108,8 +108,11 @@ impl Store {
     }
 
     /// Changes to a locked note waiting to be merged: `pending/<id>/<new id>.sealed|.plain`.
+    /// The same bytes twice (an entry read again from a snapshot) are kept once.
     pub fn add_pending(&self, id: &str, kind: PendingKind, bytes: &[u8]) -> Result<()> {
-        check_id(id)?;
+        if self.pending(id)?.iter().any(|(_, _, b)| b == bytes) {
+            return Ok(());
+        }
         let dir = self.pending_dir(id);
         fs::create_dir_all(&dir)?;
         let ext = match kind {
@@ -144,6 +147,39 @@ impl Store {
             out.push((kind, path, bytes));
         }
         Ok(out)
+    }
+
+    /// Ids with pending entries.
+    pub(crate) fn pending_ids(&self) -> Result<Vec<String>> {
+        let entries = match fs::read_dir(self.root.join("pending")) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut ids = vec![];
+        for entry in entries {
+            if let Some(id) = entry?
+                .file_name()
+                .to_str()
+                .filter(|id| check_id(id).is_ok())
+            {
+                ids.push(id.to_string());
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Removes the note's pending entries sealed with its lock key; the plain ones (vault key)
+    /// stay for the next sync round to merge.
+    pub fn remove_pending_sealed(&self, id: &str) -> Result<()> {
+        for (kind, path, _) in self.pending(id)? {
+            if kind == PendingKind::Sealed {
+                fs::remove_file(path)?;
+            }
+        }
+        // Empty now: gone, so the note has no files left here.
+        let _ = fs::remove_dir(self.pending_dir(id));
+        Ok(())
     }
 
     pub fn remove_pending(&self, id: &str) -> Result<()> {

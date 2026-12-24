@@ -285,6 +285,7 @@ impl Vault {
         // Locked now. What's left is redone at the next open if it fails here: the plain file
         // goes, and a row still holding text is rewritten and scrubbed.
         let _ = self.store.delete_note(id);
+        let _ = self.index.mark_unsent(id); // the sealed copy goes out next round
         // The plain files go once this note's row no longer names them.
         let _ = self.index_locked(id).and_then(|_| {
             self.index.scrub_if_due()?;
@@ -324,7 +325,8 @@ impl Vault {
         self.dirty.remove(id);
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
-        self.store.remove_pending(id)?;
+        // Merged by `doc`. Plain ones (late edits) need the vault key: the next sync round.
+        self.store.remove_pending_sealed(id)?;
         let listed = self.listed_media(); // by the other locked notes now
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
