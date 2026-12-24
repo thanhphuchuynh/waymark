@@ -33,6 +33,17 @@ fn parses_qualifiers() {
 }
 
 #[test]
+fn parses_due_and_remind() {
+    let q = parse_query("due:week remind:overdue x");
+    assert_eq!(q.due, Some(DueFilter::Week));
+    assert_eq!(q.remind, Some(RemindFilter::Overdue));
+    assert_eq!(q.terms, vec!["x"]);
+    let q = parse_query("Due:None remind:soon x");
+    assert_eq!((q.due, q.remind), (Some(DueFilter::None), None));
+    assert_eq!(q.terms, vec!["x"]);
+}
+
+#[test]
 fn unclosed_quote_runs_to_end() {
     assert_eq!(parse_query(r#"a "b c"#).phrases, vec!["b c"]);
 }
@@ -41,7 +52,8 @@ fn unclosed_quote_runs_to_end() {
 fn hostile_queries_never_error() {
     let dir = tempfile::tempdir().unwrap();
     let ix = Index::open(&dir.path().join("i.sqlite")).unwrap();
-    ix.upsert(&meta("a", "x"), "some body", "", "").unwrap();
+    ix.upsert(&meta("a", "x"), "some body", "", "", None)
+        .unwrap();
     for s in [
         r#""unclosed"#,
         "*",
@@ -57,7 +69,7 @@ fn hostile_queries_never_error() {
         "-\"\"",
     ] {
         assert!(
-            ix.search(&parse_query(s), None).is_ok(),
+            ix.search(&parse_query(s), None, 0, "UTC").is_ok(),
             "query {s:?} errored"
         );
     }
@@ -70,11 +82,12 @@ fn finds_by_body_tag_and_excludes() {
     let mut a = meta("a", "Sync protocol");
     a.tags = vec!["rust".into()];
     let b = meta("b", "Draft sync idea");
-    ix.upsert(&a, "Each device appends change files", "", "")
+    ix.upsert(&a, "Each device appends change files", "", "", None)
         .unwrap();
-    ix.upsert(&b, "change files maybe draft", "", "").unwrap();
+    ix.upsert(&b, "change files maybe draft", "", "", None)
+        .unwrap();
     let ids = |q: &str| {
-        ix.search(&parse_query(q), None)
+        ix.search(&parse_query(q), None, 0, "UTC")
             .unwrap()
             .into_iter()
             .map(|s| s.meta.id)
@@ -96,10 +109,10 @@ fn list_orders_pinned_first_and_hides_trash() {
     let mut gone = meta("t", "t");
     gone.trashed = true;
     for m in [&old_pinned, &newer, &gone] {
-        ix.upsert(m, "x", "", "").unwrap();
+        ix.upsert(m, "x", "", "", None).unwrap();
     }
     let live: Vec<_> = ix
-        .list(&NoteFilter::default(), None)
+        .list(&NoteFilter::default(), None, 0, "UTC")
         .unwrap()
         .into_iter()
         .map(|s| s.meta.id)
@@ -112,6 +125,8 @@ fn list_orders_pinned_first_and_hides_trash() {
                 ..Default::default()
             },
             None,
+            0,
+            "UTC",
         )
         .unwrap();
     assert_eq!(trash.len(), 1);
@@ -254,9 +269,9 @@ fn found_in_is_set_per_hit_when_many_notes_match() {
         };
         let mut m = meta(&format!("n{i}"), "x");
         m.updated_at = i;
-        ix.upsert(&m, body, image, transcript).unwrap();
+        ix.upsert(&m, body, image, transcript, None).unwrap();
     }
-    let hits = ix.search(&parse_query("needle"), None).unwrap();
+    let hits = ix.search(&parse_query("needle"), None, 0, "UTC").unwrap();
     assert_eq!(hits.len(), 200);
     for h in hits {
         let (found_in, snippet) = match h.meta.updated_at % 3 {
@@ -266,4 +281,159 @@ fn found_in_is_set_per_hit_when_many_notes_match() {
         };
         assert_eq!((h.found_in, h.snippet.as_str()), (found_in, snippet));
     }
+}
+
+/// Wednesday 2027-05-12, 12:00 in Berlin.
+const NOW: &str = "2027-05-12T12:00";
+
+fn clock_vault(dir: &std::path::Path) -> Vault {
+    let mut v = Vault::open(dir).unwrap();
+    v.set_time_zone("Europe/Berlin").unwrap();
+    let now = NOW
+        .parse::<jiff::civil::DateTime>()
+        .unwrap()
+        .in_tz("Europe/Berlin")
+        .unwrap();
+    v.set_now_for_tests(Some(now.timestamp().as_millisecond()));
+    v
+}
+
+fn titled(v: &mut Vault, title: &str) -> String {
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, title).unwrap();
+    id
+}
+
+fn reminded(v: &mut Vault, title: &str, at: &str) -> String {
+    let id = titled(v, title);
+    v.set_reminder(&id, at, "Europe/Berlin", Repeat::None, None)
+        .unwrap();
+    id
+}
+
+fn titles(v: &Vault, q: &str) -> Vec<String> {
+    let mut t: Vec<String> = v
+        .search(q)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.meta.title)
+        .collect();
+    t.sort();
+    t
+}
+
+#[test]
+fn list_carries_reminder_view_and_due_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = clock_vault(dir.path());
+    let id = reminded(&mut v, "call", "2027-05-11T09:00");
+    v.set_due(&id, Some("2027-05-14"), None).unwrap();
+    let s = v.list_notes(&NoteFilter::default()).unwrap().remove(0);
+    let view = s.reminder.unwrap();
+    assert_eq!(view.bucket, ReminderBucket::Overdue);
+    assert_eq!(
+        view.due_key.unwrap().split_once('/').unwrap().1,
+        "2027-05-11T09:00"
+    );
+    assert_eq!(s.due_bucket, Some(DueBucket::Week));
+    assert_eq!(
+        v.search("call").unwrap()[0].due_bucket,
+        Some(DueBucket::Week)
+    );
+
+    // Trash keeps the due date but never the reminder.
+    v.trash_note(&id).unwrap();
+    let trash = NoteFilter {
+        trashed: true,
+        ..Default::default()
+    };
+    assert_eq!(v.list_notes(&trash).unwrap()[0].reminder, None);
+}
+
+#[test]
+fn remind_qualifiers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = clock_vault(dir.path());
+    reminded(&mut v, "late", "2027-05-11T09:00");
+    reminded(&mut v, "morning", "2027-05-12T09:00");
+    reminded(&mut v, "tonight", "2027-05-12T18:00");
+    reminded(&mut v, "later", "2027-05-20T09:00");
+    let done = reminded(&mut v, "finished", "2027-05-12T08:00");
+    let key = v.list_notes(&NoteFilter::default()).unwrap();
+    let key = key.iter().find(|s| s.meta.id == done).unwrap();
+    let key = key.reminder.clone().unwrap().due_key.unwrap();
+    v.mark_reminder_done(&done, &key).unwrap();
+    titled(&mut v, "plain");
+
+    assert_eq!(titles(&v, "remind:overdue"), ["late", "morning"]);
+    assert_eq!(titles(&v, "remind:today"), ["morning", "tonight"]);
+    assert_eq!(titles(&v, "remind:upcoming"), ["later"]);
+    assert_eq!(
+        titles(&v, "remind:any"),
+        ["late", "later", "morning", "tonight"]
+    );
+}
+
+#[test]
+fn due_qualifiers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = clock_vault(dir.path());
+    for (title, due) in [
+        ("past", "2027-05-11"),
+        ("now", "2027-05-12"),
+        ("soon", "2027-05-13"),
+        ("sixth", "2027-05-18"),
+        ("seventh", "2027-05-19"),
+    ] {
+        let id = titled(&mut v, title);
+        v.set_due(&id, Some(due), None).unwrap();
+    }
+    titled(&mut v, "free");
+
+    assert_eq!(titles(&v, "due:overdue"), ["past"]);
+    assert_eq!(titles(&v, "due:today"), ["now"]);
+    assert_eq!(titles(&v, "due:week"), ["sixth", "soon"]);
+    assert_eq!(
+        titles(&v, "due:any"),
+        ["now", "past", "seventh", "sixth", "soon"]
+    );
+    assert_eq!(titles(&v, "due:none"), ["free"]);
+}
+
+#[test]
+fn qualifier_with_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = clock_vault(dir.path());
+    reminded(&mut v, "plan trip", "2027-05-20T09:00");
+    reminded(&mut v, "dentist", "2027-05-20T09:00");
+    titled(&mut v, "plan garden");
+    assert_eq!(titles(&v, "remind:any plan"), ["plan trip"]);
+    assert!(titles(&v, "remind:overdue plan").is_empty());
+}
+
+#[test]
+fn old_index_is_rebuilt_with_reminders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = clock_vault(dir.path());
+    let id = reminded(&mut v, "call", "2027-05-20T09:00");
+    drop(v);
+    let path = Store::open(dir.path()).unwrap().index_path();
+    std::fs::remove_file(&path).unwrap();
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE notes(id TEXT PRIMARY KEY, meta_json TEXT NOT NULL, notebook_id TEXT, status TEXT,
+           pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL, snippet TEXT NOT NULL);
+         CREATE VIRTUAL TABLE notes_fts USING fts5(id UNINDEXED, title, body, image_text, transcript);
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO notes VALUES (?, '{}', NULL, NULL, 0, 0, 1, '')",
+        [&id],
+    )
+    .unwrap();
+    drop(old);
+
+    let v = clock_vault(dir.path());
+    assert_eq!(titles(&v, "remind:any"), ["call"]);
 }

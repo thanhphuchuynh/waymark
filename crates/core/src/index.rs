@@ -1,10 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use jiff::ToSpan;
 use rusqlite::{Connection, params, params_from_iter, types::Value};
 
 use crate::query::Query;
-use crate::{FoundIn, NoteFilter, NoteMeta, NoteSummary, Result};
+use crate::reminder::date_in;
+use crate::{
+    DueFilter, FoundIn, NoteFilter, NoteMeta, NoteSummary, RemindFilter, ReminderBucket,
+    ReminderState, ReminderView, Result, due_bucket, reminder_view,
+};
 
 /// Search index: a disposable cache rebuilt from the note documents.
 pub struct Index {
@@ -12,12 +17,13 @@ pub struct Index {
 }
 
 /// `user_version` of `SCHEMA`; an older index is dropped, and the vault rebuilds an empty one.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notes(
   id TEXT PRIMARY KEY, meta_json TEXT NOT NULL, notebook_id TEXT, status TEXT,
-  pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL, snippet TEXT NOT NULL);
+  pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL, snippet TEXT NOT NULL,
+  due TEXT, reminder_json TEXT);
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
@@ -58,16 +64,58 @@ impl Where {
         self.params.push(Value::Text(tag.to_string()));
     }
     fn books(&mut self, ids: &[String]) {
-        if ids.is_empty() {
+        self.one_of("n.notebook_id", ids);
+    }
+    fn one_of(&mut self, column: &str, values: &[String]) {
+        if values.is_empty() {
             self.conds.push("0".into());
             return;
         }
         self.conds.push(format!(
-            "n.notebook_id IN ({})",
-            vec!["?"; ids.len()].join(",")
+            "{column} IN ({})",
+            vec!["?"; values.len()].join(",")
         ));
         self.params
-            .extend(ids.iter().map(|i| Value::Text(i.clone())));
+            .extend(values.iter().map(|v| Value::Text(v.clone())));
+    }
+    /// ISO dates compare as strings.
+    fn due(&mut self, f: DueFilter, now: i64, here: &str) {
+        let Some(today) = date_in(now, here) else {
+            return;
+        };
+        let (cond, days): (&str, &[i64]) = match f {
+            DueFilter::Overdue => ("n.due < ?", &[0]),
+            DueFilter::Today => ("n.due = ?", &[0]),
+            DueFilter::Week => ("n.due > ? AND n.due <= ?", &[0, 6]),
+            DueFilter::Any => ("n.due IS NOT NULL", &[]),
+            DueFilter::None => ("n.due IS NULL", &[]),
+        };
+        self.conds.push(cond.into());
+        self.params.extend(
+            days.iter()
+                .map(|d| Value::Text(today.saturating_add(d.days()).to_string())),
+        );
+    }
+}
+
+fn view_of(json: &str, now: i64, here: &str) -> Option<ReminderView> {
+    reminder_view(
+        &serde_json::from_str::<ReminderState>(json).ok()?,
+        now,
+        here,
+    )
+}
+
+fn matches(f: RemindFilter, v: &ReminderView, now: i64, here: &str) -> bool {
+    match f {
+        RemindFilter::Overdue => v.bucket == ReminderBucket::Overdue,
+        // Due now or coming, as long as it falls today.
+        RemindFilter::Today => [v.due_at, v.next_at]
+            .into_iter()
+            .flatten()
+            .any(|at| date_in(at, here) == date_in(now, here)),
+        RemindFilter::Upcoming => v.bucket == ReminderBucket::Upcoming,
+        RemindFilter::Any => true,
     }
 }
 
@@ -110,14 +158,15 @@ impl Index {
         body: &str,
         image_text: &str,
         transcript: &str,
+        reminder: Option<&ReminderState>,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for table in ["notes", "note_tags", "notes_fts"] {
             tx.execute(&format!("DELETE FROM {table} WHERE id = ?"), [&meta.id])?;
         }
         tx.execute(
-            "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 meta.id,
                 serde_json::to_string(meta).expect("meta json"),
@@ -126,7 +175,15 @@ impl Index {
                 meta.pinned,
                 meta.trashed,
                 meta.updated_at,
-                snippet(body)
+                snippet(body),
+                // A date from another device that isn't one counts as no date.
+                meta.due
+                    .as_deref()
+                    .filter(|d| due_bucket(d, 0, "UTC").is_some()),
+                // Sync can merge a reminder into a trashed note: it doesn't count.
+                reminder
+                    .filter(|_| !meta.trashed)
+                    .map(|r| serde_json::to_string(r).expect("reminder json"))
             ],
         )?;
         for t in &meta.tags {
@@ -220,24 +277,54 @@ impl Index {
         Ok(())
     }
 
-    fn run(&self, w: Where, limit: Option<usize>) -> Result<Vec<NoteSummary>> {
+    /// Ids of live notes whose reminder matches `f`.
+    // ponytail: works out every reminder per search; they number a few hundred at most.
+    fn reminding(&self, f: RemindFilter, now: i64, here: &str) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, reminder_json FROM notes WHERE reminder_json IS NOT NULL AND trashed = 0",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut ids = vec![];
+        for row in rows {
+            let (id, json) = row?;
+            if view_of(&json, now, here).is_some_and(|v| matches(f, &v, now, here)) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    fn run(
+        &self,
+        w: Where,
+        limit: Option<usize>,
+        now: i64,
+        here: &str,
+    ) -> Result<Vec<NoteSummary>> {
         let sql = format!(
-            "SELECT n.meta_json, n.snippet FROM notes n WHERE {} ORDER BY n.pinned DESC, n.updated_at DESC{}",
+            "SELECT n.meta_json, n.snippet, n.due, n.reminder_json FROM notes n WHERE {} ORDER BY n.pinned DESC, n.updated_at DESC{}",
             w.conds.join(" AND "),
             limit.map(|l| format!(" LIMIT {l}")).unwrap_or_default()
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(w.params), |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
         })?;
         let mut out = vec![];
         for row in rows {
-            let (json, snippet) = row?;
+            let (json, snippet, due, reminder) = row?;
             if let Ok(meta) = serde_json::from_str(&json) {
                 out.push(NoteSummary {
                     meta,
                     snippet,
                     found_in: None,
+                    reminder: reminder.and_then(|j| view_of(&j, now, here)),
+                    due_bucket: due.and_then(|d| due_bucket(&d, now, here)),
                 });
             }
         }
@@ -245,7 +332,14 @@ impl Index {
     }
 
     /// Live notes matching `q`. `book_ids` is the resolved `book:` filter (None = no filter).
-    pub fn search(&self, q: &Query, book_ids: Option<&[String]>) -> Result<Vec<NoteSummary>> {
+    /// `now` (ms) and `here` (a zone) decide what is due.
+    pub fn search(
+        &self,
+        q: &Query,
+        book_ids: Option<&[String]>,
+        now: i64,
+        here: &str,
+    ) -> Result<Vec<NoteSummary>> {
         let mut w = Where::new(false);
         // Plain terms match as prefixes so results appear while typing.
         let mut positive: Vec<String> = q.terms.iter().map(|t| format!("{}*", quote(t))).collect();
@@ -275,7 +369,13 @@ impl Index {
         if let Some(ids) = book_ids {
             w.books(ids);
         }
-        let mut hits = self.run(w, Some(200))?;
+        if let Some(f) = q.due {
+            w.due(f, now, here);
+        }
+        if let Some(f) = q.remind {
+            w.one_of("n.id", &self.reminding(f, now, here)?);
+        }
+        let mut hits = self.run(w, Some(200), now, here)?;
         // A `title:` term is a title match by definition.
         if q.title_terms.is_empty() && !positive.is_empty() {
             self.mark_found_in(&mut hits, &positive.join(" OR "))?;
@@ -329,7 +429,13 @@ impl Index {
 
     /// Notes matching a sidebar filter. `f.notebook_id` is ignored here: the caller resolves
     /// it (with descendants) into `book_ids`.
-    pub fn list(&self, f: &NoteFilter, book_ids: Option<&[String]>) -> Result<Vec<NoteSummary>> {
+    pub fn list(
+        &self,
+        f: &NoteFilter,
+        book_ids: Option<&[String]>,
+        now: i64,
+        here: &str,
+    ) -> Result<Vec<NoteSummary>> {
         let mut w = Where::new(f.trashed);
         if let Some(t) = &f.tag {
             w.tag(t);
@@ -341,6 +447,6 @@ impl Index {
         if let Some(ids) = book_ids {
             w.books(ids);
         }
-        self.run(w, None)
+        self.run(w, None, now, here)
     }
 }

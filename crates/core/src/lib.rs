@@ -23,7 +23,7 @@ pub use images::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MediaKind};
 pub use index::Index;
 pub use model::*;
 pub use note::NoteDoc;
-pub use query::{Query, parse_query};
+pub use query::{DueFilter, Query, RemindFilter, parse_query};
 pub use reminder::*;
 pub use review::{DiffKind, DiffLine, UndoCheck};
 pub use store::Store;

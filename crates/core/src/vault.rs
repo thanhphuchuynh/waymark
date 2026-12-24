@@ -60,6 +60,7 @@ fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
         &body,
         &image_text.join("\n"),
         &transcript.join("\n"),
+        doc.reminder_state().as_ref(),
     )
 }
 
@@ -291,7 +292,7 @@ impl Vault {
     // ponytail: loads and scans every note; keep a pending list in the index if large vaults feel it.
     pub fn missing_media_text(&mut self) -> Result<Vec<MissingMedia>> {
         let mut missing = vec![];
-        for s in self.index.list(&NoteFilter::default(), None)? {
+        for s in self.listed(&NoteFilter::default(), None)? {
             let note_id = s.meta.id;
             // Read through, not cached: the vault's notes would stay in memory. An unreadable
             // note is skipped, as at open.
@@ -554,7 +555,7 @@ impl Vault {
     }
 
     pub fn empty_trash(&mut self) -> Result<usize> {
-        let trash = self.index.list(
+        let trash = self.listed(
             &NoteFilter {
                 trashed: true,
                 ..Default::default()
@@ -579,12 +580,17 @@ impl Vault {
         Ok(())
     }
 
+    fn listed(&self, f: &NoteFilter, book_ids: Option<&[String]>) -> Result<Vec<NoteSummary>> {
+        let (now, here) = self.clock();
+        self.index.list(f, book_ids, now, &here)
+    }
+
     pub fn list_notes(&self, f: &NoteFilter) -> Result<Vec<NoteSummary>> {
         let books = f
             .notebook_id
             .as_deref()
             .map(|nb| self.workspace.descendants(nb));
-        self.index.list(f, books.as_deref())
+        self.listed(f, books.as_deref())
     }
 
     pub fn search(&self, q: &str) -> Result<Vec<NoteSummary>> {
@@ -598,7 +604,8 @@ impl Vault {
                 .flat_map(|b| self.workspace.descendants(&b.id))
                 .collect::<Vec<_>>()
         });
-        self.index.search(&q, books.as_deref())
+        let (now, here) = self.clock();
+        self.index.search(&q, books.as_deref(), now, &here)
     }
 
     pub fn notebooks(&self) -> Vec<Notebook> {
@@ -624,7 +631,7 @@ impl Vault {
     /// Deletes the notebook and its sub-notebooks; every note in them moves to Trash.
     pub fn delete_notebook(&mut self, id: &str) -> Result<()> {
         let gone = self.workspace.descendants(id);
-        let affected = self.index.list(&NoteFilter::default(), Some(&gone))?;
+        let affected = self.listed(&NoteFilter::default(), Some(&gone))?;
         for s in affected {
             self.trash_note(&s.meta.id)?;
         }
@@ -646,7 +653,7 @@ impl Vault {
                     trashed,
                     ..Default::default()
                 };
-                for s in self.index.list(&f, Some(std::slice::from_ref(&gone)))? {
+                for s in self.listed(&f, Some(std::slice::from_ref(&gone)))? {
                     self.update_meta(&s.meta.id, &into)?;
                 }
             }

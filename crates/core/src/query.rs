@@ -1,5 +1,50 @@
 use crate::Status;
 
+/// `due:`, on the note's due date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueFilter {
+    Overdue,
+    Today,
+    /// The 6 days after today.
+    Week,
+    Any,
+    None,
+}
+
+/// `remind:`, on the note's reminder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemindFilter {
+    Overdue,
+    Today,
+    Upcoming,
+    Any,
+}
+
+impl DueFilter {
+    fn parse(s: &str) -> Option<DueFilter> {
+        Some(match s {
+            "overdue" => DueFilter::Overdue,
+            "today" => DueFilter::Today,
+            "week" => DueFilter::Week,
+            "any" => DueFilter::Any,
+            "none" => DueFilter::None,
+            _ => return Option::None,
+        })
+    }
+}
+
+impl RemindFilter {
+    fn parse(s: &str) -> Option<RemindFilter> {
+        Some(match s {
+            "overdue" => RemindFilter::Overdue,
+            "today" => RemindFilter::Today,
+            "upcoming" => RemindFilter::Upcoming,
+            "any" => RemindFilter::Any,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Query {
     pub terms: Vec<String>,
@@ -9,6 +54,8 @@ pub struct Query {
     pub book: Option<String>,
     pub tags: Vec<String>,
     pub status: Option<Status>,
+    pub due: Option<DueFilter>,
+    pub remind: Option<RemindFilter>,
 }
 
 /// Reads a quoted string starting after the opening quote; an unclosed quote runs to the end.
@@ -65,7 +112,7 @@ pub fn parse_query(input: &str) -> Query {
         let word = read_word(&chars, &mut i);
         let (key, val) = match word.split_once(':') {
             Some((k, v))
-                if ["book", "tag", "status", "title"]
+                if ["book", "tag", "status", "title", "due", "remind"]
                     .contains(&k.to_ascii_lowercase().as_str()) =>
             {
                 (Some(k.to_ascii_lowercase()), v.trim().to_string())
@@ -80,6 +127,8 @@ pub fn parse_query(input: &str) -> Query {
             Some("tag") => q.tags.push(val.to_lowercase()),
             Some("status") => q.status = Status::parse(&val.to_lowercase()).or(q.status),
             Some("title") => q.title_terms.push(val),
+            Some("due") => q.due = DueFilter::parse(&val.to_lowercase()).or(q.due),
+            Some("remind") => q.remind = RemindFilter::parse(&val.to_lowercase()).or(q.remind),
             _ if neg => q.excluded.push(val),
             _ => q.terms.push(val),
         }

@@ -210,6 +210,7 @@ fn edit_written_but_not_indexed_is_reindexed() {
         "",
         "",
         "",
+        None,
     )
     .unwrap();
     ix.mark_dirty(&meta.id).unwrap();

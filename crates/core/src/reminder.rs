@@ -164,6 +164,11 @@ fn zoned(now: i64, zone: &str) -> Option<Zoned> {
     Some(Timestamp::from_millisecond(now).ok()?.to_zoned(tz))
 }
 
+/// The day `ms` falls on in `here`.
+pub(crate) fn date_in(ms: i64, here: &str) -> Option<civil::Date> {
+    Some(zoned(ms, here)?.date())
+}
+
 /// What the reminder is doing at `now`, or `None` when it is finished or can't be
 /// read. `here` is the device's zone, which decides what "today" is.
 pub fn reminder_view(s: &ReminderState, now: i64, here: &str) -> Option<ReminderView> {
