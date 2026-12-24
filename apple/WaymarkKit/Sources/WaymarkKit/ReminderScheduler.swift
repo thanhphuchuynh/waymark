@@ -176,7 +176,7 @@ public final class FakeNotificationCenter: NotificationCenterClient, @unchecked 
     public var deliveredIds: [String] { locked { _delivered.map(\.id) } }
     /// The OS showed a pending request: it moves to the delivered banners.
     public func fire(_ id: String) {
-        locked { if let r = _pending.removeValue(forKey: id) { _delivered.append(Scheduled(id: r.id, noteId: r.noteId, key: r.key)) } }
+        locked { if let r = _pending.removeValue(forKey: id) { _delivered.append(Scheduled(id: r.id, noteId: r.noteId, key: r.key, fireAt: r.fireAt)) } }
     }
     /// The next `pending()` answers only after `d` (to overlap reconciles in tests).
     public func delayNextPending(_ d: Duration) { locked { _delay = d } }
@@ -234,25 +234,36 @@ public final class ReminderScheduler {
     /// down banners for occurrences that no longer apply (Done elsewhere, trashed, edited).
     /// One pass at a time: a call during a pass waits for one more pass over the newest notes.
     public func reconcile() async {
-        guard started, library != nil else { return }
-        dirty = true
+        guard started, let lib = library else { return }
+        // Typing refreshes with no reminder change don't restart the pass under way.
+        if running == nil || force || marks(live(lib)) != passMarks { dirty = true }
         if let running { await running.value; return }
         let t = Task { @MainActor in
-            while dirty {
-                dirty = false
-                await pass()
-            }
+            repeat {
+                while dirty {
+                    dirty = false
+                    await pass()
+                }
+                await afterPasses?()
+            } while dirty
+            // In the same job that saw `dirty` false: a later call starts a new task.
+            running = nil
         }
         running = t
         await t.value
-        running = nil
     }
 
     /// What the scheduled set depends on; a pass with nothing changed skips the center.
     private struct Mark: Equatable { var id: String, nextAt: Int64?, nextKey: String?, dueKey: String? }
     private var lastMarks: [Mark]?
+    /// The marks the pass under way started from.
+    private var passMarks: [Mark]?
+    /// The next pass asks the center even if no reminder changed (launch, wake, permission).
+    private var force = false
     private var running: Task<Void, Never>?
     private var dirty = false
+    /// Runs as the passes finish; tests use it to call in at that moment.
+    var afterPasses: (@MainActor () async -> Void)?
     /// The time now; tests move it.
     var now: @MainActor () -> Date = { .now }
 
@@ -266,7 +277,9 @@ public final class ReminderScheduler {
     private func pass() async {
         guard let lib = library else { return }
         let seen = marks(live(lib))
-        if seen == lastMarks { return }
+        passMarks = seen
+        if !force && seen == lastMarks { return }
+        force = false
         let auth = await center.authorization()
         lib.notificationsOff = auth == .denied
         // Nothing can be scheduled: wait for `ensurePermission` or `summarizeMissed` to look again.
@@ -277,32 +290,36 @@ public final class ReminderScheduler {
         // Read after the center's answers, so the pass works on the newest notes.
         let notes = live(lib)
         let at = now()
-        let shown = Set(delivered.map { "\($0.id)|\($0.key)" })
+        // A banner blocks only its own occurrence at its own time: a snooze of it keeps the key.
+        func mark(_ id: String, _ key: String, _ at: Date?) -> String { "\(id)|\(key)|\(Int((at ?? .distantPast).timeIntervalSince1970))" }
+        let shown = Set(delivered.map { mark($0.id, $0.key, $0.fireAt) })
         let wanted = notes.compactMap { n -> (NoteSummary, Date, String)? in
             guard let ms = n.reminder?.nextAt, let key = n.reminder?.nextKey else { return nil }
             return (n, instant(ms: ms), key)
         }
         // Past ones (just fired, or missed) belong to the summary, never to an immediate banner.
-        .filter { $0.1 > at && !shown.contains("reminder.\($0.0.meta.id)|\($0.2)") }
+        .filter { $0.1 > at && !shown.contains(mark("reminder.\($0.0.meta.id)", $0.2, $0.1)) }
         .sorted { ($0.1, $0.0.meta.id) < ($1.1, $1.0.meta.id) }
         .prefix(Self.limit)
 
         let byId = Dictionary(pending.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var keep = Set<String>()
+        var failed = false
         for (n, fireAt, key) in wanted {
             let id = "reminder.\(n.meta.id)"
             keep.insert(id)
             if let p = byId[id], p.key == key, let f = p.fireAt, abs(f.timeIntervalSince(fireAt)) < 1 { continue }
             let r = await request(n, fireAt: fireAt, key: key, lib)
             if dirty { return }   // superseded while reading the body
-            do { try await center.add(r) } catch { lib.report(error) }
+            do { try await center.add(r) } catch { lib.report(error); failed = true }
         }
         let stale = pending.map(\.id).filter { !keep.contains($0) }
         let current = Dictionary(notes.map { ($0.meta.id, Set([$0.reminder?.dueKey, $0.reminder?.nextKey].compactMap { $0 })) },
                                  uniquingKeysWith: { a, _ in a })
         let gone = delivered.filter { !(current[$0.noteId]?.contains($0.key) ?? false) }.map(\.id)
         if !stale.isEmpty || !gone.isEmpty { await center.remove(pending: stale, delivered: gone) }
-        if !dirty { lastMarks = marks(notes) }
+        // A failed add is tried again on the next pass.
+        if !dirty { lastMarks = failed ? nil : marks(notes) }
     }
 
     private func request(_ n: NoteSummary, fireAt: Date, key: String, _ lib: Library) async -> ReminderRequest {
@@ -321,7 +338,7 @@ public final class ReminderScheduler {
     public func summarizeMissed() async {
         guard started, let lib = library else { return }
         // Launch, wake or foreground: look at the center again (permission may have changed).
-        lastMarks = nil
+        force = true
         await reconcile()
         guard await center.authorization() == .allowed else { return }
         let due = Set(lib.allNotes.filter { !$0.meta.trashed }.compactMap { $0.reminder?.dueKey })
@@ -346,7 +363,7 @@ public final class ReminderScheduler {
         case .notDetermined: await center.requestAuthorization()
         }
         library?.notificationsOff = !ok
-        lastMarks = nil   // allowed now: schedule what's there
+        force = true   // allowed now: schedule what's there
         return ok
     }
 

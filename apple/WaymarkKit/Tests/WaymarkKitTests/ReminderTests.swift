@@ -376,4 +376,34 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         await lib.refresh()
         #expect(center.requests["reminder.\(id)"]?.fireAt == until)
     }
+
+    @Test func snoozeOfDeliveredReminderIsScheduled() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Fired, then snoozed")
+        await lib.setReminder(id: id, at: minutes(30), repeat: .none, message: nil)
+        center.fire("reminder.\(id)")   // the banner is showing
+        let until = minutes(90)
+        _ = try await lib.run { try $0.snoozeReminder(id: id, untilMs: Int64(until.timeIntervalSince1970 * 1000)) }
+        await lib.refresh()
+        #expect(center.requests["reminder.\(id)"]?.fireAt == until)
+    }
+
+    @Test func reconcileDuringFinishRuns() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Trashed as the pass ends")
+        let zone = TimeZone.current
+        _ = try await lib.run { try $0.setReminder(id: id, at: localTime(minutes(60), in: zone), zone: zone.identifier, repeat: .none, message: nil) }
+        var late: Task<Void, Never>?
+        lib.reminders.afterPasses = {
+            lib.reminders.afterPasses = nil
+            _ = try? await lib.run { try $0.trashNote(id: id) }
+            late = Task { await lib.refresh() }   // arrives while the pass is finishing
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        await lib.refresh()
+        await late?.value
+        #expect(center.requests["reminder.\(id)"] == nil)
+    }
 }
