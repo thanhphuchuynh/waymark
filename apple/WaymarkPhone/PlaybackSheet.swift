@@ -10,7 +10,7 @@ struct PlaybackSheet: View {
     let hash: String
     @ObservedObject var player: AudioPlayer
     @State private var transcript: (text: String, words: [Word])?
-    @State private var lines: [Range<Int>] = []
+    @State private var layout = TranscriptLayout()
     @State private var loaded = false
     @Environment(\.dismiss) private var dismiss
 
@@ -52,7 +52,7 @@ struct PlaybackSheet: View {
         .presentationDetents([.medium, .large])
         .task(id: browser.library.mediaTextRevision) {
             transcript = await browser.library.transcript(noteId: noteId, hash: hash)
-            lines = transcript.map { transcriptLines($0.text, $0.words) } ?? []
+            layout = transcript.map { TranscriptLayout($0.text, $0.words) } ?? TranscriptLayout()
             loaded = true
         }
     }
@@ -104,14 +104,14 @@ struct PlaybackSheet: View {
 
     /// Past lines grey, the word being spoken highlighted; a tap on a word moves there.
     private func transcriptView(word: Int?) -> some View {
-        let current = word.flatMap { w in lines.firstIndex { $0.contains(w) } }
+        let current = layout.line(of: word)
         return ScrollViewReader { scroll in
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     if let transcript {
-                        if lines.isEmpty { Text(transcript.text.isEmpty ? "No speech found" : transcript.text).textSelection(.enabled) }
-                        ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            Text(transcriptLine(line, transcript.text, transcript.words, current: word))
+                        if layout.lines.isEmpty { Text(transcript.text.isEmpty ? "No speech found" : transcript.text).textSelection(.enabled) }
+                        ForEach(layout.lines.indices, id: \.self) { i in
+                            Text(layout.text(i, current: word))
                                 .tint(i < (current ?? 0) ? Color.secondary : Color.primary)
                                 .accessibilityValue(i == current ? word.map { "Speaking: \(spokenWord($0, transcript))" } ?? "" : "")
                                 .id(i)

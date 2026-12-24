@@ -268,6 +268,30 @@ public func lineText(_ range: Range<Int>, _ text: String, _ words: [Word]) -> St
     return s.substring(with: NSRange(location: from, length: max(0, to - from))).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// A transcript in lines, each line's text built once. Only the line holding the word being
+/// spoken is rebuilt, with its highlight, so a long transcript redraws one line a tick.
+public struct TranscriptLayout {
+    public let lines: [Range<Int>]
+    /// Each line without a highlight.
+    public let texts: [AttributedString]
+    private let text: String, words: [Word]
+
+    public init(_ text: String = "", _ words: [Word] = []) {
+        (self.text, self.words) = (text, words)
+        lines = transcriptLines(text, words)
+        texts = lines.map { transcriptLine($0, text, words, current: nil) }
+    }
+
+    /// The line holding `word`.
+    public func line(of word: Int?) -> Int? { word.flatMap { w in lines.firstIndex { $0.contains(w) } } }
+
+    /// Line `i`, with `word` highlighted if it's on it.
+    public func text(_ i: Int, current word: Int?) -> AttributedString {
+        guard let word, lines[i].contains(word) else { return texts[i] }
+        return transcriptLine(lines[i], text, words, current: word)
+    }
+}
+
 /// The words in `line` of a transcript, each a `wm-word:/<index>` link, `current` highlighted.
 public func transcriptLine(_ line: Range<Int>, _ text: String, _ words: [Word], current: Int?) -> AttributedString {
     let s = text as NSString

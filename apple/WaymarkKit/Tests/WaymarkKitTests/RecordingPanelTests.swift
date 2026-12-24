@@ -44,6 +44,19 @@ private func applied(_ p: CardPosition, _ body: String) -> String {
     #expect(transcriptLines(b.text, b.words) == [0..<1, 1..<3])
 }
 
+/// Each line's text is built once; a tick rebuilds only the line holding the spoken word.
+@Test func onlyTheSpokenLineChanges() {
+    var b = TranscriptBuilder()
+    for (i, w) in ["One.", "two", "three"].enumerated() { b.append(w, start: Double(i), end: Double(i) + 0.8, separate: true) }
+    let t = TranscriptLayout(b.text, b.words)
+    #expect(t.lines == [0..<1, 1..<3])
+    #expect(t.line(of: 2) == 1 && t.line(of: nil) == nil)
+    #expect(t.text(0, current: 2) == t.texts[0])
+    #expect(t.text(1, current: 2) != t.texts[1])
+    #expect(t.text(1, current: 2) == transcriptLine(1..<3, b.text, b.words, current: 2))
+    #expect(t.texts[1] == transcriptLine(1..<3, b.text, b.words, current: nil))
+}
+
 @MainActor @Test func seekToWordSetsTime() async {
     let data = wav(seconds: 3)
     let player = AudioPlayer { _ in data }
