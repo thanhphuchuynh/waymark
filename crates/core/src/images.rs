@@ -185,6 +185,14 @@ pub(crate) fn read_media(dir: &Path, hash: &str) -> Result<(Vec<u8>, &'static st
     Err(Error::NotFound(format!("image {hash}")))
 }
 
+fn check_image(bytes: &[u8]) -> Result<()> {
+    check_size(MediaKind::Image, bytes.len())?;
+    if sniff(bytes).map(kind_of) != Some(MediaKind::Image) {
+        return Err(Error::Invalid(IMAGES_ONLY.into()));
+    }
+    Ok(())
+}
+
 impl Vault {
     pub(crate) fn images_dir(&self) -> PathBuf {
         self.store.root().join("images")
@@ -192,11 +200,14 @@ impl Vault {
 
     /// Stores an image (PNG, JPEG, GIF, WebP up to 20 MB). Returns its hash; the same bytes give the same hash.
     pub fn add_image(&mut self, bytes: &[u8]) -> Result<String> {
-        check_size(MediaKind::Image, bytes.len())?;
-        if sniff(bytes).map(kind_of) != Some(MediaKind::Image) {
-            return Err(Error::Invalid(IMAGES_ONLY.into()));
-        }
+        check_image(bytes)?;
         Ok(self.add_media(bytes)?.0)
+    }
+
+    /// `add_image` into a note: a locked note's image is only ever written sealed.
+    pub fn add_image_for(&mut self, note_id: &str, bytes: &[u8]) -> Result<String> {
+        check_image(bytes)?;
+        Ok(self.add_media_for(note_id, bytes)?.0)
     }
 
     /// Stores an image or a recording (M4A, MP3, WAV up to 200 MB).

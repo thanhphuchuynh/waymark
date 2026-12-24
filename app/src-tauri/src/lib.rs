@@ -5,9 +5,11 @@ mod sync;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime};
+use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// The shared runtime: vault lock, agent endpoint, autosave, sync and export scheduling.
 pub type Rt = Arc<waymark_runtime::Runtime>;
@@ -33,6 +35,48 @@ pub fn autosave<R: Runtime>(app: &AppHandle<R>) {
     if let Some(rt) = app.try_state::<Rt>() {
         rt.autosave();
     }
+}
+
+/// Saves what is still in memory; the error to ask about if that failed. A sync round in
+/// flight is ended first, as it holds the vault lock while it talks to the server.
+fn unsaved_before_quit(rt: &waymark_runtime::Runtime) -> Option<String> {
+    rt.cancel_sync_round();
+    rt.autosave();
+    rt.save_error()
+}
+
+/// Closing the window quits, so it first asks when something couldn't be saved.
+fn close_when_saved<R: Runtime>(window: tauri::Window<R>) {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Off the main thread: saving waits for the vault lock.
+    std::thread::spawn(move || {
+        let close = |window: &tauri::Window<R>| {
+            if let Err(e) = window.destroy() {
+                eprintln!("waymark: could not close the window: {e}");
+            }
+        };
+        let rt = window.state::<Rt>().inner().clone();
+        let Some(unsaved) = unsaved_before_quit(&rt) else {
+            return close(&window);
+        };
+        let ok_cancel = MessageDialogButtons::OkCancelCustom("Quit Anyway".into(), "Cancel".into());
+        window
+            .dialog()
+            .message(unsaved)
+            .title("Quit without saving everything?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(ok_cancel)
+            .parent(&window)
+            .show(move |quit| {
+                ASKING.store(false, Ordering::SeqCst);
+                if quit {
+                    close(&window);
+                }
+            });
+    });
 }
 
 /// Changes the UI didn't make (agents, other devices) tell the window to refresh.
@@ -73,7 +117,8 @@ pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::R
         Some((bytes, mime)) => b
             .status(200)
             .header("content-type", mime)
-            .header("cache-control", "max-age=31536000, immutable")
+            // The webview mustn't keep a copy: what opened from a sealed file stays in memory.
+            .header("cache-control", "no-store")
             .body(bytes),
         None => b.status(404).body(vec![]),
     }
@@ -146,6 +191,21 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         commands::delete_notebook,
         commands::tags,
         commands::set_tag_color,
+        commands::set_notebook_personal,
+        commands::agents_see_personal,
+        commands::set_agents_see_personal,
+        commands::lock_status,
+        commands::set_up_lock,
+        commands::unlock,
+        commands::unlock_recovery,
+        commands::change_lock_password,
+        commands::lock_now,
+        commands::touch_unlocked,
+        commands::locked_away,
+        commands::lock_note,
+        commands::remove_lock,
+        commands::lock_blockers,
+        commands::merge_lock_keys,
         sync::sync_status,
         sync::sync_inspect,
         sync::sync_setup,
@@ -173,7 +233,14 @@ pub fn run() {
                 show_main(app)
             }))
             .plugin(tauri_plugin_dialog::init())
-            .plugin(tauri_plugin_notification::init()),
+            .plugin(tauri_plugin_notification::init())
+            // Here, beside the dialog plugin it asks with. macOS Quit skips this (see on_exit).
+            .on_window_event(|window, event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    close_when_saved(window.clone());
+                }
+            }),
         std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from),
     )
     .build(tauri::generate_context!())

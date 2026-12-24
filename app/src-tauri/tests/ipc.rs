@@ -194,13 +194,16 @@ fn pasted_image_bytes_are_stored_and_served() {
     let dir = tempfile::tempdir().unwrap();
     let (app, w) = app(dir.path());
     let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 32]].concat();
+    let note = invoke(&w, "create_note", json!({ "notebookId": null }));
+    let mut headers = tauri::http::HeaderMap::new();
+    headers.insert("note-id", note["id"].as_str().unwrap().parse().unwrap());
     let req = InvokeRequest {
         cmd: "add_image".into(),
         callback: tauri::ipc::CallbackFn(0),
         error: tauri::ipc::CallbackFn(1),
         url: "tauri://localhost".parse().unwrap(),
         body: tauri::ipc::InvokeBody::Raw(png.clone()),
-        headers: Default::default(),
+        headers,
         invoke_key: INVOKE_KEY.to_string(),
     };
     let hash: String = get_ipc_response(&w, req).unwrap().deserialize().unwrap();
@@ -480,4 +483,58 @@ fn reminder_commands_accept_camel_case_args() {
         json!({ "id": id, "due": null, "remind": null }),
     );
     assert!(m["due"].is_null() && m["reminder"].is_null());
+}
+
+/// The image bytes are the request body, so the note they go into travels as a header:
+/// without it a locked note's image could be written plain.
+#[test]
+fn a_locked_notes_image_is_only_written_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    invoke(
+        &w,
+        "set_up_lock",
+        json!({ "password": "password1", "hint": null, "vaultRecoveryKey": null }),
+    );
+    invoke(&w, "lock_note", json!({ "id": id }));
+    let png = b"\x89PNG\r\n\x1a\nsecret pixels".to_vec();
+    let add = |headers: &[(&'static str, &str)], bytes: Vec<u8>| {
+        let mut map = tauri::http::HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(*name, value.parse().unwrap());
+        }
+        get_ipc_response(
+            &w,
+            InvokeRequest {
+                cmd: "add_image".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Raw(bytes),
+                headers: map,
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+    };
+    assert!(add(&[], png.clone()).is_err(), "no note named");
+    assert!(add(&[("note-id", &id)], b"not an image".to_vec()).is_err());
+    let hash = add(&[("note-id", &id)], png)
+        .unwrap()
+        .deserialize::<String>()
+        .unwrap();
+    assert!(!dir.path().join(format!("images/{hash}.png")).exists());
+
+    let served = waymark_app_lib::serve_image(app.handle(), &hash);
+    assert_eq!(served.status(), 200);
+    // The webview must not keep a copy of what was opened from a sealed file.
+    assert_eq!(served.headers()["cache-control"], "no-store");
+    invoke(&w, "lock_now", json!({}));
+    assert_eq!(
+        waymark_app_lib::serve_image(app.handle(), &hash).status(),
+        404
+    );
 }

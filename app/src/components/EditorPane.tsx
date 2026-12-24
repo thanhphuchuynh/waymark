@@ -110,7 +110,8 @@ export default function EditorPane(props: {
   const insertImages = (v: EditorView, files: FileList | File[] | undefined, pos: number) => {
     const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
     if (!images.length) return false
-    Promise.all(images.map(async (f) => api.addImage(new Uint8Array(await f.arrayBuffer()))))
+    const id = props.noteId
+    Promise.all(images.map(async (f) => api.addImage(id, new Uint8Array(await f.arrayBuffer()))))
       .then((hashes) => {
         const insert = hashes.map((h) => `![](wm-img://${h})\n`).join('')
         const at = Math.min(pos, v.state.doc.length)

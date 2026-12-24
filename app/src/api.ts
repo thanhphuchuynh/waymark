@@ -98,7 +98,8 @@ export const api = {
   deleteNotebook: (id: string) => invoke<void>('delete_notebook', { id }),
   tags: () => invoke<TagDef[]>('tags'),
   setTagColor: (name: string, color: string) => invoke<void>('set_tag_color', { name, color }),
-  addImage: (bytes: Uint8Array) => invoke<string>('add_image', bytes),
+  // The note travels as a header: a locked note's image is only ever written sealed.
+  addImage: (noteId: string, bytes: Uint8Array) => invoke<string>('add_image', bytes, { headers: { 'note-id': noteId } }),
   syncStatus: () => invoke<SyncStatus>('sync_status'),
   saveStatus: () => invoke<string | null>('save_status'),
   vaultProblems: () => invoke<string[]>('vault_problems'),
