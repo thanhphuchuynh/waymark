@@ -180,9 +180,7 @@ impl Vault {
                     .map(String::from)
                     .collect::<BTreeSet<_>>()
                 {
-                    // Plain files only: `media` would open a locked note's sealed one.
-                    if let Ok((bytes, mime)) = crate::images::read_media(&self.images_dir(), &hash)
-                    {
+                    if let Ok((bytes, mime)) = self.media(&hash) {
                         let (dir, scheme) = if mime.starts_with("audio/") {
                             ("_audio", "wm-audio")
                         } else {

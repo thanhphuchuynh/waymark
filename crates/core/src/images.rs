@@ -208,13 +208,31 @@ impl Vault {
         self.media(hash)
     }
 
-    /// Bytes and mime type of a stored image or recording. A sealed one is opened in memory,
-    /// while its key is held: never write what this returns for a locked note to disk.
+    /// Bytes and mime type of a stored image or recording. A sealed one is opened while its
+    /// key is held: only in memory, unless a plain note references it too (its link was moved
+    /// out of a locked note), which gets it a plain copy. Never write what this returns for a
+    /// locked note to disk.
     pub fn media(&self, hash: &str) -> Result<(Vec<u8>, &'static str)> {
         let missing = match read_media(&self.images_dir(), hash) {
             Err(e @ Error::NotFound(_)) => e,
             found => return found,
         };
+        let Some((bytes, mime)) = self.open_sealed(hash)? else {
+            return Err(missing);
+        };
+        // Only plain notes' rows have text.
+        if self
+            .index
+            .bodies()?
+            .iter()
+            .any(|b| references(b).any(|h| h == hash))
+        {
+            store_media(&self.images_dir(), &bytes)?;
+        }
+        Ok((bytes, mime))
+    }
+
+    fn open_sealed(&self, hash: &str) -> Result<Option<(Vec<u8>, &'static str)>> {
         for key in self.unlocked.values() {
             let id = keyed_hash(key, hash.as_bytes());
             let Ok(sealed) = fs::read(self.locked_media_path(&id)) else {
@@ -222,9 +240,27 @@ impl Vault {
             };
             let bytes = open(key, &media_aad(&id), &sealed)?;
             let i = check_media(&bytes)?;
-            return Ok((bytes, KINDS[i].1));
+            return Ok(Some((bytes, KINDS[i].1)));
         }
-        Err(missing)
+        Ok(None)
+    }
+
+    pub(crate) fn has_plain_media(&self, hash: &str) -> bool {
+        let dir = self.images_dir();
+        KINDS
+            .iter()
+            .any(|(ext, _)| dir.join(format!("{hash}.{ext}")).exists())
+    }
+
+    /// Writes the plain copy of a file a plain note references that is only here sealed.
+    /// Nothing happens without its key.
+    pub(crate) fn unseal_for_plain(&self, hash: &str) -> Result<()> {
+        if !self.has_plain_media(hash)
+            && let Some((bytes, _)) = self.open_sealed(hash)?
+        {
+            store_media(&self.images_dir(), &bytes)?;
+        }
+        Ok(())
     }
 
     /// `add_media` for the note it goes into: a locked note's file is only ever written sealed.
@@ -275,14 +311,50 @@ impl Vault {
         Ok(ids)
     }
 
-    /// Deletes the plain copy of each file `body` references that is sealed with `key` and
-    /// that no other note's row names.
-    pub(crate) fn drop_plain_media(&self, key: &Key, body: &str) -> Result<()> {
+    fn due_path(&self) -> PathBuf {
+        self.store.root().join("media").join("plain_due.json")
+    }
+
+    fn due_media(&self) -> BTreeSet<(String, String, String)> {
+        fs::read(self.due_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Notes down, on disk, which plain files must go if `note_id` is (or stays) locked: the
+    /// ones `body` references that are sealed with `key`. `drop_marked_media` acts on it, at
+    /// once or at the next open: without the key, a plain file can't be matched to its sealed one.
+    pub(crate) fn mark_plain_media(&self, note_id: &str, key: &Key, body: &str) -> Result<()> {
+        let mut due = self.due_media();
+        for hash in references(body) {
+            let blob = keyed_hash(key, hash.as_bytes());
+            if self.locked_media_path(&blob).exists() {
+                due.insert((note_id.into(), hash.into(), blob));
+            }
+        }
+        if due.is_empty() {
+            return Ok(());
+        }
+        let json = serde_json::to_vec(&due).expect("json");
+        write_atomic(&self.due_path(), &json)
+    }
+
+    /// Deletes each marked plain file whose note is locked, that is sealed here and that no
+    /// plain note's row names.
+    pub(crate) fn drop_marked_media(&self) -> Result<()> {
+        let due = self.due_media();
+        if due.is_empty() {
+            return Ok(());
+        }
         let bodies = self.index.bodies()?;
         let used: HashSet<&str> = bodies.iter().flat_map(|b| references(b)).collect();
-        for hash in references(body).filter(|h| !used.contains(h)) {
-            let id = keyed_hash(key, hash.as_bytes());
-            if !self.locked_media_path(&id).exists() {
+        for (note_id, hash, blob) in &due {
+            if !self.workspace.is_locked(note_id)
+                || used.contains(hash.as_str())
+                || !is_hash(hash)
+                || !self.locked_media_path(blob).exists()
+            {
                 continue;
             }
             for (ext, _) in KINDS {
@@ -292,6 +364,7 @@ impl Vault {
                 }
             }
         }
+        fs::remove_file(self.due_path())?;
         Ok(())
     }
 

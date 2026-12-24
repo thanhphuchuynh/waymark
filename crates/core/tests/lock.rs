@@ -710,12 +710,6 @@ fn media_readable_only_while_unlocked() {
     let (dir, mut v, id, hash) = note_with_image();
     v.lock_note(&id).unwrap();
     assert_eq!(v.media(&hash).unwrap().0, png(1));
-    // An unlocked note naming the same file doesn't get it exported.
-    let other = v.create_note(None).unwrap().id;
-    v.apply_edit(&other, &ins(&link(&hash))).unwrap();
-    let out = tempfile::tempdir().unwrap();
-    v.export_markdown(out.path()).unwrap();
-    assert!(files(&out.path().join("_images")).is_empty());
     v.lock_now().unwrap();
     assert!(matches!(v.media(&hash), Err(Error::NotFound(_))));
     let mut v = reopen(dir.path(), v);
@@ -764,4 +758,83 @@ fn a_new_lock_does_not_bring_back_old_media_or_done_keys() {
     let w = WorkspaceDoc::from_snapshot(&std::fs::read(dir.path().join("workspace.loro")).unwrap())
         .unwrap();
     assert!(w.locked_media(&id).is_empty(), "{hash}");
+}
+
+#[test]
+fn a_link_moved_out_of_a_locked_note_gets_a_plain_copy() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.lock_note(&id).unwrap();
+    let other = v.create_note(None).unwrap().id;
+    v.apply_edit(&other, &ins(&link(&hash))).unwrap();
+    v.flush().unwrap();
+    assert!(plain(dir.path(), &hash).exists());
+    let len = link(&hash).len();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: len,
+            insert: String::new(),
+        }],
+    )
+    .unwrap();
+    v.flush().unwrap();
+    v.collect_locked_media(now_ms() + 31 * 24 * 3600 * 1000)
+        .unwrap();
+    v.lock_now().unwrap();
+    assert_eq!(v.media(&hash).unwrap().0, png(1));
+}
+
+#[test]
+fn a_link_in_a_plain_note_without_the_key_is_missing() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.lock_note(&id).unwrap();
+    v.lock_now().unwrap();
+    let other = v.create_note(None).unwrap().id;
+    v.apply_edit(&other, &ins(&link(&hash))).unwrap();
+    v.flush().unwrap();
+    assert!(matches!(v.media(&hash), Err(Error::NotFound(_))));
+    assert!(v.missing_media_text().unwrap().is_empty());
+    assert_eq!(v.media_text(&other, &hash).unwrap(), None);
+    assert!(!plain(dir.path(), &hash).exists());
+    // With the key, the plain note gets its copy, and only then is it read for text.
+    v.unlock(PW).unwrap();
+    assert!(plain(dir.path(), &hash).exists());
+    let missing = v.missing_media_text().unwrap();
+    assert!(missing.iter().any(|m| m.note_id == other));
+}
+
+#[test]
+fn an_interrupted_lock_drops_the_plain_media_at_the_next_open() {
+    let (dir, mut v, id, hash) = note_with_image();
+    let images = dir.path().join("images");
+    // Sealed and recorded, but the plain file can't be removed: as if cut off there.
+    read_only(&images, || v.lock_note(&id)).unwrap();
+    assert!(plain(dir.path(), &hash).exists());
+    reopen(dir.path(), v);
+    assert!(!plain(dir.path(), &hash).exists());
+}
+
+#[test]
+fn saving_a_locked_note_drops_a_plain_copy_that_turned_up() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.lock_note(&id).unwrap();
+    v.add_image(&png(1)).unwrap();
+    v.apply_edit(&id, &ins("more ")).unwrap();
+    v.flush().unwrap();
+    assert!(!plain(dir.path(), &hash).exists());
+}
+
+#[test]
+fn a_failed_remove_lock_leaves_no_decrypted_media() {
+    let (dir, mut v, id, hash) = note_with_image();
+    v.lock_note(&id).unwrap();
+    // The workspace (in the root) can't be saved; `images/` and `notes/` can be written.
+    assert!(read_only(dir.path(), || v.remove_lock(&id)).is_err());
+    assert!(!plain(dir.path(), &hash).exists());
+    assert!(!dir.path().join("notes").join(format!("{id}.loro")).exists());
+    assert_eq!(v.media(&hash).unwrap().0, png(1));
+    v.remove_lock(&id).unwrap();
+    drop(reopen(dir.path(), v));
+    assert!(plain(dir.path(), &hash).exists());
 }

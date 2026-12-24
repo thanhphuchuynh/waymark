@@ -265,6 +265,7 @@ impl Vault {
         let body = doc.body();
         let key = self.key_for(&key_id).expect("found unlocked");
         let media = self.seal_referenced(key, &body)?;
+        self.mark_plain_media(id, key, &body)?;
         // Sealed copy, then record, then the plain file goes: a crash in between leaves the note
         // plain (a stray sealed file), or locked with a plain file that the next open deletes.
         self.store
@@ -284,12 +285,10 @@ impl Vault {
         // Locked now. What's left is redone at the next open if it fails here: the plain file
         // goes, and a row still holding text is rewritten and scrubbed.
         let _ = self.store.delete_note(id);
-        // The plain files go only once this note's row no longer names them. One left behind
-        // is collected later.
+        // The plain files go once this note's row no longer names them.
         let _ = self.index_locked(id).and_then(|_| {
             self.index.scrub_if_due()?;
-            let key = self.key_for(&key_id).expect("found unlocked");
-            self.drop_plain_media(key, &body)
+            self.drop_marked_media()
         });
         Ok(self.locked_meta(id).expect("just locked"))
     }
@@ -304,14 +303,24 @@ impl Vault {
         doc.doc().commit();
         let snapshot = doc.snapshot();
         let body = doc.body();
-        let restored = self.restore_media(id, &body)?;
-        // Plain file, then record, then the sealed files go: a crash in between leaves the note
-        // locked (the next open deletes the plain file), or plain with a stray sealed file.
-        self.store.write_note(id, &snapshot)?;
-        if let Err(e) = self.change_workspace(|w| w.remove_locked(id)) {
-            let _ = self.store.delete_note(id);
-            return Err(e);
-        }
+        // Plain files, then record, then the sealed files go: a crash in between leaves the note
+        // locked (the next open deletes the plain files), or plain with a stray sealed file.
+        self.mark_plain_media(id, self.locked_key(id)?, &body)?;
+        let done = self.restore_media(id, &body).and_then(|restored| {
+            self.store.write_note(id, &snapshot)?;
+            if let Err(e) = self.change_workspace(|w| w.remove_locked(id)) {
+                let _ = self.store.delete_note(id);
+                return Err(e);
+            }
+            Ok(restored)
+        });
+        let restored = match done {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = self.drop_marked_media(); // else at the next open
+                return Err(e);
+            }
+        };
         self.dirty.remove(id);
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
@@ -325,7 +334,9 @@ impl Vault {
         self.index.mark_unsent(id)?;
         let doc = &self.notes[id];
         index_note(&self.index, doc)?;
-        Ok(doc.meta())
+        let meta = doc.meta();
+        let _ = self.drop_marked_media(); // the note is plain: this only clears its mark
+        Ok(meta)
     }
 
     /// Writes back to `images/` what the locked note's body references. Returns the blob ids of
@@ -364,6 +375,12 @@ impl Vault {
 
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
+        // Links moved into plain notes while the key was away.
+        for body in self.index.bodies().unwrap_or_default() {
+            for hash in references(&body) {
+                let _ = self.unseal_for_plain(hash);
+            }
+        }
         self.touch_unlocked();
     }
 }

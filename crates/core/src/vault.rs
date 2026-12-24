@@ -152,6 +152,7 @@ impl Vault {
             v.reconcile_index(&ids)?;
         }
         let _ = v.index.scrub_if_due(); // an earlier lock's scrub that didn't finish
+        let _ = v.drop_marked_media(); // and its plain media
         Ok(v)
     }
 
@@ -330,6 +331,10 @@ impl Vault {
         self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
         index_note(&self.index, doc)?;
+        // A link moved out of a locked note gets its plain copy while the key is held.
+        for hash in references(&doc.body()) {
+            let _ = self.unseal_for_plain(hash); // else `media` tries again
+        }
         self.index.clear_dirty(id)?;
         Ok(meta)
     }
@@ -353,6 +358,14 @@ impl Vault {
         }
         self.held_sealed.remove(id);
         self.index_locked(id)?;
+        // A plain copy that turned up after the lock.
+        let body = self.notes[id].body();
+        if references(&body).any(|h| self.has_plain_media(h)) {
+            // Not fatal to the save, which is done: a mark left behind is acted on at open.
+            let _ = self
+                .mark_plain_media(id, self.locked_key(id)?, &body)
+                .and_then(|_| self.drop_marked_media());
+        }
         Ok(self.locked_meta(id).expect("locked"))
     }
 
@@ -499,6 +512,7 @@ impl Vault {
     // ponytail: loads and scans every note; keep a pending list in the index if large vaults feel it.
     pub fn missing_media_text(&mut self) -> Result<Vec<MissingMedia>> {
         let mut missing = vec![];
+        let sealed_somewhere = !self.listed_media().is_empty();
         for s in self.listed(&NoteFilter::default(), None)? {
             let note_id = s.meta.id;
             // Read through, not cached: the vault's notes would stay in memory. An unreadable
@@ -526,6 +540,14 @@ impl Vault {
                 // A transcriber writes a temporary file: never for a locked recording.
                 if s.meta.locked && kind == MediaKind::Audio {
                     continue;
+                }
+                // A plain note's text comes only from a plain file: one that isn't here may be
+                // a locked note's, whose key isn't held.
+                if !s.meta.locked && sealed_somewhere {
+                    let _ = self.unseal_for_plain(hash);
+                    if !self.has_plain_media(hash) {
+                        continue;
+                    }
                 }
                 if seen.insert(hash) && doc.media_text(hash).is_none() {
                     missing.push(MissingMedia {
