@@ -232,9 +232,10 @@ impl Vault {
                 continue;
             };
             let sealed = seal(key, &locked_aad(&id), &doc.snapshot());
+            let lock_gen = self.workspace.locked_gen(&id);
             if self
                 .store
-                .add_pending(&id, PendingKind::Sealed, &sealed)
+                .add_pending_gen(&id, PendingKind::Sealed, &sealed, lock_gen.as_deref())
                 .is_err()
             {
                 self.held_sealed.insert(id.clone(), sealed);
@@ -383,6 +384,9 @@ impl Vault {
 
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
+        // Sealed edits waiting here show at once, not at the next sync round. Not fatal: that
+        // round tries again.
+        let _ = self.fold_pending(None);
         // Links moved into plain notes while the key was away.
         for body in self.index.bodies().unwrap_or_default() {
             for hash in references(&body) {

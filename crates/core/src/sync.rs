@@ -3,14 +3,14 @@
 //! device writes only its own directory.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use loro::{ExportMode, LoroDoc, VersionVector};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
-use crate::store::write_atomic;
+use crate::store::{pending_gen, write_atomic};
 use crate::vault::{locked_aad, pending_aad};
 use crate::{Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, Vault, new_id, now_ms};
 
@@ -242,6 +242,15 @@ fn decode(mut b: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
+/// `lgen:<id>`: the lock generation the `lnote:<id>` entries after it were sealed under
+/// (empty: unknown). A receiver can put one in a plain note only once that lock was removed.
+fn lgen_entry(id: &str, lock_gen: Option<String>) -> (String, Vec<u8>) {
+    (
+        format!("lgen:{id}"),
+        lock_gen.unwrap_or_default().into_bytes(),
+    )
+}
+
 /// The note a `note:<id>` or `lnote:<id>` entry is for.
 fn note_id(key: &str) -> Option<&str> {
     key.strip_prefix("note:")
@@ -367,7 +376,7 @@ impl Vault {
         device_name: &str,
     ) -> Result<(SyncReport, ImageWork)> {
         self.flush()?;
-        self.fold_pending(key)?;
+        self.fold_pending(Some(key))?;
         let mut state = self.own_sync_state()?;
         // Also once per round: a record that came in a round cut short is converted here.
         self.convert_plain_copies(key, &mut state)?;
@@ -394,11 +403,13 @@ impl Vault {
             let Some(u) = updates_since(doc.doc(), &sent) else {
                 continue;
             };
-            let u = match locked {
-                true => seal(self.locked_key(&id)?, &locked_aad(&id), &u),
-                false => u,
-            };
-            entries.push((k, u));
+            if locked {
+                let u = seal(self.locked_key(&id)?, &locked_aad(&id), &u);
+                entries.push(lgen_entry(&id, self.workspace.locked_gen(&id)));
+                entries.push((k, u));
+            } else {
+                entries.push((k, u));
+            }
         }
         if !entries.is_empty() {
             self.skip_landed_files(store, &mut state)?;
@@ -541,11 +552,15 @@ impl Vault {
         for id in &locked {
             let lnote = format!("lnote:{id}");
             if let Some(sealed) = self.store.read_locked(id)? {
+                entries.push(lgen_entry(id, self.workspace.locked_gen(id)));
                 entries.push((lnote.clone(), sealed));
             }
-            for (kind, _, bytes) in self.store.pending(id)? {
+            for (kind, path, bytes) in self.store.pending(id)? {
                 match kind {
-                    PendingKind::Sealed => entries.push((lnote.clone(), bytes)),
+                    PendingKind::Sealed => {
+                        entries.push(lgen_entry(id, pending_gen(&path)));
+                        entries.push((lnote.clone(), bytes));
+                    }
                     PendingKind::Plain => {
                         if let Ok(u) = open(key, &pending_aad(id), &bytes) {
                             entries.push((format!("note:{id}"), u));
@@ -727,7 +742,8 @@ impl Vault {
         for k in keys {
             let vv = match note_id(&k) {
                 Some(id) => self.notes.get(id).map(|d| d.doc().oplog_vv()),
-                None => Some(self.workspace.doc().oplog_vv()),
+                None if k == "workspace" => Some(self.workspace.doc().oplog_vv()),
+                None => None, // `lgen:` tags: nothing to track
             };
             if let Some(vv) = vv {
                 state.exported.insert(k, vv.encode());
@@ -771,7 +787,13 @@ impl Vault {
         if !touched.is_empty() {
             self.convert_plain_copies(key, state)?;
         }
+        // The lock generation each note's next `lnote:` entries were sealed under.
+        let mut gens: HashMap<&str, String> = HashMap::new();
         for (k, bytes) in entries {
+            if let Some(id) = k.strip_prefix("lgen:") {
+                gens.insert(id, String::from_utf8_lossy(bytes).into_owned());
+                continue;
+            }
             let Some(id) = note_id(k) else {
                 continue;
             };
@@ -779,10 +801,19 @@ impl Vault {
                 continue;
             }
             let merged = if k.starts_with("lnote:") {
-                self.import_sealed(id, bytes)?
+                let lock_gen = gens.get(id).map(String::as_str).filter(|g| !g.is_empty());
+                self.import_sealed(id, bytes, lock_gen)?
             } else if self.workspace.is_locked(id) {
                 self.import_plain_for_locked(id, bytes, key)?
-            } else if self.store.read_locked(id)?.is_some() || !self.store.pending(id)?.is_empty() {
+            } else if self.store.read_locked(id)?.is_some()
+                || self
+                    .store
+                    .pending(id)?
+                    .iter()
+                    .any(|(kind, _, _)| *kind == PendingKind::Plain)
+            {
+                // Sealed entries alone (waiting for a key or for their lock to be seen) don't
+                // need this: the fold merges them once they may go plain.
                 self.import_unlocked_elsewhere(id, bytes, key)?;
                 false // what this device had sealed isn't sent yet: `mark_unsent` sends it
             } else {
@@ -845,22 +876,48 @@ impl Vault {
         (self.unlocked.values()).find_map(|k| open(k, &locked_aad(id), sealed).ok())
     }
 
-    /// An `lnote:` entry: merged when a held key opens it, into the locked note or, when the
-    /// lock was removed since, into the plain note (which then goes out). Otherwise it is kept
-    /// pending as received: a sealed entry is never dropped.
-    fn import_sealed(&mut self, id: &str, sealed: &[u8]) -> Result<bool> {
+    /// An `lnote:` entry of lock generation `lock_gen`: merged when a held key opens it, into
+    /// the locked note or, once that lock is known to be removed, into the plain note (which
+    /// then goes out). Otherwise kept pending as received: a sealed entry is never dropped, and
+    /// never goes plain while its lock may just not have been seen here yet.
+    fn import_sealed(&mut self, id: &str, sealed: &[u8], lock_gen: Option<&str>) -> Result<bool> {
         let opened = self.open_held(id, sealed);
+        let locked = self.workspace.is_locked(id);
         match opened {
-            Some(u) if self.workspace.is_locked(id) && self.locked_key(id).is_ok() => {
-                self.merge_locked(id, &u)
-            }
-            Some(u) if !self.workspace.is_locked(id) && self.has_plain_note(id) => {
+            Some(u) if locked && self.locked_key(id).is_ok() => self.merge_locked(id, &u),
+            Some(u)
+                if !locked
+                    && self.workspace.lock_removed(id, lock_gen)
+                    && self.has_plain_note(id) =>
+            {
                 self.merge_plain(id, &[u])?;
                 Ok(false) // not marked as received: this device sends it on as `note:`
             }
             _ => {
-                self.store.add_pending(id, PendingKind::Sealed, sealed)?;
+                self.store
+                    .add_pending_gen(id, PendingKind::Sealed, sealed, lock_gen)?;
                 Ok(false)
+            }
+        }
+    }
+
+    /// What a pending entry holds, if this device may merge it now: a plain one with the vault
+    /// key; a sealed one with a held lock key, into a plain note only once its lock (the
+    /// generation its name notes) is known to be removed.
+    fn pending_content(
+        &self,
+        id: &str,
+        key: Option<&Key>,
+        kind: PendingKind,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Option<Vec<u8>> {
+        match kind {
+            PendingKind::Plain => open(key?, &pending_aad(id), bytes).ok(),
+            PendingKind::Sealed => {
+                let may = self.workspace.is_locked(id)
+                    || (self.workspace).lock_removed(id, pending_gen(path).as_deref());
+                may.then(|| self.open_held(id, bytes)).flatten()
             }
         }
     }
@@ -896,14 +953,17 @@ impl Vault {
         Ok(false)
     }
 
-    /// A plain `note:` entry for a note with no record that still has sealed or pending files
-    /// here: Remove Lock happened elsewhere (or a sealed entry came after it). The sealed file
-    /// becomes a pending entry, then all pending entries a held key (or the vault key) opens
-    /// are merged into the plain note, which is saved before they go. The rest wait, still
-    /// sealed, for a key: a sealed entry is never dropped unmerged.
+    /// A plain `note:` entry for a note with no record that still has a sealed file or plain
+    /// pending entries here: Remove Lock happened elsewhere. The sealed file becomes a pending
+    /// entry of a removed lock; then the pending entries this device may merge (see
+    /// `pending_content`) go into the plain note, which is saved before they are removed. The
+    /// rest wait, still sealed: a sealed entry is never dropped unmerged.
     fn import_unlocked_elsewhere(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<()> {
         if let Some(sealed) = self.store.read_locked(id)? {
-            self.store.add_pending(id, PendingKind::Sealed, &sealed)?;
+            // The record is gone here, so its lock was removed: any removed generation says so.
+            let lock_gen = self.workspace.removed_gens(id).pop();
+            self.store
+                .add_pending_gen(id, PendingKind::Sealed, &sealed, lock_gen.as_deref())?;
             self.store.delete_locked(id)?;
         }
         // Open already (it was locked a moment ago), else the plain file, else these updates.
@@ -915,20 +975,15 @@ impl Vault {
                 Err(e) => return Err(e),
             },
         };
-        let unlocked = &self.unlocked;
-        let opens = |kind: PendingKind, bytes: &[u8]| match kind {
-            PendingKind::Plain => open(key, &pending_aad(id), bytes).ok(),
-            PendingKind::Sealed => {
-                (unlocked.values()).find_map(|k| open(k, &locked_aad(id), bytes).ok())
+        let mut merged = vec![];
+        for (kind, path, bytes) in self.store.pending(id)? {
+            if let Some(u) = self.pending_content(id, Some(key), kind, &path, &bytes) {
+                merged.push((path, u));
             }
-        };
-        let mut parts: Vec<Vec<u8>> = (self.store.pending(id)?.into_iter())
-            .filter_map(|(kind, _, bytes)| opens(kind, &bytes))
-            .collect();
-        parts.push(updates.to_vec());
-        for part in parts {
+        }
+        for part in merged.iter().map(|(_, u)| u.as_slice()).chain([updates]) {
             doc.doc()
-                .import(&part)
+                .import(part)
                 .map_err(|e| Error::Loro(e.to_string()))?;
         }
         if doc.meta().id != id {
@@ -939,14 +994,10 @@ impl Vault {
         self.notes.insert(id.to_string(), doc);
         self.save(id)?; // the plain file first: what it merged goes only after
         self.held_sealed.remove(id);
-        let unlocked = &self.unlocked;
-        self.store
-            .remove_pending_where(id, |kind, bytes| match kind {
-                PendingKind::Plain => open(key, &pending_aad(id), bytes).is_ok(),
-                PendingKind::Sealed => {
-                    (unlocked.values()).any(|k| open(k, &locked_aad(id), bytes).is_ok())
-                }
-            })?;
+        for (path, _) in merged {
+            fs::remove_file(path)?;
+        }
+        let _ = fs::remove_dir(self.store.root().join("pending").join(id));
         self.index.mark_unsent(id)?;
         Ok(())
     }
@@ -977,10 +1028,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Merges the pending entries this device can open now (run at the start of each round):
-    /// plain ones with the vault key, sealed ones with a held lock key, into their notes
-    /// (locked or, once the lock was removed, plain), which then go out. The rest wait.
-    fn fold_pending(&mut self, key: &Key) -> Result<()> {
+    /// Merges the pending entries this device may merge now (see `pending_content`) into their
+    /// notes, locked or plain, which then go out. Run at the start of each round with the vault
+    /// key, and at unlock without it (sealed entries only). The rest wait.
+    pub(crate) fn fold_pending(&mut self, key: Option<&Key>) -> Result<()> {
         for id in self.store.pending_ids()? {
             let locked = self.workspace.is_locked(&id);
             if locked && self.locked_key(&id).is_err() {
@@ -988,11 +1039,9 @@ impl Vault {
             }
             let mut merge = vec![];
             for (kind, path, bytes) in self.store.pending(&id)? {
-                let opened = match kind {
-                    PendingKind::Plain => open(key, &pending_aad(&id), &bytes).ok(),
-                    PendingKind::Sealed => self.open_held(&id, &bytes),
-                };
-                merge.extend(opened.map(|u| (path, u)));
+                if let Some(u) = self.pending_content(&id, key, kind, &path, &bytes) {
+                    merge.push((path, u));
+                }
             }
             if merge.is_empty() {
                 continue;

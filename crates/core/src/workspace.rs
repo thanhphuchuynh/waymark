@@ -273,6 +273,8 @@ impl WorkspaceDoc {
             .ensure_mergeable_map(id)
             .expect("a map");
         rec.insert("key_id", key_id).unwrap();
+        // This lock's generation: its `lnote:` entries carry it, and Remove Lock tombstones it.
+        rec.insert("gen", crate::new_id()).unwrap();
         rec.ensure_mergeable_map("media").expect("a map");
         let fields = self.locked_fields(id).expect("just made");
         // A mergeable map comes back with what an earlier lock of this note left in it. (The
@@ -288,11 +290,41 @@ impl WorkspaceDoc {
         fields
     }
 
+    /// Removes the record and, in the same commit, tombstones its generation: a device that
+    /// sees the record gone also learns that entries of that lock may now go plain.
     pub fn remove_locked(&mut self, id: &str) {
         if self.doc.get_map("locked_notes").get(id).is_some() {
+            if let Some(lock_gen) = self.locked_gen(id) {
+                let removed = self.doc.get_map("removed_locks");
+                let gens = removed.ensure_mergeable_map(id).expect("a map");
+                gens.insert(&lock_gen, crate::now_ms()).unwrap();
+            }
             self.doc.get_map("locked_notes").delete(id).unwrap();
             self.doc.commit();
         }
+    }
+
+    /// The generation of the note's current lock.
+    pub(crate) fn locked_gen(&self, id: &str) -> Option<String> {
+        match self.locked_record(id)?.get("gen") {
+            Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Generations of the note's locks that were removed.
+    pub(crate) fn removed_gens(&self, id: &str) -> Vec<String> {
+        match self.doc.get_map("removed_locks").get(id) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => {
+                m.keys().map(|k| k.to_string()).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Whether the lock of generation `lock_gen` was removed (`None`: unknown, so not known).
+    pub(crate) fn lock_removed(&self, id: &str, lock_gen: Option<&str>) -> bool {
+        lock_gen.is_some_and(|g| self.removed_gens(id).iter().any(|r| r == g))
     }
 
     /// Blob ids of the locked note's sealed media.

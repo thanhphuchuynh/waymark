@@ -24,6 +24,12 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The lock generation a pending entry's name notes, if any.
+pub(crate) fn pending_gen(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    stem.split_once('.').map(|(_, g)| g.to_string())
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
@@ -110,6 +116,18 @@ impl Store {
     /// Changes to a locked note waiting to be merged: `pending/<id>/<new id>.sealed|.plain`.
     /// The same bytes twice (an entry read again from a snapshot) are kept once.
     pub fn add_pending(&self, id: &str, kind: PendingKind, bytes: &[u8]) -> Result<()> {
+        self.add_pending_gen(id, kind, bytes, None)
+    }
+
+    /// `add_pending`, noting the generation of the lock it was sealed under (in the name:
+    /// `<new id>.<gen>.sealed`), so it can go into the plain note once that lock is removed.
+    pub(crate) fn add_pending_gen(
+        &self,
+        id: &str,
+        kind: PendingKind,
+        bytes: &[u8],
+        lock_gen: Option<&str>,
+    ) -> Result<()> {
         if self.pending(id)?.iter().any(|(_, _, b)| b == bytes) {
             return Ok(());
         }
@@ -119,7 +137,11 @@ impl Store {
             PendingKind::Sealed => "sealed",
             PendingKind::Plain => "plain",
         };
-        write_atomic(&dir.join(format!("{}.{ext}", crate::new_id())), bytes)
+        let tag = match lock_gen.filter(|g| check_id(g).is_ok()) {
+            Some(g) => format!(".{g}"),
+            None => String::new(), // unknown, or not a safe file name
+        };
+        write_atomic(&dir.join(format!("{}{tag}.{ext}", crate::new_id())), bytes)
     }
 
     /// Oldest first.

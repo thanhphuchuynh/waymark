@@ -1386,3 +1386,74 @@ fn a_crash_after_the_workspace_import_loses_no_sealed_edit() {
         assert_eq!(v.note(&id).unwrap().1, "mine zanzibar");
     }
 }
+
+#[test]
+fn an_lnote_before_its_lock_record_never_reaches_the_plain_note() {
+    lnote_before_record(false);
+}
+
+/// An older lock's tombstone doesn't let a newer lock's entry go plain.
+#[test]
+fn an_lnote_of_a_new_lock_ignores_the_old_locks_tombstone() {
+    lnote_before_record(true);
+}
+
+fn lnote_before_record(locked_before: bool) {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let c_dir = tempfile::tempdir().unwrap();
+    let mut c = Vault::open(c_dir.path()).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap();
+    t.b.unlock(PW).unwrap(); // B holds the key and still has its plain copy
+    c.unlock(PW).unwrap();
+    if locked_before {
+        t.a.lock_note(&id).unwrap();
+        t.a.remove_lock(&id).unwrap(); // a tombstone everywhere for that first lock
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        c.sync(&t.folder, &t.key, "C").unwrap();
+    }
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap(); // C learns the lock
+    c.apply_edit(&id, &ins(0, "secretword ")).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap(); // C's lnote: goes out
+    // B reads C's file while A's (with the record) can't be read yet.
+    let a_dir = t.folder.root().join("devices").join(device_id(data(&t, 0)));
+    let hidden = t.folder.root().join("hidden-a");
+    std::fs::rename(&a_dir, &hidden).unwrap();
+    let b_files = t.folder.root().join("devices").join(device_id(data(&t, 1)));
+    let before = walk(&b_files);
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert!(!holds(
+        &data(&t, 1).join(format!("notes/{id}.loro")),
+        b"secretword"
+    ));
+    assert!(t.b.search("secretword").unwrap().is_empty());
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    for p in walk(&b_files).into_iter().filter(|p| !before.contains(p)) {
+        assert!(!entry_keys(&t, &p).contains(&format!("note:{id}")), "{p:?}");
+    }
+    // A's record arrives: the note is locked here too, and C's text merges into it.
+    std::fs::rename(&hidden, &a_dir).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).unwrap().0.locked);
+    assert_eq!(t.b.note(&id).unwrap().1, "secretword zanzibar");
+    assert!(!data(&t, 1).join(format!("notes/{id}.loro")).exists());
+    assert!(t.b.search("secretword").unwrap().is_empty());
+}
+
+#[test]
+fn unlock_merges_a_kept_sealed_edit_without_a_round() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.b.lock_now().unwrap();
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    t.b.unlock(PW).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "mine zanzibar", "no round needed");
+}

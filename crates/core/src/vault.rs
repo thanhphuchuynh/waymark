@@ -151,8 +151,14 @@ impl Vault {
             // The sealed file may hold edits the plain one lacks: it waits as a pending entry
             // until a key merges it, as do the pending entries (vault or lock key).
             if let Some(sealed) = v.store.read_locked(id)? {
-                v.store
-                    .add_pending(id, crate::PendingKind::Sealed, &sealed)?;
+                // Its lock was removed (the record is gone): any removed generation tells so.
+                let lock_gen = v.workspace.removed_gens(id).pop();
+                v.store.add_pending_gen(
+                    id,
+                    crate::PendingKind::Sealed,
+                    &sealed,
+                    lock_gen.as_deref(),
+                )?;
                 v.store.delete_locked(id)?;
             }
         }
@@ -395,9 +401,15 @@ impl Vault {
         for id in held {
             // Still failing: kept, and tried again next time. The other notes are saved anyway.
             let pending = self.held_sealed[&id].as_slice();
+            let lock_gen = self.workspace.locked_gen(&id);
             if self
                 .store
-                .add_pending(&id, crate::PendingKind::Sealed, pending)
+                .add_pending_gen(
+                    &id,
+                    crate::PendingKind::Sealed,
+                    pending,
+                    lock_gen.as_deref(),
+                )
                 .is_ok()
             {
                 self.held_sealed.remove(&id);
