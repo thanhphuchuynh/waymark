@@ -4,7 +4,9 @@ use std::path::Path;
 use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
     NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
-    TagDef, TextChange, WorkspaceDoc, check_local, due_bucket,
+    TagDef, TextChange, WorkspaceDoc, check_local,
+    crypto::Key,
+    due_bucket,
     images::{references, typed_references},
     new_id, now_ms, parse_query, reminder_view,
 };
@@ -25,6 +27,10 @@ pub struct Vault {
     zone: String,
     /// Tests fix the clock here.
     now: Option<i64>,
+    /// Lock keys opened this session, by `key_id`: in memory only, zeroed by `lock_now`.
+    pub(crate) unlocked: HashMap<String, Key>,
+    /// When a locked note was last used (ms), for the idle lock.
+    pub(crate) last_locked_use: i64,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -91,6 +97,8 @@ impl Vault {
                 .unwrap_or("UTC")
                 .to_string(),
             now: None,
+            unlocked: HashMap::new(),
+            last_locked_use: 0,
         };
         let ids = v.store.note_ids()?;
         if v.index.is_empty()? && !ids.is_empty() {
@@ -794,6 +802,7 @@ impl Vault {
 impl Drop for Vault {
     fn drop(&mut self) {
         let _ = self.flush();
+        self.forget_keys();
     }
 }
 

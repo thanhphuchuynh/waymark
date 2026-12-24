@@ -1,0 +1,207 @@
+//! Lock keys (wrapped copies live in the workspace) and the unlocked session.
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+use crate::crypto::{Key, LockWrap, new_key, new_recovery_key};
+use crate::{Error, Result, Vault};
+
+/// Locked notes lock again after this long without use.
+pub const LOCK_IDLE_MS: i64 = 300_000;
+
+const MIN_PASSWORD_CHARS: usize = 8;
+
+/// One entry of the workspace's `lock_keys`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LockKeyRecord {
+    pub wrap: LockWrap,
+    pub hint: Option<String>,
+    pub created: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LockStatus {
+    pub set_up: bool,
+    pub unlocked: bool,
+    /// Oldest first.
+    pub keys: Vec<LockKeyInfo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LockKeyInfo {
+    pub key_id: String,
+    pub hint: Option<String>,
+    pub unlocked: bool,
+    pub notes: u32,
+}
+
+fn check_password(password: &str) -> Result<()> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(Error::Invalid(
+            "Use a lock password of at least 8 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn wrong_password() -> Error {
+    Error::Invalid("Wrong lock password".into())
+}
+
+impl Vault {
+    pub fn lock_status(&self) -> LockStatus {
+        let keys: Vec<LockKeyInfo> = self
+            .workspace
+            .lock_keys()
+            .into_iter()
+            .map(|(key_id, record)| LockKeyInfo {
+                unlocked: self.unlocked.contains_key(&key_id),
+                key_id,
+                hint: record.hint,
+                notes: 0,
+            })
+            .collect();
+        LockStatus {
+            set_up: !keys.is_empty(),
+            unlocked: self.is_unlocked(),
+            keys,
+        }
+    }
+
+    /// Makes the vault's lock key and leaves it unlocked. Without `recovery`, returns a new
+    /// recovery key to show once.
+    pub fn set_up_lock(
+        &mut self,
+        password: &str,
+        hint: Option<&str>,
+        recovery: Option<&str>,
+    ) -> Result<Option<String>> {
+        if !self.workspace.lock_keys().is_empty() {
+            return Err(Error::Invalid("a lock password is already set".into()));
+        }
+        check_password(password)?;
+        let new = recovery.is_none().then(new_recovery_key);
+        let recovery = recovery.or(new.as_deref()).expect("given or just made");
+        let key = new_key();
+        let wrap = LockWrap::new(&key, password, recovery)?;
+        let id: String = new_key().0[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let hint = hint.map(str::trim).filter(|h| !h.is_empty());
+        let record = LockKeyRecord {
+            wrap,
+            hint: hint.map(str::to_string),
+            created: self.clock().0,
+        };
+        self.workspace.put_lock_key(&id, &record);
+        self.save_workspace()?;
+        self.hold(id, key);
+        Ok(new)
+    }
+
+    /// Unlocks every key that `open` can open; `error` if it opens none.
+    fn unlock_each(&mut self, open: impl Fn(&LockWrap) -> Result<Key>, error: Error) -> Result<()> {
+        let mut opened = false;
+        for (id, record) in self.workspace.lock_keys() {
+            if let Ok(key) = open(&record.wrap) {
+                self.hold(id, key);
+                opened = true;
+            }
+        }
+        if opened { Ok(()) } else { Err(error) }
+    }
+
+    pub fn unlock(&mut self, password: &str) -> Result<()> {
+        self.unlock_each(|w| w.open_password(password), wrong_password())
+    }
+
+    pub fn unlock_recovery(&mut self, recovery: &str) -> Result<()> {
+        let error = Error::Invalid("Wrong recovery key".into());
+        self.unlock_each(|w| w.open_recovery(recovery), error)
+    }
+
+    /// Unlocks one key from its bytes (the Touch ID / Face ID copy).
+    pub fn unlock_with_key(&mut self, key_id: &str, mut key: [u8; 32]) -> Result<()> {
+        let held = Key(key);
+        key.zeroize();
+        let fits = self
+            .workspace
+            .lock_keys()
+            .iter()
+            .any(|(id, r)| id == key_id && r.wrap.opens_with(&held));
+        if !fits {
+            return Err(Error::Invalid("that is not this lock's key".into()));
+        }
+        self.hold(key_id.to_string(), held);
+        Ok(())
+    }
+
+    /// An unlocked key's bytes, for the Touch ID / Face ID copy.
+    pub fn lock_key_bytes(&self, key_id: &str) -> Option<[u8; 32]> {
+        self.key_for(key_id).map(|k| k.0)
+    }
+
+    pub(crate) fn key_for(&self, key_id: &str) -> Option<&Key> {
+        self.unlocked.get(key_id)
+    }
+
+    /// `old` picks the key (or keys); the key itself, and so any Touch ID copy, stays the same.
+    pub fn change_lock_password(&mut self, old: &str, new: &str) -> Result<()> {
+        check_password(new)?;
+        let mut changed = false;
+        for (id, mut record) in self.workspace.lock_keys() {
+            if let Ok(mut key) = record.wrap.open_password(old) {
+                let done = record.wrap.rewrap_password(&key, new);
+                key.0.zeroize();
+                done?;
+                self.workspace.put_lock_key(&id, &record);
+                changed = true;
+            }
+        }
+        if !changed {
+            return Err(wrong_password());
+        }
+        self.save_workspace()
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        !self.unlocked.is_empty()
+    }
+
+    /// A locked note was used: the idle time starts again.
+    pub fn touch_unlocked(&mut self) {
+        self.last_locked_use = self.clock().0;
+    }
+
+    /// Saves unsaved typing, then zeroes and drops every lock key. If saving fails, the vault
+    /// stays unlocked so that nothing typed is lost.
+    pub fn lock_now(&mut self) -> Result<()> {
+        self.flush()?;
+        // Loaded locked notes are dropped from `notes` here once notes can be locked.
+        self.forget_keys();
+        Ok(())
+    }
+
+    /// Locks if no locked note was used for `LOCK_IDLE_MS` before `now`. True if it locked.
+    pub fn lock_if_idle(&mut self, now: i64) -> Result<bool> {
+        if !self.is_unlocked() || now - self.last_locked_use < LOCK_IDLE_MS {
+            return Ok(false);
+        }
+        self.lock_now()?;
+        Ok(true)
+    }
+
+    fn hold(&mut self, key_id: String, key: Key) {
+        if let Some(mut old) = self.unlocked.insert(key_id, key) {
+            old.0.zeroize();
+        }
+        self.touch_unlocked();
+    }
+
+    pub(crate) fn forget_keys(&mut self) {
+        for key in self.unlocked.values_mut() {
+            key.0.zeroize();
+        }
+        self.unlocked.clear();
+    }
+}

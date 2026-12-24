@@ -2,10 +2,11 @@ use std::collections::{BTreeSet, HashSet};
 
 use loro::{ExportMode, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId};
 
-use crate::{Error, Notebook, Result, TagDef};
+use crate::{Error, LockKeyRecord, Notebook, Result, TagDef};
 
 /// The workspace document: notebook tree (`notebooks`), tag colors (`tags`), purged note ids
-/// (`purged`), imported source ids (`imported_sources`) and vault-wide `settings`.
+/// (`purged`), imported source ids (`imported_sources`), wrapped lock keys (`lock_keys`) and
+/// vault-wide `settings`.
 pub struct WorkspaceDoc {
     doc: LoroDoc,
 }
@@ -185,6 +186,33 @@ impl WorkspaceDoc {
             .get_map("settings")
             .insert("agents_see_personal", on)
             .unwrap();
+        self.doc.commit();
+    }
+
+    /// Lock keys, oldest first. A record this version can't read is left out.
+    pub fn lock_keys(&self) -> Vec<(String, LockKeyRecord)> {
+        let LoroValue::Map(m) = self.doc.get_map("lock_keys").get_value() else {
+            return vec![];
+        };
+        let mut keys: Vec<(String, LockKeyRecord)> = m
+            .iter()
+            .filter_map(|(id, v)| match v {
+                LoroValue::String(json) => Some((id.to_string(), serde_json::from_str(json).ok()?)),
+                _ => None,
+            })
+            .collect();
+        keys.sort_by(|a, b| (a.1.created, &a.0).cmp(&(b.1.created, &b.0)));
+        keys
+    }
+
+    pub fn put_lock_key(&mut self, id: &str, record: &LockKeyRecord) {
+        let json = serde_json::to_string(record).expect("plain data");
+        self.doc.get_map("lock_keys").insert(id, json).unwrap();
+        self.doc.commit();
+    }
+
+    pub fn remove_lock_key(&mut self, id: &str) {
+        self.doc.get_map("lock_keys").delete(id).unwrap();
         self.doc.commit();
     }
 
