@@ -93,3 +93,22 @@ Reminders don't depend on Personal or locked notes and can be built first. Which
 - Exact quick-choice times beyond the ones named.
 - How often the Tauri timer checks (a minute is enough).
 - The wording of the overdue summary for one vs several reminders.
+
+## Calls made while building
+
+- Where this design left gaps, the choices made in the implementation plan stand (the lines below marked "plan").
+- Plan: agents have no `list_notes`, so search results show a note's reminder and due date.
+- Plan: the agent tools name a note by its id.
+- Plan: Done and Snooze don't change the note's edited time, but they still sync.
+- Plan: a snooze is dropped if the reminder was edited since, or if a later occurrence is already Done.
+- Plan: each device shows the overdue summary for itself, once (the Windows and Linux app shows it at every start).
+- Plan: the apps tell the core which time zone the device is in.
+- Two new libraries are part of the build: one for time zones (with its own zone data) and one for notifications in the Windows and Linux app. The app is larger for it.
+- The live check of notifications from the unsigned Mac app was not run, because it needs someone to allow notifications and click a banner; the Mac relies on scheduled system notifications with no timer fallback, so check this by hand (README).
+- The next occurrence skips ones already marked Done, so nothing notifies again after Done.
+- A note in the Trash can't be given a reminder; trying is an error.
+- Review and Undo cover only what an agent changed after your own last change to the reminder; Undo puts back the value you last had, and a reminder you have since replaced isn't listed.
+- Snooze on an upcoming reminder moves when that occurrence fires, earlier or later; then it is due, Done clears it, and the repeat carries on.
+- The stored snooze also records which occurrence was snoozed; snoozes saved without it are still read.
+- A single missed occurrence before the newest one reads "missed 1 time".
+- Clicking a notification in the Windows and Linux app brings Waymark forward and opens the note.

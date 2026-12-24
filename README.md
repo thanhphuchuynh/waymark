@@ -11,9 +11,10 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 - **Editor:** CodeMirror 6 with Markdown highlighting, live preview, Vim mode, `[[note links]]`, and split panes with tabs.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
+- **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
 - **Images:** paste or drop screenshots. They're stored locally and synced encrypted.
 - **Sync:** choose a folder that another app already syncs between your computers. Waymark writes only encrypted files there (XChaCha20-Poly1305, key from your passphrase via Argon2id). Edits from different computers merge automatically (CRDTs, via [Loro](https://loro.dev)). If you lose both your passphrase and your recovery key, your synced notes can't be decrypted, by anyone.
-- **Agents:** the `waymark-mcp` server gives agents seven tools: search, read, create, update, set status, list notebooks, list tags. Notes an agent changed get an amber dot.
+- **Agents:** the `waymark-mcp` server gives agents ten tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags. Notes an agent changed get an amber dot.
 - **Export:** every note as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
 
 ## Install
@@ -82,6 +83,46 @@ Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) 
 - You can't add an audio file by dropping it into a note.
 - Search doesn't highlight the matched words on an image.
 - While recording, Waymark also keeps an uncompressed copy for crash recovery, about 350 MB an hour, deleted when you stop.
+
+## Reminders and due dates
+
+A **reminder** tells you when to come back to a note. A **due date** says which day it has to be done. A note can have one of each.
+
+**Setting a reminder.** ⇧⌘R (Ctrl+Shift+R on Windows and Linux), or **Remind Me…**: on the Mac in the Note menu, the toolbar or a note's right-click menu; on the iPhone in the note's menu or by pressing and holding a note; in the Windows and Linux app in the panel beside the note. Pick **Later today**, **Tomorrow**, **This weekend**, **Next week** or your own date and time, a repeat, and an optional message of up to 200 characters. The note then shows a chip such as "Fri 26 Dec, 18:00 · every week"; click it to edit, or × to remove.
+
+**Setting a due date.** ⇧⌥⌘D (Ctrl+Shift+Alt+D), or **Due Date…** in the same menus. In the Windows and Linux app it's the **Due date** field in the panel beside the note. **Remind me at 09:00 that day** also sets the note's reminder; moving the due date moves that reminder, but never one you set by hand. The due chip is amber on the day and red after it, until the note is Completed or Dropped. Note lists can sort by **Due Date**, and status lists can **Group by Due Date**: Overdue, Today, This week (the next 6 days), Later, No due date.
+
+**Repeats** are every day, every weekday (Monday to Friday), every week, every month or every year. A monthly reminder set for the 31st fires on the last day of shorter months, and on the 31st again when there is one (29 February works the same way for yearly ones).
+
+**Travelling.** A reminder keeps its clock time in the time zone where you set it, also across daylight-saving changes. Elsewhere it is shown, and fires, converted: 18:00 set in Berlin shows as 12:00 in New York. A due date is just a day.
+
+**Done and Snooze.** The **Reminders** list in the sidebar has Overdue, Today and Upcoming. Done and Snooze (10 minutes, 1 hour, tomorrow 09:00) are on its rows (Mac: right-click; iPhone: swipe or press and hold) and, on the Mac and iPhone, on the notification. Done finishes one occurrence, so a repeating reminder carries on. Both sync: a Done on one device stops that occurrence on the others, and takes its notification down once they have synced and Waymark has run there.
+
+**Missed reminders** stay under Overdue until you act on them. Only the newest missed occurrence is listed, with "missed N times" for the older ones. When Waymark starts (and, on the Mac and iPhone, on waking or returning to it) one notification says how many are overdue.
+
+**Notifications** are made on your device; no server sends them, and they work offline. The Mac and iPhone ask for permission when you set your first reminder. If you refuse, the reminder panel says "Notifications are off for Waymark" and reminders still appear in the list.
+
+**Moving a note to the Trash removes its reminder;** restoring the note doesn't bring it back.
+
+**Search** with `due:overdue`, `due:today`, `due:week` (the 6 days after today), `due:any`, `due:none`, and `remind:overdue`, `remind:today`, `remind:upcoming`, `remind:any`.
+
+**Agents** can use `set_reminder`, `clear_reminder` and `set_due`; search results and note reading show both. An agent's change marks the note, is listed for review, and can be undone.
+
+### Known limits of reminders
+
+- The Windows and Linux app only notifies while it is running. Clicking its notification opens the note; Done and Snooze are in the list. It repeats the overdue summary at every start, and doesn't tell you if your system has notifications turned off.
+- On the Mac and iPhone only the next occurrence of each reminder is scheduled with the system. The one after it is scheduled when Waymark next runs, so a repeating reminder notifies once if you leave Waymark closed.
+- Only the 60 soonest reminders are scheduled at a time; later ones are scheduled as earlier ones pass, the next time Waymark runs.
+- Notification delivery from the unsigned Mac app while Waymark is closed hasn't been checked yet (see below). There is no fallback if macOS refuses it.
+- Locked notes and Personal aren't built yet, so reminders have no special handling for them.
+
+### Check reminders by hand
+
+The automated tests never post a real notification.
+
+- **Mac:** allow notifications, set a reminder a few minutes ahead, quit Waymark and wait: the banner appears. Try **Open**, **Done**, **Snooze 10 Minutes**, **Snooze 1 Hour** and **Tomorrow 09:00** from it.
+- **iPhone:** set a reminder, swipe Waymark away, then press **Done** (and, with another reminder, a Snooze) on the banner. Reopen Waymark: the change is there.
+- **Windows and Linux:** with Waymark running, click a reminder notification: the app comes forward with that note. On Windows this works only while the toast is on screen; on Linux it depends on your notification server.
 
 ## Use it from Claude Code (or any MCP client)
 
