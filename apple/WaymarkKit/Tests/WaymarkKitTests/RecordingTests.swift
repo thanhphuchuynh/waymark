@@ -81,6 +81,28 @@ private func record(_ lib: Library, _ transcriber: FakeTranscriber) async throws
     #expect(try FileManager.default.contentsOfDirectory(atPath: rec.path).isEmpty)
 }
 
+/// A file that won't open (here unreadable, as under file protection) is kept for the next
+/// launch; only a recording that opened and holds no sound is removed.
+@MainActor @Test func unreadableLeftoverIsKept() async throws {
+    let dir = tempVault()
+    let rec = try inProgress(dir)
+    let pcm: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000,
+                              AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16]
+    let locked = [rec.appending(path: "a.m4a"), rec.appending(path: "b.caf")]
+    try tone(locked[0], settings: Recorder.m4aSettings(16000))
+    try Data("\0\0\0\u{1C}ftypM4A ".utf8).write(to: rec.appending(path: "b.m4a"))
+    try tone(locked[1], settings: pcm)
+    // Crashed before any sound: an unfinished M4A and an empty PCM copy.
+    try Data("\0\0\0\u{1C}ftypM4A ".utf8).write(to: rec.appending(path: "c.m4a"))
+    _ = try AVAudioFile(forWriting: rec.appending(path: "c.caf"), settings: pcm)
+    for f in locked { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.path) }
+    defer { for f in locked { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: f.path) } }
+
+    let lib = await openLibrary(dir)
+    #expect(lib.allNotes.allSatisfy { !$0.meta.title.hasPrefix("Recovered recording ") })
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: rec.path)) == ["a.m4a", "b.m4a", "b.caf"])
+}
+
 /// A note referencing a WAV, as a dropped file leaves it.
 @MainActor
 private func noteWithAudio(_ lib: Library) async throws -> (id: String, hash: String) {

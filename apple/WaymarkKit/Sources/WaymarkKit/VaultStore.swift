@@ -39,7 +39,7 @@ public actor VaultStore {
             let started = [m4a, backup].compactMap { try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate }.min() ?? .now
             do {
                 guard let bytes = try recoveredAudio(m4a: m4a, backup: backup, scratch: scratch) else {
-                    parts.forEach { try? fm.removeItem(at: $0) }   // not a second of sound: nothing to keep
+                    parts.forEach { try? fm.removeItem(at: $0) }   // opened, not a second of sound: nothing to keep
                     continue
                 }
                 let title = "Recovered recording " + started.formatted(date: .abbreviated, time: .shortened)
@@ -56,12 +56,19 @@ public actor VaultStore {
         return made
     }
 
-    /// The M4A if it was finished, else the PCM copy encoded to M4A; nil if neither holds audio.
+    /// The M4A if it was finished, else the PCM copy encoded to M4A; nil only if what opened
+    /// holds no sound. A file that won't open (an I/O or protection error) throws: it's kept.
     private func recoveredAudio(m4a: URL, backup: URL, scratch: URL) throws -> Data? {
-        if let f = try? AVAudioFile(forReading: m4a), f.length > 0 { return try Data(contentsOf: m4a) }
-        guard let f = try? AVAudioFile(forReading: backup), f.length > 0 else { return nil }
-        try Recorder.encode(backup, to: scratch)
-        return try Data(contentsOf: scratch)
+        let finished = try? AVAudioFile(forReading: m4a)
+        if let finished, finished.length > 0 { return try Data(contentsOf: m4a) }
+        if FileManager.default.fileExists(atPath: backup.path) {
+            // Written with every buffer the M4A got, so an empty copy means no sound in either.
+            guard try AVAudioFile(forReading: backup).length > 0 else { return nil }
+            try Recorder.encode(backup, to: scratch)
+            return try Data(contentsOf: scratch)
+        }
+        guard finished != nil else { throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: m4a]) }
+        return nil
     }
 }
 
