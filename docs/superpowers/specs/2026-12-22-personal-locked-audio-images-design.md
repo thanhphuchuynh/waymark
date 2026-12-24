@@ -164,6 +164,42 @@ Four features, designed together because they share one idea: text that Waymark 
 
 ## Calls made while building
 
+§1 and §2 (Personal and locked notes), 2026-12-24.
+
+Personal:
+
+- All Notes and in-app search include Personal notes. Inbox stays work. The Personal section lists its notebooks and has no "all Personal" row.
+- `Notebook.personal` is filled in on every node as the inherited value; only top-level nodes store it. Moving a notebook under a parent clears its own flag, but a notebook moved to the top level keeps the Personal flag it inherited. `set_notebook_personal` moves the notebook to the top level of that section. Same-name merging pairs only notebooks in the same section.
+- Agents and export treat a note whose notebook is unknown or deleted as Personal.
+- A note trashed while Personal remembers it. Restored after its notebook is gone, it goes into a top-level Personal notebook called "Personal".
+- While Personal is hidden, `list_notebooks` leaves out Personal notebooks, `list_tags` leaves out tags used only on Personal or locked notes, and an agent's `notebook` path never resolves to a Personal notebook (a work one of that name is made).
+- The export (mirror and one-off) skips Personal and locked notes.
+
+Locked notes:
+
+- A lock password has at least 8 characters.
+- The vault recovery key offered at first lock is checked against the sync target's `vault.json`. With no sync target, only a new lock recovery key is offered.
+- `locked_notes[id]` is a nested Loro map: the note `meta` field names, a `reminder_done` map, `key_id` and a `media` map (blob id → true), merged per field. `NoteMeta.locked` is true when the record is present; the note document stores no flag.
+- Late plain edits merged into a locked note bring their body and `media` changes; their metadata changes are ignored, because the record wins.
+- Remove Lock resets the note's exported version so it is sent whole again as `note:<id>`.
+- Plain stragglers in `pending/` are sealed with the vault key and merged at the first sync round after unlock; entries sealed with a lock key are merged at unlock.
+- A snapshot carries each locked note's sealed file and sealed pending entries as `lnote:<id>`, and plain stragglers as `note:<id>`.
+- A sealed entry is never dropped because there is no record or no key for it. It waits in `pending/`, and is merged into a plain note only when a removed-lock tombstone (written by Remove Lock) exists.
+- A late edit to a note that became locked with no key held here is kept as a plain pending entry (vault key) until unlock, and the user is told whether typing was kept. Vim registers are cleared when a note locks.
+- `lock_now` always forgets the keys, then reports any save failure; what couldn't be saved is held sealed.
+- Each device's sync state gains `version`; one without it is outdated. The runtime refuses to lock while any synced device is outdated, and also when it can't read the device list (no key, missing folder, unreachable server), so locking needs the sync target in reach. The core doesn't check.
+- A plain note that references a blob only a locked note has gets a plain copy, only with the key held.
+- Merging two keys needs both unlocked and keeps the older. The other key is kept sealed under it (`retired_lock_keys`), and any device holding the kept key re-seals whatever still uses the retired one. The retired recovery key stops working.
+- Unlocking with a password tries it on every key. Changing it takes the old password, keeps the key and any Touch ID copy, and clears the hint.
+- Touch ID / Face ID keys are Keychain generic passwords (service `app.waymark.lock`, account `<key_id>`). Tests and `--data-dir` runs use an in-memory keychain.
+- `Error::NoteLocked` maps to `WaymarkError::NoteLocked`; a wrong password is `Invalid("Wrong lock password")`. The index snippet is "Locked".
+- Images in a locked note are recognised only while unlocked, in memory. Its recordings are never transcribed. No Quick Look, Open in Preview, Share or drag-out.
+- Lock Note during a recording stops and saves it first. A recording whose note was locked from elsewhere stays plain in `recordings-in-progress/` until unlock, then is sealed into the note.
+- A note's text, images, audio and inspector content are dropped as soon as it is locked with no held key that opens it, and the placeholder follows the same rule. Typed text is sealed into the note first; if that fails it is kept and reported.
+- The 5-minute idle lock runs in the runtime's loop. The apps add quit and Lock Now; the Mac adds sleep and screen lock, and the iPhone locks in the background and covers its window as soon as it isn't active. The Tauri app doesn't lock on sleep or screen lock.
+- Mac lock settings are in Settings › General › Locked Notes; Tauri has a Privacy panel.
+- Purging a locked note deletes its record, sealed file and pending entries; its sealed media go through the 30-day cleanup. The plain images of a just-locked note are deleted on the locking device when no unlocked note uses them; blobs already uploaded stay.
+
 §3 and §4 (audio and text in images), 2026-12-24.
 
 - Media text that arrives without a note edit is tracked in an `unsent` table in the index, so sync sends it (sync otherwise only sends notes whose `updated_at` moved).
