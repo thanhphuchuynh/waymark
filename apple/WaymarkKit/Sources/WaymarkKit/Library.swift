@@ -21,8 +21,8 @@ public final class Library {
     public private(set) var lastError: String?
     public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
     public private(set) var agentsSeePersonal = false
-    /// Touch ID / Face ID opens locked notes on this device. `setTouchID` also saves or deletes the keys.
-    public var useTouchID: Bool {
+    /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
+    public private(set) var useTouchID: Bool {
         didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
     }
     @ObservationIgnored public let biometrics: any BiometricGate
@@ -46,6 +46,8 @@ public final class Library {
     @ObservationIgnored private var store: VaultStore?
     @ObservationIgnored private var location: (URL, Bool, SessionOptions?)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
+    /// Notes being locked: no recording starts in them.
+    @ObservationIgnored var locking: Set<String> = []
     @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
     @ObservationIgnored private var reopening = false
     /// Refreshes when the next reminder fires or the day changes, so the lists move along.
@@ -179,12 +181,17 @@ public final class Library {
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
                  s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal())
             }
+            let was = lock.unlocked
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal) = r
             // Locked (idle, Lock Now): what was decrypted for showing and playing goes too.
-            if lock.unlocked && !r.6.unlocked {
+            if was && !lock.unlocked {
                 imageCache.removeAllObjects()
                 audio.stopIfLocked()
+                for w in browsers { w.browser?.dropLockedText() }
+            } else if !was && lock.unlocked {
+                for w in browsers { w.browser?.saveKeptText() }
             }
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal) = r
+            keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
             if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
             onRefresh?()
@@ -299,6 +306,19 @@ public final class Library {
     }
 
     func report(_ error: Error) { lastError = String(describing: error) }
+
+    /// Typing a lock kept from being saved is said in `saveError` until it is.
+    func keepUnsavedError() {
+        guard !lock.unlocked, browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
+        saveError = saveError ?? "Typing in a locked note isn't saved yet. Unlock to save it."
+    }
+
+    /// On saves the unlocked keys (the others at the next unlock); off deletes every copy.
+    public func setTouchID(_ on: Bool) async {
+        useTouchID = on
+        // ponytail: a key merged away on another device stays in the Keychain; it opens nothing new.
+        if on { await saveKeys() } else { for k in lock.keys { lockKeychain.delete(id: k.keyId) } }
+    }
 
     /// What the windows have open.
     var openNotes: [NoteWithVersion] { browsers.compactMap { $0.browser?.openNote } }

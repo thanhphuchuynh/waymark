@@ -234,8 +234,9 @@ public final class Recorder: ObservableObject {
         (isRecording, level) = (false, 0)
 
         let bytes = try Data(contentsOf: m4a)
-        let hash = try await library.run { try $0.addMedia(bytes: bytes).hash }
         let noteId = s.noteId
+        // For the note: one locked since Record (by sync) gets the file sealed.
+        let hash = try await library.run { try $0.addMediaFor(noteId: noteId, bytes: bytes).hash }
         if let transcript {
             // A trashed note or a failed write: the queue transcribes it again later.
             try? await library.run { try $0.setMediaText(noteId: noteId, hash: hash, text: transcript) }

@@ -35,6 +35,8 @@ public final class FakeBiometricGate: BiometricGate, @unchecked Sendable {
 /// Where the Touch ID / Face ID copy of each lock key is kept. Never log what goes through it.
 public protocol LockKeychain: Sendable {
     func save(_ key: Data, id: String) throws
+    /// Whether there is a key, without reading it.
+    func contains(id: String) -> Bool
     func load(id: String) -> Data?
     func delete(id: String)
 }
@@ -63,6 +65,8 @@ public struct SystemLockKeychain: LockKeychain {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
+    public func contains(id: String) -> Bool { SecItemCopyMatching(query(id) as CFDictionary, nil) == errSecSuccess }
+
     public func load(id: String) -> Data? {
         var item = query(id)
         item[kSecReturnData] = true
@@ -79,6 +83,7 @@ public final class MemoryLockKeychain: LockKeychain, @unchecked Sendable {
     private var keys: [String: Data] = [:]
     public init() {}
     public func save(_ key: Data, id: String) throws { lock.withLock { keys[id] = key } }
+    public func contains(id: String) -> Bool { lock.withLock { keys[id] != nil } }
     public func load(id: String) -> Data? { lock.withLock { keys[id] } }
     public func delete(id: String) { lock.withLock { keys[id] = nil } }
 }
@@ -113,10 +118,11 @@ extension Library {
     /// Touch ID / Face ID. False, without a prompt, when it is off, missing or nothing is saved.
     public func unlockWithBiometrics() async -> Bool {
         guard useTouchID, biometrics.available else { return false }
-        let saved = lock.keys.compactMap { k in lockKeychain.load(id: k.keyId).map { (id: k.keyId, key: $0) } }
+        let saved = lock.keys.map(\.keyId).filter { lockKeychain.contains(id: $0) }   // read only once allowed
         guard !saved.isEmpty, await biometrics.evaluate(reason: "open your locked notes") else { return false }
         var opened = false
-        for (id, key) in saved {
+        for id in saved {
+            guard let key = lockKeychain.load(id: id) else { continue }
             do {
                 try await run { try $0.unlockWithKey(keyId: id, key: key) }
                 opened = true
@@ -130,14 +136,7 @@ extension Library {
         return opened
     }
 
-    /// On saves the unlocked keys (the others at the next unlock); off deletes every copy.
-    public func setTouchID(_ on: Bool) async {
-        useTouchID = on
-        // ponytail: a key merged away on another device stays in the Keychain; it opens nothing new.
-        if on { await saveKeys() } else { for k in lock.keys { lockKeychain.delete(id: k.keyId) } }
-    }
-
-    private func saveKeys() async {
+    func saveKeys() async {
         guard useTouchID else { return }
         for k in lock.keys {
             guard let key = try? await run({ $0.lockKeyBytes(keyId: k.keyId) }) else { continue }
@@ -149,9 +148,14 @@ extension Library {
         await drain()   // typing still queued is saved sealed, while the keys are here
         do { try await run { try $0.lockNow() } } catch { report(error) }
         await refresh()
+        await drain()   // the windows have dropped the locked text
     }
 
+    /// A recording of the note is stopped and saved first, so it is sealed with it.
     public func lockNote(_ id: String) async throws {
+        locking.insert(id)   // no new recording while the lock is on its way
+        defer { locking.remove(id) }
+        try await recorder.finish(in: id)
         await drain()
         _ = try await runNetwork { try $0.lockNote(id: id) }
         await refresh()

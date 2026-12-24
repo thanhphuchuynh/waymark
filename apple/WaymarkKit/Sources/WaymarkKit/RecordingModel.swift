@@ -113,9 +113,21 @@ public final class RecordingModel {
     public static func canRecord(in meta: NoteMeta) -> Bool { !meta.locked }
 
     private func refuseLocked() -> Bool {
-        guard let meta = library.allNotes.first(where: { $0.meta.id == noteId })?.meta, !Self.canRecord(in: meta) else { return false }
+        let meta = library.allNotes.first { $0.meta.id == noteId }?.meta
+        guard library.locking.contains(noteId) || meta.map(Self.canRecord) == false else { return false }
         (state, error) = (.idle, lockedRecordMessage)
         return true
+    }
+
+    /// Before note `id` is locked: stops and saves its recording, or closes its offer. Throws if
+    /// it couldn't be saved, so the note stays as it is.
+    func finish(in id: String) async throws {
+        guard noteId == id else { return }
+        while state == .starting { try await Task.sleep(for: .milliseconds(50)) }
+        cancel()
+        let before = error
+        await stop()
+        if let error, error != before { throw WaymarkError.Invalid(message: error) }
     }
 
     /// Record was pressed with the caret at `offset` of `text`, note `noteId`'s text.
@@ -179,7 +191,7 @@ public final class RecordingModel {
     }
 
     private func save() async {
-        defer { state = .idle }
+        defer { (state, position) = (.idle, CardPosition(offset: 0, text: "")) }   // no note text left behind
         // A language changed mid-way: the live text is in the old one, so transcribe the file instead.
         guard let result = try? await recorder.stop(keepTranscript: language == liveLanguage && !transcribeFileAfterStop) else {
             error = "The recording couldn't be saved. Waymark will try to recover it next time it opens."

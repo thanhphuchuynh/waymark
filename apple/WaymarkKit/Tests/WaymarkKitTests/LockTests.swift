@@ -38,7 +38,7 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
     @Test func setUpLockSavesKeyWhenTouchIDOn() async throws {
         let keychain = MemoryLockKeychain()
         let lib = await lockLibrary(keychain: keychain)
-        lib.useTouchID = true
+        await lib.setTouchID(true)
         let recovery = try await lib.setUpLock(password: password, hint: "a horse", vaultRecoveryKey: nil)
         #expect(recovery != nil && lib.lock.setUp && lib.lock.unlocked)
         let id = try #require(lib.lock.keys.first?.keyId)
@@ -52,7 +52,7 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
     @Test func biometricUnlockOpensNotes() async throws {
         let gate = FakeBiometricGate(available: true, result: true)
         let lib = await lockLibrary(gate)
-        lib.useTouchID = true
+        await lib.setTouchID(true)
         let (_, id) = try await lockedNote(lib)
         await lib.lockNow()
         #expect(await lib.unlockWithBiometrics())
@@ -67,7 +67,7 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         let id = try #require(lib.lock.keys.first?.keyId)
         #expect(keychain.load(id: id) == nil)
         await lib.lockNow()
-        lib.useTouchID = true
+        await lib.setTouchID(true)
         await #expect(throws: WaymarkError.self) { try await lib.unlock(password: "wrong password") }
         #expect(keychain.load(id: id) == nil && !lib.lock.unlocked)
         try await lib.unlock(password: password)
@@ -80,7 +80,7 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         _ = try await lockedNote(lib)
         await lib.lockNow()
         #expect(!(await lib.unlockWithBiometrics()))
-        lib.useTouchID = true   // on, but no key was saved
+        await lib.setTouchID(true)   // locked, so no key is saved
         #expect(!(await lib.unlockWithBiometrics()))
         #expect(gate.calls == 0)
     }
@@ -88,7 +88,7 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
     @Test func staleKeychainKeyIsDroppedAndFallsBack() async throws {
         let keychain = MemoryLockKeychain()
         let lib = await lockLibrary(keychain: keychain)
-        lib.useTouchID = true
+        await lib.setTouchID(true)
         _ = try await lockedNote(lib)
         await lib.lockNow()
         let id = try #require(lib.lock.keys.first?.keyId)
@@ -178,8 +178,82 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         #expect(markdown.hasPrefix("![](wm-img://"))
         let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
         #expect(!files.contains { $0.pathExtension == "png" })
+        let sealed = files.filter { $0.pathExtension == "locked" }.count
         #expect(files.contains { $0.pathExtension == "locked" && $0.deletingLastPathComponent().lastPathComponent == "media" })
         // A recording isn't an image.
         await #expect(throws: WaymarkError.self) { _ = try await b.addImage(wav(seconds: 0.1)) }
+        let after = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        #expect(after.filter { $0.pathExtension == "locked" }.count == sealed)   // refused before it was stored
+    }
+
+    /// A library whose recorder is fed a tone, recording into a new note.
+    private func recording(_ dir: URL) async throws -> (Library, Browser, String) {
+        let lib = await lockLibrary(dir: dir)
+        lib.transcriber = FakeTranscriber(availability: .unsupported)
+        lib.recorder = RecordingModel(library: lib, input: { ToneInput() }, microphoneAllowed: { true }, requestPermission: { false })
+        _ = try await lib.setUpLock(password: password, hint: nil, vaultRecoveryKey: nil)
+        let b = Browser(library: lib)
+        await b.createNote(); await b.edit(text: "secret words")
+        let id = try #require(b.selectedNoteId)
+        await lib.recorder.start(noteId: id, at: 0, in: "secret words")
+        for _ in 0..<100 where lib.recorder.recorder.elapsed < 0.3 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(lib.recorder.state == .recording)
+        return (lib, b, id)
+    }
+
+    private func expectSealedRecording(_ lib: Library, _ dir: URL, _ id: String) async throws {
+        #expect(lib.allNotes.map(\.meta.id) == [id])   // no new plain note
+        #expect(try await body(lib, id).contains("wm-audio://"))
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        #expect(!files.contains { ["m4a", "caf"].contains($0.pathExtension) })
+        #expect(files.contains { $0.pathExtension == "locked" && $0.deletingLastPathComponent().lastPathComponent == "media" })
+    }
+
+    @Test func lockNoteDuringARecordingStopsAndSealsIt() async throws {
+        let dir = tempVault()
+        let (lib, _, id) = try await recording(dir)
+        try await lib.lockNote(id)
+        #expect(lib.recorder.state == .idle && lib.recorder.error == nil)
+        #expect(lib.allNotes.first?.meta.locked == true)
+        try await expectSealedRecording(lib, dir, id)
+    }
+
+    /// A lock arriving by sync doesn't go through `lockNote`: Stop seals the file.
+    @Test func aRecordingOfANoteLockedMeanwhileIsStoredSealed() async throws {
+        let dir = tempVault()
+        let (lib, _, id) = try await recording(dir)
+        _ = try await lib.runNetwork { try $0.lockNote(id: id) }
+        await lib.refresh()
+        await lib.recorder.stop()
+        try await expectSealedRecording(lib, dir, id)
+    }
+
+    @Test func lockingDropsTheNotesTextFromTheWindow() async throws {
+        let lib = await lockLibrary()
+        let (b, id) = try await lockedNote(lib)
+        await b.selectNote(id)
+        b.type(text: "secret words, edited", in: id)
+        await lib.lockNow()
+        #expect(b.openNote == nil && b.latestText(for: id) == nil && b.pendingReload == nil)
+        #expect(lib.saveError == nil)
+        try await lib.unlock(password: password)
+        #expect(try await body(lib, id) == "secret words, edited")
+    }
+
+    /// The idle lock can win against typing still queued: it is kept, said, and saved at unlock.
+    @Test func typingThatCantBeSavedIsKeptThroughALock() async throws {
+        let lib = await lockLibrary()
+        let (b, id) = try await lockedNote(lib)
+        await b.selectNote(id)
+        try await lib.run { try $0.lockNow() }
+        b.type(text: "secret words, typed late", in: id)
+        for _ in 0..<200 where lib.lock.unlocked { try await Task.sleep(for: .milliseconds(10)) }
+        await b.flush()
+        await lib.refresh()
+        await b.flush()
+        #expect(b.latestText(for: id) == "secret words, typed late" && lib.saveError != nil)
+        try await lib.unlock(password: password)
+        await b.flush()
+        #expect(try await body(lib, id) == "secret words, typed late")
     }
 }
