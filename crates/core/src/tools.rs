@@ -71,9 +71,9 @@ fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
 }
 
 impl Vault {
-    /// Agents don't get this note: its notebook is private and the setting is off.
+    /// Agents don't get this note: it is private and the setting is off.
     pub fn hidden_from_agents(&self, meta: &NoteMeta) -> bool {
-        !self.agents_see_personal() && self.in_private_notebook(meta)
+        !self.agents_see_personal() && self.is_private(meta)
     }
 
     /// Notebook id for a path like `Work/infra`, creating missing parts. With `skip_personal`,
@@ -435,12 +435,19 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                     .join("\n")
             })
         }
-        "list_tags" => Ok(v
-            .tags()
-            .into_iter()
-            .map(|t| format!("#{}", t.name))
-            .collect::<Vec<_>>()
-            .join(" ")),
+        "list_tags" => {
+            let hidden = if v.agents_see_personal() {
+                HashSet::new()
+            } else {
+                v.private_only_tags()?
+            };
+            Ok(v.tags()
+                .into_iter()
+                .filter(|t| !hidden.contains(&t.name))
+                .map(|t| format!("#{}", t.name))
+                .collect::<Vec<_>>()
+                .join(" "))
+        }
         other => Err(Error::Invalid(format!("unknown tool `{other}`"))),
     }
 }

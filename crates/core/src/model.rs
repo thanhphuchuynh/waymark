@@ -57,6 +57,10 @@ pub struct NoteMeta {
     pub due: Option<String>,
     #[serde(default)]
     pub reminder: Option<Reminder>,
+    /// Was Personal when it went to the Trash: stays private there, and returns to Personal
+    /// if its notebook is gone by the time it is restored.
+    #[serde(default)]
+    pub personal_trash: bool,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.

@@ -112,6 +112,7 @@ impl NoteDoc {
             source: field(&m, "source").and_then(as_str),
             due: field(&m, "due").and_then(as_str),
             reminder: field(&m, "reminder").and_then(parse_json),
+            personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
         }
     }
 
@@ -386,6 +387,17 @@ impl NoteDoc {
             }
         }
         self.touch(now);
+    }
+
+    /// `updated_at` stays. Only written when it changes, so another device's mark survives a merge.
+    pub fn set_personal_trash(&mut self, on: bool) {
+        if on != self.meta().personal_trash {
+            self.doc
+                .get_map("meta")
+                .insert("personal_trash", on)
+                .unwrap();
+            self.doc.commit();
+        }
     }
 
     pub fn set_trashed(&mut self, trashed: bool, now: i64) {

@@ -143,7 +143,7 @@ impl Vault {
             for s in notes {
                 let (meta, body) = self.note(&s.meta.id)?;
                 // Personal never leaves the app, whatever the agents setting says.
-                if self.in_private_notebook(&meta) {
+                if self.is_private(&meta) {
                     continue;
                 }
                 let (dir, label) = dirs

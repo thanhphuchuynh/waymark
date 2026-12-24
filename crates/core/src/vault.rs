@@ -558,28 +558,39 @@ impl Vault {
     /// A note's reminder doesn't go to Trash with it.
     pub fn trash_note(&mut self, id: &str) -> Result<NoteMeta> {
         let now = self.clock().0;
+        let meta = self.doc(id)?.meta();
+        let private = self.is_private(&meta);
         let doc = self.doc(id)?;
+        if private {
+            doc.set_personal_trash(true);
+        }
         doc.set_reminder(None, now);
         doc.set_reminder_snooze(None);
         doc.set_trashed(true, now);
         self.save(id)
     }
 
-    /// Restores from Trash; a note whose notebook is gone comes back with no notebook.
+    /// Restores from Trash; a note whose notebook is gone comes back with no notebook, or in
+    /// the Personal notebook if it was Personal.
     pub fn restore_note(&mut self, id: &str) -> Result<NoteMeta> {
-        let orphan =
-            matches!(self.doc(id)?.meta().notebook_id, Some(nb) if !self.workspace.exists(&nb));
+        let meta = self.doc(id)?.meta();
+        let orphan = matches!(&meta.notebook_id, Some(nb) if !self.workspace.exists(nb));
+        let home = match orphan && meta.personal_trash {
+            true => Some(self.personal_home()?),
+            false => None,
+        };
         let now = now_ms();
         let doc = self.doc(id)?;
         if orphan {
             doc.patch_meta(
                 &MetaPatch {
-                    notebook_id: Some(None),
+                    notebook_id: Some(home),
                     ..Default::default()
                 },
                 now,
             );
         }
+        doc.set_personal_trash(false);
         doc.set_trashed(false, now);
         self.save(id)
     }
@@ -667,12 +678,47 @@ impl Vault {
         self.save_workspace()
     }
 
-    /// In a Personal notebook, or one that isn't there (deleted, not synced yet): unknown
+    /// The top-level Personal notebook named "Personal", created if missing.
+    fn personal_home(&mut self) -> Result<String> {
+        let found = self
+            .notebooks()
+            .into_iter()
+            .find(|b| b.personal && b.name.eq_ignore_ascii_case("Personal"));
+        if let Some(b) = found {
+            return Ok(b.id);
+        }
+        let id = self.create_notebook("Personal", None)?;
+        self.set_notebook_personal(&id, true)?;
+        Ok(id)
+    }
+
+    /// Trashed while Personal, in a Personal notebook, or one that isn't there (deleted, not synced yet): unknown
     /// counts as Personal. Unfiled notes aren't.
-    pub(crate) fn in_private_notebook(&self, meta: &NoteMeta) -> bool {
-        meta.notebook_id
-            .as_deref()
-            .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
+    pub(crate) fn is_private(&self, meta: &NoteMeta) -> bool {
+        (meta.trashed && meta.personal_trash)
+            || meta
+                .notebook_id
+                .as_deref()
+                .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
+    }
+
+    /// Tags that are on private notes and on no other, trashed ones included.
+    pub(crate) fn private_only_tags(&self) -> Result<HashSet<String>> {
+        let (mut private, mut open) = (HashSet::new(), HashSet::new());
+        for trashed in [false, true] {
+            let f = NoteFilter {
+                trashed,
+                ..Default::default()
+            };
+            for s in self.list_notes(&f)? {
+                let side = match self.is_private(&s.meta) {
+                    true => &mut private,
+                    false => &mut open,
+                };
+                side.extend(s.meta.tags);
+            }
+        }
+        Ok(&private - &open)
     }
 
     pub(crate) fn personal_books(&self) -> HashSet<String> {
@@ -687,6 +733,17 @@ impl Vault {
     /// Deletes the notebook and its sub-notebooks; every note in them moves to Trash.
     pub fn delete_notebook(&mut self, id: &str) -> Result<()> {
         let gone = self.workspace.descendants(id);
+        // Notes already in the Trash learn now that they were Personal.
+        let trash = NoteFilter {
+            trashed: true,
+            ..Default::default()
+        };
+        for s in self.listed(&trash, Some(&gone))? {
+            if self.is_private(&s.meta) {
+                self.doc(&s.meta.id)?.set_personal_trash(true);
+                self.save(&s.meta.id)?;
+            }
+        }
         let affected = self.listed(&NoteFilter::default(), Some(&gone))?;
         for s in affected {
             self.trash_note(&s.meta.id)?;
