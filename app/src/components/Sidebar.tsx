@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, type JSX, Show } from 'solid-js'
 import { api, type NoteMeta, type Notebook, type NoteSummary, type Status, type TagDef } from '../api'
 import { byDue, dueGroupTitle, dueSections, REMINDER_GROUPS, reminderGroups } from '../lib/reminders'
+import { splitPersonal } from '../lib/tree'
 import { Chips } from './ReminderPanel'
 
 export type SideMode = 'notes' | 'status' | 'tags' | 'trash' | 'reminders'
@@ -37,6 +38,7 @@ export default function Sidebar(props: {
   notes: NoteSummary[]
   trash: NoteSummary[]
   tags: TagDef[]
+  agentsSeePersonal?: boolean
   activeId?: string
   onOpen: (id: string) => void
   onNewNote: (notebookId: string | null) => void
@@ -81,6 +83,15 @@ export default function Sidebar(props: {
     while (key) { if (!isOpen(key)) toggle(key, true); key = parents.get(key) ?? null }
   })
   const run = (p: Promise<unknown>) => p.then(props.onChanged).catch(props.onChanged)
+
+  const sections = () => splitPersonal(props.notebooks)
+  /** A notebook dropped on a section's heading moves to that section's top level. */
+  const onSectionDrop = (e: DragEvent, personal: boolean) => {
+    e.preventDefault()
+    const book = e.dataTransfer?.getData('waymark/notebook')
+    if (book) run(api.setNotebookPersonal(book, personal))
+  }
+  const createPersonal = (name: string) => run(api.createNotebook(name, null).then((id) => api.setNotebookPersonal(id, true)))
 
   const onDrop = (e: DragEvent, target: string | null) => {
     e.preventDefault()
@@ -188,6 +199,10 @@ export default function Sidebar(props: {
             <div class="acts" style={{ position: 'absolute', right: '4px', top: '2px', background: 'var(--bg-hover)', 'border-radius': '6px' }}>
               <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`New note in ${b.name}`} onClick={() => { toggle(b.id, true); props.onNewNote(b.id) }}><Plus /></button>
               <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`New notebook inside ${b.name}`} onClick={() => { toggle(b.id, true); setAdding(b.id) }}><BookIcon /></button>
+              <Show when={p.depth === 0}>
+                <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`Move ${b.name} to ${b.personal ? 'Notebooks' : 'Personal'}`}
+                  title={b.personal ? 'Move to Notebooks' : 'Move to Personal'} onClick={() => run(api.setNotebookPersonal(b.id, !b.personal))}>⇅</button>
+              </Show>
               <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`Delete notebook ${b.name}`} onClick={() => setDeleting(b.id)}>×</button>
             </div>
           </div>
@@ -263,7 +278,15 @@ export default function Sidebar(props: {
 
       <div style={{ flex: 1, 'min-height': 0, overflow: 'auto', display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
         <Show when={props.mode === 'notes'}>
-          <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop(e, null)}>
+          <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => onSectionDrop(e, true)}>
+            {heading('Personal', <button class="icon-btn" aria-label="New Personal notebook" onClick={() => setAdding('personal')}><BookIcon /></button>)}
+            <p class="label" style={{ margin: 0, padding: '0 8px 2px' }}>Agents {props.agentsSeePersonal ? 'can' : "can't"} see Personal</p>
+          </div>
+          <Show when={adding() === 'personal'}>
+            <div style={{ padding: '0 8px' }}><NameInput initial="" done={(n) => { setAdding(undefined); if (n) createPersonal(n) }} /></div>
+          </Show>
+          <Tree books={sections().personal} depth={0} />
+          <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => onSectionDrop(e, false)}>
             {heading('Notebooks', <>
               <button class="icon-btn" aria-label="New notebook" onClick={() => setAdding(null)}><BookIcon /></button>
               <button class="icon-btn" aria-label="New note" onClick={() => props.onNewNote(null)}><Plus /></button>
@@ -272,7 +295,7 @@ export default function Sidebar(props: {
           <Show when={adding() === null}>
             <div style={{ padding: '0 8px' }}><NameInput initial="" done={(n) => { setAdding(undefined); if (n) run(api.createNotebook(n, null)) }} /></div>
           </Show>
-          <Tree books={props.notebooks} depth={0} />
+          <Tree books={sections().work} depth={0} />
           <Show when={props.byBook.get(null)?.length}>
             <Group key="unfiled" title={<>Unfiled</>} notes={props.byBook.get(null) ?? []} />
           </Show>

@@ -14,6 +14,8 @@ export default function InfoPanel(props: {
   /** The open note's row in the lists, for what its reminder and due date are doing now. */
   summary?: NoteSummary
   onRemind: (m: NoteMeta) => void
+  /** Lock Note, or Remove Lock on a locked one. */
+  onLock?: (m: NoteMeta) => void
   body: string
   books: { id: string; label: string }[]
   onSaved: (m: NoteMeta) => void
@@ -109,6 +111,9 @@ export default function InfoPanel(props: {
               </div>
               <button class="field" aria-pressed={m().pinned} onClick={() => update({ pinned: !m().pinned })}
                 style={{ 'align-self': 'flex-start', color: m().pinned ? 'var(--accent)' : 'var(--text-2)' }}>{m().pinned ? 'Pinned' : 'Pin to top'}</button>
+              <Show when={!m().trashed}>
+                <button class="field" style={{ 'align-self': 'flex-start' }} onClick={() => props.onLock?.(m())}>{m().locked ? 'Remove Lock' : 'Lock Note'}</button>
+              </Show>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
                 <span class="label">Updated</span><span>{ago(m().updatedAt)}{ago(m().updatedAt).match(/^\d/) ? ' ago' : ''}</span>
                 <span class="label" style={{ 'margin-top': '6px' }}>Created</span><span>{new Date(m().createdAt).toLocaleDateString()}</span>

@@ -71,6 +71,16 @@ export const saves = {
     return s.queue
   },
   flushAll: () => Promise.all([...sessions.keys()].map((id) => saves.flush(id))).then(() => {}),
+  /** Sends everything still held; the first failure, or null. */
+  async flushAllReporting(): Promise<string | null> {
+    let lost: string | null = null
+    const off = saves.onFailed((_, e) => { lost ??= String(e) })
+    await saves.flushAll()
+    off()
+    return lost
+  },
+  /** Held typing goes first: once locked, the Vault refuses it. */
+  lockNow: () => saves.flushAll().then(() => api.lockNow()),
   onSaved(f: (m: NoteMeta) => void) { saved.add(f); return () => { saved.delete(f) } },
   onFailed(f: (id: string, err: unknown) => void) { failed.add(f); return () => { failed.delete(f) } },
   /** Tests only. */

@@ -9,6 +9,7 @@ export function installFakeVault() {
   const notes = new Map<string, { meta: NoteMeta; body: string }>()
   const books: Book[] = []
   const tags: Record<string, string> = {}
+  const away: string[] = []
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
@@ -72,6 +73,9 @@ export function installFakeVault() {
         for (let i = books.length - 1; i >= 0; i--) if (gone.includes(books[i].id)) books.splice(i, 1)
         return null
       }
+      case 'agents_see_personal': return false
+      case 'quit_ready': return null
+      case 'locked_away': return away
       case 'tags': return Object.entries(tags).map(([name, color]) => ({ name, color }))
       case 'set_tag_color': tags[a.name] = a.color; return null
       case 'add_image': return 'a'.repeat(64)
@@ -104,5 +108,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync }
+  return { notes, books, sync, away }
 }

@@ -17,6 +17,8 @@ export interface NoteMeta {
   /** `YYYY-MM-DD`. */
   due?: string | null
   reminder?: Reminder | null
+  /** Sealed with the lock key; title and metadata stay readable. */
+  locked?: boolean
 }
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 export interface Reminder {
@@ -59,7 +61,10 @@ export interface MetaPatch {
   status?: Status | null
   pinned?: boolean
 }
-export interface Notebook { id: string; name: string; children: Notebook[] }
+/** `personal` is set on top-level notebooks only; their children are Personal with them. */
+export interface Notebook { id: string; name: string; children: Notebook[]; personal?: boolean }
+/** Core's own serialization, hence snake_case. `keys` are oldest first. */
+export interface LockStatus { set_up: boolean; unlocked: boolean; keys: { key_id: string; hint: string | null; unlocked: boolean; notes: number }[] }
 export interface TagDef { name: string; color: string }
 export interface NoteFilter {
   notebookId?: string | null
@@ -100,6 +105,24 @@ export const api = {
   setTagColor: (name: string, color: string) => invoke<void>('set_tag_color', { name, color }),
   // The note travels as a header: a locked note's image is only ever written sealed.
   addImage: (noteId: string, bytes: Uint8Array) => invoke<string>('add_image', bytes, { headers: { 'note-id': noteId } }),
+  setNotebookPersonal: (id: string, personal: boolean) => invoke<void>('set_notebook_personal', { id, personal }),
+  agentsSeePersonal: () => invoke<boolean>('agents_see_personal'),
+  setAgentsSeePersonal: (on: boolean) => invoke<void>('set_agents_see_personal', { on }),
+  lockStatus: () => invoke<LockStatus>('lock_status'),
+  /** Returns the new recovery key to show once, unless the sync vault's was given. */
+  setUpLock: (password: string, hint: string | null, vaultRecoveryKey: string | null) => invoke<string | null>('set_up_lock', { password, hint, vaultRecoveryKey }),
+  unlock: (password: string) => invoke<void>('unlock', { password }),
+  unlockRecovery: (key: string) => invoke<void>('unlock_recovery', { key }),
+  changeLockPassword: (old: string, next: string) => invoke<void>('change_lock_password', { old, new: next }),
+  /** Use `saves.lockNow`, which sends the typing still held here first. */
+  lockNow: () => invoke<void>('lock_now'),
+  touchUnlocked: () => invoke<void>('touch_unlocked'),
+  lockedAway: () => invoke<string[]>('locked_away'),
+  lockNote: (id: string) => invoke<NoteMeta>('lock_note', { id }),
+  removeLock: (id: string) => invoke<NoteMeta>('remove_lock', { id }),
+  lockBlockers: () => invoke<string[]>('lock_blockers'),
+  mergeLockKeys: (keep: string, gone: string) => invoke<number>('merge_lock_keys', { keep, gone }),
+  quitReady: (lost: string | null) => invoke<void>('quit_ready', { lost }),
   syncStatus: () => invoke<SyncStatus>('sync_status'),
   saveStatus: () => invoke<string | null>('save_status'),
   vaultProblems: () => invoke<string[]>('vault_problems'),

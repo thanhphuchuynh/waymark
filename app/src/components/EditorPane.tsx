@@ -73,6 +73,7 @@ export default function EditorPane(props: {
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
+  let disposed = false
   const vimSlot = new Compartment()
   const [text, setText] = createSignal('')
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
@@ -152,8 +153,10 @@ export default function EditorPane(props: {
 
   const load = async (id: string, reload = false) => {
     await saves.flush(id)
-    const n = await api.note(id)
-    if (id !== props.noteId) return
+    let n
+    // Locked meanwhile: the app swaps this pane for the placeholder.
+    try { n = await api.note(id) } catch (e) { return props.onError?.(e) }
+    if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
     let body = n.body
     saves.setVersion(id, n.version)
@@ -216,6 +219,7 @@ export default function EditorPane(props: {
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
   onCleanup(() => {
+    disposed = true
     flush()
     window.removeEventListener(MIRROR_EVENT, onMirror)
     window.removeEventListener(RELOAD_EVENT, onReload)

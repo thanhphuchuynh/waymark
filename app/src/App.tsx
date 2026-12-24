@@ -5,6 +5,8 @@ import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
 import SyncPanel from './components/SyncPanel'
+import PrivacyPanel from './components/PrivacyPanel'
+import LockedNote from './components/LockedNote'
 import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
@@ -42,6 +44,10 @@ export default function App() {
   const [vimMode, setVimMode] = createSignal<string | null>(null)
   const [syncOpen, setSyncOpen] = createSignal(false)
   const [reminding, setReminding] = createSignal<NoteMeta>()
+  const [privacy, setPrivacy] = createSignal(false)
+  // Locked notes no held key opens: their panes show the placeholder, and their text leaves the webview.
+  const [away, setAway] = createSignal<ReadonlySet<string>>(new Set())
+  const [agentsSee, { refetch: refetchAgents }] = createResource(() => api.agentsSeePersonal().catch(() => false))
   const [sync, { refetch: refetchSync }] = createResource(() => api.syncStatus().catch(() => null))
 
   // ponytail: loads every live note's summary and groups client-side; add a per-notebook query if 10k-note refreshes get slow.
@@ -54,6 +60,33 @@ export default function App() {
   const books = createMemo(() => flattenBooks(notebooks()))
   const fail = (e: unknown) => setError(String(e))
   const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags() }
+
+  const refreshLock = () => api.lockedAway().then((ids) => {
+    setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
+    if (ids.some((id) => id in bodies())) setBodies((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))))
+  }, fail)
+  refreshLock()
+  const afterLockChange = () => { refreshLock(); refetchNotes(); refetchTrash() }
+  const lockNow = () => saves.lockNow().catch(fail).finally(afterLockChange)
+  const toggleLock = async (m: NoteMeta) => {
+    try {
+      await saves.flush(m.id)
+      if (!m.locked) {
+        const s = await api.lockStatus()
+        if (!s.set_up || !s.unlocked) return setPrivacy(true)
+      }
+      onSaved(await (m.locked ? api.removeLock(m.id) : api.lockNote(m.id)))
+      afterLockChange()
+      window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: m.id } }))
+    } catch (e) { fail(e) }
+  }
+  // Reading a locked note counts as using it, so the idle lock waits.
+  let touched = 0
+  const touch = (id?: string) => {
+    if (!id || !metas()[id]?.locked || away().has(id) || Date.now() - touched < 10_000) return
+    touched = Date.now()
+    api.touchUnlocked().catch(() => {})
+  }
 
   const pane = (id: PaneId) => panes().find((p) => p.id === id)
   const activeId = () => pane(focused())?.active
@@ -135,18 +168,22 @@ export default function App() {
   onCleanup(() => window.removeEventListener('keydown', onKey))
   onCleanup(saves.onSaved(onSaved))
   // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
-  const offSynced = listen('waymark://synced', () => {
+  const offSynced = listen('waymark://synced', async () => {
     refreshAll()
     refetchSync()
-    panes().forEach((p) => p.active && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
+    refetchAgents()
+    await refreshLock() // first: a note just locked must not be reloaded
+    panes().forEach((p) => p.active && !away().has(p.active) && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
+  // Closing: send what is still held here, which the Rust side can't see.
+  const offQuit = listen('waymark://quit', async () => api.quitReady(await saves.flushAllReporting())).catch(() => () => {})
   const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); open(e.payload) }).catch(() => () => {})
   const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
   const [unreadable] = createResource(() => api.vaultProblems().catch(() => []))
   const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
-  const poll = setInterval(() => { refetchSync(); refetchSave() }, 5000)
-  onCleanup(() => { offSynced.then((f) => f()); offOpenNote.then((f) => f()).catch(() => {}); window.removeEventListener('focus', onFocus); clearInterval(poll) })
+  const poll = setInterval(() => { refetchSync(); refetchSave(); refreshLock() }, 5000)
+  onCleanup(() => { offSynced.then((f) => f()); offQuit.then((f) => f()).catch(() => {}); offOpenNote.then((f) => f()).catch(() => {}); window.removeEventListener('focus', onFocus); clearInterval(poll) })
   const syncLabel = () => {
     const s = sync()
     if (s?.server) return { text: serverLine(s), color: isSignedOut(s) ? 'var(--accent)' : s.error ? 'var(--coral)' : 'var(--teal)' }
@@ -192,10 +229,11 @@ export default function App() {
           <RailButton label="Tags" on={mode() === 'tags'} onClick={() => setMode('tags')}><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></RailButton>
           <RailButton label="Trash" on={mode() === 'trash'} onClick={() => setMode('trash')}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></RailButton>
           <div style={{ flex: 1 }} />
+          <RailButton label="Privacy" on={privacy()} onClick={() => setPrivacy(true)}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></RailButton>
           <RailButton label="Sync settings" on={syncOpen()} onClick={() => setSyncOpen(true)}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
         </div>
 
-        <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={notes()} trash={trash()} tags={tags()} activeId={activeId()}
+        <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={notes()} trash={trash()} tags={tags()} activeId={activeId()} agentsSeePersonal={agentsSee() ?? false}
           onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
           onTrash={trashNote}
           onMeta={onSaved} onRemind={remind} onError={fail}
@@ -204,7 +242,7 @@ export default function App() {
           onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
 
         <For each={panes()}>{(p) => (
-          <section aria-label={p.id === 'p1' ? 'Left pane' : 'Right pane'} onMouseDown={() => setFocused(p.id)}
+          <section aria-label={p.id === 'p1' ? 'Left pane' : 'Right pane'} onMouseDown={() => { setFocused(p.id); touch(p.active) }} onKeyDown={() => touch(p.active)} onWheel={() => touch(p.active)}
             style={{ flex: 1, 'min-width': 0, display: 'flex', 'flex-direction': 'column', background: p.id === 'p1' ? 'var(--bg-pane)' : 'var(--bg-pane-2)', 'border-left': p.id === 'p2' ? '1px solid var(--line)' : 'none' }}>
             <div role="tablist" style={{ height: '38px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '2px', padding: '0 6px', background: 'var(--bg)', 'border-bottom': '1px solid var(--line)', overflow: 'hidden' }}>
               <For each={p.tabs}>{(id) => {
@@ -225,18 +263,20 @@ export default function App() {
                 <span class="label">or press ⌘K to open one</span>
               </div>}>
               {(noteId) => (
+                <Show when={!away().has(noteId)} fallback={<LockedNote onUnlocked={refreshLock} />}>
                 <EditorPane noteId={noteId} paneId={p.id} path={pathOf(noteId)} focused={focused() === p.id}
                   onFocus={() => setFocused(p.id)} onSaved={onSaved} onWikilink={openWikilink}
                   onBody={(t) => setBodies((b) => ({ ...b, [noteId]: t }))}
                   onCursor={(c) => { if (focused() === p.id) setCursor(c) }}
                   onVimMode={(m) => { if (focused() === p.id) setVimMode(m) }}
                   onSplit={p.id === 'p1' ? split : undefined} onError={fail} />
+                </Show>
               )}
             </Show>
           </section>
         )}</For>
 
-        <InfoPanel summary={summaryOf(activeId())} onRemind={remind} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail} />
+        <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail} />
       </div>
 
       <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
@@ -257,6 +297,9 @@ export default function App() {
       <Show when={syncOpen()}>
         <SyncPanel onClose={() => { setSyncOpen(false); refetchSync(); refreshAll() }} />
       </Show>
+      <Show when={privacy()}>
+        <PrivacyPanel onClose={() => { setPrivacy(false); refetchAgents(); afterLockChange() }} />
+      </Show>
       <Show when={reminding()} keyed>{(m) => (
         <ReminderPanel note={m} onClose={(saved) => { setReminding(undefined); if (saved) onSaved(saved) }} />
       )}</Show>
@@ -270,6 +313,8 @@ export default function App() {
           { label: 'Show Tags', run: () => setMode('tags') },
           { label: 'Show Trash', run: () => setMode('trash') },
           { label: 'Sync settings', run: () => setSyncOpen(true) },
+          { label: 'Lock Now', run: lockNow },
+          { label: 'Privacy', run: () => setPrivacy(true) },
           { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
         ]} />
       </Show>

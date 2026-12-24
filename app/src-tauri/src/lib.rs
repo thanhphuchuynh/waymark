@@ -4,8 +4,8 @@ mod reminders;
 mod sync;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, WindowEvent};
@@ -45,6 +45,34 @@ fn unsaved_before_quit(rt: &waymark_runtime::Runtime) -> Option<String> {
     rt.save_error()
 }
 
+/// Where the webview answers `waymark://quit`, with why some typing couldn't be saved.
+#[derive(Default)]
+struct Flushed(Mutex<Option<mpsc::Sender<Option<String>>>>);
+
+#[tauri::command]
+fn quit_ready(flushed: tauri::State<Flushed>, lost: Option<String>) {
+    if let Some(tx) = flushed.0.lock().ok().and_then(|mut t| t.take()) {
+        let _ = tx.send(lost);
+    }
+}
+
+/// Has the webview send the typing only it holds, then saves; what to ask about, if anything.
+/// Blocks, so never on the main thread.
+fn flush_before_quit<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let rt = app.state::<Rt>().inner().clone();
+    rt.cancel_sync_round(); // it holds the vault lock the webview's saves need
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut t) = app.state::<Flushed>().0.lock() {
+        *t = Some(tx);
+    }
+    let _ = app.emit("waymark://quit", ());
+    let held = match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(lost) => lost.map(|e| format!("Couldn't save your last typing: {e}")),
+        Err(_) => Some("Waymark couldn't check that your last typing was saved.".into()),
+    };
+    unsaved_before_quit(&rt).or(held)
+}
+
 /// Closing the window quits, so it first asks when something couldn't be saved.
 fn close_when_saved<R: Runtime>(window: tauri::Window<R>) {
     static ASKING: AtomicBool = AtomicBool::new(false);
@@ -58,8 +86,7 @@ fn close_when_saved<R: Runtime>(window: tauri::Window<R>) {
                 eprintln!("waymark: could not close the window: {e}");
             }
         };
-        let rt = window.state::<Rt>().inner().clone();
-        let Some(unsaved) = unsaved_before_quit(&rt) else {
+        let Some(unsaved) = flush_before_quit(window.app_handle()) else {
             return close(&window);
         };
         let ok_cancel = MessageDialogButtons::OkCancelCustom("Quit Anyway".into(), "Cancel".into());
@@ -151,7 +178,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
             })
             .build(),
     );
-    let b = b.setup(move |app| {
+    let b = b.manage(Flushed::default()).setup(move |app| {
         app.state::<Rt>().start();
         Ok(())
     });
@@ -165,6 +192,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     b.invoke_handler(tauri::generate_handler![
         commands::add_image,
         save_status,
+        quit_ready,
         vault_problems,
         export::export_markdown,
         export::export_status,
@@ -223,11 +251,35 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     ])
 }
 
+/// The default menu, with a Quit item of our own.
+#[cfg(target_os = "macos")]
+fn quit_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(first)) = menu.items()?.first() {
+        first.remove_at(first.items()?.len() - 1)?; // Quit is last
+        let quit = MenuItem::with_id(app, "quit", "Quit Waymark", true, Some("Cmd+Q"))?;
+        first.append(&quit)?;
+    }
+    Ok(menu)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let b = tauri::Builder::default();
+    // The default Quit item ends the process without asking any window, so Cmd+Q closes it.
+    #[cfg(target_os = "macos")]
+    let b = b.menu(quit_menu).on_menu_event(|app, e| {
+        if e.id() == "quit" {
+            match app.get_webview_window("main") {
+                Some(w) => drop(w.close()),
+                None => app.exit(0),
+            }
+        }
+    });
     // WAYMARK_DATA_DIR points the app at another vault folder (testing, or a second library).
     let app = builder(
-        tauri::Builder::default()
+        b
             // A second launch focuses the open window instead of fighting over the vault.
             .plugin(tauri_plugin_single_instance::init(|app, _, _| {
                 show_main(app)

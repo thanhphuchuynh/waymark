@@ -380,6 +380,27 @@ mod tests {
         assert!(note(v(), id).is_ok());
     }
 
+    #[test]
+    fn quitting_waits_for_the_webview_to_send_what_it_holds() {
+        use tauri::Listener;
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::builder(tauri::test::mock_builder(), Some(dir.path().into()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let answer = |lost: Option<&'static str>| {
+            let handle = app.handle().clone();
+            app.once("waymark://quit", move |_| {
+                crate::quit_ready(handle.state(), lost.map(String::from))
+            });
+            crate::flush_before_quit(app.handle())
+        };
+        assert_eq!(answer(None), None);
+        assert_eq!(
+            answer(Some("locked")).unwrap(),
+            "Couldn't save your last typing: locked"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn quitting_reports_what_could_not_be_saved() {
