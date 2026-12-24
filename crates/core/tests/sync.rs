@@ -861,3 +861,25 @@ fn both_devices_snooze() {
     assert_eq!(snooze.r#gen, g);
     assert!([9_000, 12_000].contains(&snooze.until), "{snooze:?}");
 }
+
+#[test]
+fn clear_vs_set_merges_whole() {
+    let mut t = two();
+    let (id, _) = shared_reminder(&mut t);
+    t.a.clear_reminder(&id).unwrap();
+    let new = t.b.set_reminder(
+        &id,
+        "2027-01-07T09:00",
+        "Europe/Berlin",
+        Repeat::Weekly,
+        Some("new"),
+    );
+    let new = new.unwrap().reminder.unwrap();
+    both(&mut t);
+    // `reminder_state` also asserts that both devices ended the same.
+    let merged = reminder_state(&t, &id).map(|s| s.reminder);
+    assert!(
+        merged.is_none() || merged.as_ref() == Some(&new),
+        "a mix: {merged:?}"
+    );
+}
