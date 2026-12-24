@@ -43,6 +43,9 @@ struct ReviewSheet: View {
             }
             .frame(minHeight: 160, maxHeight: 420)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+            ForEach(Array(review.metaChanges.enumerated()), id: \.offset) { _, change in
+                Label(metaChangeLine(change), systemImage: "calendar.badge.clock").font(.callout)
+            }
             if review.undo == .userEditedSince {
                 Text(undoRefused).font(.callout).foregroundStyle(.secondary)
             }

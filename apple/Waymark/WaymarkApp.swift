@@ -17,8 +17,14 @@ import WaymarkKit
     return ImportModel(library: library)
 }
 
-/// The app's one vault, shared by every window.
-@MainActor let library = Library()
+/// The app's one vault, shared by every window. A DEBUG build given `-fakeNotifications` schedules
+/// into memory, never the real notification center.
+@MainActor let library: Library = {
+    #if DEBUG
+    if CommandLine.arguments.contains("-fakeNotifications") { return Library(notifications: FakeNotificationCenter(auth: .allowed)) }
+    #endif
+    return Library()
+}()
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -28,9 +34,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-fakeRecorder") { useFakeRecorder() }
         #endif
         library.recorder.onStoppedUnexpectedly = Self.tellIfAway
+        // Before launching ends: a notification button that launched Waymark comes to it.
+        library.reminders.start()
         Task {
             await library.open(dataDir: dir, keychain: keychain)
+            await library.reminders.summarizeMissed()   // looks at the center again, then sums up what was missed
             await library.mediaText.backfill()  // images imported or synced without text
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                guard [.ready, .firstLaunch].contains(library.phase) else { return }   // the vault isn't open
+                await library.refresh()   // the day may have changed while asleep
+                await library.reminders.summarizeMissed()
+            }
         }
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
         SpotlightService.start()

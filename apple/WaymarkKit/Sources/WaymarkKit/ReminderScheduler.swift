@@ -139,7 +139,8 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
     public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let s = Self.scheduled(response.notification.request)
         let id = response.actionIdentifier
-        guard id != UNNotificationDismissActionIdentifier else { return }
+        // The app's other notifications (a recording that stopped) aren't reminders.
+        guard id != UNNotificationDismissActionIdentifier, s.id.hasPrefix("reminder.") || s.id == summaryId else { return }
         let action = id == UNNotificationDefaultActionIdentifier ? .open : ReminderAction(rawValue: id) ?? .open
         await lock.withLock { handler }?(action, s.noteId, s.key)
     }
@@ -234,7 +235,7 @@ public final class ReminderScheduler {
     /// down banners for occurrences that no longer apply (Done elsewhere, trashed, edited).
     /// One pass at a time: a call during a pass waits for one more pass over the newest notes.
     public func reconcile() async {
-        guard started, let lib = library else { return }
+        guard started, let lib = library, lib.isOpen else { return }
         // Typing refreshes with no reminder change don't restart the pass under way.
         if running == nil || force || marks(live(lib)) != passMarks { dirty = true }
         if let running { await running.value; return }
@@ -336,7 +337,7 @@ public final class ReminderScheduler {
 
     /// At launch and on wake: one notification for overdue occurrences nobody was shown yet.
     public func summarizeMissed() async {
-        guard started, let lib = library else { return }
+        guard started, let lib = library, lib.isOpen else { return }   // no notes yet: nothing to sum up, nothing to forget
         // Launch, wake or foreground: look at the center again (permission may have changed).
         force = true
         await reconcile()
@@ -367,8 +368,12 @@ public final class ReminderScheduler {
         return ok
     }
 
+    /// Buttons pressed before the vault opened (the press launched the app): applied once it opens.
+    private var queued: [(ReminderAction, String, String)] = []
+
     public func handle(_ action: ReminderAction, noteId: String, key: String) async {
         guard let lib = library else { return }
+        guard lib.isOpen else { queued.append((action, noteId, key)); return }
         let now = Date.now
         switch action {
         case .open:
@@ -380,6 +385,14 @@ public final class ReminderScheduler {
             let cal = Calendar.current
             let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now))!
             await lib.snooze(id: noteId, until: cal.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow)!)
+        }
+    }
+
+    /// The vault is open: what was pressed before it, in order.
+    func applyQueued() async {
+        while !queued.isEmpty {
+            let (a, id, key) = queued.removeFirst()
+            await handle(a, noteId: id, key: key)
         }
     }
 }

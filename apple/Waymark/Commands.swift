@@ -31,6 +31,11 @@ struct WaymarkCommands: Commands {
             }
             .disabled(note == nil)
             if let browser { MoveMenu(browser: browser).disabled(note == nil) }
+            // A trashed note never has a reminder or a due date.
+            Button("Remind Me…") { if let note { browser?.metaSheet = .reminder(note.id) } }
+                .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(note == nil || note?.trashed == true)
+            Button("Due Date…") { if let note { browser?.metaSheet = .due(note.id) } }
+                .keyboardShortcut("d", modifiers: [.command, .shift, .option]).disabled(note == nil || note?.trashed == true)
             Button(note?.pinned == true ? "Unpin" : "Pin") { Task { await browser?.setPinned(!(note?.pinned ?? false)) } }
                 .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(note == nil)
             if library.recorder.state == .recording {
@@ -69,6 +74,7 @@ struct WaymarkCommands: Commands {
                     Text("Date Edited").tag(NoteSort.edited)
                     Text("Date Created").tag(NoteSort.created)
                     Text("Title").tag(NoteSort.title)
+                    Text("Due Date").tag(NoteSort.due)
                 }
             }
         }

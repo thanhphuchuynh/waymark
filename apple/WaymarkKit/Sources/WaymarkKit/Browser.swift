@@ -37,6 +37,8 @@ public final class Browser {
     public var showingChanges = false
     /// The Mac's import sheet (File › Import…).
     public var showingImport = false
+    /// The reminder or due date panel, for the note it names.
+    public var metaSheet: MetaSheet?
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -343,4 +345,10 @@ public final class Browser {
         await selectNote(nil)
     }
     public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+}
+
+public enum MetaSheet: Hashable, Identifiable, Sendable {
+    case reminder(String), due(String)
+    public var id: Self { self }
+    public var noteId: String { switch self { case .reminder(let id), .due(let id): id } }
 }

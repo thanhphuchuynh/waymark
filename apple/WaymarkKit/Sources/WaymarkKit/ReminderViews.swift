@@ -157,21 +157,33 @@ public struct ReminderForm: View {
 /// The due date panel: a date, "Remind me at 09:00 that day", and Remove Due Date.
 public struct DueForm: View {
     let hasDue: Bool
-    let onSet: (DateComponents, Bool) -> Void
+    let reminder: Reminder?
+    let onSet: (DateComponents, Bool?) -> Void
     let onRemove: () -> Void
     let onCancel: () -> Void
     @State private var date: Date
     @State private var remind: Bool
 
-    /// `handSetReminder`: the note has a reminder not made from the due date, so the toggle starts off.
-    public init(due: String?, handSetReminder: Bool,
-                onSet: @escaping (DateComponents, Bool) -> Void, onRemove: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    /// `reminder`: the note's. A hand-set one (not made from the due date) starts the toggle off.
+    /// `onSet` gets the `remind` for `Library.setDue`.
+    public init(due: String?, reminder: Reminder?,
+                onSet: @escaping (DateComponents, Bool?) -> Void, onRemove: @escaping () -> Void, onCancel: @escaping () -> Void) {
         hasDue = due != nil
+        self.reminder = reminder
         self.onSet = onSet; self.onRemove = onRemove; self.onCancel = onCancel
         let parts = due?.split(separator: "-").compactMap { Int($0) } ?? []
         let given = parts.count == 3 ? Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) : nil
         _date = State(initialValue: given ?? .now)
-        _remind = State(initialValue: !handSetReminder)
+        _remind = State(initialValue: Self.toggleStartsOn(reminder))
+    }
+
+    static func toggleStartsOn(_ r: Reminder?) -> Bool { r?.fromDue ?? true }
+
+    /// nil for a toggle left as it was, so re-saving keeps the reminder (and what's Done) as it is;
+    /// true when it's on with no reminder from the due date to keep.
+    static func remindChoice(toggle: Bool, reminder: Reminder?) -> Bool? {
+        if toggle != toggleStartsOn(reminder) { return toggle }
+        return toggle && reminder?.fromDue != true ? true : nil
     }
 
     public var body: some View {
@@ -182,8 +194,11 @@ public struct DueForm: View {
                 if hasDue { Button("Remove Due Date", role: .destructive, action: onRemove) }
                 Spacer()
                 Button("Cancel", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-                Button("Set Due Date") { onSet(Calendar.current.dateComponents([.year, .month, .day], from: date), remind) }
-                    .keyboardShortcut(.defaultAction)
+                Button("Set Due Date") {
+                    onSet(Calendar.current.dateComponents([.year, .month, .day], from: date),
+                          Self.remindChoice(toggle: remind, reminder: reminder))
+                }
+                .keyboardShortcut(.defaultAction)
             }
         }
     }

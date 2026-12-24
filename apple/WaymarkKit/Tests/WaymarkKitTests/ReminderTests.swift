@@ -406,4 +406,70 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         await late?.value
         #expect(center.requests["reminder.\(id)"] == nil)
     }
+
+    // MARK: Mac app
+
+    @Test func dueFormLeavesAnUnchangedToggleAlone() async throws {
+        let made = Reminder(gen: "g", at: "2026-12-26T09:00", zone: "UTC", repeat: .none, message: nil, fromDue: true)
+        let hand = Reminder(gen: "h", at: "2026-12-26T18:00", zone: "UTC", repeat: .none, message: nil, fromDue: false)
+        #expect(DueForm.remindChoice(toggle: true, reminder: made) == nil)   // re-saved: keeps it, and its Done
+        #expect(DueForm.remindChoice(toggle: false, reminder: made) == false)
+        #expect(DueForm.remindChoice(toggle: true, reminder: nil) == true)   // nothing to keep: the toggle makes it
+        #expect(DueForm.remindChoice(toggle: false, reminder: hand) == nil)
+        #expect(DueForm.remindChoice(toggle: true, reminder: hand) == true)
+
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Due yesterday")
+        let yesterday = Calendar.current.dateComponents([.year, .month, .day], from: .now.addingTimeInterval(-86400))
+        await lib.setDue(id: id, date: yesterday, remind: DueForm.remindChoice(toggle: true, reminder: nil))
+        let key = try #require(summary(lib, id)?.reminder?.dueKey)
+        await lib.markDone(id: id, key: key)
+        #expect(summary(lib, id)?.reminder == nil)
+        // The panel opened again and saved as it was: the Done occurrence stays Done.
+        let r = try #require(summary(lib, id)?.meta.reminder)
+        await lib.setDue(id: id, date: yesterday, remind: DueForm.remindChoice(toggle: true, reminder: r))
+        #expect(summary(lib, id)?.reminder == nil)
+        #expect(summary(lib, id)?.meta.reminder?.gen == r.gen)
+    }
+
+    @Test func actionBeforeTheVaultOpensIsKept() async throws {
+        let dir = tempVault()
+        var first: Library? = await reminderLibrary(dir: dir)
+        let id = try await note(first!, "Done from the banner")
+        await first!.setReminder(id: id, at: minutes(-5), repeat: .none, message: nil)
+        let key = try #require(summary(first!, id)?.reminder?.dueKey)
+        first!.shutdown()
+        first = nil
+
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!, notifications: center)
+        lib.reminders.start()
+        await center.respond(.done, noteId: id, key: key)   // the app was launched by the button
+        await lib.open(dataDir: dir, keychain: false)
+        #expect(summary(lib, id) != nil)
+        #expect(summary(lib, id)?.reminder == nil)
+    }
+
+    @Test func wakeBeforeTheVaultOpensForgetsNothing() async throws {
+        let dir = tempVault()
+        let defaults = UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!
+        var first: Library? = await reminderLibrary(dir: dir, defaults: defaults)
+        let id = try await note(first!, "Missed")
+        await first!.setReminder(id: id, at: minutes(-5), repeat: .none, message: nil)
+        await first!.reminders.summarizeMissed()
+        first!.shutdown()
+        first = nil
+
+        let center = FakeNotificationCenter(auth: .allowed)
+        try await center.add(ReminderRequest(id: "reminder.other", noteId: "other", key: "k", fireAt: minutes(60),
+                                             title: "", subtitle: "", body: ""))
+        let lib = Library(defaults: defaults, notifications: center)
+        lib.reminders.start()
+        await lib.reminders.summarizeMissed()   // the Mac woke before the vault opened
+        #expect(center.requests["reminder.other"] != nil && center.calls == 0)
+        await lib.open(dataDir: dir, keychain: false)
+        await lib.reminders.summarizeMissed()
+        #expect(center.added.allSatisfy { $0.id != "reminders.overdue" })
+    }
 }

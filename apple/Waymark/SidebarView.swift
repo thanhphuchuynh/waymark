@@ -15,6 +15,11 @@ struct SidebarView: View {
                 row(.inbox, "Inbox", "tray").noteDrop(.inbox, browser)
                 Label { Text("Edited by agents") } icon: { Image(systemName: "sparkle").foregroundStyle(Accent.current) }
                     .badge(library.count(.agents)).tag(SidebarItem.agents)
+                let reminders = library.reminderBadge
+                Label { Text("Reminders") } icon: { Image(systemName: "alarm").foregroundStyle(.secondary) }
+                    .badge(reminders.count)
+                    .badgeProminence(reminders.overdue ? .increased : .standard)   // red when anything is overdue
+                    .tag(SidebarItem.reminders)
             }
             Section {
                 OutlineGroup(library.notebooks, children: \.childList) { book in

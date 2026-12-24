@@ -15,9 +15,12 @@ struct NoteListView: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange).selectionDisabled()
             }
-            ForEach(notes, id: \.meta.id) { n in
-                NoteRow(note: n).tag(n.meta.id).contextMenu { menu(n.meta) }
-                    .draggable(n.meta.id)
+            ForEach(Array(groups(notes).enumerated()), id: \.offset) { _, group in
+                if let title = group.title {
+                    Section(title) { rows(group.notes) }
+                } else {
+                    rows(group.notes)
+                }
             }
         }
         .overlay {
@@ -48,8 +51,10 @@ struct NoteListView: View {
                         Text("Date Edited").tag(NoteSort.edited)
                         Text("Date Created").tag(NoteSort.created)
                         Text("Title").tag(NoteSort.title)
+                        Text("Due Date").tag(NoteSort.due)
                     }
                     .pickerStyle(.inline)
+                    if case .status = browser.selection { Toggle("Group by Due Date", isOn: $browser.groupByDue) }
                 } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
                 .help("Sort notes")
                 if browser.selection == .trash {
@@ -63,10 +68,45 @@ struct NoteListView: View {
         }
     }
 
-    @ViewBuilder private func menu(_ m: NoteMeta) -> some View {
+    /// The Reminders list in its groups; a status list by due date when asked; search results as ranked.
+    private func groups(_ notes: [NoteSummary]) -> [(title: String?, notes: [NoteSummary])] {
+        guard browser.query.trimmingCharacters(in: .whitespaces).isEmpty else { return [(nil, notes)] }
+        if browser.selection == .reminders { return library.reminderGroups().map { (reminderGroupTitle($0.0), $0.1) } }
+        if case .status = browser.selection, browser.groupByDue { return dueSections(notes).map { (dueGroupTitle($0.0), $0.1) } }
+        return [(nil, notes)]
+    }
+
+    private func rows(_ notes: [NoteSummary]) -> some View {
+        ForEach(notes, id: \.meta.id) { n in
+            NoteRow(note: n, showNotebook: browser.selection == .reminders).tag(n.meta.id).contextMenu { menu(n) }
+                .draggable(n.meta.id)
+        }
+    }
+
+    @ViewBuilder private func menu(_ n: NoteSummary) -> some View {
+        let m = n.meta
         if m.trashed {
             Button("Restore") { Task { await browser.selectNote(m.id); await browser.restore() } }
         } else {
+            if browser.selection == .reminders, let v = n.reminder {
+                let act = { (a: ReminderAction) in
+                    // Upcoming rows too: Done and Snooze go to the next occurrence.
+                    _ = Task { await library.reminders.handle(a, noteId: m.id, key: v.dueKey ?? v.nextKey ?? "") }
+                }
+                Button("Done") { act(.done) }
+                Menu("Snooze") {
+                    Button("10 Minutes") { act(.snooze10) }
+                    Button("1 Hour") { act(.snooze60) }
+                    Button("Tomorrow 09:00") { act(.tomorrow9) }
+                }
+                Button("Edit Reminder…") { browser.metaSheet = .reminder(m.id) }
+                Button("Remove Reminder") { Task { await library.clearReminder(id: m.id) } }
+                Divider()
+            } else {
+                Button("Remind Me…") { browser.metaSheet = .reminder(m.id) }
+            }
+            Button("Due Date…") { browser.metaSheet = .due(m.id) }
+            Divider()
             Button(m.pinned ? "Unpin" : "Pin") { Task { await browser.selectNote(m.id); await browser.setPinned(!m.pinned) } }
             Button("Move to Trash") { Task { await browser.selectNote(m.id); await browser.trash() } }
         }
@@ -75,6 +115,7 @@ struct NoteListView: View {
 
 struct NoteRow: View {
     let note: NoteSummary
+    var showNotebook = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -98,8 +139,15 @@ struct NoteRow: View {
                 if let s = note.meta.status { Circle().fill(s.color).frame(width: 6, height: 6).accessibilityLabel(s.label) }
                 ForEach(note.meta.tags.prefix(3), id: \.self) { Text("#\($0)") }
                 if note.meta.agent { AgentMark(label: true) }
+                if showNotebook { Text(notebookName(note.meta.notebookId, in: library.notebooks) ?? "Inbox") }
             }
             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if note.reminder != nil || note.meta.due != nil {
+                HStack(spacing: 4) {
+                    if note.reminder != nil { ReminderChip(note: note) }
+                    DueChip(note: note)
+                }
+            }
         }
         .padding(.vertical, 3)
     }

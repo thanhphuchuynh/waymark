@@ -52,7 +52,14 @@ struct MainView: View {
                 Task { await browser.selectNote(first) }
             }
         }
+        // The missed-reminders notification was opened.
+        .onChange(of: library.openReminders, initial: true) { _, open in
+            guard open else { return }
+            library.openReminders = false
+            Task { await browser.select(.reminders) }
+        }
         .sheet(isPresented: $browser.showingImport) { ImportWindow(browser: browser) }
+        .sheet(item: $browser.metaSheet) { MetaSheetView(sheet: $0) }
         .sheet(isPresented: Binding(get: { library.sync?.folder != nil && library.sync?.locked == true && !dismissedUnlock },
                                     set: { if !$0 { dismissedUnlock = true } })) {
             UnlockView(folder: library.sync?.folder ?? "")

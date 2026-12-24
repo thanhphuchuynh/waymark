@@ -104,7 +104,10 @@ public final class Library {
         store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
         await sendTimeZone()
         await refresh()
+        await reminders.applyQueued()
     }
+
+    var isOpen: Bool { store != nil }
 
     /// Opens the vault again with new options, keeping the phase: the iPhone saves a new device
     /// name just before signing in, and the runtime reads it only when the vault opens.
