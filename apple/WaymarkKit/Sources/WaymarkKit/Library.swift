@@ -108,13 +108,31 @@ public final class Library {
         do {
             try await load(dataDir, keychain, options)
             // Only here, not on `reopen`: a recording may be under way by then.
-            if let store, await store.recoverRecordings() > 0 { await refresh() }
+            await recoverRecordings()
             let empty = allNotes.isEmpty && notebooks.isEmpty
             phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
         } catch WaymarkError.VaultInUse {
             phase = .vaultInUse
         } catch {
             phase = .failed(String(describing: error))
+        }
+    }
+
+    /// Launch: recordings left in progress become notes (see `VaultStore.recoverRecordings`).
+    func recoverRecordings() async {
+        if let store, await store.recoverRecordings() > 0 { await refresh() }
+    }
+
+    /// Unlocked: recordings that waited for a locked note's key go into it.
+    func recoverLockedRecordings() async {
+        await drain()
+        guard let store else { return }
+        let added = await store.attachLockedRecordings(except: recorder.recorder.inUse)
+        guard !added.isEmpty else { return }
+        await refresh()
+        for (id, hash) in added {
+            await noteReplaced(id)
+            await mediaText.enqueue(noteId: id, hash: hash, kind: .audio)
         }
     }
 

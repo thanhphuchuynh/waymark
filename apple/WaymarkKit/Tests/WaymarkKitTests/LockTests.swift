@@ -256,4 +256,54 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         await b.flush()
         #expect(try await body(lib, id) == "secret words, typed late")
     }
+
+    private func files(_ dir: URL) -> [URL] {
+        FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+    }
+
+    private func inProgress(_ dir: URL) -> [String] {
+        files(dir).filter { $0.deletingLastPathComponent().lastPathComponent == "recordings-in-progress" }.map(\.pathExtension).sorted()
+    }
+
+    private func plainAudio(_ dir: URL) -> [URL] {
+        files(dir).filter { $0.pathExtension == "m4a" && $0.deletingLastPathComponent().lastPathComponent == "images" }
+    }
+
+    @Test func aLockArrivingOnAKeylessDeviceKeepsTheRecordingPendingUntilUnlock() async throws {
+        let dir = tempVault()
+        let (lib, _, id) = try await recording(dir)
+        // As a sync round leaves it: the note locked, no key here.
+        _ = try await lib.runNetwork { try $0.lockNote(id: id) }
+        try await lib.run { try $0.lockNow() }
+        await lib.refresh()
+
+        await lib.recorder.stop()
+        #expect(lib.allNotes.map(\.meta.id) == [id] && plainAudio(dir).isEmpty)
+        #expect(inProgress(dir) == ["caf", "m4a", "note"])
+        #expect(lib.recorder.error?.contains("unlock") == true)
+
+        try await lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: nil))
+        await lib.recoverRecordings()   // the next launch
+        #expect(lib.allNotes.map(\.meta.id) == [id] && plainAudio(dir).isEmpty)
+        #expect(inProgress(dir) == ["caf", "m4a", "note"])
+
+        try await lib.unlock(password: password)
+        #expect(inProgress(dir).isEmpty)
+        try await expectSealedRecording(lib, dir, id)
+        #expect(plainAudio(dir).isEmpty)
+    }
+
+    /// Unlocking while another note is being recorded leaves that recording alone.
+    @Test func unlockLeavesTheRecordingUnderWayAlone() async throws {
+        let dir = tempVault()
+        let (lib, _, id) = try await recording(dir)
+        _ = try await lib.runNetwork { try $0.lockNote(id: id) }
+        try await lib.run { try $0.lockNow() }
+        await lib.refresh()
+        try await lib.unlock(password: password)
+        #expect(lib.recorder.state == .recording && inProgress(dir) == ["caf", "m4a", "note"])
+        await lib.recorder.stop()
+        #expect(inProgress(dir).isEmpty && lib.recorder.error == nil)
+        try await expectSealedRecording(lib, dir, id)
+    }
 }

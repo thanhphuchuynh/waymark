@@ -21,7 +21,11 @@ extension AudioInput {
     }
 }
 
-public enum RecorderError: Error { case noMicrophone, notRecording }
+public enum RecorderError: Error {
+    case noMicrophone, notRecording
+    /// The note was locked while recording: the files are kept, and only recovery may add them.
+    case noteLocked
+}
 
 /// The microphone (only ever started by the user pressing Record).
 public final class MicrophoneInput: AudioInput {
@@ -145,6 +149,8 @@ public final class Recorder: ObservableObject {
     private var session: (input: AudioInput, sink: Sink, deliver: @Sendable (AVAudioPCMBuffer) -> Void,
                           noteId: String, title: String, partials: Task<Void, Never>?)?
     private var restarting: Task<Void, Never>?
+    /// The files of the recording under way or being saved: recovery leaves them alone.
+    var inUse: String?
     /// A call holds the microphone: no restarts until it ends (they'd fail and end the recording).
     var suspended = false {
         didSet { if suspended { restarting?.cancel(); restarting = nil } }
@@ -173,7 +179,9 @@ public final class Recorder: ObservableObject {
             let dir = Self.folder(dataDir)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let input = makeInput()
-            let sink = try Sink(base: dir.appending(path: UUID().uuidString), format: input.format(), live: live)
+            let base = dir.appending(path: UUID().uuidString)
+            let sink = try Sink(base: base, format: input.format(), live: live)
+            inUse = base.lastPathComponent
             let deliver: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] b in
                 guard let (level, seconds) = sink.write(b) else { return }
                 Task { @MainActor in
@@ -183,6 +191,8 @@ public final class Recorder: ObservableObject {
             }
             input.onChange = { [weak self] in Task { @MainActor in self?.restartInput() } }
             do {
+                // Whose it is, should the app quit, or the note lock, before it is stored.
+                try Data(noteId.utf8).write(to: base.appendingPathExtension("note"), options: .atomic)
                 try input.start(deliver)
             } catch {
                 _ = sink.close()
@@ -218,8 +228,9 @@ public final class Recorder: ObservableObject {
     }
 
     /// Stops, stores the audio (and its transcript, under the note), and removes the files.
-    /// On a failure the files stay for recovery at the next launch.
-    public func stop(keepTranscript: Bool = true) async throws -> RecordingResult {
+    /// On a failure the files stay for recovery at the next launch. With `keepFiles` they stay
+    /// until `removeFiles`, for a caller that still has to put the card in the note.
+    public func stop(keepTranscript: Bool = true, keepFiles: Bool = false) async throws -> RecordingResult {
         guard let s = session else { throw RecorderError.notRecording }
         session = nil
         suspended = false
@@ -233,16 +244,26 @@ public final class Recorder: ObservableObject {
         s.partials?.cancel()
         (isRecording, level) = (false, 0)
 
-        let bytes = try Data(contentsOf: m4a)
         let noteId = s.noteId
+        if try await library.run({ try $0.isLocked(noteId) }) { throw RecorderError.noteLocked }
+        let bytes = try Data(contentsOf: m4a)
         // For the note: one locked since Record (by sync) gets the file sealed.
         let hash = try await library.run { try $0.addMediaFor(noteId: noteId, bytes: bytes).hash }
         if let transcript {
             // A trashed note or a failed write: the queue transcribes it again later.
             try? await library.run { try $0.setMediaText(noteId: noteId, hash: hash, text: transcript) }
         }
-        s.sink.remove()
+        if !keepFiles { s.sink.remove() }
         return RecordingResult(hash: hash, transcript: transcript, title: s.title)
+    }
+
+    func removeFiles() {
+        guard let inUse, let dataDir = library.dataDir else { return }
+        Self.remove(Self.folder(dataDir).appending(path: inUse))
+    }
+
+    nonisolated static func remove(_ base: URL) {
+        for ext in ["m4a", "caf", "note"] { try? FileManager.default.removeItem(at: base.appendingPathExtension(ext)) }
     }
 
     /// `source` (any format AVAudioFile reads) as AAC in M4A, mono, 64 kbps.
@@ -321,10 +342,7 @@ private final class Sink: @unchecked Sendable {
         }
     }
 
-    func remove() {
-        try? FileManager.default.removeItem(at: m4aURL)
-        try? FileManager.default.removeItem(at: backupURL)
-    }
+    func remove() { Recorder.remove(base) }
 }
 
 /// RMS on a −50…0 dB scale, as 0…1.

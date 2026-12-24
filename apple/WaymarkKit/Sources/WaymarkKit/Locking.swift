@@ -107,12 +107,14 @@ extension Library {
         try await run { try $0.unlock(password: password) }
         await refresh()
         await saveKeys()
+        await recoverLockedRecordings()
     }
 
     public func unlock(recoveryKey: String) async throws {
         try await run { try $0.unlockRecovery(key: recoveryKey) }
         await refresh()
         await saveKeys()
+        await recoverLockedRecordings()
     }
 
     /// Touch ID / Face ID. False, without a prompt, when it is off, missing or nothing is saved.
@@ -133,6 +135,7 @@ extension Library {
             }
         }
         await refresh()
+        if opened { await recoverLockedRecordings() }
         return opened
     }
 
