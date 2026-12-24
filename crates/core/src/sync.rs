@@ -86,6 +86,9 @@ pub struct SyncState {
     /// Last image clean-up (Unix ms).
     #[serde(default)]
     pub last_gc_ms: i64,
+    /// A note was locked: the next round writes a snapshot, so the plain copy leaves the folder.
+    #[serde(default)]
+    pub snapshot_due: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -305,6 +308,10 @@ impl Vault {
         }
         // ponytail: a 1 s margin covers clock steps between rounds; a persisted outbox would be exact.
         for id in self.index.changed_since(state.last_round_ms - 1000)? {
+            // ponytail: a locked note sends nothing until it gets its own sealed entries (Task 7).
+            if self.workspace.is_locked(&id) {
+                continue;
+            }
             let k = format!("note:{id}");
             let sent = vv_of(&state, &k);
             if let Ok(doc) = self.doc(&id)
@@ -613,7 +620,7 @@ impl Vault {
         } else {
             self.workspace.purged()
         } {
-            if self.store.read_note(&id).is_ok() {
+            if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
                 self.purge_local(&id)?;
             }
         }

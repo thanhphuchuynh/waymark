@@ -54,7 +54,7 @@ fn unclosed_quote_runs_to_end() {
 fn hostile_queries_never_error() {
     let dir = tempfile::tempdir().unwrap();
     let ix = Index::open(&dir.path().join("i.sqlite")).unwrap();
-    ix.upsert(&meta("a", "x"), "some body", "", "", None)
+    ix.upsert(&meta("a", "x"), "some body", "", "", None, None)
         .unwrap();
     for s in [
         r#""unclosed"#,
@@ -84,9 +84,9 @@ fn finds_by_body_tag_and_excludes() {
     let mut a = meta("a", "Sync protocol");
     a.tags = vec!["rust".into()];
     let b = meta("b", "Draft sync idea");
-    ix.upsert(&a, "Each device appends change files", "", "", None)
+    ix.upsert(&a, "Each device appends change files", "", "", None, None)
         .unwrap();
-    ix.upsert(&b, "change files maybe draft", "", "", None)
+    ix.upsert(&b, "change files maybe draft", "", "", None, None)
         .unwrap();
     let ids = |q: &str| {
         ix.search(&parse_query(q), None, 0, "UTC")
@@ -111,7 +111,7 @@ fn list_orders_pinned_first_and_hides_trash() {
     let mut gone = meta("t", "t");
     gone.trashed = true;
     for m in [&old_pinned, &newer, &gone] {
-        ix.upsert(m, "x", "", "", None).unwrap();
+        ix.upsert(m, "x", "", "", None, None).unwrap();
     }
     let live: Vec<_> = ix
         .list(&NoteFilter::default(), None, 0, "UTC")
@@ -271,7 +271,7 @@ fn found_in_is_set_per_hit_when_many_notes_match() {
         };
         let mut m = meta(&format!("n{i}"), "x");
         m.updated_at = i;
-        ix.upsert(&m, body, image, transcript, None).unwrap();
+        ix.upsert(&m, body, image, transcript, None, None).unwrap();
     }
     let hits = ix.search(&parse_query("needle"), None, 0, "UTC").unwrap();
     assert_eq!(hits.len(), 200);
@@ -438,4 +438,60 @@ fn old_index_is_rebuilt_with_reminders() {
 
     let v = clock_vault(dir.path());
     assert_eq!(titles(&v, "remind:any"), ["call"]);
+}
+
+/// A vault with a lock key and one locked note "Quarterly plans" whose body says "zanzibar".
+fn locked_vault(dir: &std::path::Path) -> Vault {
+    let mut v = Vault::open(dir).unwrap();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "Quarterly plans").unwrap();
+    let typed = TextChange {
+        from: 0,
+        to: 0,
+        insert: "zanzibar".into(),
+    };
+    v.apply_edit(&id, &[typed]).unwrap();
+    v.lock_note(&id).unwrap();
+    v
+}
+
+#[test]
+fn locked_body_never_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = locked_vault(dir.path());
+    for _ in 0..2 {
+        assert!(v.search("zanzibar").unwrap().is_empty());
+        let hits = v.search("quarterly").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "Locked");
+        assert!(hits[0].meta.locked);
+        v.lock_now().unwrap();
+    }
+}
+
+#[test]
+fn fts_has_no_locked_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = locked_vault(dir.path());
+    let path = Store::open(dir.path()).unwrap().index_path();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut st = db
+        .prepare("SELECT body || snippet FROM notes_fts, notes USING (id)")
+        .unwrap();
+    let rows: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, ["Locked"]);
+    drop(st);
+    drop(db);
+    drop(v);
+    // Not in the file either, not even in freed pages.
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", path.display())) {
+            assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "index{ext}");
+        }
+    }
 }

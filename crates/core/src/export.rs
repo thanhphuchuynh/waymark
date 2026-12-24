@@ -141,6 +141,9 @@ impl Vault {
         notes.sort_by(|a, b| (a.meta.created_at, &a.meta.id).cmp(&(b.meta.created_at, &b.meta.id)));
         let res: Result<()> = (|| {
             for s in notes {
+                if s.meta.locked {
+                    continue;
+                }
                 let (meta, body) = self.note(&s.meta.id)?;
                 // Personal never leaves the app, whatever the agents setting says.
                 if self.is_private(&meta) {

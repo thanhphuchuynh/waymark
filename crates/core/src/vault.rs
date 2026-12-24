@@ -5,10 +5,12 @@ use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
     NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
     TagDef, TextChange, WorkspaceDoc, check_local,
-    crypto::Key,
+    crypto::{Key, open, seal},
     due_bucket,
-    images::{references, typed_references},
-    new_id, now_ms, parse_query, reminder_view,
+    images::{MediaKind, references, typed_references},
+    new_id,
+    note::MetaFields,
+    now_ms, parse_query, reminder_view,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -20,7 +22,10 @@ pub struct Vault {
     pub(crate) workspace: WorkspaceDoc,
     pub(crate) notes: HashMap<String, NoteDoc>,
     /// Notes edited in memory but not yet written: typing is applied at once and saved by `flush`.
-    dirty: HashSet<String>,
+    pub(crate) dirty: HashSet<String>,
+    /// Locked notes' unsaved changes, sealed with their lock key, that couldn't be written when
+    /// the vault locked: `flush` moves them to `pending/`, and an unlock merges them back.
+    pub(crate) held_sealed: HashMap<String, Vec<u8>>,
     /// Note files that couldn't be read when the vault was opened (shown to the user).
     unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
@@ -47,7 +52,7 @@ fn open_index(store: &Store) -> Result<Index> {
 
 /// Writes the note's index row, with the text of the images and recordings its body still references.
 // ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
-fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
+pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
     let body = doc.body();
     let (mut image_text, mut transcript) = (vec![], vec![]);
     let mut hashes = references(&body).peekable();
@@ -67,7 +72,33 @@ fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
         &image_text.join("\n"),
         &transcript.join("\n"),
         doc.reminder_state().as_ref(),
+        None,
     )
+}
+
+/// What seals a locked note's snapshot and its pending entries.
+pub(crate) fn locked_aad(id: &str) -> Vec<u8> {
+    format!("waymark locked note {id}").into_bytes()
+}
+
+/// Merges the note's sealed pending entries into `doc`; returns the files merged.
+fn merge_sealed_pending(
+    store: &Store,
+    key: &Key,
+    id: &str,
+    doc: &NoteDoc,
+) -> Result<Vec<std::path::PathBuf>> {
+    let mut merged = vec![];
+    for (kind, path, bytes) in store.pending(id)? {
+        // One that won't open (another key, damaged) waits.
+        if kind == crate::PendingKind::Sealed
+            && let Ok(plain) = open(key, &locked_aad(id), &bytes)
+            && doc.doc().import(&plain).is_ok()
+        {
+            merged.push(path);
+        }
+    }
+    Ok(merged)
 }
 
 fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
@@ -99,9 +130,18 @@ impl Vault {
             now: None,
             unlocked: HashMap::new(),
             last_locked_use: 0,
+            held_sealed: HashMap::new(),
         };
-        let ids = v.store.note_ids()?;
-        if v.index.is_empty()? && !ids.is_empty() {
+        let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
+        let mut ids = v.store.note_ids()?;
+        for id in ids.iter().filter(|id| locked.contains(*id)) {
+            // Finishes a lock cut short after the sealed copy and the record were saved.
+            if v.store.read_locked(id)?.is_some() {
+                v.store.delete_note(id)?;
+            }
+        }
+        ids.retain(|id| !locked.contains(id));
+        if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
         } else {
             v.reconcile_index(&ids)?;
@@ -122,7 +162,61 @@ impl Vault {
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
+        for id in self.workspace.locked_ids() {
+            self.index_locked(&id)?;
+        }
         Ok(())
+    }
+
+    /// A locked note's row: its record's metadata and no text.
+    pub(crate) fn index_locked(&self, id: &str) -> Result<()> {
+        let Some(f) = self.workspace.locked_fields(id) else {
+            return Ok(());
+        };
+        let meta = NoteMeta {
+            locked: true,
+            ..f.meta(id)
+        };
+        let reminder = f.reminder_state();
+        self.index
+            .upsert(&meta, "", "", "", reminder.as_ref(), Some("Locked"))
+    }
+
+    /// A locked note's metadata, from its record.
+    pub(crate) fn locked_meta(&self, id: &str) -> Option<NoteMeta> {
+        let f = self.workspace.locked_fields(id)?;
+        Some(NoteMeta {
+            locked: true,
+            ..f.meta(id)
+        })
+    }
+
+    /// The note's metadata; for a locked note its record's, which needs no key.
+    pub(crate) fn meta_of(&mut self, id: &str) -> Result<NoteMeta> {
+        match self.locked_meta(id) {
+            Some(m) => Ok(m),
+            None => Ok(self.doc(id)?.meta()),
+        }
+    }
+
+    /// Where the note's metadata is edited: its record when locked, else the note.
+    fn fields(&mut self, id: &str) -> Result<MetaFields> {
+        match self.workspace.locked_fields(id) {
+            Some(f) => Ok(f),
+            None => Ok(self.doc(id)?.fields()),
+        }
+    }
+
+    /// Commits and saves what was changed through `fields`.
+    fn save_fields(&mut self, id: &str) -> Result<NoteMeta> {
+        if self.workspace.is_locked(id) {
+            self.workspace.doc().commit();
+            self.save_workspace()?;
+            self.index_locked(id)?;
+            return Ok(self.locked_meta(id).expect("locked"));
+        }
+        self.doc(id)?.doc().commit();
+        self.save(id)
     }
 
     /// Note files that couldn't be read when the vault was opened.
@@ -133,7 +227,8 @@ impl Vault {
     /// Repairs what a crash between a file write and its index update can leave behind.
     fn reconcile_index(&mut self, ids: &[String]) -> Result<()> {
         let (indexed, dirty) = self.index.ids()?;
-        let on_disk: std::collections::HashSet<&String> = ids.iter().collect();
+        let locked = self.workspace.locked_ids();
+        let on_disk: std::collections::HashSet<&String> = ids.iter().chain(&locked).collect();
         for id in indexed.iter().filter(|id| !on_disk.contains(id)) {
             self.index.remove(id)?;
         }
@@ -151,10 +246,52 @@ impl Vault {
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
+        // Always: cheap, and a row left from before the note was locked may hold its text.
+        for id in &locked {
+            self.index_locked(id)?;
+        }
         Ok(())
     }
 
+    /// A locked note's document with its sealed pending entries merged, read with its key.
+    pub(crate) fn read_locked_doc(&self, id: &str) -> Result<NoteDoc> {
+        let key = self.locked_key(id)?;
+        let sealed = self
+            .store
+            .read_locked(id)?
+            .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
+        let doc = NoteDoc::from_snapshot(&open(key, &locked_aad(id), &sealed)?)?;
+        merge_sealed_pending(&self.store, key, id, &doc)?;
+        Ok(doc)
+    }
+
+    /// The key a locked note is sealed with, if it is held.
+    fn locked_key(&self, id: &str) -> Result<&Key> {
+        self.workspace
+            .locked_key_id(id)
+            .and_then(|k| self.key_for(&k))
+            .ok_or_else(|| Error::NoteLocked("the note is locked".into()))
+    }
+
     pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        if self.workspace.is_locked(id) {
+            if !self.notes.contains_key(id) {
+                let doc = self.read_locked_doc(id)?;
+                // Typing that couldn't be saved when the vault locked.
+                if let Some(held) = self.held_sealed.get(id) {
+                    let plain = open(self.locked_key(id)?, &locked_aad(id), held)?;
+                    doc.doc()
+                        .import(&plain)
+                        .map_err(|e| Error::Loro(e.to_string()))?;
+                    self.dirty.insert(id.to_string());
+                }
+                self.notes.insert(id.to_string(), doc);
+            } else {
+                self.locked_key(id)?;
+            }
+            self.touch_unlocked();
+            return Ok(self.notes.get_mut(id).expect("just inserted"));
+        }
         if !self.notes.contains_key(id) {
             let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
             self.notes.insert(id.to_string(), doc);
@@ -166,6 +303,9 @@ impl Vault {
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.remove(id);
+        if self.workspace.is_locked(id) {
+            return self.save_locked(id);
+        }
         let doc = self
             .notes
             .get(id)
@@ -178,8 +318,40 @@ impl Vault {
         Ok(meta)
     }
 
+    /// Seals the snapshot with the note's key; the record (its metadata) goes with the workspace.
+    fn save_locked(&mut self, id: &str) -> Result<NoteMeta> {
+        let key = self.locked_key(id)?;
+        let doc = self
+            .notes
+            .get(id)
+            .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
+        let merged = merge_sealed_pending(&self.store, key, id, doc)?;
+        self.store
+            .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;
+        self.save_workspace()?;
+        for path in merged {
+            let _ = std::fs::remove_file(path); // in the sealed file now; a leftover merges again
+        }
+        self.held_sealed.remove(id);
+        self.index_locked(id)?;
+        Ok(self.locked_meta(id).expect("locked"))
+    }
+
     /// Writes every note edited since the last flush. Called on a timer and at exit.
     pub fn flush(&mut self) -> Result<()> {
+        // Sealed typing held since the vault locked: written as pending, which needs no key.
+        let held: Vec<String> = self.held_sealed.keys().cloned().collect();
+        for id in held {
+            // Still failing: kept, and tried again next time. The other notes are saved anyway.
+            let pending = self.held_sealed[&id].as_slice();
+            if self
+                .store
+                .add_pending(&id, crate::PendingKind::Sealed, pending)
+                .is_ok()
+            {
+                self.held_sealed.remove(&id);
+            }
+        }
         let ids: Vec<String> = self.dirty.iter().cloned().collect();
         for id in ids {
             if let Err(e) = self.save(&id) {
@@ -196,13 +368,19 @@ impl Vault {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || !self.held_sealed.is_empty()
     }
 
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
     fn touch(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.insert(id.to_string());
         self.doc(id)?;
+        if let Some(f) = self.workspace.locked_fields(id) {
+            f.touch(self.clock().0);
+            self.workspace.doc().commit();
+            self.index_locked(id)?;
+            return Ok(self.locked_meta(id).expect("locked"));
+        }
         let doc = &self.notes[id];
         self.index.mark_dirty(id)?;
         index_note(&self.index, doc)?;
@@ -258,8 +436,8 @@ impl Vault {
     }
 
     pub fn note(&mut self, id: &str) -> Result<(NoteMeta, String)> {
-        let doc = self.doc(id)?;
-        Ok((doc.meta(), doc.body()))
+        let body = self.doc(id)?.body();
+        Ok((self.meta_of(id)?, body))
     }
 
     pub fn apply_edit(&mut self, id: &str, changes: &[TextChange]) -> Result<NoteMeta> {
@@ -303,15 +481,17 @@ impl Vault {
         for s in self.listed(&NoteFilter::default(), None)? {
             let note_id = s.meta.id;
             // Read through, not cached: the vault's notes would stay in memory. An unreadable
-            // note is skipped, as at open.
+            // note is skipped, as at open; so is a locked one while its key isn't held.
             let loaded;
             let doc = match self.notes.get(&note_id) {
                 Some(doc) => doc,
-                None => match self
-                    .store
-                    .read_note(&note_id)
-                    .and_then(|b| NoteDoc::from_snapshot(&b))
-                {
+                None => match if s.meta.locked {
+                    self.read_locked_doc(&note_id)
+                } else {
+                    self.store
+                        .read_note(&note_id)
+                        .and_then(|b| NoteDoc::from_snapshot(&b))
+                } {
                     Ok(doc) => {
                         loaded = doc;
                         &loaded
@@ -322,6 +502,10 @@ impl Vault {
             let body = doc.body();
             let mut seen = HashSet::new();
             for (kind, hash) in typed_references(&body) {
+                // A transcriber writes a temporary file: never for a locked recording.
+                if s.meta.locked && kind == MediaKind::Audio {
+                    continue;
+                }
                 if seen.insert(hash) && doc.media_text(hash).is_none() {
                     missing.push(MissingMedia {
                         note_id: note_id.clone(),
@@ -351,8 +535,12 @@ impl Vault {
     }
 
     pub fn set_title(&mut self, id: &str, title: &str) -> Result<NoteMeta> {
-        let doc = self.doc(id)?;
-        doc.set_title(title, now_ms());
+        self.fields(id)?.set_title(title, now_ms());
+        if self.workspace.is_locked(id) {
+            return self.save_fields(id);
+        }
+        // Typed: saved at the next flush, like the body.
+        self.doc(id)?.doc().commit();
         self.touch(id)
     }
 
@@ -389,9 +577,8 @@ impl Vault {
             }
             patch.tags = Some(clean);
         }
-        let doc = self.doc(id)?;
-        doc.patch_meta(&patch, now_ms());
-        self.save(id)
+        self.fields(id)?.patch_meta(&patch, now_ms());
+        self.save_fields(id)
     }
 
     pub fn set_time_zone(&mut self, zone: &str) -> Result<()> {
@@ -412,12 +599,12 @@ impl Vault {
     }
 
     /// A note that may get a reminder or a due date: not one in Trash.
-    fn untrashed_doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
-        let doc = self.doc(id)?;
-        if doc.meta().trashed {
+    fn untrashed_fields(&mut self, id: &str) -> Result<MetaFields> {
+        let f = self.fields(id)?;
+        if f.meta(id).trashed {
             return Err(Error::Invalid("the note is in Trash".into()));
         }
-        Ok(doc)
+        Ok(f)
     }
 
     /// Sets the note's one reminder, replacing any.
@@ -457,55 +644,55 @@ impl Vault {
                 reminder_view(&s, now, &here)?.due_key
             })
             .flatten();
-        let doc = self.untrashed_doc(id)?;
-        doc.set_reminder(Some(&r), now);
+        let f = self.untrashed_fields(id)?;
+        f.set_reminder(Some(&r), now);
         if let Some(key) = past {
-            doc.add_reminder_done(&key);
+            f.add_reminder_done(&key);
         }
-        self.save(id)
+        self.save_fields(id)
     }
 
     pub fn clear_reminder(&mut self, id: &str) -> Result<NoteMeta> {
         let now = self.clock().0;
-        let doc = self.doc(id)?;
-        if doc.meta().reminder.is_none() {
-            return Ok(doc.meta());
+        let f = self.fields(id)?;
+        if f.meta(id).reminder.is_none() {
+            return self.meta_of(id);
         }
-        doc.set_reminder(None, now);
-        self.save(id)
+        f.set_reminder(None, now);
+        self.save_fields(id)
     }
 
     /// Marks an occurrence Done; a key from before the reminder's last edit does nothing.
     pub fn mark_reminder_done(&mut self, id: &str, key: &str) -> Result<NoteMeta> {
-        let doc = self.doc(id)?;
-        let applies = doc.reminder_state().is_some_and(|s| {
+        let f = self.fields(id)?;
+        let applies = f.reminder_state().is_some_and(|s| {
             key.split_once('/')
                 .is_some_and(|(r#gen, _)| r#gen == s.reminder.r#gen)
                 && !s.done.iter().any(|k| k == key)
         });
         if !applies {
-            return Ok(doc.meta());
+            return self.meta_of(id);
         }
-        doc.add_reminder_done(key);
+        f.add_reminder_done(key);
         // `updated_at` stays, so sync has to be told separately that there's something to send.
         self.index.mark_unsent(id)?;
-        self.save(id)
+        self.save_fields(id)
     }
 
     /// Moves the due occurrence, or else the next one, to `until` (earlier or later).
     pub fn snooze_reminder(&mut self, id: &str, until: i64) -> Result<NoteMeta> {
         let (now, zone) = self.clock();
-        let doc = self.doc(id)?;
-        let target = doc.reminder_state().and_then(|s| {
+        let f = self.fields(id)?;
+        let target = f.reminder_state().and_then(|s| {
             let view = reminder_view(&s, now, &zone)?;
             Some((s.reminder.r#gen, view.due_key.or(view.next_key)?))
         });
         let Some((r#gen, key)) = target else {
-            return Ok(doc.meta());
+            return self.meta_of(id);
         };
-        doc.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
+        f.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
         self.index.mark_unsent(id)?;
-        self.save(id)
+        self.save_fields(id)
     }
 
     /// The next occurrences of live notes' reminders as (note id, ms, key), soonest first:
@@ -532,8 +719,8 @@ impl Vault {
         if let Some(d) = due.filter(|d| due_bucket(d, now, &zone).is_none()) {
             return Err(Error::Invalid(format!("`{d}` is not a YYYY-MM-DD date")));
         }
-        let doc = self.untrashed_doc(id)?;
-        let meta = doc.meta();
+        let f = self.untrashed_fields(id)?;
+        let meta = f.meta(id);
         let made = meta.reminder.filter(|r| r.from_due);
         let at = due.map(|d| format!("{d}T09:00"));
         // `Some(None)` removes the reminder, `None` leaves it.
@@ -557,40 +744,40 @@ impl Vault {
             }),
         };
         if let Some(r) = change {
-            doc.set_reminder(r.as_ref(), now);
+            f.set_reminder(r.as_ref(), now);
         }
-        doc.set_due(due, now);
-        self.save(id)
+        f.set_due(due, now);
+        self.save_fields(id)
     }
 
     /// A note's reminder doesn't go to Trash with it.
     pub fn trash_note(&mut self, id: &str) -> Result<NoteMeta> {
         let now = self.clock().0;
-        let meta = self.doc(id)?.meta();
+        let meta = self.meta_of(id)?;
         let private = self.is_private(&meta);
-        let doc = self.doc(id)?;
+        let f = self.fields(id)?;
         if private {
-            doc.set_personal_trash(true);
+            f.set_personal_trash(true);
         }
-        doc.set_reminder(None, now);
-        doc.set_reminder_snooze(None);
-        doc.set_trashed(true, now);
-        self.save(id)
+        f.set_reminder(None, now);
+        f.set_reminder_snooze(None);
+        f.set_trashed(true, now);
+        self.save_fields(id)
     }
 
     /// Restores from Trash; a note whose notebook is gone comes back with no notebook, or in
     /// the Personal notebook if it was Personal.
     pub fn restore_note(&mut self, id: &str) -> Result<NoteMeta> {
-        let meta = self.doc(id)?.meta();
+        let meta = self.meta_of(id)?;
         let orphan = matches!(&meta.notebook_id, Some(nb) if !self.workspace.exists(nb));
         let home = match orphan && meta.personal_trash {
             true => Some(self.personal_home()?),
             false => None,
         };
         let now = now_ms();
-        let doc = self.doc(id)?;
+        let f = self.fields(id)?;
         if orphan {
-            doc.patch_meta(
+            f.patch_meta(
                 &MetaPatch {
                     notebook_id: Some(home),
                     ..Default::default()
@@ -598,9 +785,9 @@ impl Vault {
                 now,
             );
         }
-        doc.set_personal_trash(false);
-        doc.set_trashed(false, now);
-        self.save(id)
+        f.set_personal_trash(false);
+        f.set_trashed(false, now);
+        self.save_fields(id)
     }
 
     pub fn empty_trash(&mut self) -> Result<usize> {
@@ -613,6 +800,7 @@ impl Vault {
         )?;
         for s in &trash {
             self.workspace.purge(&s.meta.id);
+            self.workspace.remove_locked(&s.meta.id);
         }
         self.save_workspace()?;
         for s in &trash {
@@ -621,8 +809,16 @@ impl Vault {
         Ok(trash.len())
     }
 
+    /// Deletes the note's files, row and record here.
     pub(crate) fn purge_local(&mut self, id: &str) -> Result<()> {
+        if self.workspace.is_locked(id) {
+            self.workspace.remove_locked(id);
+            self.save_workspace()?;
+        }
         self.store.delete_note(id)?;
+        self.store.delete_locked(id)?;
+        self.store.remove_pending(id)?;
+        self.held_sealed.remove(id);
         self.index.remove(id)?;
         self.notes.remove(id);
         self.dirty.remove(id);
@@ -710,8 +906,8 @@ impl Vault {
                 .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
     }
 
-    /// Tags that are on private notes and on no other, trashed ones included.
-    pub(crate) fn private_only_tags(&self) -> Result<HashSet<String>> {
+    /// Tags that are on notes hidden from agents and on no other, trashed ones included.
+    pub(crate) fn hidden_only_tags(&self) -> Result<HashSet<String>> {
         let (mut private, mut open) = (HashSet::new(), HashSet::new());
         for trashed in [false, true] {
             let f = NoteFilter {
@@ -719,7 +915,7 @@ impl Vault {
                 ..Default::default()
             };
             for s in self.list_notes(&f)? {
-                let side = match self.is_private(&s.meta) {
+                let side = match self.hidden_from_agents(&s.meta) {
                     true => &mut private,
                     false => &mut open,
                 };
@@ -748,8 +944,8 @@ impl Vault {
         };
         for s in self.listed(&trash, Some(&gone))? {
             if self.is_private(&s.meta) {
-                self.doc(&s.meta.id)?.set_personal_trash(true);
-                self.save(&s.meta.id)?;
+                self.fields(&s.meta.id)?.set_personal_trash(true);
+                self.save_fields(&s.meta.id)?;
             }
         }
         let affected = self.listed(&NoteFilter::default(), Some(&gone))?;

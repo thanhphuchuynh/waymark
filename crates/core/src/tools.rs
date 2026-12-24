@@ -73,7 +73,7 @@ fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
 impl Vault {
     /// Agents don't get this note: it is private and the setting is off.
     pub fn hidden_from_agents(&self, meta: &NoteMeta) -> bool {
-        !self.agents_see_personal() && self.is_private(meta)
+        (!self.agents_see_personal() && self.is_private(meta)) || meta.locked
     }
 
     /// Notebook id for a path like `Work/infra`, creating missing parts. With `skip_personal`,
@@ -208,7 +208,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         name,
         "read_note" | "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due"
     ) && let Some(id) = arg(a, "id")
-        && let Ok((meta, _)) = v.note(id)
+        && let Ok(meta) = v.meta_of(id)
         && v.hidden_from_agents(&meta)
     {
         return Err(Error::NotFound(format!("note {id}")));
@@ -436,11 +436,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             })
         }
         "list_tags" => {
-            let hidden = if v.agents_see_personal() {
-                HashSet::new()
-            } else {
-                v.private_only_tags()?
-            };
+            let hidden = v.hidden_only_tags()?;
             Ok(v.tags()
                 .into_iter()
                 .filter(|t| !hidden.contains(&t.name))

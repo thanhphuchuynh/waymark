@@ -2,8 +2,9 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::crypto::{Key, LockWrap, new_key, new_recovery_key};
-use crate::{Error, Result, Vault, WorkspaceDoc};
+use crate::crypto::{Key, LockWrap, new_key, new_recovery_key, seal};
+use crate::vault::{index_note, locked_aad};
+use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
 pub const LOCK_IDLE_MS: i64 = 300_000;
@@ -49,15 +50,21 @@ fn wrong_password() -> Error {
 
 impl Vault {
     pub fn lock_status(&self) -> LockStatus {
+        let locked: Vec<String> = self
+            .workspace
+            .locked_ids()
+            .iter()
+            .filter_map(|id| self.workspace.locked_key_id(id))
+            .collect();
         let keys: Vec<LockKeyInfo> = self
             .workspace
             .lock_keys()
             .into_iter()
             .map(|(key_id, record)| LockKeyInfo {
                 unlocked: self.unlocked.contains_key(&key_id),
+                notes: locked.iter().filter(|k| **k == key_id).count() as u32,
                 key_id,
                 hint: record.hint,
-                notes: 0,
             })
             .collect();
         LockStatus {
@@ -184,13 +191,128 @@ impl Vault {
         self.last_locked_use = self.clock().0;
     }
 
-    /// Saves unsaved typing, then drops (and so zeroes) every lock key. The keys go even if
-    /// saving fails: the error is returned, and unsaved notes wait for the next flush.
+    /// Saves unsaved typing, then drops (and so zeroes) every lock key and every open locked
+    /// note. The keys go even if saving fails: the error is returned, unsaved plain notes wait
+    /// for the next flush, and a locked note's typing is kept sealed (see `keep_sealed`).
     pub fn lock_now(&mut self) -> Result<()> {
         let saved = self.flush();
-        // Loaded locked notes are dropped from `notes` here once notes can be locked.
+        if saved.is_err() {
+            self.keep_sealed();
+        }
+        let ws = &self.workspace;
+        self.notes.retain(|id, _| !ws.is_locked(id));
         self.unlocked.clear();
         saved
+    }
+
+    /// Unsaved locked notes, while their keys are still held: saved again, or else sealed into
+    /// `pending/` (merged at the next unlock), or else held sealed in memory for `flush` to retry.
+    fn keep_sealed(&mut self) {
+        let unsaved: Vec<String> = self
+            .dirty
+            .iter()
+            .filter(|id| self.workspace.is_locked(id))
+            .cloned()
+            .collect();
+        for id in unsaved {
+            if self.save(&id).is_ok() {
+                continue;
+            }
+            self.dirty.remove(&id);
+            let Some(key) = self
+                .workspace
+                .locked_key_id(&id)
+                .and_then(|k| self.key_for(&k))
+            else {
+                continue;
+            };
+            let sealed = seal(key, &locked_aad(&id), &self.notes[&id].snapshot());
+            if self
+                .store
+                .add_pending(&id, PendingKind::Sealed, &sealed)
+                .is_err()
+            {
+                self.held_sealed.insert(id, sealed);
+            }
+        }
+    }
+
+    /// Locks the note with the oldest unlocked key: its text goes into a sealed file, its
+    /// metadata into a record in the workspace, and its index row keeps the title only.
+    pub fn lock_note(&mut self, id: &str) -> Result<NoteMeta> {
+        if let Some(meta) = self.locked_meta(id) {
+            return Ok(meta);
+        }
+        let key_id = self
+            .workspace
+            .lock_keys()
+            .into_iter()
+            .map(|(k, _)| k)
+            .find(|k| self.unlocked.contains_key(k))
+            .ok_or_else(|| Error::NoteLocked("Unlock locked notes first".into()))?;
+        if self.dirty.contains(id) {
+            self.save(id)?;
+        }
+        let doc = self.doc(id)?;
+        let fields = doc.fields();
+        let snapshot = doc.snapshot();
+        let key = self.key_for(&key_id).expect("found unlocked");
+        // Sealed copy, then record, then the plain file goes: a crash in between leaves the note
+        // plain (a stray sealed file), or locked with a plain file that the next open deletes.
+        self.store
+            .write_locked(id, &seal(key, &locked_aad(id), &snapshot))?;
+        let recorded = self.change_workspace(|w| {
+            let record = w.new_locked(id, &key_id);
+            fields.copy_into(&record);
+            w.doc().commit();
+        });
+        if let Err(e) = recorded {
+            let _ = self.store.delete_locked(id);
+            return Err(e);
+        }
+        self.store.delete_note(id)?;
+        self.forget_exported(id, true)?;
+        self.index_locked(id)?;
+        self.index.scrub()?;
+        Ok(self.locked_meta(id).expect("just locked"))
+    }
+
+    /// Makes a locked note plain again, with the record's metadata. Needs its key.
+    pub fn remove_lock(&mut self, id: &str) -> Result<NoteMeta> {
+        let Some(record) = self.workspace.locked_fields(id) else {
+            return self.meta_of(id);
+        };
+        let doc = self.doc(id)?;
+        record.copy_into(&doc.fields());
+        doc.doc().commit();
+        let snapshot = doc.snapshot();
+        // Plain file, then record, then the sealed files go: a crash in between leaves the note
+        // locked (the next open deletes the plain file), or plain with a stray sealed file.
+        self.store.write_note(id, &snapshot)?;
+        if let Err(e) = self.change_workspace(|w| w.remove_locked(id)) {
+            let _ = self.store.delete_note(id);
+            return Err(e);
+        }
+        self.dirty.remove(id);
+        self.held_sealed.remove(id);
+        self.store.delete_locked(id)?;
+        self.store.remove_pending(id)?;
+        // Sent again in full, so a device without the key can rebuild it.
+        self.forget_exported(id, false)?;
+        self.index.mark_unsent(id)?;
+        let doc = &self.notes[id];
+        index_note(&self.index, doc)?;
+        Ok(doc.meta())
+    }
+
+    /// Drops what sync last sent of the plain note; `snapshot` asks for a snapshot next round.
+    fn forget_exported(&self, id: &str, snapshot: bool) -> Result<()> {
+        let Some(mut state) = self.store.read_sync_state()? else {
+            return Ok(());
+        };
+        state.exported.remove(&format!("note:{id}"));
+        state.snapshot_due |= snapshot;
+        self.store.write_sync_state(&state)
     }
 
     /// Locks if no locked note was used for `LOCK_IDLE_MS` before `now`. True if it locked.

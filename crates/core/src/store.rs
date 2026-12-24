@@ -4,6 +4,13 @@ use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
 
+/// What a pending entry is sealed with: the note's lock key, or the vault key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingKind {
+    Sealed,
+    Plain,
+}
+
 /// Snapshot files on disk. Every write is temp file + fsync + rename, so a crash
 /// leaves either the old snapshot or the new one, never a truncated file.
 pub struct Store {
@@ -67,6 +74,92 @@ impl Store {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+
+    fn locked_path(&self, id: &str) -> PathBuf {
+        self.root.join("notes").join(format!("{id}.locked"))
+    }
+
+    /// A locked note's sealed snapshot, `notes/<id>.locked`.
+    pub fn write_locked(&self, id: &str, sealed: &[u8]) -> Result<()> {
+        check_id(id)?;
+        write_atomic(&self.locked_path(id), sealed)
+    }
+
+    pub fn read_locked(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        check_id(id)?;
+        match fs::read(self.locked_path(id)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn delete_locked(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        match fs::remove_file(self.locked_path(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn pending_dir(&self, id: &str) -> PathBuf {
+        self.root.join("pending").join(id)
+    }
+
+    /// Changes to a locked note waiting to be merged: `pending/<id>/<new id>.sealed|.plain`.
+    pub fn add_pending(&self, id: &str, kind: PendingKind, bytes: &[u8]) -> Result<()> {
+        check_id(id)?;
+        let dir = self.pending_dir(id);
+        fs::create_dir_all(&dir)?;
+        let ext = match kind {
+            PendingKind::Sealed => "sealed",
+            PendingKind::Plain => "plain",
+        };
+        write_atomic(&dir.join(format!("{}.{ext}", crate::new_id())), bytes)
+    }
+
+    /// Oldest first.
+    pub fn pending(&self, id: &str) -> Result<Vec<(PendingKind, PathBuf, Vec<u8>)>> {
+        check_id(id)?;
+        let entries = match fs::read_dir(self.pending_dir(id)) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut paths = vec![];
+        for entry in entries {
+            let path = entry?.path();
+            let kind = match path.extension().and_then(|e| e.to_str()) {
+                Some("sealed") => PendingKind::Sealed,
+                Some("plain") => PendingKind::Plain,
+                _ => continue, // a `.tmp` left by a crash
+            };
+            paths.push((kind, path));
+        }
+        paths.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut out = vec![];
+        for (kind, path) in paths {
+            let bytes = fs::read(&path)?;
+            out.push((kind, path, bytes));
+        }
+        Ok(out)
+    }
+
+    pub fn remove_pending(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        match fs::remove_dir_all(self.pending_dir(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether any file of the note is here: plain, sealed or pending.
+    pub(crate) fn has_note_files(&self, id: &str) -> bool {
+        check_id(id).is_ok()
+            && (self.note_path(id).exists()
+                || self.locked_path(id).exists()
+                || self.pending_dir(id).exists())
     }
 
     pub fn note_ids(&self) -> Result<Vec<String>> {

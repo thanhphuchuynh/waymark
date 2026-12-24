@@ -299,3 +299,231 @@ fn a_record_this_version_cannot_read_blocks_set_up() {
         Err(Error::Invalid(m)) if m == "a lock password is already set"
     ));
 }
+
+fn ins(s: &str) -> Vec<TextChange> {
+    vec![TextChange {
+        from: 0,
+        to: 0,
+        insert: s.into(),
+    }]
+}
+
+fn has(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Unlocked, with one locked note "Plans" in notebook "Work" whose body is "the zanzibar body".
+fn locked_note() -> (tempfile::TempDir, Vault, String) {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let nb = v.create_notebook("Work", None).unwrap();
+    let id = v.create_note(Some(&nb)).unwrap().id;
+    v.set_title(&id, "Plans").unwrap();
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    assert!(v.lock_note(&id).unwrap().locked);
+    (dir, v, id)
+}
+
+fn reopen(dir: &Path, v: Vault) -> Vault {
+    drop(v);
+    Vault::open(dir).unwrap()
+}
+
+#[test]
+fn lock_seals_and_deletes_plain() {
+    let (dir, mut v, id) = locked_note();
+    let notes = dir.path().join("notes");
+    assert!(!notes.join(format!("{id}.loro")).exists());
+    let sealed = std::fs::read(notes.join(format!("{id}.locked"))).unwrap();
+    assert!(!has(&sealed, b"zanzibar"));
+    let (meta, body) = v.note(&id).unwrap();
+    assert!(meta.locked);
+    assert_eq!(
+        (meta.title.as_str(), body.as_str()),
+        ("Plans", "the zanzibar body")
+    );
+    assert_eq!(v.lock_status().keys[0].notes, 1);
+    v.lock_now().unwrap();
+    assert!(matches!(v.note(&id), Err(Error::NoteLocked(_))));
+    // Already locked: nothing to do, no key needed.
+    assert!(v.lock_note(&id).unwrap().locked);
+    let mut v = reopen(dir.path(), v);
+    assert!(matches!(v.note(&id), Err(Error::NoteLocked(_))));
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
+#[test]
+fn meta_edits_while_locked_need_no_key() {
+    let (dir, mut v, id) = locked_note();
+    v.lock_now().unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_title(&id, "Renamed").unwrap();
+    let patch = MetaPatch {
+        pinned: Some(true),
+        notebook_id: Some(Some(home.clone())),
+        ..Default::default()
+    };
+    v.update_meta(&id, &patch).unwrap();
+    v.set_due(&id, Some("2027-01-05"), None).unwrap();
+    v.trash_note(&id).unwrap();
+    let mut v = reopen(dir.path(), v);
+    let listed = v
+        .list_notes(&NoteFilter {
+            trashed: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(listed[0].meta.title, "Renamed");
+    v.unlock(PW).unwrap();
+    let (m, body) = v.note(&id).unwrap();
+    assert_eq!(body, "the zanzibar body");
+    assert_eq!(m.title, "Renamed");
+    assert!(m.pinned && m.trashed && m.locked);
+    assert_eq!(m.notebook_id, Some(home));
+    assert_eq!(m.due.as_deref(), Some("2027-01-05"));
+}
+
+#[test]
+fn lock_now_saves_unsaved_typing_in_a_locked_note() {
+    let (dir, mut v, id) = locked_note();
+    v.apply_edit(&id, &ins("new ")).unwrap();
+    assert!(v.has_unsaved());
+    v.lock_now().unwrap();
+    let mut v = reopen(dir.path(), v);
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "new the zanzibar body");
+}
+
+#[test]
+fn locked_typing_survives_a_failed_save_at_lock_now() {
+    let (dir, mut v, id) = locked_note();
+    v.apply_edit(&id, &ins("kept ")).unwrap();
+    // The sealed file can't be written: the typing goes to `pending/`, still sealed.
+    assert!(read_only(&dir.path().join("notes"), || v.lock_now()).is_err());
+    assert!(!v.is_unlocked());
+    let pending = dir.path().join("pending").join(&id);
+    for f in std::fs::read_dir(&pending).unwrap() {
+        assert!(!has(&std::fs::read(f.unwrap().path()).unwrap(), b"kept"));
+    }
+    let mut v = reopen(dir.path(), v);
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "kept the zanzibar body");
+}
+
+#[test]
+fn locked_typing_is_held_sealed_when_nothing_can_be_written() {
+    let (dir, mut v, id) = locked_note();
+    v.apply_edit(&id, &ins("kept ")).unwrap();
+    let notes = dir.path().join("notes");
+    let locked = read_only(dir.path(), || read_only(&notes, || v.lock_now()));
+    assert!(locked.is_err());
+    assert!(!v.is_unlocked() && v.has_unsaved());
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "kept the zanzibar body");
+    v.lock_now().unwrap();
+    assert!(!v.has_unsaved());
+    let mut v = reopen(dir.path(), v);
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "kept the zanzibar body");
+}
+
+#[test]
+fn remove_lock_restores_plain_with_record_fields() {
+    let (dir, mut v, id) = locked_note();
+    v.lock_now().unwrap();
+    v.set_title(&id, "Renamed").unwrap();
+    let pin = MetaPatch {
+        pinned: Some(true),
+        tags: Some(vec!["hush".into()]),
+        ..Default::default()
+    };
+    v.update_meta(&id, &pin).unwrap();
+    assert!(matches!(v.remove_lock(&id), Err(Error::NoteLocked(_))));
+    v.unlock(PW).unwrap();
+    let m = v.remove_lock(&id).unwrap();
+    assert!(!m.locked && m.pinned);
+    assert_eq!(
+        (m.title.as_str(), m.tags.as_slice()),
+        ("Renamed", ["hush".to_string()].as_slice())
+    );
+    let notes = dir.path().join("notes");
+    assert!(notes.join(format!("{id}.loro")).exists());
+    assert!(!notes.join(format!("{id}.locked")).exists());
+    assert_eq!(v.lock_status().keys[0].notes, 0);
+    let mut v = reopen(dir.path(), v);
+    let (m, body) = v.note(&id).unwrap();
+    assert_eq!(
+        (m.title.as_str(), body.as_str()),
+        ("Renamed", "the zanzibar body")
+    );
+    assert!(m.pinned && !m.locked);
+    assert_eq!(v.search("zanzibar").unwrap().len(), 1);
+}
+
+#[test]
+fn rebuild_index_from_records() {
+    let (dir, v, id) = locked_note();
+    let nb = v.notebooks()[0].id.clone();
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", index.display()));
+    }
+    let v = Vault::open(dir.path()).unwrap();
+    assert!(!v.is_unlocked());
+    let listed = v
+        .list_notes(&NoteFilter {
+            notebook_id: Some(nb),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].meta.id, id);
+    assert_eq!(listed[0].meta.title, "Plans");
+    assert!(listed[0].meta.locked);
+    assert_eq!(listed[0].snippet, "Locked");
+}
+
+#[test]
+fn purge_removes_record_and_files() {
+    let (dir, mut v, id) = locked_note();
+    v.lock_now().unwrap();
+    Store::open(dir.path())
+        .unwrap()
+        .add_pending(&id, PendingKind::Sealed, b"sealed bytes")
+        .unwrap();
+    v.trash_note(&id).unwrap();
+    assert_eq!(v.empty_trash().unwrap(), 1);
+    assert!(
+        !dir.path()
+            .join("notes")
+            .join(format!("{id}.locked"))
+            .exists()
+    );
+    assert!(!dir.path().join("pending").join(&id).exists());
+    assert_eq!(v.lock_status().keys[0].notes, 0);
+    let trash = NoteFilter {
+        trashed: true,
+        ..Default::default()
+    };
+    assert!(v.list_notes(&trash).unwrap().is_empty());
+    let v = reopen(dir.path(), v);
+    assert!(v.list_notes(&trash).unwrap().is_empty());
+}
+
+#[test]
+fn lock_without_unlocked_key_refused() {
+    let (dir, mut v) = vault();
+    let id = v.create_note(None).unwrap().id;
+    let refused = |r: Result<NoteMeta>| match r {
+        Err(Error::NoteLocked(m)) => assert_eq!(m, "Unlock locked notes first"),
+        other => panic!("{other:?}"),
+    };
+    refused(v.lock_note(&id));
+    v.set_up_lock(PW, None, None).unwrap();
+    v.lock_now().unwrap();
+    refused(v.lock_note(&id));
+    assert!(dir.path().join("notes").join(format!("{id}.loro")).exists());
+    assert!(!v.note(&id).unwrap().0.locked);
+}

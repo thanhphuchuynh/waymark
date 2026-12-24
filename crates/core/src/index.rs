@@ -124,6 +124,8 @@ impl Index {
         let conn = Connection::open(path)?;
         // A cache: WAL without fsync per write keeps per-keystroke updates cheap.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        // Deleted rows are zeroed, so a note's text is gone from the file once it is locked.
+        conn.execute_batch("PRAGMA secure_delete=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < VERSION {
             // `unsent` stays: it can't be rebuilt from the notes.
@@ -159,6 +161,7 @@ impl Index {
         image_text: &str,
         transcript: &str,
         reminder: Option<&ReminderState>,
+        snippet_override: Option<&str>,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for table in ["notes", "note_tags", "notes_fts"] {
@@ -175,7 +178,7 @@ impl Index {
                 meta.pinned,
                 meta.trashed,
                 meta.updated_at,
-                snippet(body),
+                snippet_override.map_or_else(|| snippet(body), str::to_string),
                 // A date from another device that isn't one counts as no date.
                 meta.due
                     .as_deref()
@@ -197,6 +200,15 @@ impl Index {
             params![meta.id, meta.title, body, image_text, transcript],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes deleted text from the file itself: merges the search segments (old ones still
+    /// hold deleted rows' words) and empties the write-ahead log. For after a note is locked.
+    pub fn scrub(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "INSERT INTO notes_fts(notes_fts) VALUES('optimize'); PRAGMA wal_checkpoint(TRUNCATE);",
+        )?;
         Ok(())
     }
 

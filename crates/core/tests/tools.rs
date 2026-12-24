@@ -844,3 +844,38 @@ fn list_tags_hides_tags_of_a_note_in_an_unknown_notebook() {
     }
     assert_eq!(call(&mut v, "list_tags", json!({})).unwrap(), "");
 }
+
+#[test]
+fn locked_hidden_even_with_personal_on() {
+    let (_d, mut v) = vault();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    v.set_agents_see_personal(true).unwrap();
+    let id = create(&mut v, "diary", "secret");
+    let hush = MetaPatch {
+        tags: Some(vec!["hush".into()]),
+        ..Default::default()
+    };
+    v.update_meta(&id, &hush).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_invisible(&mut v, &id);
+    let found = call(&mut v, "search_notes", json!({ "query": "diary" })).unwrap();
+    assert_eq!(found, "No notes match.");
+    assert!(
+        !call(&mut v, "list_tags", json!({}))
+            .unwrap()
+            .contains("hush")
+    );
+    // Without the key: still unknown, and its metadata stays as it was.
+    v.lock_now().unwrap();
+    for (tool, args) in [
+        ("read_note", json!({ "id": id })),
+        ("update_note", json!({ "id": id, "title": "x" })),
+        ("set_status", json!({ "id": id, "status": "active" })),
+    ] {
+        let e = call(&mut v, tool, args).unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{tool}: {e}");
+    }
+    let listed = v.list_notes(&NoteFilter::default()).unwrap();
+    assert_eq!(listed[0].meta.title, "diary");
+    assert_eq!(listed[0].meta.status, None);
+}

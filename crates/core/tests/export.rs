@@ -308,3 +308,21 @@ fn export_skips_a_note_in_an_unknown_notebook() {
     let mut v = Vault::open(data.path()).unwrap();
     assert_eq!(v.export_markdown(out.path()).unwrap().written, 0);
 }
+
+#[test]
+fn export_skips_locked() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    for title in ["diary", "work"] {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        if title == "diary" {
+            v.lock_note(&id).unwrap();
+        }
+    }
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 1);
+    v.lock_now().unwrap();
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 1);
+    assert_eq!(files(out.path()), [".waymark-export.json", "work.md"]);
+}

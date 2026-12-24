@@ -1,12 +1,15 @@
 use std::collections::{BTreeSet, HashSet};
 
-use loro::{ExportMode, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId};
+use loro::{
+    Container, ExportMode, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId,
+    ValueOrContainer,
+};
 
-use crate::{Error, LockKeyRecord, Notebook, Result, TagDef};
+use crate::{Error, LockKeyRecord, Notebook, Result, TagDef, note::MetaFields};
 
 /// The workspace document: notebook tree (`notebooks`), tag colors (`tags`), purged note ids
-/// (`purged`), imported source ids (`imported_sources`), wrapped lock keys (`lock_keys`) and
-/// vault-wide `settings`.
+/// (`purged`), imported source ids (`imported_sources`), wrapped lock keys (`lock_keys`),
+/// vault-wide `settings`, and the metadata records of locked notes (`locked_notes`).
 pub struct WorkspaceDoc {
     doc: LoroDoc,
 }
@@ -218,6 +221,94 @@ impl WorkspaceDoc {
 
     pub fn remove_lock_key(&mut self, id: &str) {
         self.doc.get_map("lock_keys").delete(id).unwrap();
+        self.doc.commit();
+    }
+
+    fn locked_record(&self, id: &str) -> Option<LoroMap> {
+        match self.doc.get_map("locked_notes").get(id) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn locked_ids(&self) -> Vec<String> {
+        let notes = self.doc.get_map("locked_notes");
+        let mut ids: Vec<String> = notes
+            .keys()
+            .map(|k| k.to_string())
+            .filter(|k| self.locked_record(k).is_some())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn is_locked(&self, id: &str) -> bool {
+        self.locked_record(id).is_some()
+    }
+
+    /// The record's metadata: the source of truth while the note is locked.
+    pub(crate) fn locked_fields(&self, id: &str) -> Option<MetaFields> {
+        let rec = self.locked_record(id)?;
+        Some(MetaFields {
+            title: rec.ensure_mergeable_text("title").ok()?,
+            tags: rec.ensure_mergeable_list("tags").ok()?,
+            done: rec.ensure_mergeable_map("reminder_done").ok()?,
+            meta: rec,
+        })
+    }
+
+    pub fn locked_key_id(&self, id: &str) -> Option<String> {
+        match self.locked_record(id)?.get("key_id") {
+            Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    /// An empty record for `id`, locked with `key_id`. Uncommitted. Mergeable: two devices
+    /// that lock the same note at once share one record.
+    pub(crate) fn new_locked(&mut self, id: &str, key_id: &str) -> MetaFields {
+        let rec = self
+            .doc
+            .get_map("locked_notes")
+            .ensure_mergeable_map(id)
+            .expect("a map");
+        rec.insert("key_id", key_id).unwrap();
+        rec.ensure_mergeable_map("media").expect("a map");
+        self.locked_fields(id).expect("just made")
+    }
+
+    pub fn remove_locked(&mut self, id: &str) {
+        if self.doc.get_map("locked_notes").get(id).is_some() {
+            self.doc.get_map("locked_notes").delete(id).unwrap();
+            self.doc.commit();
+        }
+    }
+
+    /// Blob ids of the locked note's sealed media.
+    pub fn locked_media(&self, id: &str) -> Vec<String> {
+        match self.locked_record(id).and_then(|r| r.get("media")) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => {
+                m.keys().map(|k| k.to_string()).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    pub fn set_locked_media(&mut self, id: &str, ids: &[String]) {
+        let Some(rec) = self.locked_record(id) else {
+            return;
+        };
+        let media = rec.ensure_mergeable_map("media").expect("a map");
+        for old in self.locked_media(id) {
+            if !ids.contains(&old) {
+                media.delete(&old).unwrap();
+            }
+        }
+        for new in ids {
+            if media.get(new).is_none() {
+                media.insert(new, true).unwrap();
+            }
+        }
         self.doc.commit();
     }
 
