@@ -485,6 +485,25 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         #expect(summary(lib, id)?.reminder == nil)
     }
 
+    /// The phone: a background Done on a killed app opens the vault itself, before the press returns.
+    @Test func backgroundActionOpensTheVault() async throws {
+        let dir = tempVault()
+        var first: Library? = await reminderLibrary(dir: dir)
+        let id = try await note(first!, "Done while killed")
+        await first!.setReminder(id: id, at: minutes(-5), repeat: .none, message: nil)
+        let key = try #require(summary(first!, id)?.reminder?.dueKey)
+        first!.shutdown()
+        first = nil
+
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!, notifications: center)
+        lib.reminders.openVault = { await lib.open(dataDir: dir, keychain: false) }
+        lib.reminders.start()
+        await center.respond(.done, noteId: id, key: key)   // nothing else opens the vault
+        #expect(summary(lib, id) != nil)
+        #expect(summary(lib, id)?.reminder == nil)
+    }
+
     @Test func wakeBeforeTheVaultOpensForgetsNothing() async throws {
         let dir = tempVault()
         let defaults = UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!

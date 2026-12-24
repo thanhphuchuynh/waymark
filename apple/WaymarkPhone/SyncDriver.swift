@@ -29,6 +29,10 @@ final class SyncDriver {
             r.earliestBeginDate = .now.addingTimeInterval(15 * 60)
             try? BGTaskScheduler.shared.submit(r)  // fails on the simulator
         })
+        // Done or Snooze on a killed app launches it in the background, maybe with no window to
+        // open the vault. iOS keeps the app running until the delegate's handler returns, which
+        // waits for this open, so no background task is needed.
+        library.reminders.openVault = { [unowned self] in await self.open() }
     }
 
     /// Call before launch ends (iOS wants refresh handlers registered by then).

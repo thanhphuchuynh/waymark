@@ -78,7 +78,7 @@ private struct TitleField: View {
     }
 }
 
-/// The reminder and due date under the title: a tap edits, × removes.
+/// The reminder and due date under the title: a tap edits, × removes. Read-only in the Trash.
 private struct MetaChips: View {
     let browser: Browser
     let id: String
@@ -86,21 +86,34 @@ private struct MetaChips: View {
     var body: some View {
         let library = browser.library
         if let n = library.allNotes.first(where: { $0.meta.id == id }), n.reminder != nil || n.meta.due != nil {
+            let live = !n.meta.trashed
             HStack(spacing: 8) {
                 if n.reminder != nil {
-                    ReminderChip(note: n) { Task { await library.clearReminder(id: id) } }
-                        .onTapGesture { browser.metaSheet = .reminder(id) }
-                        .accessibilityAction(named: "Edit reminder") { browser.metaSheet = .reminder(id) }
+                    target(ReminderChip(note: n, onRemove: live ? { Task { await library.clearReminder(id: id) } } : nil),
+                           "reminder-chip", live ? .reminder(id) : nil, "Edit reminder")
                 }
                 if n.meta.due != nil {
-                    DueChip(note: n) { Task { await library.setDue(id: id, date: nil, remind: nil) } }
-                        .onTapGesture { browser.metaSheet = .due(id) }
-                        .accessibilityAction(named: "Edit due date") { browser.metaSheet = .due(id) }
+                    target(DueChip(note: n, onRemove: live ? { Task { await library.setDue(id: id, date: nil, remind: nil) } } : nil),
+                           "due-chip", live ? .due(id) : nil, "Edit due date")
                 }
             }
-            .frame(minHeight: 44)
             .padding(.horizontal)
         }
+    }
+
+    /// A 44 pt target around the chip (the capsule keeps its size) that opens `sheet`.
+    @ViewBuilder private func target(_ chip: some View, _ identifier: String, _ sheet: MetaSheet?, _ action: String) -> some View {
+        let sized = chip.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        Group {
+            if let sheet {
+                sized.onTapGesture { browser.metaSheet = sheet }
+                    .accessibilityAction(named: action) { browser.metaSheet = sheet }
+            } else {
+                sized
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
     }
 }
 

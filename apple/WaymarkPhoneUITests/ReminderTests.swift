@@ -134,4 +134,65 @@ final class ReminderTests: XCTestCase {
         allow.tap()
         XCTAssertTrue(app.buttons["Remove reminder"].waitForExistence(timeout: 5))
     }
+
+    /// A one-off reminder this far from now, as the core stores it.
+    private static func local(_ offset: TimeInterval) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        return f.string(from: Date.now.addingTimeInterval(offset))
+    }
+
+    func testNoteChipsAreFingerSized() async throws {
+        let vault = newVault()
+        let at = Self.local(86_400), zone = TimeZone.current.identifier
+        try await seed(vault, "Dentist") { s, id in
+            _ = try s.setReminder(id: id, at: at, zone: zone, repeat: .none, message: nil)
+            _ = try s.setDue(id: id, due: "2030-01-02", remind: false)
+        }
+        let app = launch(vault)
+        app.staticTexts["Inbox"].tap()
+        app.staticTexts["Dentist"].firstMatch.tap()
+        for chip in [app.otherElements["reminder-chip"], app.otherElements["due-chip"]] {
+            XCTAssertTrue(chip.waitForExistence(timeout: 5))
+            XCTAssertGreaterThanOrEqual(chip.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(chip.frame.width, 44)
+        }
+        app.otherElements["due-chip"].tap()
+        XCTAssertTrue(app.buttons["Set Due Date"].waitForExistence(timeout: 5))
+    }
+
+    func testTrashedNoteDueChipIsReadOnly() async throws {
+        let vault = newVault()
+        try await seed(vault, "Old plan") { s, id in
+            _ = try s.setDue(id: id, due: "2030-01-02", remind: false)
+            _ = try s.trashNote(id: id)
+        }
+        let app = launch(vault)
+        app.staticTexts["Trash"].tap()
+        app.staticTexts["Old plan"].firstMatch.tap()
+        let chip = app.otherElements["due-chip"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Remove due date"].exists)
+        chip.tap()
+        XCTAssertFalse(app.buttons["Set Due Date"].waitForExistence(timeout: 2))
+    }
+
+    func testRemindersRowsShowTheNotebook() async throws {
+        let vault = newVault()
+        let at = Self.local(86_400), zone = TimeZone.current.identifier
+        try await seed(vault, "Ship it") { s, id in
+            let book = try s.createNotebook(name: "Work", parent: nil)
+            _ = try s.setNotebook(id: id, notebookId: book)
+            _ = try s.setReminder(id: id, at: at, zone: zone, repeat: .none, message: nil)
+        }
+        try await seed(vault, "Loose end") { s, id in
+            _ = try s.setReminder(id: id, at: at, zone: zone, repeat: .none, message: nil)
+        }
+        let app = launch(vault)
+        app.staticTexts["Reminders"].tap()
+        let work = app.cells.containing(.staticText, identifier: "Ship it").firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        XCTAssertTrue(work.staticTexts["Work"].exists)
+        XCTAssertTrue(app.cells.containing(.staticText, identifier: "Loose end").firstMatch.staticTexts["Inbox"].exists)
+    }
 }

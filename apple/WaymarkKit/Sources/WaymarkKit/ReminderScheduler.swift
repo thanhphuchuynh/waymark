@@ -368,12 +368,21 @@ public final class ReminderScheduler {
         return ok
     }
 
+    /// Opens the vault for a button pressed while it's closed (the phone, launched in the background
+    /// by Done or Snooze, may build no window to open it). Its open applies the queue.
+    public var openVault: (@MainActor () async -> Void)?
+
     /// Buttons pressed before the vault opened (the press launched the app): applied once it opens.
     private var queued: [(ReminderAction, String, String)] = []
 
     public func handle(_ action: ReminderAction, noteId: String, key: String) async {
         guard let lib = library else { return }
-        guard lib.isOpen else { queued.append((action, noteId, key)); return }
+        guard lib.isOpen else {
+            queued.append((action, noteId, key))
+            // Waits for it, so the press isn't reported done (and the app suspended) before it's applied.
+            await openVault?()
+            return
+        }
         let now = Date.now
         switch action {
         case .open:

@@ -69,7 +69,7 @@ struct NotesSection: View {
 
     var body: some View {
         let notes = browser.visibleNotes
-        ForEach(Array(groups(notes).enumerated()), id: \.offset) { _, group in
+        ForEach(groups(notes), id: \.title) { group in
             if let title = group.title {
                 Section(title) { rows(group.notes) }
             } else {
@@ -88,7 +88,11 @@ struct NotesSection: View {
     private func rows(_ notes: [NoteSummary]) -> some View {
         ForEach(notes, id: \.meta.id) { n in
             let reminderRow = browser.selection == .reminders && n.reminder != nil && !n.meta.trashed
-            NavigationLink(value: Route.note(n.meta.id)) { NoteRow(note: n) }
+            NavigationLink(value: Route.note(n.meta.id)) {
+                NoteRow(note: n, notebook: browser.selection == .reminders
+                        ? n.meta.notebookId.flatMap { id in flatNotebooks(browser.library.notebooks).first { $0.0.id == id }?.0.name } ?? "Inbox"
+                        : nil)
+            }
                 .swipeActions(edge: .trailing) {
                     if n.meta.trashed {
                         Button("Restore", systemImage: "arrow.uturn.backward") { act(n.meta) { await browser.restore() } }
