@@ -1457,3 +1457,41 @@ fn unlock_merges_a_kept_sealed_edit_without_a_round() {
     t.b.unlock(PW).unwrap();
     assert_eq!(t.b.note(&id).unwrap().1, "mine zanzibar", "no round needed");
 }
+
+#[test]
+fn typing_that_arrives_after_a_lock_from_elsewhere_is_kept_until_unlock() {
+    let mut t = two();
+    t.a.set_up_lock("open sesame", None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "plans")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let (_, open_at) = t.b.note_with_version(&id).unwrap(); // what B's editor shows
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).is_err());
+
+    // Two saves in a row: the second builds on the version the first returned.
+    let (meta, v1) =
+        t.b.apply_edit_at(&id, &ins(5, " zanzibar"), Some(&open_at))
+            .unwrap();
+    assert!(meta.locked);
+    t.b.apply_edit_at(&id, &ins(14, " quagga"), Some(&v1))
+        .unwrap();
+    assert!(t.b.note(&id).is_err(), "still locked");
+    for path in walk(t._d[1].path()) {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(8).any(|w| w == b"zanzibar"),
+            "{}",
+            path.display()
+        );
+    }
+
+    t.b.unlock("open sesame").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "plans zanzibar quagga");
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(t.a.note(&id).unwrap().1, "plans zanzibar quagga");
+}

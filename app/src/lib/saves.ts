@@ -10,6 +10,7 @@ type Session = { pending: ChangeSet | null; title?: string; timer?: number; queu
 const sessions = new Map<string, Session>()
 const saved = new Set<(m: NoteMeta) => void>()
 const failed = new Set<(id: string, err: unknown) => void>()
+const held = new Set<() => void>()
 // The core keeps edits in memory and writes them to disk itself (and at quit), so send at once;
 // the 0 ms tick only merges keystrokes that arrive while a save is in flight.
 const DELAY = 0
@@ -57,6 +58,7 @@ export const saves = {
           const r = await api.applyEdit(id, toTextChanges(pending), s.version)
           s.version = r.version
           m = r.meta
+          if (r.held) held.forEach((f) => f())
         }
         if (title !== undefined) m = await api.setTitle(id, title)
         if (m) saved.forEach((f) => f(m!))
@@ -83,7 +85,9 @@ export const saves = {
   lockNow: () => saves.flushAll().then(() => api.lockNow()),
   onSaved(f: (m: NoteMeta) => void) { saved.add(f); return () => { saved.delete(f) } },
   onFailed(f: (id: string, err: unknown) => void) { failed.add(f); return () => { failed.delete(f) } },
+  /** Typing was kept for a note that is locked now. */
+  onHeld(f: () => void) { held.add(f); return () => { held.delete(f) } },
   /** Tests only. */
-  reset() { sessions.forEach((s) => clearTimeout(s.timer)); sessions.clear(); saved.clear(); failed.clear() },
+  reset() { sessions.forEach((s) => clearTimeout(s.timer)); sessions.clear(); saved.clear(); failed.clear(); held.clear() },
 }
 

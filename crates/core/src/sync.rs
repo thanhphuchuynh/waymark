@@ -12,7 +12,9 @@ use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{locked_aad, pending_aad};
-use crate::{Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, Vault, new_id, now_ms};
+use crate::{
+    Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, TextChange, Vault, new_id, now_ms,
+};
 
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
 pub const SNAPSHOT_EVERY: u64 = 50;
@@ -378,6 +380,7 @@ impl Vault {
         key: &Key,
         device_name: &str,
     ) -> Result<(SyncReport, ImageWork)> {
+        self.late_key = Some(Key(key.0));
         self.flush()?;
         self.fold_pending(Some(key))?;
         let mut state = self.own_sync_state()?;
@@ -951,6 +954,47 @@ impl Vault {
         let sealed = seal(key, &pending_aad(id), updates);
         self.store.add_pending(id, PendingKind::Plain, &sealed)?;
         Ok(false)
+    }
+
+    /// An edit against the text at `base` of a locked note whose key isn't held: kept, as a late
+    /// plain `note:` entry is, sealed with the vault key until the note's key is here. The text
+    /// it applies to is what this device still holds under that key (or the plain file, not yet
+    /// converted). None when there is no such text or key, so the edit can't be kept.
+    pub(crate) fn hold_late_edit(
+        &mut self,
+        id: &str,
+        changes: &[TextChange],
+        base: Option<&str>,
+    ) -> Result<Option<String>> {
+        let (Some(key), Some(_)) = (&self.late_key, base) else {
+            return Ok(None);
+        };
+        let (mut doc, mut found) = match self.store.read_note(id) {
+            Ok(plain) => (NoteDoc::from_snapshot(&plain)?, true),
+            Err(Error::NotFound(_)) => (NoteDoc::empty(), false),
+            Err(e) => return Err(e),
+        };
+        for (kind, path, bytes) in self.store.pending(id)? {
+            if kind != PendingKind::Plain {
+                continue;
+            }
+            if let Some(u) = self.pending_content(id, Some(key), kind, &path, &bytes) {
+                doc.doc()
+                    .import(&u)
+                    .map_err(|e| Error::Loro(e.to_string()))?;
+                found = true;
+            }
+        }
+        if !found {
+            return Ok(None);
+        }
+        let before = doc.doc().oplog_vv();
+        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        if let Some(u) = updates_since(doc.doc(), &before) {
+            let sealed = seal(key, &pending_aad(id), &u);
+            self.store.add_pending(id, PendingKind::Plain, &sealed)?;
+        }
+        Ok(Some(version))
     }
 
     /// A plain `note:` entry for a note with no record that still has a sealed file or plain

@@ -81,7 +81,7 @@ export const api = {
   createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
   note: (id: string) => invoke<NoteWithBody>('note', { id }),
   applyEdit: (id: string, changes: TextChange[], base?: string) =>
-    invoke<{ meta: NoteMeta; version: string }>('apply_edit', { id, changes, base: base ?? null }),
+    invoke<{ meta: NoteMeta; version: string; held: boolean }>('apply_edit', { id, changes, base: base ?? null }),
   setTitle: (id: string, title: string) => invoke<NoteMeta>('set_title', { id, title }),
   updateMeta: (id: string, patch: MetaPatch) => invoke<NoteMeta>('update_meta', { id, patch }),
   setReminder: (id: string, at: string, zone: string, repeat: Repeat, message: string | null) =>

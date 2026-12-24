@@ -47,6 +47,8 @@ pub struct NoteWithBody {
 pub struct Edited {
     meta: NoteMeta,
     version: String,
+    /// The note was locked meanwhile: the edit is kept, and joins it at the next unlock.
+    held: bool,
 }
 
 #[tauri::command(async)]
@@ -76,15 +78,24 @@ pub fn apply_edit(
 ) -> Res<Edited> {
     with(&v, |v| {
         let (meta, mut version) = v.apply_edit_at(&id, &changes, base.as_deref())?;
-        if !meta.agent {
-            return Ok(Edited { meta, version });
+        let held = meta.locked && v.locked_away().contains(&id);
+        if held || !meta.agent {
+            return Ok(Edited {
+                meta,
+                version,
+                held,
+            });
         }
         let current = version == v.note_with_version(&id)?.1;
         let meta = v.keep_agent_edits(&id)?;
         if current {
             version = v.note_with_version(&id)?.1; // the mark is meta, not text: the editor's text is still current
         }
-        Ok(Edited { meta, version })
+        Ok(Edited {
+            meta,
+            version,
+            held,
+        })
     })
 }
 

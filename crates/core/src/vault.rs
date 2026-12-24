@@ -36,6 +36,8 @@ pub struct Vault {
     pub(crate) unlocked: HashMap<String, Key>,
     /// When a locked note was last used (ms), for the idle lock.
     pub(crate) last_locked_use: i64,
+    /// The sync vault key, from the last round: seals typing that reaches a note locked elsewhere.
+    pub(crate) late_key: Option<Key>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -115,6 +117,7 @@ impl Vault {
             now: None,
             unlocked: HashMap::new(),
             last_locked_use: 0,
+            late_key: None,
             held_sealed: HashMap::new(),
         };
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
@@ -541,12 +544,20 @@ impl Vault {
     }
 
     /// Like `apply_edit`, with offsets relative to the text at `base` (see `NoteDoc::apply_changes_at`).
+    /// Typing for a note locked elsewhere, with no key held here, is kept until an unlock: it
+    /// succeeds, and the note stays in `locked_away`.
     pub fn apply_edit_at(
         &mut self,
         id: &str,
         changes: &[TextChange],
         base: Option<&str>,
     ) -> Result<(NoteMeta, String)> {
+        if self.workspace.is_locked(id)
+            && self.locked_key(id).is_err()
+            && let Some(version) = self.hold_late_edit(id, changes, base)?
+        {
+            return Ok((self.locked_meta(id).expect("locked"), version));
+        }
         let doc = self.doc(id)?;
         let version = doc.apply_changes_at(changes, base, now_ms())?;
         Ok((self.touch(id)?, version))

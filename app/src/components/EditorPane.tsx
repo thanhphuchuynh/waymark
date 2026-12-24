@@ -155,7 +155,8 @@ export default function EditorPane(props: {
     await saves.flush(id)
     let n
     // Locked meanwhile: the app swaps this pane for the placeholder.
-    try { n = await api.note(id) } catch (e) { return props.onError?.(e) }
+    // A reload's failure stays quiet: it must not replace why the typing wasn't saved.
+    try { n = await api.note(id) } catch (e) { return reload || disposed ? undefined : props.onError?.(e) }
     if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
     let body = n.body

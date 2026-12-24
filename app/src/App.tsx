@@ -7,6 +7,7 @@ import Palette from './components/Palette'
 import SyncPanel from './components/SyncPanel'
 import PrivacyPanel from './components/PrivacyPanel'
 import LockedNote from './components/LockedNote'
+import { Vim } from '@replit/codemirror-vim'
 import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
@@ -62,6 +63,8 @@ export default function App() {
   const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags() }
 
   const refreshLock = () => api.lockedAway().then((ids) => {
+    // Vim's registers are shared by every editor: they must not outlive a lock.
+    if (ids.some((id) => !away().has(id))) Vim.resetVimGlobalState_()
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
     if (ids.some((id) => id in bodies())) setBodies((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))))
   }, fail)
@@ -193,6 +196,7 @@ export default function App() {
     const name = s.folder.split(/[\\/]/).filter(Boolean).pop()
     return { text: `Synced · ${name}${s.lastSync ? ` · ${new Date(s.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`, color: 'var(--teal)' }
   }
+  onCleanup(saves.onHeld(() => setError('Your last typing is kept and will be added when you unlock this note.')))
   onCleanup(saves.onFailed((id, e) => {
     setError(`Couldn't save “${titleOf(id) || 'Untitled'}”: ${e}. Showing the last saved version; recent typing was not kept.`)
     window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))

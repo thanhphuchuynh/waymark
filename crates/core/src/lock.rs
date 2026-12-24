@@ -589,9 +589,10 @@ impl Vault {
         if self.reseal_retired() {
             let _ = self.want_snapshot(); // else the next full one carries them
         }
-        // Sealed edits waiting here show at once, not at the next sync round. Not fatal: that
-        // round tries again.
-        let _ = self.fold_pending(None);
+        // Edits waiting here show at once, not at the next sync round (plain ones once a round
+        // has given the vault key). Not fatal: that round tries again.
+        let late = self.late_key.as_ref().map(|k| Key(k.0));
+        let _ = self.fold_pending(late.as_ref());
         // Links moved into plain notes while the key was away.
         for body in self.index.bodies().unwrap_or_default() {
             for hash in references(&body) {
