@@ -16,6 +16,7 @@ fn meta(id: &str, title: &str) -> NoteMeta {
         due: None,
         reminder: None,
         personal_trash: false,
+        locked: false,
     }
 }
 

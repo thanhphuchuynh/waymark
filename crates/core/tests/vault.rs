@@ -384,6 +384,7 @@ fn complete_note_is_one_save_with_given_fields() {
             due: None,
             reminder: None,
             personal_trash: false,
+            locked: false,
         }
     );
     assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);

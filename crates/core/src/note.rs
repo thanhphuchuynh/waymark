@@ -1,4 +1,6 @@
-use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
+use loro::{
+    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, ValueOrContainer,
+};
 
 use crate::{
     AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Reminder,
@@ -90,92 +92,52 @@ impl NoteDoc {
         self.doc.get_text("body").to_string()
     }
 
-    pub fn meta(&self) -> NoteMeta {
-        let m = self.doc.get_map("meta").get_value();
-        let tags = match self.doc.get_list("tags").get_value() {
-            LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
-            _ => vec![],
-        };
-        NoteMeta {
-            id: field(&m, "id").and_then(as_str).unwrap_or_default(),
-            title: self.doc.get_text("title").to_string(),
-            notebook_id: field(&m, "notebook_id").and_then(as_str),
-            tags,
-            status: field(&m, "status")
-                .and_then(as_str)
-                .and_then(|s| Status::parse(&s)),
-            pinned: matches!(field(&m, "pinned"), Some(LoroValue::Bool(true))),
-            trashed: matches!(field(&m, "trashed"), Some(LoroValue::Bool(true))),
-            created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
-            updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
-            agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
-            source: field(&m, "source").and_then(as_str),
-            due: field(&m, "due").and_then(as_str),
-            reminder: field(&m, "reminder").and_then(parse_json),
-            personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
+    /// The note's metadata containers, for the shared setters and readers.
+    pub(crate) fn fields(&self) -> MetaFields {
+        MetaFields {
+            meta: self.doc.get_map("meta"),
+            done: self.doc.get_map("reminder_done"),
+            title: self.doc.get_text("title"),
+            tags: self.doc.get_list("tags"),
         }
     }
 
+    pub fn meta(&self) -> NoteMeta {
+        let id = field(&self.doc.get_map("meta").get_value(), "id").and_then(as_str);
+        self.fields().meta(&id.unwrap_or_default())
+    }
+
     pub fn set_due(&mut self, due: Option<&str>, now: i64) {
-        self.doc
-            .get_map("meta")
-            .insert("due", opt_str(due))
-            .unwrap();
-        self.touch(now);
+        self.fields().set_due(due, now);
+        self.doc.commit();
     }
 
     /// The whole reminder is one value, so concurrent edits never mix two of them.
     pub fn set_reminder(&mut self, r: Option<&Reminder>, now: i64) {
-        let json = r.map(|r| serde_json::to_string(r).expect("reminder json"));
-        self.doc
-            .get_map("meta")
-            .insert("reminder", opt_str(json.as_deref()))
-            .unwrap();
-        self.touch(now);
+        self.fields().set_reminder(r, now);
+        self.doc.commit();
     }
 
     /// Marks an occurrence Done. `updated_at` stays.
     pub fn add_reminder_done(&mut self, key: &str) {
-        self.doc.get_map("reminder_done").insert(key, true).unwrap();
+        self.fields().add_reminder_done(key);
         self.doc.commit();
     }
 
     /// `updated_at` stays.
     pub fn set_reminder_snooze(&mut self, s: Option<&Snooze>) {
-        let json = s.map(|s| serde_json::to_string(s).expect("snooze json"));
-        self.doc
-            .get_map("meta")
-            .insert("reminder_snooze", opt_str(json.as_deref()))
-            .unwrap();
+        self.fields().set_reminder_snooze(s);
         self.doc.commit();
     }
 
     /// The reminder with the Done and Snooze entries that belong to its current gen.
     pub fn reminder_state(&self) -> Option<ReminderState> {
-        let reminder = self.meta().reminder?;
-        let prefix = occurrence_key(&reminder.r#gen, "");
-        let done = match self.doc.get_map("reminder_done").get_value() {
-            LoroValue::Map(m) => m
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .map(|k| k.to_string())
-                .collect(),
-            _ => vec![],
-        };
-        let snooze = field(&self.doc.get_map("meta").get_value(), "reminder_snooze")
-            .and_then(parse_json::<Snooze>)
-            .filter(|s| s.r#gen == reminder.r#gen);
-        Some(ReminderState {
-            reminder,
-            done,
-            snooze,
-        })
+        self.fields().reminder_state()
     }
 
     pub fn set_title(&mut self, title: &str, now: i64) {
-        let t = self.doc.get_text("title");
-        t.update(title, Default::default()).expect("title update");
-        self.touch(now);
+        self.fields().set_title(title, now);
+        self.doc.commit();
     }
 
     /// Records an agent's change and marks the note. `after` is the version right after the
@@ -366,48 +328,209 @@ impl NoteDoc {
     }
 
     pub fn patch_meta(&mut self, patch: &MetaPatch, now: i64) {
-        let meta = self.doc.get_map("meta");
+        self.fields().patch_meta(patch, now);
+        self.doc.commit();
+    }
+
+    /// `updated_at` stays. Only written when it changes, so another device's mark survives a merge.
+    pub fn set_personal_trash(&mut self, on: bool) {
+        self.fields().set_personal_trash(on);
+        self.doc.commit();
+    }
+
+    pub fn set_trashed(&mut self, trashed: bool, now: i64) {
+        self.fields().set_trashed(trashed, now);
+        self.doc.commit();
+    }
+
+    fn touch(&mut self, now: i64) {
+        self.fields().touch(now);
+        self.doc.commit();
+    }
+}
+
+/// A note's metadata: the note document's own containers, or a locked note's record in the
+/// workspace. The setters don't commit; the owner of the document does.
+pub(crate) struct MetaFields {
+    pub(crate) meta: LoroMap,
+    pub(crate) done: LoroMap,
+    pub(crate) title: LoroText,
+    pub(crate) tags: LoroList,
+}
+
+/// Plain values of `meta` that make up a note's metadata (shared rules §3), title and tags aside.
+const META_KEYS: [&str; 13] = [
+    "notebook_id",
+    "status",
+    "pinned",
+    "trashed",
+    "created_at",
+    "updated_at",
+    "agent",
+    "source",
+    "template",
+    "due",
+    "reminder",
+    "reminder_snooze",
+    "personal_trash",
+];
+
+impl MetaFields {
+    pub(crate) fn meta(&self, id: &str) -> NoteMeta {
+        let m = self.meta.get_value();
+        let tags = match self.tags.get_value() {
+            LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
+            _ => vec![],
+        };
+        NoteMeta {
+            id: id.to_string(),
+            title: self.title.to_string(),
+            notebook_id: field(&m, "notebook_id").and_then(as_str),
+            tags,
+            status: field(&m, "status")
+                .and_then(as_str)
+                .and_then(|s| Status::parse(&s)),
+            pinned: matches!(field(&m, "pinned"), Some(LoroValue::Bool(true))),
+            trashed: matches!(field(&m, "trashed"), Some(LoroValue::Bool(true))),
+            created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
+            updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
+            agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
+            source: field(&m, "source").and_then(as_str),
+            due: field(&m, "due").and_then(as_str),
+            reminder: field(&m, "reminder").and_then(parse_json),
+            personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
+            locked: false,
+        }
+    }
+
+    pub(crate) fn reminder_state(&self) -> Option<ReminderState> {
+        let reminder = self.meta("").reminder?;
+        let prefix = occurrence_key(&reminder.r#gen, "");
+        let done = match self.done.get_value() {
+            LoroValue::Map(m) => m
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .map(|k| k.to_string())
+                .collect(),
+            _ => vec![],
+        };
+        let snooze = field(&self.meta.get_value(), "reminder_snooze")
+            .and_then(parse_json::<Snooze>)
+            .filter(|s| s.r#gen == reminder.r#gen);
+        Some(ReminderState {
+            reminder,
+            done,
+            snooze,
+        })
+    }
+
+    pub(crate) fn set_title(&self, title: &str, now: i64) {
+        self.title
+            .update(title, Default::default())
+            .expect("title update");
+        self.touch(now);
+    }
+
+    pub(crate) fn patch_meta(&self, patch: &MetaPatch, now: i64) {
         if let Some(nb) = &patch.notebook_id {
-            meta.insert("notebook_id", opt_str(nb.as_deref())).unwrap();
+            self.meta
+                .insert("notebook_id", opt_str(nb.as_deref()))
+                .unwrap();
         }
         if let Some(st) = &patch.status {
             let v = st
                 .map(|s| LoroValue::from(s.as_str()))
                 .unwrap_or(LoroValue::Null);
-            meta.insert("status", v).unwrap();
+            self.meta.insert("status", v).unwrap();
         }
         if let Some(p) = patch.pinned {
-            meta.insert("pinned", p).unwrap();
+            self.meta.insert("pinned", p).unwrap();
         }
         if let Some(tags) = &patch.tags {
-            let list = self.doc.get_list("tags");
-            list.clear().unwrap();
-            for t in tags {
-                list.push(t.as_str()).unwrap();
-            }
+            self.set_tags(tags);
         }
+        self.touch(now);
+    }
+
+    fn set_tags(&self, tags: &[String]) {
+        self.tags.clear().unwrap();
+        for t in tags {
+            self.tags.push(t.as_str()).unwrap();
+        }
+    }
+
+    pub(crate) fn set_trashed(&self, trashed: bool, now: i64) {
+        self.meta.insert("trashed", trashed).unwrap();
         self.touch(now);
     }
 
     /// `updated_at` stays. Only written when it changes, so another device's mark survives a merge.
-    pub fn set_personal_trash(&mut self, on: bool) {
-        if on != self.meta().personal_trash {
-            self.doc
-                .get_map("meta")
-                .insert("personal_trash", on)
-                .unwrap();
-            self.doc.commit();
+    pub(crate) fn set_personal_trash(&self, on: bool) {
+        if on != self.meta("").personal_trash {
+            self.meta.insert("personal_trash", on).unwrap();
         }
     }
 
-    pub fn set_trashed(&mut self, trashed: bool, now: i64) {
-        self.doc.get_map("meta").insert("trashed", trashed).unwrap();
+    pub(crate) fn set_due(&self, due: Option<&str>, now: i64) {
+        self.meta.insert("due", opt_str(due)).unwrap();
         self.touch(now);
     }
 
-    fn touch(&mut self, now: i64) {
-        self.doc.get_map("meta").insert("updated_at", now).unwrap();
-        self.doc.commit();
+    pub(crate) fn set_reminder(&self, r: Option<&Reminder>, now: i64) {
+        let json = r.map(|r| serde_json::to_string(r).expect("reminder json"));
+        self.meta
+            .insert("reminder", opt_str(json.as_deref()))
+            .unwrap();
+        self.touch(now);
+    }
+
+    pub(crate) fn add_reminder_done(&self, key: &str) {
+        self.done.insert(key, true).unwrap();
+    }
+
+    pub(crate) fn set_reminder_snooze(&self, s: Option<&Snooze>) {
+        let json = s.map(|s| serde_json::to_string(s).expect("snooze json"));
+        self.meta
+            .insert("reminder_snooze", opt_str(json.as_deref()))
+            .unwrap();
+    }
+
+    pub(crate) fn touch(&self, now: i64) {
+        self.meta.insert("updated_at", now).unwrap();
+    }
+
+    /// Makes `other` hold the same metadata: every field, the title, the tags and the Done keys.
+    pub(crate) fn copy_into(&self, other: &MetaFields) {
+        for k in META_KEYS {
+            match self.meta.get(k) {
+                Some(ValueOrContainer::Value(v)) => {
+                    if other.meta.get(k).and_then(|o| o.into_value().ok()) != Some(v.clone()) {
+                        other.meta.insert(k, v).unwrap();
+                    }
+                }
+                None if other.meta.get(k).is_some() => other.meta.delete(k).unwrap(),
+                _ => {}
+            }
+        }
+        let title = self.title.to_string();
+        if other.title.to_string() != title {
+            other
+                .title
+                .update(&title, Default::default())
+                .expect("title update");
+        }
+        if other.tags.get_value() != self.tags.get_value() {
+            let tags: Vec<String> = match self.tags.get_value() {
+                LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
+                _ => vec![],
+            };
+            other.set_tags(&tags);
+        }
+        for k in self.done.keys() {
+            if other.done.get(&k).is_none() {
+                other.done.insert(&k, true).unwrap();
+            }
+        }
     }
 }
 

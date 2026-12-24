@@ -61,6 +61,9 @@ pub struct NoteMeta {
     /// if its notebook is gone by the time it is restored.
     #[serde(default)]
     pub personal_trash: bool,
+    /// Locked: the body is sealed with a lock key, and this metadata lives in the workspace.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.
