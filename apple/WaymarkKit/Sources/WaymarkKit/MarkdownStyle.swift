@@ -12,6 +12,7 @@ public enum MDStyle: Equatable, Sendable {
     case checkbox(checked: Bool)        // the three characters "[ ]" / "[x]"
     case done                           // the text of a checked task
     case image(hash: String)            // a whole ![](wm-img://hash) reference
+    case audio(hash: String, name: String)   // a whole ![name](wm-audio://hash) reference
 }
 
 public struct StyleRun: Equatable, Sendable {
@@ -29,6 +30,7 @@ private enum RX {
     static let list = r(#"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+"#)
     static let code = r(#"(`+)(.+?)\1"#)
     static let image = r(#"!\[[^\]\n]*\]\(wm-img://([A-Za-z0-9]+)\)"#)
+    static let audio = r(#"!\[([^\]\n]*)\]\(wm-audio://([A-Za-z0-9]+)\)"#)
     static let wiki = r(#"\[\[([^\[\]\n]+?)\]\]"#)
     static let link = r(#"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)"#)
     static let bold = r(#"(\*\*|__)(?=\S)(.+?)(?<=\S)\1"#)
@@ -151,6 +153,10 @@ private func inlineRuns(_ s: NSString, _ r: NSRange) -> [StyleRun] {
     }
     for m in matches(RX.image, s, r) where free(m.range) {
         out.append(StyleRun(range: m.range, style: .image(hash: s.substring(with: m.range(at: 1))))); taken.append(m.range)
+    }
+    for m in matches(RX.audio, s, r) where free(m.range) {
+        let style = MDStyle.audio(hash: s.substring(with: m.range(at: 2)), name: s.substring(with: m.range(at: 1)))
+        out.append(StyleRun(range: m.range, style: style)); taken.append(m.range)
     }
     for m in matches(RX.wiki, s, r) where free(m.range) {
         marks(m, inner: 1, style: .wikiLink(title: s.substring(with: m.range(at: 1)))); taken.append(m.range)

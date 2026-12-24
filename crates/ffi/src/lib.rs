@@ -1,9 +1,13 @@
 //! The Swift-facing surface: UniFFI objects and records over `waymark-core` and
 //! `waymark-runtime`. Conversion and locking only; the rules live in those crates.
+use std::collections::HashMap;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use waymark_core::import::{self, apple_notes};
 use waymark_core::{MetaPatch, Status, TextChange, Vault};
 use waymark_runtime::{OpenError, Options, Runtime, Source};
 
@@ -24,6 +28,9 @@ pub enum WaymarkError {
     Sync { message: String },
     #[error("{message}")]
     Io { message: String },
+    /// macOS (or file permissions) refused a read: Full Disk Access is needed.
+    #[error("{message}")]
+    PermissionDenied { message: String },
 }
 
 impl From<waymark_core::Error> for WaymarkError {
@@ -33,6 +40,11 @@ impl From<waymark_core::Error> for WaymarkError {
             E::NotFound(m) => WaymarkError::NotFound { message: m },
             E::Invalid(m) => WaymarkError::Invalid { message: m },
             E::Locked(_) => WaymarkError::VaultInUse,
+            E::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                WaymarkError::PermissionDenied {
+                    message: e.to_string(),
+                }
+            }
             other => WaymarkError::Io {
                 message: other.to_string(),
             },
@@ -110,6 +122,9 @@ pub struct NoteMeta {
     pub updated_at: i64,
     /// Has an agent edit the user hasn't reviewed (Keep / Undo agent edit) yet.
     pub agent: bool,
+    /// Where an imported note came from, e.g. `applenotes:<uuid>`.
+    #[uniffi(default = None)]
+    pub source: Option<String>,
 }
 
 impl From<waymark_core::NoteMeta> for NoteMeta {
@@ -125,6 +140,7 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
             created_at: m.created_at,
             updated_at: m.updated_at,
             agent: m.agent,
+            source: m.source,
         }
     }
 }
@@ -133,6 +149,134 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
 pub struct NoteSummary {
     pub meta: NoteMeta,
     pub snippet: String,
+    /// Set when a search matched only text made from an image or recording.
+    #[uniffi(default = None)]
+    pub found_in: Option<FoundIn>,
+}
+
+impl From<waymark_core::NoteSummary> for NoteSummary {
+    fn from(s: waymark_core::NoteSummary) -> Self {
+        NoteSummary {
+            meta: s.meta.into(),
+            snippet: s.snippet,
+            found_in: s.found_in.map(|f| match f {
+                waymark_core::FoundIn::Image => FoundIn::Image,
+                waymark_core::FoundIn::Recording => FoundIn::Recording,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FoundIn {
+    Image,
+    Recording,
+}
+
+/// Machine-made text for an image or recording.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum MediaTextRecord {
+    Image {
+        lines: Vec<TextLine>,
+    },
+    Transcript {
+        language: String,
+        text: String,
+        words: Vec<Word>,
+    },
+}
+
+/// A recognised line and its box, normalised to 0–1 with a top-left origin.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TextLine {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// When a word is spoken; `from`/`to` are UTF-16 offsets into the transcript's `text`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Word {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub from: u32,
+    pub to: u32,
+}
+
+impl From<waymark_core::MediaText> for MediaTextRecord {
+    fn from(t: waymark_core::MediaText) -> Self {
+        use waymark_core::MediaText as T;
+        match t {
+            T::Image { lines } => MediaTextRecord::Image {
+                lines: lines
+                    .into_iter()
+                    .map(|l| TextLine {
+                        text: l.text,
+                        x: l.x,
+                        y: l.y,
+                        w: l.w,
+                        h: l.h,
+                    })
+                    .collect(),
+            },
+            T::Transcript {
+                language,
+                text,
+                words,
+            } => MediaTextRecord::Transcript {
+                language,
+                text,
+                words: words
+                    .into_iter()
+                    .map(|w| Word {
+                        start_ms: w.start_ms,
+                        end_ms: w.end_ms,
+                        from: w.from,
+                        to: w.to,
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl From<MediaTextRecord> for waymark_core::MediaText {
+    fn from(t: MediaTextRecord) -> Self {
+        use waymark_core::MediaText as T;
+        match t {
+            MediaTextRecord::Image { lines } => T::Image {
+                lines: lines
+                    .into_iter()
+                    .map(|l| waymark_core::TextLine {
+                        text: l.text,
+                        x: l.x,
+                        y: l.y,
+                        w: l.w,
+                        h: l.h,
+                    })
+                    .collect(),
+            },
+            MediaTextRecord::Transcript {
+                language,
+                text,
+                words,
+            } => T::Transcript {
+                language,
+                text,
+                words: words
+                    .into_iter()
+                    .map(|w| waymark_core::Word {
+                        start_ms: w.start_ms,
+                        end_ms: w.end_ms,
+                        from: w.from,
+                        to: w.to,
+                    })
+                    .collect(),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -200,10 +344,43 @@ pub struct ImageData {
     pub mime: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MediaKind {
+    Image,
+    Audio,
+}
+
+impl From<waymark_core::MediaKind> for MediaKind {
+    fn from(k: waymark_core::MediaKind) -> Self {
+        match k {
+            waymark_core::MediaKind::Image => MediaKind::Image,
+            waymark_core::MediaKind::Audio => MediaKind::Audio,
+        }
+    }
+}
+
+/// An image or recording referenced by a note that has no text yet.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MissingMedia {
+    pub note_id: String,
+    pub hash: String,
+    pub kind: MediaKind,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MediaRef {
+    pub hash: String,
+    pub kind: MediaKind,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SyncState {
     pub folder: Option<String>,
-    /// A folder is set up but its key isn't in the Keychain: ask for the passphrase.
+    /// Server target: its address and the account's username.
+    pub server: Option<String>,
+    pub user: Option<String>,
+    /// A target is set up but its key isn't in the Keychain: ask for the passphrase (folder)
+    /// or sign in again (server).
     pub locked: bool,
     pub last_sync: Option<i64>,
     pub error: Option<String>,
@@ -213,6 +390,8 @@ impl From<waymark_runtime::SyncStatus> for SyncState {
     fn from(s: waymark_runtime::SyncStatus) -> Self {
         SyncState {
             folder: s.folder,
+            server: s.server,
+            user: s.user,
             locked: s.locked,
             last_sync: s.last_sync,
             error: s.error,
@@ -233,6 +412,17 @@ pub struct DeviceInfo {
     pub name: String,
     pub last_seen: i64,
     pub this_device: bool,
+}
+
+impl From<waymark_core::DeviceInfo> for DeviceInfo {
+    fn from(d: waymark_core::DeviceInfo) -> Self {
+        DeviceInfo {
+            id: d.id,
+            name: d.name,
+            last_seen: d.last_seen,
+            this_device: d.this_device,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -268,10 +458,22 @@ impl waymark_runtime::Listener for Relay {
     }
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SessionOptions {
+    /// Serve `waymark-mcp` while open (desktop only).
+    pub agent_endpoint: bool,
+    /// Sync in the background; `false` when the app calls `sync_tick` itself.
+    pub auto_sync: bool,
+    /// Name in the devices list; `None` uses the hostname.
+    pub device_name: Option<String>,
+}
+
 #[derive(uniffi::Object)]
 pub struct Session {
     rt: Arc<Runtime>,
     vault: Arc<Mutex<Vault>>,
+    /// Scanned imports by id. Locked before the vault, never after it.
+    scans: Mutex<HashMap<u64, Scan>>,
 }
 
 impl Session {
@@ -294,9 +496,28 @@ impl Session {
         keychain: bool,
         listener: Arc<dyn SessionListener>,
     ) -> Res<Arc<Session>> {
+        let mac = SessionOptions {
+            agent_endpoint: true,
+            auto_sync: true,
+            device_name: None,
+        };
+        Session::open_with(data_dir, keychain, mac, listener)
+    }
+
+    /// `open` with the choices another platform makes differently.
+    #[uniffi::constructor]
+    pub fn open_with(
+        data_dir: String,
+        keychain: bool,
+        options: SessionOptions,
+        listener: Arc<dyn SessionListener>,
+    ) -> Res<Arc<Session>> {
         let opts = Options {
             keychain_service: keychain.then(|| KEYCHAIN_SERVICE.to_string()),
             lock_wait: Duration::from_secs(5),
+            agent_endpoint: options.agent_endpoint,
+            auto_sync: options.auto_sync,
+            device_name: options.device_name,
         };
         let rt = Arc::new(
             Runtime::open(Path::new(&data_dir), opts, Arc::new(Relay(listener))).map_err(|e| {
@@ -310,6 +531,7 @@ impl Session {
         Ok(Arc::new(Session {
             vault: rt.vault(),
             rt,
+            scans: Default::default(),
         }))
     }
 
@@ -325,10 +547,7 @@ impl Session {
             .v()
             .list_notes(&f)?
             .into_iter()
-            .map(|s| NoteSummary {
-                meta: s.meta.into(),
-                snippet: s.snippet,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -337,10 +556,7 @@ impl Session {
             .v()
             .search(&query)?
             .into_iter()
-            .map(|s| NoteSummary {
-                meta: s.meta.into(),
-                snippet: s.snippet,
-            })
+            .map(Into::into)
             .collect())
     }
 
@@ -476,11 +692,47 @@ impl Session {
     }
 
     pub fn image(&self, hash: String) -> Res<ImageData> {
-        let (bytes, mime) = self.v().image(&hash)?;
+        self.media(hash)
+    }
+
+    /// An image or a recording (M4A, MP3, WAV).
+    pub fn add_media(&self, bytes: Vec<u8>) -> Res<MediaRef> {
+        let (hash, kind) = self.v().add_media(&bytes)?;
+        Ok(MediaRef {
+            hash,
+            kind: kind.into(),
+        })
+    }
+
+    pub fn media(&self, hash: String) -> Res<ImageData> {
+        let (bytes, mime) = self.v().media(&hash)?;
         Ok(ImageData {
             bytes,
             mime: mime.into(),
         })
+    }
+
+    // Recognised text and transcripts
+    pub fn media_text(&self, note_id: String, hash: String) -> Res<Option<MediaTextRecord>> {
+        Ok(self.v().media_text(&note_id, &hash)?.map(Into::into))
+    }
+
+    pub fn set_media_text(&self, note_id: String, hash: String, text: MediaTextRecord) -> Res<()> {
+        Ok(self.v().set_media_text(&note_id, &hash, &text.into())?)
+    }
+
+    /// Images and recordings in notes outside Trash that have no text yet.
+    pub fn missing_media_text(&self) -> Res<Vec<MissingMedia>> {
+        Ok(self
+            .v()
+            .missing_media_text()?
+            .into_iter()
+            .map(|m| MissingMedia {
+                note_id: m.note_id,
+                hash: m.hash,
+                kind: m.kind.into(),
+            })
+            .collect())
     }
 
     // Agent review
@@ -545,6 +797,27 @@ impl Session {
         self.rt.save_error()
     }
 
+    /// Saves edits still in memory now; returns the error if that failed.
+    pub fn save_now(&self) -> Option<String> {
+        self.rt.autosave();
+        self.rt.save_error()
+    }
+
+    /// Runs a sync round if one is due (for `auto_sync` off).
+    pub fn sync_tick(&self) {
+        self.rt.sync_tick();
+    }
+
+    /// Ends a sync round in flight, so `save_now` doesn't wait behind its network calls.
+    pub fn cancel_sync_round(&self) {
+        self.rt.cancel_sync_round();
+    }
+
+    /// Closes the server events connection in the background, reopens it in the foreground.
+    pub fn set_foreground(&self, on: bool) {
+        self.rt.set_events(on);
+    }
+
     /// Saves edits still in memory and refreshes the export mirror. Call on quit.
     pub fn shutdown(&self) {
         self.rt.shutdown();
@@ -591,17 +864,65 @@ impl Session {
             .sync_devices()
             .map_err(sync_err)?
             .into_iter()
-            .map(|d| DeviceInfo {
-                id: d.id,
-                name: d.name,
-                last_seen: d.last_seen,
-                this_device: d.this_device,
-            })
+            .map(Into::into)
             .collect())
     }
 
     pub fn sync_forget_device(&self, id: String) -> Res<()> {
         self.rt.sync_forget_device(&id).map_err(sync_err)
+    }
+
+    // Waymark server. These talk to the network and derive keys: seconds, never on the main thread.
+
+    /// Returns a new recovery key, to show once, when this sign-in made a new vault.
+    pub fn server_sign_in(
+        &self,
+        url: String,
+        user: String,
+        password: String,
+        setup_code: Option<String>,
+    ) -> Res<Option<String>> {
+        self.rt
+            .server_sign_in(&url, &user, &password, setup_code.as_deref())
+            .map_err(sync_err)
+    }
+
+    pub fn server_devices(&self) -> Res<Vec<DeviceInfo>> {
+        Ok(self
+            .rt
+            .server_devices()
+            .map_err(sync_err)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn server_revoke_device(&self, id: String) -> Res<()> {
+        self.rt.server_revoke_device(&id).map_err(sync_err)
+    }
+
+    pub fn server_change_password(
+        &self,
+        old: String,
+        new: String,
+        sign_out_others: bool,
+    ) -> Res<()> {
+        self.rt
+            .server_change_password(&old, &new, sign_out_others)
+            .map_err(sync_err)
+    }
+
+    pub fn server_reset_password(
+        &self,
+        url: String,
+        user: String,
+        recovery_key: String,
+        new: String,
+        code: Option<String>,
+    ) -> Res<()> {
+        self.rt
+            .server_reset_password(&url, &user, &recovery_key, &new, code.as_deref())
+            .map_err(sync_err)
     }
 
     // Export
@@ -626,6 +947,306 @@ impl Session {
         self.rt
             .export_stop_mirror()
             .map_err(|m| WaymarkError::Io { message: m })
+    }
+}
+
+// Imports. A scan stays here (by id) so note bodies don't cross to Swift and back.
+
+struct Scan {
+    items: Vec<import::ImportItem>,
+    locked: u32,
+    trashed: u32,
+    commit_message: &'static str,
+    /// Made by the first `import_one`: it remembers the notebooks it created.
+    session: Option<import::ImportSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImportIssue {
+    pub note_title: String,
+    pub message: String,
+    pub note_id: Option<String>,
+}
+
+impl From<import::ImportIssue> for ImportIssue {
+    fn from(i: import::ImportIssue) -> Self {
+        ImportIssue {
+            note_title: i.note_title,
+            message: i.message,
+            note_id: i.note_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImportPreview {
+    pub notes: u32,
+    pub notebooks: u32,
+    pub images: u32,
+    pub recordings: u32,
+    pub tags: u32,
+    pub already_imported: u32,
+    pub skipped_locked: u32,
+    pub trashed_available: u32,
+    pub possible_duplicates: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AccountRecord {
+    pub id: String,
+    pub name: String,
+    pub note_count: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ScanRecord {
+    pub scan_id: u64,
+    /// How many notes `import_one` takes (indexes `0..count`).
+    pub count: u32,
+    pub issues: Vec<ImportIssue>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AppleNotesScanRecord {
+    pub scan: ScanRecord,
+    pub accounts: Vec<AccountRecord>,
+    /// Titles of password-protected notes, which are skipped.
+    pub locked: Vec<String>,
+    pub unsupported_version: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ImportOptionsRecord {
+    #[uniffi(default = Some("From Apple Notes"))]
+    pub root_name: Option<String>,
+    #[uniffi(default = true)]
+    pub keep_dates: bool,
+    #[uniffi(default = false)]
+    pub include_trashed: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ImportAttachmentRecord {
+    /// None when the file wasn't found, or the core already holds its bytes.
+    pub path: Option<String>,
+    pub is_image: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum WriteOutcomeRecord {
+    Created {
+        note_id: String,
+        issues: Vec<ImportIssue>,
+    },
+    AlreadyImported,
+    Failed {
+        issue: ImportIssue,
+    },
+}
+
+/// A new owner-only temp folder, removed on drop: the copy of Apple Notes' store goes here.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> std::io::Result<Self> {
+        // The clock only ticks in microseconds here: two scans at once need the count.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!("waymark-notes-{}-{nanos}-{n}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // Not recursive: fails if something is already there.
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(TempDir(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Session {
+    fn scans(&self) -> MutexGuard<'_, HashMap<u64, Scan>> {
+        self.scans.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn keep(&self, scan: Scan, issues: Vec<import::ImportIssue>) -> ScanRecord {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let scan_id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let count = scan.items.len() as u32;
+        self.scans().insert(scan_id, scan);
+        ScanRecord {
+            scan_id,
+            count,
+            issues: issues.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+fn no_scan() -> WaymarkError {
+    WaymarkError::NotFound {
+        message: "that import is no longer open".into(),
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Reads a copy of the Notes store in `container`; the copy is deleted before returning.
+    pub fn scan_apple_notes(
+        &self,
+        container: String,
+        include_trashed: bool,
+    ) -> Res<AppleNotesScanRecord> {
+        let container = Path::new(&container);
+        let tmp = TempDir::new().map_err(waymark_core::Error::from)?;
+        let copy = apple_notes::copy_store(container, &tmp.0)?;
+        let opts = apple_notes::ScanOptions { include_trashed };
+        let found = apple_notes::scan(&copy, container, &opts)?;
+        let scan = Scan {
+            items: found.items,
+            locked: found.locked.len() as u32,
+            trashed: found.trashed as u32,
+            commit_message: "import:applenotes",
+            session: None,
+        };
+        Ok(AppleNotesScanRecord {
+            scan: self.keep(scan, found.issues),
+            accounts: found
+                .accounts
+                .into_iter()
+                .map(|a| AccountRecord {
+                    id: a.id,
+                    name: a.name,
+                    note_count: a.note_count as u32,
+                })
+                .collect(),
+            locked: found.locked,
+            unsupported_version: found.unsupported_version,
+        })
+    }
+
+    pub fn scan_markdown_folder(&self, path: String) -> Res<ScanRecord> {
+        let dir = Path::new(&path);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (items, issues) = import::read_markdown_folder(dir, &name.unwrap_or_default())?;
+        let scan = Scan {
+            items,
+            locked: 0,
+            trashed: 0,
+            commit_message: "import:folder",
+            session: None,
+        };
+        Ok(self.keep(scan, issues))
+    }
+
+    pub fn import_preview(&self, scan_id: u64) -> Res<ImportPreview> {
+        let scans = self.scans();
+        let scan = scans.get(&scan_id).ok_or_else(no_scan)?;
+        let p = import::preview(&self.v(), &scan.items, scan.locked as usize);
+        Ok(ImportPreview {
+            notes: p.notes as u32,
+            notebooks: p.notebooks as u32,
+            images: p.images as u32,
+            recordings: p.recordings as u32,
+            tags: p.tags as u32,
+            already_imported: p.already_imported as u32,
+            skipped_locked: p.skipped_locked as u32,
+            // The scan's count: trashed notes are only in `items` when asked for.
+            trashed_available: scan.trashed,
+            possible_duplicates: p.possible_duplicates as u32,
+        })
+    }
+
+    pub fn scan_attachments(&self, scan_id: u64, index: u32) -> Res<Vec<ImportAttachmentRecord>> {
+        let scans = self.scans();
+        let item = scans
+            .get(&scan_id)
+            .and_then(|s| s.items.get(index as usize))
+            .ok_or_else(no_scan)?;
+        Ok(item
+            .attachments
+            .iter()
+            .map(|a| ImportAttachmentRecord {
+                path: (a.path.as_ref())
+                    .filter(|_| a.bytes.is_none())
+                    .map(|p| p.to_string_lossy().into_owned()),
+                is_image: a.kind == import::AttachmentKind::Image,
+            })
+            .collect())
+    }
+
+    /// Writes one note. `attachment_bytes[n]` replaces attachment `n`'s file (converted
+    /// images); where None or missing, the core reads the file itself.
+    pub fn import_one(
+        &self,
+        scan_id: u64,
+        index: u32,
+        opts: ImportOptionsRecord,
+        attachment_bytes: Vec<Option<Vec<u8>>>,
+    ) -> Res<WriteOutcomeRecord> {
+        let mut scans = self.scans();
+        let scan = scans.get_mut(&scan_id).ok_or_else(no_scan)?;
+        let mut item = scan
+            .items
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(no_scan)?;
+        for (a, bytes) in item.attachments.iter_mut().zip(attachment_bytes) {
+            a.bytes = bytes.or(a.bytes.take());
+        }
+        // Files are read before the vault is locked: saves, sync and agents mustn't wait on a
+        // large attachment. One that's too big or unreadable keeps its path for the core to report.
+        if !self.v().was_imported(&item.source) {
+            for a in &mut item.attachments {
+                use import::AttachmentKind::{Audio, Image};
+                if a.bytes.is_none()
+                    && matches!(a.kind, Image | Audio)
+                    && let Some(path) = &a.path
+                    && std::fs::metadata(path)
+                        .is_ok_and(|m| m.len() <= waymark_core::MAX_AUDIO_BYTES as u64)
+                {
+                    a.bytes = std::fs::read(path).ok();
+                }
+            }
+        }
+        let title = item.title.clone();
+        let mut v = self.v();
+        let session = match &mut scan.session {
+            Some(s) => s,
+            none => none.insert(import::ImportSession::new(
+                &mut v,
+                import::ImportOptions {
+                    root_name: opts.root_name,
+                    keep_dates: opts.keep_dates,
+                    include_trashed: opts.include_trashed,
+                    commit_message: scan.commit_message.into(),
+                },
+            )?),
+        };
+        Ok(match session.write(&mut v, item) {
+            Ok(import::WriteOutcome::Created(meta)) => WriteOutcomeRecord::Created {
+                note_id: meta.id,
+                issues: session.issues.drain(..).map(Into::into).collect(),
+            },
+            Ok(import::WriteOutcome::AlreadyImported) => WriteOutcomeRecord::AlreadyImported,
+            Ok(import::WriteOutcome::Failed(i)) => WriteOutcomeRecord::Failed { issue: i.into() },
+            // The title is only known here, so report it with the note instead of throwing.
+            Err(e) => WriteOutcomeRecord::Failed {
+                issue: ImportIssue {
+                    note_title: title,
+                    message: e.to_string(),
+                    note_id: None,
+                },
+            },
+        })
+    }
+
+    pub fn drop_scan(&self, scan_id: u64) {
+        self.scans().remove(&scan_id);
     }
 }
 

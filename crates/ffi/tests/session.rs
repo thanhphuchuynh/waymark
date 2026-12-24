@@ -110,3 +110,85 @@ fn undo_agent_edit_round_trips_through_the_ffi_types() {
     assert_eq!(s.note(id.clone()).unwrap().body, "a\nb\n");
     assert_eq!(s.can_undo_agent_edit(id).unwrap(), UndoCheck::NothingToUndo);
 }
+
+#[test]
+fn open_with_options_and_save_now() {
+    let d = tempfile::tempdir().unwrap();
+    let options = SessionOptions {
+        agent_endpoint: false,
+        auto_sync: false,
+        device_name: Some("Test iPhone".into()),
+    };
+    let s = Session::open_with(
+        d.path().to_string_lossy().into(),
+        false,
+        options,
+        Arc::new(Rec::default()),
+    )
+    .unwrap();
+    assert!(!d.path().join("app-endpoint.json").exists());
+    s.create_note(None).unwrap();
+    assert_eq!(s.save_now(), None);
+    s.sync_tick();
+    s.set_foreground(false);
+    s.set_foreground(true);
+}
+
+#[test]
+fn recordings_cross_the_ffi() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let added = s.add_media(b"ID3\x04\0\0talk".to_vec()).unwrap();
+    assert_eq!(added.kind, MediaKind::Audio);
+    let got = s.media(added.hash).unwrap();
+    assert_eq!(
+        (got.bytes, got.mime.as_str()),
+        (b"ID3\x04\0\0talk".to_vec(), "audio/mpeg")
+    );
+}
+
+#[test]
+fn media_text_round_trips_through_the_ffi_types() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    let (img, audio) = ("a".repeat(64), "b".repeat(64));
+    let body = format!("![x](wm-img://{img})\n![r](wm-audio://{audio})");
+    s.apply_edit(id.clone(), vec![edit(0, 0, &body)], None)
+        .unwrap();
+    let mut missing = s.missing_media_text().unwrap();
+    missing.sort_by(|a, b| a.hash.cmp(&b.hash));
+    assert_eq!(missing.len(), 2);
+    assert_eq!(missing[0].note_id, id);
+    assert_eq!(missing[1].kind, MediaKind::Audio);
+
+    let seen = MediaTextRecord::Image {
+        lines: vec![TextLine {
+            text: "zebra".into(),
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.4,
+        }],
+    };
+    let spoken = MediaTextRecord::Transcript {
+        language: "en-US".into(),
+        text: "hi".into(),
+        words: vec![Word {
+            start_ms: 1,
+            end_ms: 2,
+            from: 0,
+            to: 2,
+        }],
+    };
+    assert_eq!(s.media_text(id.clone(), img.clone()).unwrap(), None);
+    s.set_media_text(id.clone(), img.clone(), seen.clone())
+        .unwrap();
+    s.set_media_text(id.clone(), audio.clone(), spoken.clone())
+        .unwrap();
+    assert_eq!(s.media_text(id.clone(), img).unwrap(), Some(seen));
+    assert_eq!(s.media_text(id, audio).unwrap(), Some(spoken));
+    assert!(s.missing_media_text().unwrap().is_empty());
+    let hits = s.search("zebra".into()).unwrap();
+    assert_eq!(hits[0].found_in, Some(FoundIn::Image));
+}

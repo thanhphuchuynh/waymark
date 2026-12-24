@@ -63,18 +63,28 @@ public func toggleCheckbox(_ text: String, at offset: Int) -> TextCommand? {
 
 /// ⇧⌘L: makes the line a task, or makes a task a plain line again.
 public func toggleTask(_ text: String, selection: NSRange) -> TextCommand {
+    replacingLinePrefix(text, selection) { content in
+        if let m = first(taskItem, content) { return (m.range, (content as NSString).substring(with: m.range(at: 1))) }
+        if let m = first(bullet, content) { return (m.range, (content as NSString).substring(with: m.range(at: 1)) + "- [ ] ") }
+        return (NSRange(location: first(indentRx, content)!.range.length, length: 0), "- [ ] ")
+    }
+}
+
+/// The phone's List button: makes the line a bullet (a task becomes one), or a bullet a plain line.
+public func toggleList(_ text: String, selection: NSRange) -> TextCommand {
+    replacingLinePrefix(text, selection) { content in
+        if let m = first(taskItem, content) { return (m.range, (content as NSString).substring(with: m.range(at: 1)) + "- ") }
+        if let m = first(bullet, content) { return (m.range, (content as NSString).substring(with: m.range(at: 1))) }
+        return (NSRange(location: first(indentRx, content)!.range.length, length: 0), "- ")
+    }
+}
+
+/// Replaces part of the selection's first line (`pick` gives the range in the line and its replacement),
+/// shifting the selection with it.
+private func replacingLinePrefix(_ text: String, _ selection: NSRange, _ pick: (String) -> (NSRange, String)) -> TextCommand {
     let s = text as NSString
     let line = lines(s, NSRange(location: selection.location, length: 0))
-    let content = s.substring(with: line)
-    let old: NSRange, insert: String
-    if let m = first(taskItem, content) {
-        old = m.range; insert = (content as NSString).substring(with: m.range(at: 1))
-    } else if let m = first(bullet, content) {
-        old = m.range; insert = (content as NSString).substring(with: m.range(at: 1)) + "- [ ] "
-    } else {
-        let lead = first(indentRx, content)!.range.length
-        old = NSRange(location: lead, length: 0); insert = "- [ ] "
-    }
+    let (old, insert) = pick(s.substring(with: line))
     let r = NSRange(location: line.location + old.location, length: old.length)
     let delta = (insert as NSString).length - old.length
     return TextCommand(r, insert, NSRange(location: max(line.location, selection.location + delta), length: selection.length))

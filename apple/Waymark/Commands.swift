@@ -19,7 +19,7 @@ struct WaymarkCommands: Commands {
             Button("Quick Note (\(KeyCombo.load(.standard).display))") { QuickCaptureWindow.show() }
         }
         CommandGroup(after: .importExport) {
-            Button("Import…") { if let browser { chooseAndImport(into: browser) } }
+            Button("Import…") { browser?.showingImport = true }
                 .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(browser == nil)
             Button("Export as Markdown…") { settings(.export) }
         }
@@ -33,6 +33,14 @@ struct WaymarkCommands: Commands {
             if let browser { MoveMenu(browser: browser).disabled(note == nil) }
             Button(note?.pinned == true ? "Unpin" : "Pin") { Task { await browser?.setPinned(!(note?.pinned ?? false)) } }
                 .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(note == nil)
+            if library.recorder.state == .recording {
+                Button("Stop Recording") { Task { await library.recorder.stop() } }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+            } else {
+                Button("Record") { if let browser, let editor { editor.record(in: browser) } }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(note == nil || note?.trashed == true || editor == nil || library.recorder.state != .idle)
+            }
             Button("Show Changes") { browser?.showingChanges = true }
                 .disabled(browser?.agentReview == nil)
             Divider()

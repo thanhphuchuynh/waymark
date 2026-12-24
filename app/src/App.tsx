@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
-import { api, type Notebook, type NoteMeta, type NoteSummary } from './api'
+import { api, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary } from './api'
 import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel from './components/InfoPanel'
 import Palette from './components/Palette'
@@ -127,7 +127,7 @@ export default function App() {
     refetchSync()
     panes().forEach((p) => p.active && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
-  const onFocus = () => { if (sync()?.folder && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
+  const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
   const [unreadable] = createResource(() => api.vaultProblems().catch(() => []))
   const [saveError, { refetch: refetchSave }] = createResource(() => api.saveStatus().catch(() => null))
@@ -135,6 +135,7 @@ export default function App() {
   onCleanup(() => { offSynced.then((f) => f()); window.removeEventListener('focus', onFocus); clearInterval(poll) })
   const syncLabel = () => {
     const s = sync()
+    if (s?.server) return { text: serverLine(s), color: isSignedOut(s) ? 'var(--accent)' : s.error ? 'var(--coral)' : 'var(--teal)' }
     if (!s?.folder) return { text: 'Local only', color: 'var(--dim)' }
     if (s.locked) return { text: 'Sync paused: unlock', color: 'var(--accent)' }
     if (s.error) return { text: 'Sync problem', color: 'var(--coral)' }

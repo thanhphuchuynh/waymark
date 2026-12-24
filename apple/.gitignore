@@ -4,3 +4,4 @@ WaymarkKit/Sources/WaymarkKit/waymark_core_ffi.swift
 *.xcodeproj/xcuserdata/
 Waymark.xcodeproj/
 Waymark/Info.plist
+WaymarkPhone/Info.plist

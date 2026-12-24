@@ -24,6 +24,7 @@ fn opts() -> Options {
     Options {
         keychain_service: None,
         lock_wait: Duration::from_millis(200),
+        ..Options::default()
     }
 }
 
@@ -173,4 +174,22 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[test]
+fn no_agent_endpoint_when_turned_off() {
+    let d = tempfile::tempdir().unwrap();
+    let opts = Options {
+        agent_endpoint: false,
+        ..opts()
+    };
+    let _rt = Runtime::open(d.path(), opts, Arc::new(Rec::default())).unwrap();
+    assert!(!d.path().join("app-endpoint.json").exists());
+}
+
+#[test]
+fn agent_endpoint_is_on_by_default() {
+    let d = tempfile::tempdir().unwrap();
+    let _rt = Runtime::open(d.path(), Options::default(), Arc::new(Rec::default())).unwrap();
+    assert!(d.path().join("app-endpoint.json").exists());
 }

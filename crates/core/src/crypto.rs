@@ -2,7 +2,11 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{Error, Result};
 
@@ -17,15 +21,78 @@ pub struct KdfParams {
 
 impl Default for KdfParams {
     fn default() -> Self {
-        KdfParams {
-            m_kib: 65536,
-            t: 3,
-            p: 1,
-        }
+        KDF_FLOOR
     }
 }
 
-/// `vault.json` in the sync folder: the master key wrapped by the passphrase and by the recovery key.
+/// Minimum params for account keys: a server must not be able to make `auth_key` cheap to guess.
+pub const KDF_FLOOR: KdfParams = KdfParams {
+    m_kib: 65536,
+    t: 3,
+    p: 1,
+};
+
+impl KdfParams {
+    pub fn meets_floor(&self) -> bool {
+        self.m_kib >= KDF_FLOOR.m_kib && self.t >= KDF_FLOOR.t && self.p >= KDF_FLOOR.p
+    }
+}
+
+/// Settings read from `vault.json` or a server: never let them panic or exhaust memory.
+fn sane(k: KdfParams, salt: &[u8]) -> Result<()> {
+    let ok = (1..=10).contains(&k.t)
+        && (1..=8).contains(&k.p)
+        && (8 * k.p..=1 << 20).contains(&k.m_kib)
+        && salt.len() >= 16;
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Locked(
+            "vault.json has invalid key settings (damaged or tampered)".into(),
+        ))
+    }
+}
+
+/// The two halves of an account password: `auth_key` goes to the server, `wrap_key` never leaves the device.
+pub struct AccountKeys {
+    pub auth_key: [u8; 32],
+    pub wrap_key: Key,
+}
+
+impl AccountKeys {
+    /// NFC(password) → Argon2id (64 bytes) → HKDF-SHA256 split. Refuses params below `KDF_FLOOR`.
+    pub fn derive(password: &str, salt: &[u8], kdf: KdfParams) -> Result<AccountKeys> {
+        if !kdf.meets_floor() {
+            return Err(Error::Locked(
+                "these key settings are weaker than Waymark allows (server or vault.json)".into(),
+            ));
+        }
+        sane(kdf, salt)?;
+        let password: String = password.nfc().collect();
+        let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(64)).expect("valid argon2 params");
+        let mut ikm = [0u8; 64];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(password.as_bytes(), salt, &mut ikm)
+            .expect("argon2");
+        let hk = Hkdf::<Sha256>::new(None, &ikm);
+        let (mut auth_key, mut wrap_key) = ([0u8; 32], [0u8; 32]);
+        hk.expand(b"waymark auth v2", &mut auth_key)
+            .expect("32 bytes");
+        hk.expand(b"waymark wrap v2", &mut wrap_key)
+            .expect("32 bytes");
+        Ok(AccountKeys {
+            auth_key,
+            wrap_key: Key(wrap_key),
+        })
+    }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// `vault.json`: the master key wrapped by the passphrase (version 1, folder sync) or the account
+/// password's `wrap_key` (version 2, server sync), and by the recovery key.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct VaultFile {
     pub version: u32,
@@ -36,6 +103,12 @@ pub struct VaultFile {
     pub by_passphrase: Vec<u8>,
     #[serde(with = "hex")]
     pub by_recovery: Vec<u8>,
+    /// Version 2: HMAC(master, "waymark verifier"), proof of the master key for password reset.
+    #[serde(with = "hex", default, skip_serializing_if = "Vec::is_empty")]
+    pub verifier: Vec<u8>,
+    /// Version 2: bumped on every password change; clients refuse an older one (rollback).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
 }
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -124,10 +197,107 @@ impl VaultFile {
                 salt,
                 by_passphrase,
                 by_recovery,
+                verifier: vec![],
+                generation: 0,
             },
             master,
             recovery_encode(&rk),
         )
+    }
+
+    /// New server account: v2 file, master key, recovery key to show once, and `auth_key`.
+    pub fn create_account(password: &str) -> (VaultFile, Key, String, [u8; 32]) {
+        let master = Key(random());
+        let rk = random::<20>();
+        // Only `by_recovery` of this stub is used: `to_account` writes everything else.
+        let stub = VaultFile {
+            version: 1,
+            kdf: KDF_FLOOR,
+            salt: vec![],
+            by_passphrase: vec![],
+            by_recovery: seal(&recovery_key(&rk), WRAP_AAD, &master.0),
+            verifier: vec![],
+            generation: 0,
+        };
+        let (vf, auth) = stub.to_account(&master, password);
+        (vf, master, recovery_encode(&rk), auth)
+    }
+
+    /// Moving to the server: same master key and recovery wrap, new salt and account password.
+    pub fn to_account(&self, master: &Key, password: &str) -> (VaultFile, [u8; 32]) {
+        let salt = random::<16>().to_vec();
+        let keys = AccountKeys::derive(password, &salt, KDF_FLOOR).expect("floor params are valid");
+        let vf = VaultFile {
+            version: 2,
+            kdf: KDF_FLOOR,
+            by_passphrase: seal(&keys.wrap_key, WRAP_AAD, &master.0),
+            salt,
+            by_recovery: self.by_recovery.clone(),
+            verifier: VaultFile::verifier_for(master),
+            generation: 1,
+        };
+        (vf, keys.auth_key)
+    }
+
+    fn check_version(&self) -> Result<()> {
+        if self.version == 1 || self.version == 2 {
+            Ok(())
+        } else {
+            Err(Error::Locked("update Waymark to open this vault".into()))
+        }
+    }
+
+    /// Version 2 only: `wrap_key` comes from `AccountKeys::derive` with this file's salt and params.
+    pub fn unlock_account(&self, wrap_key: &Key) -> Result<Key> {
+        self.check_version()?;
+        if self.version != 2 {
+            return Err(Error::Invalid(
+                "this vault uses a passphrase, not an account password".into(),
+            ));
+        }
+        if !self.kdf.meets_floor() {
+            return Err(Error::Locked(
+                "vault.json has key settings weaker than Waymark allows".into(),
+            ));
+        }
+        self.unwrap_with(wrap_key, &self.by_passphrase)
+    }
+
+    /// Change the account password: new salt, generation + 1. Returns the new `auth_key`.
+    pub fn rewrap_account(&mut self, master: &Key, new_password: &str) -> [u8; 32] {
+        self.salt = random::<16>().to_vec();
+        if !self.kdf.meets_floor() || sane(self.kdf, &self.salt).is_err() {
+            self.kdf = KDF_FLOOR;
+        }
+        let keys = AccountKeys::derive(new_password, &self.salt, self.kdf).expect("checked params");
+        self.by_passphrase = seal(&keys.wrap_key, WRAP_AAD, &master.0);
+        self.generation += 1;
+        keys.auth_key
+    }
+
+    pub fn verifier_for(master: &Key) -> Vec<u8> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&master.0).expect("any key length");
+        mac.update(b"waymark verifier");
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    /// Proof of the master key for `/v1/password/reset`. Never stored in
+    /// `vault.json` (unlike `verifier`, which any device token can read); the
+    /// server keeps only its SHA-256 from setup.
+    pub fn reset_proof_for(master: &Key) -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&master.0).expect("any key length");
+        mac.update(b"waymark reset v2");
+        mac.finalize().into_bytes().into()
+    }
+
+    /// Rollback guard: `seen_generation` is the highest this device has seen.
+    pub fn check_newer_than(&self, seen_generation: u64) -> Result<()> {
+        if self.generation < seen_generation {
+            return Err(Error::Locked(
+                "vault.json is older than one this device has seen".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Result<Key> {
@@ -139,21 +309,19 @@ impl VaultFile {
     }
 
     pub fn unlock(&self, pass: &str) -> Result<Key> {
-        // vault.json sits in a shared folder: never let its settings panic or exhaust memory.
-        let k = self.kdf;
-        let sane = (1..=10).contains(&k.t)
-            && (1..=8).contains(&k.p)
-            && (8 * k.p..=1 << 20).contains(&k.m_kib)
-            && self.salt.len() >= 16;
-        if !sane {
-            return Err(Error::Locked(
-                "vault.json has invalid key settings (damaged or tampered)".into(),
+        self.check_version()?;
+        if self.version == 2 {
+            return Err(Error::Invalid(
+                "this vault uses an account password: sign in to the server".into(),
             ));
         }
+        // vault.json sits in a shared folder: never let its settings panic or exhaust memory.
+        sane(self.kdf, &self.salt)?;
         self.unwrap_with(&derive(pass, &self.salt, self.kdf), &self.by_passphrase)
     }
 
     pub fn unlock_recovery(&self, rk: &str) -> Result<Key> {
+        self.check_version()?;
         let bytes = recovery_decode(rk)
             .ok_or_else(|| Error::Locked("that is not a recovery key".into()))?;
         self.unwrap_with(&recovery_key(&bytes), &self.by_recovery)

@@ -208,6 +208,8 @@ fn edit_written_but_not_indexed_is_reindexed() {
             ..meta.clone()
         },
         "",
+        "",
+        "",
     )
     .unwrap();
     ix.mark_dirty(&meta.id).unwrap();
@@ -297,4 +299,238 @@ fn notes_that_cannot_be_read_are_reported() {
     let v = Vault::open(dir.path()).unwrap();
     assert_eq!(v.unreadable(), &["0198-broken".to_string()]);
     let _ = id;
+}
+
+#[test]
+fn same_name_notebooks_merge_keeping_the_older() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let old = v.create_notebook("Work", None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let new = v.create_notebook("work", None).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    let nested = v.create_notebook("Work", Some(&home)).unwrap(); // other level: kept
+    let sub = v.create_notebook("Sub", Some(&new)).unwrap();
+    let a = v.create_note(Some(&old)).unwrap().id;
+    let b = v.create_note(Some(&new)).unwrap().id;
+    let t = v.create_note(Some(&new)).unwrap().id;
+    v.trash_note(&t).unwrap();
+
+    assert_eq!(v.merge_same_name_notebooks().unwrap(), 1);
+    let books = v.notebooks();
+    let mut names: Vec<&str> = books.iter().map(|b| b.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Home", "Work"]);
+    let work = books
+        .iter()
+        .find(|b| b.id == old)
+        .expect("the older one stays");
+    assert_eq!(work.children[0].id, sub, "sub-notebooks move along");
+    let home_book = books.iter().find(|b| b.id == home).unwrap();
+    assert_eq!(home_book.children[0].id, nested);
+    for id in [&a, &b, &t] {
+        assert_eq!(
+            v.note(id).unwrap().0.notebook_id.as_deref(),
+            Some(old.as_str())
+        );
+    }
+    assert_eq!(v.merge_same_name_notebooks().unwrap(), 0);
+}
+
+fn imported(source: &str) -> NewNote {
+    NewNote {
+        source: Some(source.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn complete_note_is_one_save_with_given_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.create_complete_note(&NewNote {
+            title: "Groceries".into(),
+            body: "- [ ] milk".into(),
+            tags: vec!["Home".into(), "home".into()],
+            status: Some(Status::Active),
+            pinned: true,
+            created_at: Some(1_600_000_000_000),
+            updated_at: Some(1_600_000_500_000),
+            commit_message: Some("import:applenotes".into()),
+            ..imported("applenotes:A1")
+        })
+        .unwrap()
+        .id
+    };
+    let mut v = Vault::open(dir.path()).unwrap();
+    let (m, body) = v.note(&id).unwrap();
+    assert_eq!(body, "- [ ] milk");
+    assert_eq!(
+        m,
+        NoteMeta {
+            id: id.clone(),
+            title: "Groceries".into(),
+            notebook_id: None,
+            tags: vec!["home".into()],
+            status: Some(Status::Active),
+            pinned: true,
+            trashed: false,
+            created_at: 1_600_000_000_000,
+            updated_at: 1_600_000_500_000,
+            agent: false,
+            source: Some("applenotes:A1".into()),
+        }
+    );
+    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);
+    assert_eq!(v.tags()[0].name, "home");
+
+    let bytes = Store::open(dir.path()).unwrap().read_note(&id).unwrap();
+    let doc = loro::LoroDoc::from_snapshot(&bytes).unwrap();
+    assert_eq!(doc.len_changes(), 1);
+    let head = doc.oplog_frontiers().iter().next().unwrap();
+    assert_eq!(doc.get_change(head).unwrap().message(), "import:applenotes");
+}
+
+#[test]
+fn imported_source_survives_empty_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let m = v
+        .create_complete_note(&NewNote {
+            trashed: true,
+            ..imported("applenotes:A1")
+        })
+        .unwrap();
+    assert!(m.trashed);
+    assert_eq!(v.empty_trash().unwrap(), 1);
+    drop(v);
+    let v = Vault::open(dir.path()).unwrap();
+    assert!(v.was_imported("applenotes:A1"));
+    assert!(!v.was_imported("applenotes:B2"));
+    assert_eq!(
+        v.imported_sources().into_iter().collect::<Vec<_>>(),
+        ["applenotes:A1"]
+    );
+}
+
+#[test]
+fn unknown_notebook_is_refused_for_a_complete_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let r = v.create_complete_note(&NewNote {
+        notebook_id: Some("nope".into()),
+        tags: vec!["home".into()],
+        ..imported("applenotes:A1")
+    });
+    assert!(matches!(r, Err(Error::Invalid(_))));
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .note_ids()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!v.was_imported("applenotes:A1"));
+    assert!(v.tags().is_empty());
+}
+
+fn image_text(s: &str) -> MediaText {
+    MediaText::Image {
+        lines: vec![TextLine {
+            text: s.into(),
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.05,
+        }],
+    }
+}
+
+#[test]
+fn media_text_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let hash = "a".repeat(64);
+    let spoken = MediaText::Transcript {
+        language: "en-US".into(),
+        text: "😀 hi".into(),
+        words: vec![Word {
+            start_ms: 0,
+            end_ms: 400,
+            from: 3,
+            to: 5,
+        }],
+    };
+    let id = {
+        let mut v = Vault::open(dir.path()).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        assert_eq!(v.media_text(&id, &hash).unwrap(), None);
+        v.set_media_text(&id, &hash, &spoken).unwrap();
+        id
+    };
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.media_text(&id, &hash).unwrap(), Some(spoken));
+}
+
+#[test]
+fn media_text_keeps_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let old = v.create_note(None).unwrap().id;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    v.create_note(None).unwrap();
+    let before = v.list_notes(&NoteFilter::default()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    v.set_media_text(&old, &"a".repeat(64), &image_text("x"))
+        .unwrap();
+    let after = v.list_notes(&NoteFilter::default()).unwrap();
+    let key = |l: &[NoteSummary]| {
+        l.iter()
+            .map(|s| (s.meta.id.clone(), s.meta.updated_at, s.meta.agent))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&before), key(&after));
+}
+
+#[test]
+fn same_value_is_not_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let hash = "a".repeat(64);
+    v.set_media_text(&id, &hash, &image_text("x")).unwrap();
+    let version = v.note_with_version(&id).unwrap().1;
+    v.set_media_text(&id, &hash, &image_text("x")).unwrap();
+    assert_eq!(v.note_with_version(&id).unwrap().1, version);
+}
+
+#[test]
+fn media_missing_lists_unrecognised_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    let (img, audio, done) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+    let body = format!(
+        "![x](wm-img://{img})\n![r](wm-audio://{audio})\n![y](wm-img://{done})\n![x](wm-img://{img})"
+    );
+    v.apply_edit(&id, &ins(&body)).unwrap();
+    v.set_media_text(&id, &done, &image_text("x")).unwrap();
+    let trashed = v.create_note(None).unwrap().id;
+    v.apply_edit(&trashed, &ins(&format!("![x](wm-img://{img})")))
+        .unwrap();
+    v.trash_note(&trashed).unwrap();
+    let missing = |hash, kind| MissingMedia {
+        note_id: id.clone(),
+        hash,
+        kind,
+    };
+    let mut got = v.missing_media_text().unwrap();
+    got.sort_by(|a, b| a.hash.cmp(&b.hash));
+    assert_eq!(
+        got,
+        [
+            missing(img, MediaKind::Image),
+            missing(audio, MediaKind::Audio)
+        ]
+    );
 }

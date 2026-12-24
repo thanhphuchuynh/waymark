@@ -57,3 +57,11 @@ func apply(_ t: String, _ c: TextCommand?) -> String {
     #expect(wikiPrefix("see [[done]] x", cursor: 14) == nil)
     #expect(wikiPrefix("[[a\nb", cursor: 5) == nil)
 }
+
+@Test func listToggle() {
+    #expect(apply("buy", toggleList("buy", selection: NSRange(location: 1, length: 0))) == "- buy")
+    #expect(apply("  - buy", toggleList("  - buy", selection: NSRange(location: 5, length: 0))) == "  buy")
+    #expect(apply("- [x] buy", toggleList("- [x] buy", selection: NSRange(location: 7, length: 0))) == "- buy")
+    let c = toggleList("a\nbuy", selection: NSRange(location: 3, length: 0))
+    #expect(c.selection == NSRange(location: 5, length: 0))
+}

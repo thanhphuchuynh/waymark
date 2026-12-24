@@ -94,3 +94,11 @@ func runs(_ t: String) -> [(String, MDStyle)] {
     #expect(part == markdownRuns(text).filter { NSIntersectionRange($0.range, r).length > 0 })
     #expect(markdownRuns(text, in: NSRange(location: 5, length: 3)).contains { $0.style == .codeBlock(language: nil) })
 }
+
+@Test func audioReferenceIsOneRun() {
+    let hash = String(repeating: "a1", count: 32)
+    let audio = "![Talk](wm-audio://\(hash))", image = "![](wm-img://\(hash))"
+    let r = runs(audio + "\n" + image)
+    #expect(r.map(\.0) == [audio, image])
+    #expect(r.map(\.1) == [.audio(hash: hash, name: "Talk"), .image(hash: hash)])
+}

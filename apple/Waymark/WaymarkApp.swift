@@ -1,17 +1,56 @@
 import CoreSpotlight
 import AppKit
 import SwiftUI
+import UserNotifications
 import WaymarkKit
+
+/// The importer on the real Apple Notes. A DEBUG build can be pointed at a synthetic container
+/// with `--apple-notes-container <dir>`.
+@MainActor func makeImportModel() -> ImportModel {
+    #if DEBUG
+    let args = CommandLine.arguments
+    if let i = args.firstIndex(of: "--apple-notes-container") {
+        // A missing value must not fall back to the real container.
+        return ImportModel(library: library, container: URL(filePath: i + 1 < args.count ? args[i + 1] : "/nonexistent"))
+    }
+    #endif
+    return ImportModel(library: library)
+}
 
 /// The app's one vault, shared by every window.
 @MainActor let library = Library()
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PreviewFile.clear()
         let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
-        Task { await library.open(dataDir: dir, keychain: keychain) }
+        #if DEBUG
+        if CommandLine.arguments.contains("-fakeRecorder") { useFakeRecorder() }
+        #endif
+        library.recorder.onStoppedUnexpectedly = Self.tellIfAway
+        Task {
+            await library.open(dataDir: dir, keychain: keychain)
+            await library.mediaText.backfill()  // images imported or synced without text
+        }
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
         SpotlightService.start()
+    }
+
+    /// The panel shows the reason; someone looking elsewhere gets a notification too.
+    @MainActor private static func tellIfAway(_ message: String) {
+        guard !NSApp.isActive else { return }
+        NSApp.requestUserAttention(.criticalRequest)
+        let content = UNMutableNotificationContent()
+        content.title = "Waymark"
+        content.body = message
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "recording-stopped", content: content, trigger: nil)
+        Task {
+            let center = UNUserNotificationCenter.current()
+            // Asked the first time it's needed; refused, the Dock bounce remains.
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            try? await center.add(request)
+        }
     }
 
     /// A Spotlight result was opened, even before any window exists: the first ready window opens it.
@@ -23,16 +62,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    #if DEBUG
+    /// A synthesized tone in place of the microphone, and made-up words in place of speech recognition.
+    @MainActor private func useFakeRecorder() {
+        library.transcriber = FakeTranscriber(text: "Hello from the fake recorder. These words are made up. Click any word to jump there.")
+        library.recorder = RecordingModel(library: library, input: { ToneInput() }, microphoneAllowed: { true },
+                                          requestPermission: { true })
+    }
+    #endif
+
     /// Saves queued typing and titles in every window first, then the core's buffers.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if library.recorder.state == .recording {
+            let alert = NSAlert()
+            alert.messageText = "Stop recording and quit?"
+            alert.informativeText = "The recording is saved in its note first."
+            alert.addButton(withTitle: "Stop and Quit")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
+        }
         var replied = false
         let finish = {
             guard !replied else { return }
             replied = true
+            PreviewFile.clear()
             library.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }
         Task { @MainActor in
+            await library.recorder.stop()   // or waits for a stop under way
             await library.drain()
             finish()
         }

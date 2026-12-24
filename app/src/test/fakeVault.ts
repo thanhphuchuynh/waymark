@@ -10,7 +10,7 @@ export function installFakeVault() {
   const books: Book[] = []
   const tags: Record<string, string> = {}
   let seq = 0
-  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], status: { folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
+  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
   const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
   const tree = (parent: string | null): Notebook[] =>
@@ -21,6 +21,7 @@ export function installFakeVault() {
 
   mockIPC((cmd, a: any) => {
     seq++
+    sync.calls.push({ cmd, args: a })
     switch (cmd) {
       case 'create_note': {
         const id = `n${seq}`
@@ -90,8 +91,16 @@ export function installFakeVault() {
         sync.status = { ...sync.status, folder: a.folder, locked: false, lastSync: Date.now() }
         return null
       case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0 }
-      case 'sync_disconnect': sync.status = { folder: null, locked: false, lastSync: null, error: null }; return null
+      case 'sync_disconnect': sync.status = { server: null, user: null, folder: null, locked: false, lastSync: null, error: null }; return null
       case 'change_passphrase': if (a.old !== 'correct horse') throw 'the current passphrase is wrong'; return null
+      case 'server_sign_in':
+        if (a.password !== 'correct horse battery') throw 'wrong username or password'
+        sync.status = { ...sync.status, folder: null, server: a.url, user: a.user, locked: false, error: null, lastSync: Date.now() }
+        return a.setupCode ? 'WXYZ-2345-6789-ABCD' : null
+      case 'server_devices': return sync.devices
+      case 'server_revoke_device': sync.devices = sync.devices.filter((d) => d.id !== a.id); return null
+      case 'server_change_password': if (a.old !== 'correct horse battery') throw 'the current password is wrong'; return null
+      case 'server_reset_password': if (a.recoveryKey !== 'WXYZ-2345-6789-ABCD') throw 'wrong recovery key'; return null
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })

@@ -1,6 +1,9 @@
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 
-use crate::{AGENT_EDITS_KEPT, AgentEdit, Error, MetaPatch, NoteMeta, Result, Status, TextChange};
+use crate::{
+    AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Result, Status,
+    TextChange,
+};
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
 pub struct NoteDoc {
@@ -13,6 +16,40 @@ fn loro_err(e: impl std::fmt::Display) -> Error {
 
 impl NoteDoc {
     pub fn new(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
+        let n = NoteDoc::uncommitted(id, notebook_id, now);
+        n.doc.commit();
+        n
+    }
+
+    /// A note with all of `new`'s content as a single change.
+    pub(crate) fn complete(id: &str, new: &NewNote, now: i64) -> NoteDoc {
+        let created = new.created_at.unwrap_or(now);
+        let n = NoteDoc::uncommitted(id, new.notebook_id.as_deref(), created);
+        let meta = n.doc.get_map("meta");
+        if let Some(s) = new.status {
+            meta.insert("status", s.as_str()).unwrap();
+        }
+        meta.insert("pinned", new.pinned).unwrap();
+        meta.insert("trashed", new.trashed).unwrap();
+        meta.insert("updated_at", new.updated_at.unwrap_or(created))
+            .unwrap();
+        if let Some(source) = &new.source {
+            meta.insert("source", source.as_str()).unwrap();
+        }
+        n.doc.get_text("title").insert(0, &new.title).unwrap();
+        n.doc.get_text("body").insert(0, &new.body).unwrap();
+        let tags = n.doc.get_list("tags");
+        for t in &new.tags {
+            tags.push(t.as_str()).unwrap();
+        }
+        if let Some(msg) = &new.commit_message {
+            n.doc.set_next_commit_message(msg);
+        }
+        n.doc.commit();
+        n
+    }
+
+    fn uncommitted(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
         let n = NoteDoc {
             doc: LoroDoc::new(),
         };
@@ -24,7 +61,6 @@ impl NoteDoc {
         meta.insert("trashed", false).unwrap();
         meta.insert("created_at", now).unwrap();
         meta.insert("updated_at", now).unwrap();
-        n.doc.commit();
         n
     }
 
@@ -73,6 +109,7 @@ impl NoteDoc {
             created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
             agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
+            source: field(&m, "source").and_then(as_str),
         }
     }
 
@@ -138,6 +175,33 @@ impl NoteDoc {
         self.doc.commit();
     }
 
+    /// Stores recognised text or a transcript. Machine-made: `updated_at` and the agent mark stay.
+    // ponytail: one JSON string per hash; split word timings out if a 2-hour transcript makes merges slow.
+    pub fn set_media_text(&mut self, hash: &str, t: &MediaText) {
+        let json = serde_json::to_string(t).expect("media json");
+        self.doc
+            .get_map("media")
+            .insert(hash, json)
+            .expect("media insert");
+        self.doc.set_next_commit_message("media");
+        self.doc.commit();
+    }
+
+    pub fn media_text(&self, hash: &str) -> Option<MediaText> {
+        field(&self.doc.get_map("media").get_value(), hash).and_then(parse_media)
+    }
+
+    /// Every entry, including ones whose reference is no longer in the body.
+    pub fn media_texts(&self) -> Vec<(String, MediaText)> {
+        match self.doc.get_map("media").get_value() {
+            LoroValue::Map(m) => m
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_string(), parse_media(v.clone())?)))
+                .collect(),
+            _ => vec![],
+        }
+    }
+
     /// Replaces the body by diff, so concurrent edits elsewhere in the text survive.
     pub fn set_body(&mut self, body: &str, now: i64) {
         self.doc
@@ -158,7 +222,7 @@ impl NoteDoc {
     }
 
     /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
-    /// other edits were merged since: they are applied on a fork at `base` and merged back.
+    /// the body was edited since: they are applied on a fork at `base` and merged back.
     /// Returns the version matching the editor's text afterwards.
     pub fn apply_changes_at(
         &mut self,
@@ -167,24 +231,24 @@ impl NoteDoc {
         now: i64,
     ) -> Result<String> {
         let base = base.map(parse_version).transpose()?;
-        match base {
-            Some(f) if f != self.doc.oplog_frontiers() => {
-                let mut fork = NoteDoc {
-                    doc: self.doc.fork_at(&f).map_err(loro_err)?,
-                };
+        if let Some(f) = base.filter(|f| *f != self.doc.oplog_frontiers()) {
+            let mut fork = NoteDoc {
+                doc: self.doc.fork_at(&f).map_err(loro_err)?,
+            };
+            // Same body (only recognised text, the title, tags... moved): the offsets still fit,
+            // and the current version goes back, so the editor's next edit needs no fork.
+            if fork.body() != self.body() {
                 fork.apply_changes(changes, now)?;
                 let updates = fork
                     .doc
                     .export(ExportMode::updates(&self.doc.oplog_vv()))
                     .map_err(loro_err)?;
                 self.doc.import(&updates).map_err(loro_err)?;
-                Ok(fork.version())
-            }
-            _ => {
-                self.apply_changes(changes, now)?;
-                Ok(self.version())
+                return Ok(fork.version());
             }
         }
+        self.apply_changes(changes, now)?;
+        Ok(self.version())
     }
 
     /// The body as it was at `version` ("" = before the note existed).
@@ -264,6 +328,10 @@ impl NoteDoc {
     }
 }
 
+fn parse_media(v: LoroValue) -> Option<MediaText> {
+    serde_json::from_str(&as_str(v)?).ok()
+}
+
 fn opt_str(s: Option<&str>) -> LoroValue {
     s.map(LoroValue::from).unwrap_or(LoroValue::Null)
 }
@@ -299,5 +367,29 @@ fn as_i64(v: LoroValue) -> Option<i64> {
     match v {
         LoroValue::I64(i) => Some(i),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Forking to apply an edit leaves a new peer in the history, and syncs it everywhere.
+    #[test]
+    fn edit_after_media_write_does_not_fork() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.set_body("hello", 0);
+        let before = n.version();
+        n.set_media_text(&"a".repeat(64), &MediaText::Image { lines: vec![] });
+        let peers = n.doc.oplog_vv().len();
+        let typed = TextChange {
+            from: 5,
+            to: 5,
+            insert: " world".into(),
+        };
+        let version = n.apply_changes_at(&[typed], Some(&before), 1).unwrap();
+        assert_eq!(n.body(), "hello world");
+        assert_eq!(n.doc.oplog_vv().len(), peers);
+        assert_eq!(version, n.version());
     }
 }

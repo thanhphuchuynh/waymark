@@ -16,6 +16,10 @@ public final class Browser {
     public let library: Library
     public var selection: SidebarItem = .allNotes
     public private(set) var query = ""
+    /// The search field's text (the list searches when it changes).
+    public var searchText = ""
+    /// The right panel: an image or a recording of the open note.
+    public var panel: SidePanel?
     public var searchAll = false
     public var sort: NoteSort {
         didSet { defaults.set(sort.rawValue, forKey: "sort") }
@@ -27,12 +31,16 @@ public final class Browser {
     public private(set) var agentReview: AgentReview?
     /// The review sheet is open (the agent bar and Note › Show Changes open it).
     public var showingChanges = false
+    /// The Mac's import sheet (File › Import…).
+    public var showingImport = false
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults
     /// Per note: the text the core has from this window, and its version.
     @ObservationIgnored private var sent: [String: String] = [:]
     @ObservationIgnored private var versions: [String: String] = [:]
+    /// Per note: the newest text typed here, saved or still queued.
+    @ObservationIgnored private var typed: [String: String] = [:]
     /// Notes changed elsewhere while this window was typing in them: offer a reload after the next save.
     @ObservationIgnored private var stale: Set<String> = []
     @ObservationIgnored private var lastTyped = Date.distantPast
@@ -100,6 +108,7 @@ public final class Browser {
 
     public func selectNote(_ id: String?) async {
         await flush()
+        if id != selectedNoteId { panel = nil }
         selectedNoteId = id
         pendingReload = nil
         agentReview = nil
@@ -108,6 +117,7 @@ public final class Browser {
         guard id == selectedNoteId else { return }
         openNote = n
         sent[id] = n.body
+        typed[id] = nil
         versions[id] = n.version
         stale.remove(id)
         await loadReview(id)
@@ -144,6 +154,8 @@ public final class Browser {
     /// keystroke is never behind a note switch or a quit.
     public func type(text: String, in id: String) {
         lastTyped = .now
+        library.recorder.typed(id, from: typed[id] ?? sent[id] ?? "", to: text)
+        typed[id] = text
         enqueue { await self.send(id: id, text: text) }
     }
 
@@ -154,6 +166,12 @@ public final class Browser {
         await flush()
     }
 
+    /// What an editor built now should show for note `id`: the newest text typed here (even if
+    /// its save is still queued), else the open note's body.
+    public func latestText(for id: String) -> String? {
+        typed[id] ?? (openNote?.meta.id == id ? openNote?.body : nil)
+    }
+
     /// Waits until everything queued in this window is saved.
     public func flush() async { await queue?.value }
 
@@ -161,8 +179,11 @@ public final class Browser {
         guard let e = singleEdit(from: sent[id] ?? "", to: text) else { return }
         let base = versions[id]
         do {
-            versions[id] = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            versions[id] = v
             sent[id] = text
+            // Keep the open note current: a view built again from it (the phone reopening it) shows what was saved.
+            if openNote?.meta.id == id { openNote?.body = text; openNote?.version = v }
             library.noteEdited(id, by: self)
             if id == selectedNoteId {
                 scheduleListRefresh()
@@ -194,7 +215,7 @@ public final class Browser {
         await offerReload(open)
     }
 
-    private func offerReload(_ id: String) async {
+    func offerReload(_ id: String) async {
         guard id == selectedNoteId, let from = sent[id] else { return }
         guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
         openNote?.meta = n.meta
@@ -214,7 +235,9 @@ public final class Browser {
     public func acceptReload(_ r: Reload) -> Bool {
         guard pendingReload == r, sent[r.id] == r.from else { declineReload(r); return false }
         pendingReload = nil
+        library.recorder.changedElsewhere(r.id)
         sent[r.id] = r.text
+        typed[r.id] = r.text
         versions[r.id] = r.version
         if openNote?.meta.id == r.id { openNote?.body = r.text; openNote?.version = r.version }
         return true
@@ -260,8 +283,10 @@ public final class Browser {
 
     /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
     public func addImage(_ data: Data) async throws -> String {
+        let note = selectedNoteId
         let hash = try await library.run { try $0.addImage(bytes: data) }
         library.imageCache.setObject(data as NSData, forKey: hash as NSString)
+        if let note { await library.mediaText.enqueue(noteId: note, hash: hash, kind: .image) }
         return "![](wm-img://\(hash))"
     }
 

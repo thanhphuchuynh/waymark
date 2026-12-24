@@ -1,9 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Error, Index, MetaPatch, NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook,
-    Result, Store, TagDef, TextChange, WorkspaceDoc, new_id, now_ms, parse_query,
+    AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
+    NoteMeta, NoteSummary, Notebook, Result, Store, TagDef, TextChange, WorkspaceDoc,
+    images::{references, typed_references},
+    new_id, now_ms, parse_query,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -30,6 +32,30 @@ fn open_index(store: &Store) -> Result<Index> {
             Index::open(&path)
         }
     }
+}
+
+/// Writes the note's index row, with the text of the images and recordings its body still references.
+// ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
+fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
+    let body = doc.body();
+    let (mut image_text, mut transcript) = (vec![], vec![]);
+    let mut hashes = references(&body).peekable();
+    if hashes.peek().is_some() {
+        let mut texts: HashMap<_, _> = doc.media_texts().into_iter().collect();
+        // `remove`: a file referenced twice is indexed once.
+        for t in hashes.filter_map(|h| texts.remove(h)) {
+            match t {
+                MediaText::Image { lines } => image_text.extend(lines.into_iter().map(|l| l.text)),
+                MediaText::Transcript { text, .. } => transcript.push(text),
+            }
+        }
+    }
+    index.upsert(
+        &doc.meta(),
+        &body,
+        &image_text.join("\n"),
+        &transcript.join("\n"),
+    )
 }
 
 fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
@@ -73,7 +99,7 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
+                Ok(doc) => index_note(&self.index, &doc)?,
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
@@ -102,7 +128,7 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => self.index.upsert(&doc.meta(), &doc.body())?,
+                Ok(doc) => index_note(&self.index, &doc)?,
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
@@ -128,7 +154,7 @@ impl Vault {
         let meta = doc.meta();
         self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
-        self.index.upsert(&meta, &doc.body())?;
+        index_note(&self.index, doc)?;
         self.index.clear_dirty(id)?;
         Ok(meta)
     }
@@ -157,11 +183,11 @@ impl Vault {
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
     fn touch(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.insert(id.to_string());
-        let doc = self.doc(id)?;
-        let (meta, body) = (doc.meta(), doc.body());
+        self.doc(id)?;
+        let doc = &self.notes[id];
         self.index.mark_dirty(id)?;
-        self.index.upsert(&meta, &body)?;
-        Ok(meta)
+        index_note(&self.index, doc)?;
+        Ok(doc.meta())
     }
 
     pub(crate) fn save_workspace(&self) -> Result<()> {
@@ -183,6 +209,33 @@ impl Vault {
         self.notes
             .insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
         self.save(&id)
+    }
+
+    /// Creates a note with all its content in one save, and records its `source` as imported.
+    pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
+        self.check_notebook(n.notebook_id.as_deref())?;
+        let (tags, new_tag) = self.clean_tags(&n.tags);
+        let n = NewNote { tags, ..n.clone() };
+        let id = new_id();
+        self.notes
+            .insert(id.clone(), NoteDoc::complete(&id, &n, now_ms()));
+        let meta = self.save(&id)?;
+        // After the note: a crash in between means a duplicate on re-import, never a lost note.
+        if let Some(source) = &n.source {
+            self.workspace.mark_imported(source);
+        }
+        if new_tag || n.source.is_some() {
+            self.save_workspace()?;
+        }
+        Ok(meta)
+    }
+
+    pub fn imported_sources(&self) -> BTreeSet<String> {
+        self.workspace.imported_sources()
+    }
+
+    pub fn was_imported(&self, source: &str) -> bool {
+        self.workspace.was_imported(source)
     }
 
     pub fn note(&mut self, id: &str) -> Result<(NoteMeta, String)> {
@@ -207,6 +260,61 @@ impl Vault {
         Ok((self.touch(id)?, version))
     }
 
+    /// Stores recognised text or a transcript for `hash`; nothing happens if it's already there.
+    pub fn set_media_text(&mut self, id: &str, hash: &str, t: &MediaText) -> Result<()> {
+        let doc = self.doc(id)?;
+        if doc.media_text(hash).as_ref() == Some(t) {
+            return Ok(());
+        }
+        doc.set_media_text(hash, t);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        self.save(id)?;
+        Ok(())
+    }
+
+    pub fn media_text(&mut self, id: &str, hash: &str) -> Result<Option<MediaText>> {
+        Ok(self.doc(id)?.media_text(hash))
+    }
+
+    /// Images and recordings in notes outside Trash that have no text yet.
+    // ponytail: loads and scans every note; keep a pending list in the index if large vaults feel it.
+    pub fn missing_media_text(&mut self) -> Result<Vec<MissingMedia>> {
+        let mut missing = vec![];
+        for s in self.index.list(&NoteFilter::default(), None)? {
+            let note_id = s.meta.id;
+            // Read through, not cached: the vault's notes would stay in memory. An unreadable
+            // note is skipped, as at open.
+            let loaded;
+            let doc = match self.notes.get(&note_id) {
+                Some(doc) => doc,
+                None => match self
+                    .store
+                    .read_note(&note_id)
+                    .and_then(|b| NoteDoc::from_snapshot(&b))
+                {
+                    Ok(doc) => {
+                        loaded = doc;
+                        &loaded
+                    }
+                    Err(_) => continue,
+                },
+            };
+            let body = doc.body();
+            let mut seen = HashSet::new();
+            for (kind, hash) in typed_references(&body) {
+                if seen.insert(hash) && doc.media_text(hash).is_none() {
+                    missing.push(MissingMedia {
+                        note_id: note_id.clone(),
+                        hash: hash.to_string(),
+                        kind,
+                    });
+                }
+            }
+        }
+        Ok(missing)
+    }
+
     /// Agent changes the user hasn't reviewed yet, oldest first.
     pub fn agent_edits(&mut self, id: &str) -> Result<Vec<AgentEdit>> {
         Ok(self.doc(id)?.agent_edits())
@@ -229,27 +337,34 @@ impl Vault {
         self.touch(id)
     }
 
+    /// Trimmed, lowercased, deduplicated; unseen tags get a color. True = the workspace
+    /// changed and needs saving.
+    fn clean_tags(&mut self, tags: &[String]) -> (Vec<String>, bool) {
+        let mut clean: Vec<String> = vec![];
+        for t in tags {
+            let t = t.trim().to_lowercase();
+            if !t.is_empty() && !clean.contains(&t) {
+                clean.push(t);
+            }
+        }
+        let mut new_tag = false;
+        for t in &clean {
+            if !self.workspace.has_tag(t) {
+                let color = TAG_COLORS[self.workspace.tags().len() % TAG_COLORS.len()];
+                self.workspace.set_tag_color(t, color);
+                new_tag = true;
+            }
+        }
+        (clean, new_tag)
+    }
+
     pub fn update_meta(&mut self, id: &str, patch: &MetaPatch) -> Result<NoteMeta> {
         if let Some(nb) = &patch.notebook_id {
             self.check_notebook(nb.as_deref())?;
         }
         let mut patch = patch.clone();
         if let Some(tags) = &patch.tags {
-            let mut clean: Vec<String> = vec![];
-            for t in tags {
-                let t = t.trim().to_lowercase();
-                if !t.is_empty() && !clean.contains(&t) {
-                    clean.push(t);
-                }
-            }
-            let mut new_tag = false;
-            for t in &clean {
-                if !self.workspace.has_tag(t) {
-                    let color = TAG_COLORS[self.workspace.tags().len() % TAG_COLORS.len()];
-                    self.workspace.set_tag_color(t, color);
-                    new_tag = true;
-                }
-            }
+            let (clean, new_tag) = self.clean_tags(tags);
             if new_tag {
                 self.save_workspace()?;
             }
@@ -363,6 +478,34 @@ impl Vault {
         self.save_workspace()
     }
 
+    /// Sibling notebooks named alike (any case) become one: notes and sub-notebooks move to
+    /// the older, the newer is deleted. Run after local notes joined an account. Returns merges.
+    pub fn merge_same_name_notebooks(&mut self) -> Result<usize> {
+        let mut merged = 0;
+        while let Some((keep, gone)) = self.workspace.same_name_pair() {
+            let into = MetaPatch {
+                notebook_id: Some(Some(keep.clone())),
+                ..Default::default()
+            };
+            for trashed in [false, true] {
+                let f = NoteFilter {
+                    trashed,
+                    ..Default::default()
+                };
+                for s in self.index.list(&f, Some(std::slice::from_ref(&gone)))? {
+                    self.update_meta(&s.meta.id, &into)?;
+                }
+            }
+            for kid in self.workspace.children(&gone) {
+                self.workspace.move_notebook(&kid, Some(&keep))?;
+            }
+            self.workspace.delete_notebook(&gone)?;
+            self.save_workspace()?;
+            merged += 1;
+        }
+        Ok(merged)
+    }
+
     pub fn tags(&self) -> Vec<TagDef> {
         self.workspace.tags()
     }
@@ -377,5 +520,34 @@ impl Vault {
 impl Drop for Vault {
     fn drop(&mut self) {
         let _ = self.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_media_text_caches_no_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "a".repeat(64);
+        {
+            let mut v = Vault::open(dir.path()).unwrap();
+            let id = v.create_note(None).unwrap().id;
+            let insert = format!("![x](wm-img://{hash})");
+            v.apply_edit(
+                &id,
+                &[TextChange {
+                    from: 0,
+                    to: 0,
+                    insert,
+                }],
+            )
+            .unwrap();
+        }
+        let mut v = Vault::open(dir.path()).unwrap();
+        assert!(v.notes.is_empty());
+        assert_eq!(v.missing_media_text().unwrap().len(), 1);
+        assert!(v.notes.is_empty(), "read through, not kept");
     }
 }

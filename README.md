@@ -2,9 +2,9 @@
 
 # Waymark
 
-Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). There's no server to run and no account to create.
+Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). On desktop there's no server to run and no account to create. The [iPhone app](#run-on-your-own-iphone) needs your own sync server, and a computer on folder sync has to switch to that server to share notes with the phone.
 
-**Status: alpha.** Desktop only (macOS, Windows, Linux). Mobile comes later.
+**Status: alpha.** Desktop (macOS, Windows, Linux), plus an iPhone app you [build yourself](#run-on-your-own-iphone).
 
 ## Features
 
@@ -27,6 +27,62 @@ Builds are **not code-signed yet**. Signing costs money every year, and we'll ad
 - **Windows (`.msi` or `.exe`):** if SmartScreen appears, click **More info**, then **Run anyway**.
 - **Linux:** use the AppImage (`chmod +x` it) or the `.deb`.
 
+## Import from Apple Notes
+
+On a Mac, choose **File › Import…** (⇧⌘I). The **Apple Notes** tab goes Connect, Preview, Done; nothing is created until you press Import. It only reads: Apple Notes' data is never changed.
+
+**Before you start.** Notes that are only on your iPhone ("On My iPhone") aren't on the Mac: move them to iCloud first. Password-protected notes are skipped, even while unlocked: remove the lock first (in Notes, the note's lock menu › Remove Lock).
+
+**Permission.** macOS protects Notes' data, and may ask to let Waymark "access data from other apps". If it refuses, open **System Settings › Privacy & Security › Full Disk Access**, turn on **Waymark**, and choose **Try Again**. Because the app isn't signed, you may be asked again after an update.
+
+**Preview** shows the counts, what is already imported and how many locked notes will be skipped. Choose whether notebooks go inside "From Apple Notes" or at the top level, whether to **Keep dates**, and whether to **Include Recently Deleted** (those go to Waymark's Trash).
+
+**What comes across:**
+
+- Folders become notebooks with the same nesting (one per account if you have more than one). Pins, dates and `#tags` are kept.
+- Formatting becomes Markdown, including checklists with their ticks. Tables become Markdown tables.
+- Photos, scans and drawings become images; HEIC and TIFF become JPEG. Images over 20 MB are skipped.
+- Recordings become cards you can play on the Mac and iPhone.
+- PDFs and other files are **not** imported. They are listed under **Things to check** with the note's name, as is anything else that couldn't be converted. When there is something to check, an import log note is saved in Inbox.
+
+Running it again adds only new notes; notes you already imported aren't updated. In the Tauri app's preview (Windows, Linux), lines typed one under another show merged into one paragraph; the text itself keeps the line breaks.
+
+**If reading fails,** or if you'd rather not give permission: on macOS 26 or later, export from Notes with **File › Export as › Markdown** and import that folder on the **Markdown files** tab. Folders and checklist ticks may be lost on the way, and the two routes don't recognise each other's notes, so using both can duplicate them.
+
+**Check against your own notes.** The reader follows an undocumented format, so check it once: open **File › Import… › Apple Notes**, stop at Preview, and compare the note and folder counts with Notes. Then import and spot-check a checklist, a table, a scan and a recording.
+
+## Text in images
+
+On the Mac and iPhone, Waymark reads the words in your images with Apple's Vision, on the device: when you paste, drop or import one, when one arrives through sync, and at launch for any it hasn't read. The text is stored in the note and syncs with it, so another device doesn't read it again. Reading it doesn't move the note to the top of the list.
+
+- **Search** finds these words, and a result that matched only there says **Found in image**. Agents get the text too, under a "Text in image" heading when they read the note.
+- **Live Text:** drag over an image in a Mac note to select the text in it. Right-click for Copy, Look Up and Translate, plus **Search Waymark**, **Copy All Text in Image** and **Open Image**; press Space for Quick Look. On the iPhone, press and hold the text to select it, or press and hold elsewhere on the image for **Copy All Text**.
+- **Viewer:** click or tap an image to see it large, with its text listed line by line and **Copy Text**. On the Mac it's a panel beside the note that also outlines the line you point at, and has **Insert into Note** and **Open in Preview**.
+
+## Recordings
+
+Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) or the iPhone (the **Record** button in the bar above the keyboard; there's no hardware-keyboard shortcut). The words appear as you speak, and **Stop** puts a card in the note where you pressed Record. A recording is one Markdown line, `![title](wm-audio://…)`, stored as AAC in M4A (mono, 64 kbps, about 29 MB an hour).
+
+**Playing.** Open a card to see the transcript with the spoken word highlighted; click or tap a word to jump there. Skip back or forward 15 seconds, play at 0.75× to 2×, **Copy Transcript** or **Insert into Note**. On the Mac, Space plays and pauses while the panel has focus. You can't play a recording while you're recording.
+
+**Search and agents.** Transcripts are searched like note text (**Found in recording**), and agents get them under a "Transcript" heading.
+
+**Permissions and language.** The first recording asks for the microphone and speech recognition. Without speech recognition you still get the audio, just no transcript. The language is your system's until you pick another in **Settings › Recording** or while recording.
+
+**On this device only.** Audio is never sent to a server to be transcribed. If the language isn't available on the device, the recording is saved without a transcript. If it only needs a download (macOS and iOS 26), Waymark offers it, and the system fetches it from Apple. A card with no transcript has a **Transcribe** button for later.
+
+**Interrupted recordings.** If Waymark crashes or is closed by iOS while recording, the next launch puts what was recorded in a new Inbox note, "Recovered recording <date>". If the microphone is disconnected and no other input takes over, recording stops and the audio is kept. On the Mac, quitting while recording asks first, then saves the recording into its note.
+
+**On the iPhone,** recording carries on with the screen locked or another app in front. After a call, it resumes into the same recording if iOS allows; otherwise it stops and keeps the audio. If Waymark was in the background, the whole recording is transcribed after you press Stop.
+
+### Known limits of images and recordings
+
+- The Mac app isn't signed, so macOS may ask for the microphone and speech recognition again after an update.
+- The Tauri app (Windows, Linux) only searches this text: it doesn't read images, record, play recordings or show transcripts.
+- You can't add an audio file by dropping it into a note.
+- Search doesn't highlight the matched words on an image.
+- While recording, Waymark also keeps an uncompressed copy for crash recovery, about 350 MB an hour, deleted when you stop.
+
 ## Use it from Claude Code (or any MCP client)
 
 Download `waymark-mcp` for your OS from the same release and put it on your `PATH`. Then:
@@ -36,6 +92,53 @@ claude mcp add waymark -- waymark-mcp
 ```
 
 While the Waymark app is running, agent edits go through it and appear live. When it's closed, `waymark-mcp` opens your notes directly. Use `--data-dir <folder>` (or `WAYMARK_DATA_DIR`) to point it at a different vault.
+
+## Run on your own iPhone
+
+There is no App Store build: you build the app with Xcode and sign it with your own Apple ID (a free one works). You need a Mac with Xcode, an iPhone on iOS 18 or newer, Rust, and `xcodegen`:
+
+```sh
+brew install xcodegen
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+```
+
+1. On the iPhone, turn on **Settings › Privacy & Security › Developer Mode** (the phone restarts). If the switch isn't there yet, connect the phone to your Mac with Xcode open.
+2. Build the Rust core, generate the project and open it:
+
+   ```sh
+   apple/scripts/build-core.sh --ios
+   xcodegen --spec apple/project.yml
+   open apple/Waymark.xcodeproj
+   ```
+
+   Run `build-core.sh --ios` again after a fresh clone, and after building the Mac app (a Mac build removes the iPhone libraries). Xcode compiles the Swift package before the app's own build step, so skipping this fails the build.
+3. Set up signing. Make your signing file (git ignores it):
+
+   ```sh
+   cp apple/WaymarkPhone/Local.xcconfig.example apple/WaymarkPhone/Local.xcconfig
+   ```
+
+   Add your Apple ID in **Xcode › Settings › Accounts**. To find your personal team id, pick your team in the WaymarkPhone target's **Signing & Capabilities** tab, then run:
+
+   ```sh
+   grep DEVELOPMENT_TEAM apple/Waymark.xcodeproj/project.pbxproj
+   ```
+
+   In `Local.xcconfig`, set `DEVELOPMENT_TEAM` to that id and `PRODUCT_BUNDLE_IDENTIFIER` to an id of your own (for example `com.yourname.waymark`). Then run `xcodegen --spec apple/project.yml` again: it replaces what you picked in Xcode, so the file is what counts from now on.
+4. Choose the **WaymarkPhone** scheme and your iPhone, then press **Run**.
+5. The first time, iOS refuses to open the app. On the phone, go to **Settings › General › VPN & Device Management**, tap your developer profile and trust it.
+
+With a free Apple ID the app stops opening after **7 days**: press Run again to renew it. Your notes stay on the phone across rebuilds as long as the bundle id and team stay the same. Deleting the app deletes them.
+
+The iPhone app syncs only through a [Waymark sync server](crates/server/README.md), not a sync folder. To get your notes, choose **Join a synced vault** on first launch, or later **Settings › Sync**. Agents can't connect to the phone itself; their edits arrive through sync.
+
+### Check by hand on your phone
+
+The automated tests can't type with a composing keyboard or judge colours. After installing, check:
+
+- With the Vietnamese Telex keyboard (or another composing keyboard), type a few words, leave the note and reopen it: nothing is lost or doubled.
+- Type `[[` and part of a title, and tap a suggestion while the last word is still being composed: you get the whole `[[Title]]`.
+- After an agent edits a note and it syncs to the phone, the changed lines are tinted and readable in light and dark mode.
 
 ## Where your data lives
 

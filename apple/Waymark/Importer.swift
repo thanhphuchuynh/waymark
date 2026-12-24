@@ -14,14 +14,25 @@ func runImport(_ urls: [URL], into browser: Browser) async {
     a.runModal()
 }
 
-@MainActor
-func chooseAndImport(into browser: Browser) {
+/// False if the panel was cancelled.
+@MainActor @discardableResult
+func chooseAndImport(into browser: Browser) -> Bool {
     let p = NSOpenPanel()
     p.allowsMultipleSelection = true
     p.allowedContentTypes = importTypes
     p.prompt = "Import"
-    guard p.runModal() == .OK else { return }
+    guard p.runModal() == .OK else { return false }
     Task { await runImport(p.urls, into: browser) }
+    return true
+}
+
+@MainActor
+func chooseFolder() -> URL? {
+    let p = NSOpenPanel()
+    p.canChooseFiles = false
+    p.canChooseDirectories = true
+    p.prompt = "Choose"
+    return p.runModal() == .OK ? p.url : nil
 }
 
 let importTypes: [UTType] = [.plainText, UTType(filenameExtension: "md") ?? .plainText, UTType(filenameExtension: "markdown") ?? .plainText]

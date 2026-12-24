@@ -1,0 +1,192 @@
+import PhotosUI
+import SwiftUI
+import WaymarkKit
+
+/// One note: its title and the styled body editor, saved through the browser as the Mac does.
+struct NoteView: View {
+    let browser: Browser
+    let id: String
+    /// Shows another note (a tapped wiki link).
+    var open: (String) -> Void = { _ in }
+    @State private var editor = EditorHandle()
+
+    var body: some View {
+        @Bindable var browser = browser
+        Group {
+            if let note = browser.openNote, note.meta.id == id {
+                VStack(alignment: .leading, spacing: 0) {
+                    TitleField(note: note, browser: browser)
+                    if let r = browser.agentReview {
+                        AgentBar(review: r) { browser.showingChanges = true }
+                    }
+                    PhoneEditor(browser: browser, noteId: id, onOpenNote: open, handle: editor)
+                }
+                .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
+                .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
+                                            set: { browser.showingChanges = $0 })) {
+                    if let r = browser.agentReview { AgentReviewView(review: r, browser: browser) }
+                }
+                .fullScreenCover(isPresented: Binding(get: { if case .image = browser.panel { true } else { false } },
+                                                      set: { if !$0 { browser.panel = nil } })) {
+                    if case .image(let hash) = browser.panel { ImageViewer(browser: browser, noteId: id, hash: hash) }
+                }
+                .sheet(isPresented: Binding(get: { if case .recording = browser.panel { true } else { false } },
+                                            set: { if !$0 { browser.panel = nil } })) {
+                    if case .recording(let hash) = browser.panel {
+                        PlaybackSheet(browser: browser, editor: editor, noteId: id, hash: hash, player: browser.library.audio)
+                    }
+                }
+                // A removed reference takes its recording off screen.
+                .onChange(of: note.body) { _, body in
+                    if case .recording(let hash) = browser.panel, audioRange(hash, in: body) == nil { browser.panel = nil }
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: id) { if browser.selectedNoteId != id { await browser.selectNote(id) } }
+    }
+}
+
+/// The note's title, saved as you type. Seeded once: a second appear (a cancelled swipe back)
+/// mustn't put an older title over typing.
+private struct TitleField: View {
+    let note: NoteWithVersion
+    let browser: Browser
+    @State private var title = ""
+    @State private var seeded = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Untitled", text: $title)
+            .font(.title.bold())
+            .focused($focused)
+            .accessibilityIdentifier("title")
+            .padding(.horizontal)
+            .onChange(of: title) { _, t in
+                if focused, t != note.meta.title { browser.queueTitle(t, for: note.meta.id) }
+            }
+            .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
+            .onAppear {
+                guard !seeded else { return }
+                seeded = true
+                title = note.meta.title
+                if note.meta.title.isEmpty && note.body.isEmpty { focused = true }
+            }
+    }
+}
+
+/// Status, and a More menu with tags, notebook, pin, info and trash (the Mac's toolbar).
+private struct NoteToolbar: ToolbarContent {
+    let note: NoteMeta
+    let browser: Browser
+    let editor: EditorHandle
+    @Environment(\.dismiss) private var dismiss
+    @State private var photosOpen = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var tagsOpen = false
+    @State private var infoOpen = false
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Menu {
+                Picker("Status", selection: Binding(get: { note.status }, set: { s in Task { await browser.setStatus(s) } })) {
+                    Text("None").tag(NoteStatus?.none)
+                    ForEach(noteStatuses, id: \.self) { s in Label(s.label, systemImage: s.icon).tag(NoteStatus?.some(s)) }
+                }
+            } label: {
+                Label(note.status?.label ?? "No status", systemImage: note.status?.icon ?? "circle")
+                    .foregroundStyle(note.status?.color ?? .secondary)
+            }
+            .accessibilityLabel("Status")
+
+            Menu {
+                Button(note.pinned ? "Unpin" : "Pin", systemImage: note.pinned ? "pin.slash" : "pin") {
+                    Task { await browser.setPinned(!note.pinned) }
+                }
+                Button("Tags…", systemImage: "number") { tagsOpen = true }
+                Button("Add Photo", systemImage: "photo") { photosOpen = true }
+                Menu("Move to Notebook", systemImage: "folder") {
+                    Button("Inbox") { Task { await browser.move(toNotebook: nil) } }
+                    ForEach(flatNotebooks(browser.library.notebooks), id: \.0.id) { book, depth in
+                        Button(String(repeating: "   ", count: depth) + book.name) { Task { await browser.move(toNotebook: book.id) } }
+                    }
+                }
+                Button("Note Info", systemImage: "info.circle") { infoOpen = true }
+                Divider()
+                if note.trashed {
+                    Button("Restore", systemImage: "arrow.uturn.backward") { Task { await browser.restore() } }
+                } else {
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                        Task { await browser.trash(); dismiss() }
+                    }
+                }
+            } label: { Label("More", systemImage: "ellipsis.circle") }
+            .sheet(isPresented: $tagsOpen) { TagEditor(tags: note.tags) { t in Task { await browser.setTags(t) } } }
+            .sheet(isPresented: $infoOpen) { NoteInfo(note: note, books: browser.library.notebooks) }
+            // JPEG rather than HEIC: every Waymark app can show it.
+            .photosPicker(isPresented: $photosOpen, selection: $photos, matching: .images, preferredItemEncoding: .compatible)
+            .onChange(of: photos) { _, items in
+                guard !items.isEmpty else { return }
+                photos = []
+                Task {
+                    var data: [Data] = []
+                    for i in items { if let d = try? await i.loadTransferable(type: Data.self) { data.append(d) } }
+                    editor.insertImages(data)
+                }
+            }
+        }
+    }
+}
+
+private struct TagEditor: View {
+    @State var tags: [String]
+    let save: ([String]) -> Void
+    @State private var new = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(tags, id: \.self) { Text("#\($0)") }
+                    .onDelete { tags.remove(atOffsets: $0); save(tags) }
+                TextField("Add tag", text: $new)
+                    .textInputAutocapitalization(.never)
+                    .onSubmit {
+                        let t = new.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                        if !t.isEmpty, !tags.contains(t) { tags.append(t); save(tags) }
+                        new = ""
+                    }
+            }
+            .navigationTitle("Tags")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct NoteInfo: View {
+    let note: NoteMeta
+    let books: [Notebook]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LabeledContent("Created", value: date(note.createdAt))
+                LabeledContent("Edited", value: date(note.updatedAt))
+                LabeledContent("Notebook", value: flatNotebooks(books).first { $0.0.id == note.notebookId }?.0.name ?? "Inbox")
+            }
+            .navigationTitle("Note Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func date(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+    }
+}

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import UniformTypeIdentifiers
 
@@ -15,3 +16,4 @@ public func pastedImages(_ pb: NSPasteboard) -> [Data] {
         img.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
     }
 }
+#endif

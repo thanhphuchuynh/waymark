@@ -15,6 +15,11 @@ chacha20poly1305 = "0.11.0"
 argon2 = "0.6.0"
 getrandom = "0.3"
 sha2 = "0.11.3"
+hkdf = "0.13"
+hmac = "0.13"
+unicode-normalization = "0.1"
+prost = { version = "0.14.6", default-features = false, features = ["derive"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 tempfile = "3"

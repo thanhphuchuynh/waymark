@@ -3,7 +3,6 @@ import WaymarkKit
 
 struct NoteListView: View {
     @Bindable var browser: Browser
-    @State private var search = ""
 
     var body: some View {
         let notes = browser.visibleNotes
@@ -39,8 +38,8 @@ struct NoteListView: View {
         }
         .navigationTitle(name)
         .navigationSubtitle(notes.count == 1 ? "1 note" : "\(notes.count) notes")
-        .searchable(text: $search, placement: .toolbar, prompt: "Search \(name)")
-        .onChange(of: search) { _, q in Task { await browser.setQuery(q) } }
+        .searchable(text: $browser.searchText, placement: .toolbar, prompt: "Search \(name)")
+        .onChange(of: browser.searchText) { _, q in Task { await browser.setQuery(q) } }
         .onChange(of: browser.selection) { _, _ in browser.searchAll = false }
         .toolbar {
             ToolbarItemGroup {
@@ -82,6 +81,12 @@ struct NoteRow: View {
             HStack(spacing: 4) {
                 if note.meta.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                 Text(note.meta.title.isEmpty ? "Untitled" : note.meta.title).font(.headline).lineLimit(1)
+            }
+            if let found = note.foundIn {
+                Text(found.label).font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .foregroundStyle(.blue)
+                    .background(.blue.opacity(0.15), in: .rect(cornerRadius: 4))
             }
             if !note.snippet.isEmpty {
                 Text(note.snippet).font(.callout).foregroundStyle(.secondary).lineLimit(2)

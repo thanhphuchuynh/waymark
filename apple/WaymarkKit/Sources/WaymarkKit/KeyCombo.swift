@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Carbon.HIToolbox
 
@@ -59,3 +60,4 @@ public struct KeyCombo: Codable, Equatable, Sendable {
         return n
     }()
 }
+#endif

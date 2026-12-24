@@ -362,3 +362,91 @@ fn a_request_without_a_name_is_an_agent() {
         "An agent"
     );
 }
+
+#[test]
+fn read_note_appends_transcript_and_image_text() {
+    let (_d, mut v) = vault();
+    let (audio, unnamed, named, gone) = (
+        "a".repeat(64),
+        "b".repeat(64),
+        "c".repeat(64),
+        "d".repeat(64),
+    );
+    // A recording before the images: body order, not one kind after the other.
+    let body = format!(
+        "![Standup](wm-audio://{audio})\n![](wm-img://{unnamed})\n![Whiteboard](wm-img://{named})\n![again](wm-img://{named})"
+    );
+    let id = create(&mut v, "Plan", &body);
+    let image = |lines: &[&str]| MediaText::Image {
+        lines: lines
+            .iter()
+            .map(|t| TextLine {
+                text: t.to_string(),
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 0.1,
+            })
+            .collect(),
+    };
+    v.set_media_text(&id, &named, &image(&["one", "two"]))
+        .unwrap();
+    v.set_media_text(&id, &unnamed, &image(&["receipt"]))
+        .unwrap();
+    v.set_media_text(&id, &gone, &image(&["removed"])).unwrap();
+    let spoken = MediaText::Transcript {
+        language: "en-US".into(),
+        text: "hello there".into(),
+        words: vec![],
+    };
+    v.set_media_text(&id, &audio, &spoken).unwrap();
+
+    let out = call(&mut v, "read_note", json!({ "id": id })).unwrap();
+    let want = format!(
+        "{body}\n\n## Transcript: Standup\nhello there\n\n## Text in image: image bbbbbbbb\nreceipt\n\n## Text in image: Whiteboard\none\ntwo"
+    );
+    assert!(out.ends_with(&want), "{out}");
+    assert!(!out.contains("removed"), "{out}");
+}
+
+fn note_with_image_text(v: &mut Vault) -> (String, String) {
+    let hash = "c".repeat(64);
+    let body = format!("intro\n![Board](wm-img://{hash})\n");
+    let id = create(v, "Plan", &body);
+    let line = TextLine {
+        text: "seen".into(),
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 0.1,
+    };
+    v.set_media_text(&id, &hash, &MediaText::Image { lines: vec![line] })
+        .unwrap();
+    (id, body)
+}
+
+#[test]
+fn update_note_drops_appended_media_sections() {
+    let (_d, mut v) = vault();
+    let (id, body) = note_with_image_text(&mut v);
+    let out = call(&mut v, "read_note", json!({ "id": id })).unwrap();
+    let read = out.split_once("\n---\n").unwrap().1;
+    assert_ne!(read, body);
+    for sent in [read.to_string(), format!("{read}\n\n")] {
+        call(&mut v, "update_note", json!({ "id": id, "body": sent })).unwrap();
+        assert_eq!(v.note(&id).unwrap().1, body);
+    }
+    // An edit above the sections is kept; only the sections go.
+    let edited = read.replace("intro", "changed");
+    call(&mut v, "update_note", json!({ "id": id, "body": edited })).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, body.replace("intro", "changed"));
+}
+
+#[test]
+fn update_note_keeps_text_that_only_looks_like_a_section() {
+    let (_d, mut v) = vault();
+    let (id, body) = note_with_image_text(&mut v);
+    let mine = format!("{body}\n\n## Transcript: x\nmy own words");
+    call(&mut v, "update_note", json!({ "id": id, "body": mine })).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, mine);
+}

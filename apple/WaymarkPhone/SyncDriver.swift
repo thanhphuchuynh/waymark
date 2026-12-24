@@ -1,0 +1,105 @@
+@preconcurrency import BackgroundTasks  // BGTask is thread-safe, not yet marked Sendable
+import UIKit
+import WaymarkKit
+
+/// Saves and syncs as the app opens, comes back and goes to the background, and when iOS
+/// wakes it for a refresh. `SyncRunner` does the work; this adds what only iOS has.
+@MainActor
+final class SyncDriver {
+    static let refreshTask = "app.waymark.ios.sync"
+
+    let library = Library()
+    private var runner: SyncRunner!
+    private var opening: Task<Void, Never>?
+    /// The vault opened while the phone was locked: its sync key couldn't be read.
+    private var openedLocked = false
+    private var background = UIBackgroundTaskIdentifier.invalid
+    /// The refresh task was reported finished (its expiry and its end can race).
+    private var refreshDone = true
+
+    init() {
+        runner = SyncRunner(library: library, prepare: { [unowned self] p in await self.prepare(p) }, scheduleRefresh: {
+            let r = BGAppRefreshTaskRequest(identifier: Self.refreshTask)
+            r.earliestBeginDate = .now.addingTimeInterval(15 * 60)
+            try? BGTaskScheduler.shared.submit(r)  // fails on the simulator
+        })
+    }
+
+    /// Call before launch ends (iOS wants refresh handlers registered by then).
+    func registerRefresh() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTask, using: .main) { task in
+            MainActor.assumeIsolated { self.refresh(task) }
+        }
+    }
+
+    /// Opens the vault once, for the window or a background launch, whichever comes first.
+    func open() async {
+        if opening == nil {
+            opening = Task {
+                let (dir, keychain) = resolveDataDir(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
+                openedLocked = !UIApplication.shared.isProtectedDataAvailable
+                await library.open(dataDir: dir, keychain: keychain, options: phoneOptions())
+                // Images imported or synced without text; not waited for.
+                Task(priority: .utility) { await library.mediaText.backfill() }
+                // Opening a signed-in vault connects to the server's events; not in the background.
+                if UIApplication.shared.applicationState == .background { await library.setForeground(false) }
+            }
+        }
+        await opening?.value
+    }
+
+    @discardableResult
+    func phase(_ p: SyncSchedule.Phase) -> Task<Void, Never> {
+        // Time to save and finish a round after the app leaves the screen.
+        if p == .background, background == .invalid {
+            background = UIApplication.shared.beginBackgroundTask(withName: "Save and sync") {
+                MainActor.assumeIsolated { self.endBackground() }
+            }
+        }
+        let task = runner.phase(p)
+        if p == .background { Task { await task.value; endBackground() } }
+        return task
+    }
+
+    private func prepare(_ p: SyncSchedule.Phase) async -> Bool {
+        await open()
+        guard p == .launch || p == .foreground else { return true }
+        // iOS can build the window during a background launch: not a reason to go online.
+        if UIApplication.shared.applicationState == .background { return false }
+        await readKeyAgain()
+        return true
+    }
+
+    private func endBackground() {
+        guard background != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(background)
+        background = .invalid
+    }
+
+    /// Opened while locked, the vault has no sync key and looks signed out. Now that the phone
+    /// is unlocked, open it again to read the key: not a sign-out.
+    private func readKeyAgain() async {
+        guard openedLocked, library.sync?.locked == true, library.usesKeychain else { return }
+        openedLocked = false
+        try? await library.reopen(options: phoneOptions())
+    }
+
+    private func refresh(_ task: BGTask) {
+        let work = phase(.refresh)
+        refreshDone = false
+        let finish = { @MainActor [unowned self] (ok: Bool) in
+            guard !refreshDone else { return }
+            refreshDone = true
+            task.setTaskCompleted(success: ok)
+        }
+        // Out of time: tell iOS now, without waiting for a round still on the network.
+        task.expirationHandler = { @Sendable in
+            work.cancel()
+            Task { @MainActor in finish(false) }
+        }
+        Task {
+            await work.value
+            finish(!work.isCancelled)
+        }
+    }
+}

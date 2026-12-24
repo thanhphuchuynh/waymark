@@ -1,0 +1,3 @@
+// Defaults for the iPhone app. Local.xcconfig (gitignored, optional) overrides them for device builds.
+PRODUCT_BUNDLE_IDENTIFIER = app.waymark.ios
+#include? "Local.xcconfig"
