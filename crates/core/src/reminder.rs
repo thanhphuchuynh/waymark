@@ -117,11 +117,13 @@ fn parse_local(at: &str) -> Option<civil::DateTime> {
     (dt.strftime(LOCAL).to_string() == at).then_some(dt)
 }
 
-pub fn check_local(at: &str, zone: &str) -> Result<()> {
+/// Checks the time and returns the zone's canonical name (`europe/berlin` is `Europe/Berlin`).
+pub fn check_local(at: &str, zone: &str) -> Result<String> {
     parse_local(at)
         .ok_or_else(|| Error::Invalid(format!("`{at}` is not a YYYY-MM-DDTHH:MM time")))?;
-    TimeZone::get(zone).map_err(|_| Error::Invalid(format!("unknown time zone `{zone}`")))?;
-    Ok(())
+    let tz =
+        TimeZone::get(zone).map_err(|_| Error::Invalid(format!("unknown time zone `{zone}`")))?;
+    Ok(tz.iana_name().unwrap_or(zone).to_string())
 }
 
 /// Reads an agent's time as (local, zone). It needs an offset or a zone name; an
@@ -145,8 +147,8 @@ pub fn parse_agent_time(at: &str, here: &str) -> Result<(String, String)> {
             )));
         }
     };
-    check_local(&local, zone)?;
-    Ok((local, zone.to_string()))
+    let zone = check_local(&local, zone)?;
+    Ok((local, zone))
 }
 
 /// Wall-clock occurrences from `start`, each counted from `start` so that a
@@ -252,6 +254,27 @@ pub fn reminder_view(s: &ReminderState, now: i64, here: &str) -> Option<Reminder
         missed,
         bucket,
     })
+}
+
+/// The next `n` occurrences after `now` as (ms, key), soonest first, each key once: each
+/// is the `next` of the view at the one before it, so Done and Snooze count.
+pub fn upcoming(s: &ReminderState, now: i64, here: &str, n: usize) -> Vec<(i64, String)> {
+    let mut out: Vec<(i64, String)> = vec![];
+    let mut t = now;
+    while out.len() < n {
+        let Some((at, key)) = reminder_view(s, t, here).and_then(|v| v.next_at.zip(v.next_key))
+        else {
+            break;
+        };
+        if at <= t {
+            break;
+        }
+        // A snooze past the next occurrence lists its key twice: one request, at the later time.
+        out.retain(|(_, k)| *k != key);
+        out.push((at, key));
+        t = at;
+    }
+    out
 }
 
 /// Where a `YYYY-MM-DD` due date falls, seen from `here`.
@@ -532,5 +555,49 @@ mod tests {
         assert_eq!(json["gen"], "g");
         assert_eq!(json["repeat"], "none");
         assert_eq!(json["fromDue"], false);
+    }
+
+    #[test]
+    fn upcoming_walks_the_next_occurrences() {
+        let mut s = state("2027-05-10T08:00", "UTC", Repeat::Daily);
+        let now = ms("2027-05-11T09:00", "UTC");
+        let keys = |s: &ReminderState, n| -> Vec<String> {
+            upcoming(s, now, "UTC", n)
+                .into_iter()
+                .map(|(_, k)| k[2..].to_string())
+                .collect()
+        };
+        assert_eq!(
+            keys(&s, 3),
+            ["2027-05-12T08:00", "2027-05-13T08:00", "2027-05-14T08:00"]
+        );
+        assert_eq!(
+            upcoming(&s, now, "UTC", 1)[0].0,
+            ms("2027-05-12T08:00", "UTC")
+        );
+        s.done.push(occurrence_key("g", "2027-05-12T08:00"));
+        assert_eq!(keys(&s, 2), ["2027-05-13T08:00", "2027-05-14T08:00"]);
+        // Snoozed to 10:00 today: that one first, then the rest.
+        s.snooze = Some(Snooze {
+            r#gen: "g".into(),
+            until: ms("2027-05-11T10:00", "UTC"),
+            key: "g/2027-05-11T08:00".into(),
+        });
+        assert_eq!(keys(&s, 2), ["2027-05-11T08:00", "2027-05-13T08:00"]);
+        // Snoozed past the next one (review M5): each key is listed once, at its last time,
+        // since each key is one notification request.
+        s.snooze = Some(Snooze {
+            r#gen: "g".into(),
+            until: ms("2027-05-13T09:00", "UTC"),
+            key: "g/2027-05-11T08:00".into(),
+        });
+        let got = upcoming(&s, now, "UTC", 3);
+        assert_eq!(
+            got[0],
+            (ms("2027-05-13T09:00", "UTC"), "g/2027-05-13T08:00".into())
+        );
+        assert_eq!(got[1].1, "g/2027-05-14T08:00");
+        let once = state("2027-05-12T08:00", "UTC", Repeat::None);
+        assert_eq!(keys(&once, 8), ["2027-05-12T08:00"]);
     }
 }

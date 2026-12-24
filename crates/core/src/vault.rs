@@ -3,8 +3,8 @@ use std::path::Path;
 
 use crate::{
     AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
-    NoteMeta, NoteSummary, Notebook, Reminder, Repeat, Result, Snooze, Store, TagDef, TextChange,
-    WorkspaceDoc, check_local, due_bucket,
+    NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
+    TagDef, TextChange, WorkspaceDoc, check_local, due_bucket,
     images::{references, typed_references},
     new_id, now_ms, parse_query, reminder_view,
 };
@@ -421,7 +421,7 @@ impl Vault {
         repeat: Repeat,
         message: Option<&str>,
     ) -> Result<NoteMeta> {
-        check_local(at, zone)?;
+        let zone = check_local(at, zone)?;
         let message = message.map(str::trim).filter(|m| !m.is_empty());
         if message.is_some_and(|m| m.chars().count() > 200) {
             return Err(Error::Invalid(
@@ -431,13 +431,29 @@ impl Vault {
         let r = Reminder {
             r#gen: new_id(),
             at: at.into(),
-            zone: zone.into(),
+            zone,
             repeat,
             message: message.map(String::from),
             from_due: false,
         };
-        let now = self.clock().0;
-        self.untrashed_doc(id)?.set_reminder(Some(&r), now);
+        let (now, here) = self.clock();
+        // A repeating one starts clean: the newest past occurrence counts as Done, so an
+        // edit isn't overdue at once (and, with it, every older one isn't missed).
+        let past = (repeat != Repeat::None)
+            .then(|| {
+                let s = ReminderState {
+                    reminder: r.clone(),
+                    done: vec![],
+                    snooze: None,
+                };
+                reminder_view(&s, now, &here)?.due_key
+            })
+            .flatten();
+        let doc = self.untrashed_doc(id)?;
+        doc.set_reminder(Some(&r), now);
+        if let Some(key) = past {
+            doc.add_reminder_done(&key);
+        }
         self.save(id)
     }
 
@@ -482,6 +498,17 @@ impl Vault {
         doc.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
         self.index.mark_unsent(id)?;
         self.save(id)
+    }
+
+    /// The next occurrences of live notes' reminders as (note id, ms, key), soonest first:
+    /// at most `per_note` for each note and `limit` in all.
+    pub fn upcoming_reminders(
+        &self,
+        limit: usize,
+        per_note: usize,
+    ) -> Result<Vec<(String, i64, String)>> {
+        let (now, here) = self.clock();
+        self.index.upcoming(now, &here, limit, per_note)
     }
 
     /// Sets or clears the due date. `remind`: `Some(true)` reminds at 09:00 that day,

@@ -216,6 +216,14 @@ impl From<waymark_core::ReminderView> for ReminderView {
     }
 }
 
+/// One occurrence to hand to the system's notification center.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct UpcomingReminder {
+    pub note_id: String,
+    pub at_ms: i64,
+    pub key: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum DueBucket {
     Overdue,
@@ -846,6 +854,21 @@ impl Session {
 
     pub fn snooze_reminder(&self, id: String, until_ms: i64) -> Res<NoteMeta> {
         Ok(self.v().snooze_reminder(&id, until_ms)?.into())
+    }
+
+    /// The next occurrences of live notes' reminders, soonest first: at most `per_note`
+    /// for each note and `limit` in all.
+    pub fn upcoming_reminders(&self, limit: u32, per_note: u32) -> Res<Vec<UpcomingReminder>> {
+        Ok(self
+            .v()
+            .upcoming_reminders(limit as usize, per_note as usize)?
+            .into_iter()
+            .map(|(note_id, at_ms, key)| UpcomingReminder {
+                note_id,
+                at_ms,
+                key,
+            })
+            .collect())
     }
 
     /// `remind`: true reminds at 09:00 that day, false drops that reminder, `None` moves it along.

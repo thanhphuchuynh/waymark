@@ -111,8 +111,7 @@ A **reminder** tells you when to come back to a note. A **due date** says which 
 ### Known limits of reminders
 
 - The Windows and Linux app only notifies while it is running. Clicking its notification opens the note; Done and Snooze are in the list. It repeats the overdue summary at every start, and doesn't tell you if your system has notifications turned off.
-- On the Mac and iPhone only the next occurrence of each reminder is scheduled with the system. The one after it is scheduled when Waymark next runs, so a repeating reminder notifies once if you leave Waymark closed.
-- Only the 60 soonest reminders are scheduled at a time; later ones are scheduled as earlier ones pass, the next time Waymark runs.
+- On the Mac and iPhone the next 8 occurrences of each reminder, and the 60 soonest in all, are scheduled with the system; later ones are scheduled the next time Waymark runs.
 - Notification delivery from the unsigned Mac app while Waymark is closed hasn't been checked yet (see below). There is no fallback if macOS refuses it.
 - Locked notes and Personal aren't built yet, so reminders have no special handling for them.
 

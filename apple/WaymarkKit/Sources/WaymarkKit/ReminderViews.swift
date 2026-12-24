@@ -107,6 +107,19 @@ public struct ReminderForm: View {
     @State private var message: String
     static let messageLimit = 200
 
+    /// Whole characters, up to the limit the core checks: it counts Unicode scalars, so a
+    /// family emoji counts as five.
+    static func limited(_ m: String) -> String {
+        guard m.unicodeScalars.count > messageLimit else { return m }
+        var out = "", n = 0
+        for c in m {
+            n += c.unicodeScalars.count
+            if n > messageLimit { break }
+            out.append(c)
+        }
+        return out
+    }
+
     public init(existing: Reminder?, notificationsOff: Bool, now: Date = .now,
                 onSet: @escaping (Date, Repeat, String?) -> Void, onRemove: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.existing = existing; self.notificationsOff = notificationsOff
@@ -142,8 +155,8 @@ public struct ReminderForm: View {
                 }
                 VStack(alignment: .trailing, spacing: 2) {
                     TextField("Message", text: $message, axis: .vertical)
-                        .onChange(of: message) { _, m in if m.count > Self.messageLimit { message = String(m.prefix(Self.messageLimit)) } }
-                    Text("\(message.count)/\(Self.messageLimit)").font(.caption2).foregroundStyle(.secondary)
+                        .onChange(of: message) { _, m in let cut = Self.limited(m); if cut != m { message = cut } }
+                    Text("\(message.unicodeScalars.count)/\(Self.messageLimit)").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             if notificationsOff { Section { NotificationsOffNote() } }

@@ -23,6 +23,15 @@ private func note(_ lib: Library, _ title: String) async throws -> String {
     return id
 }
 
+/// The soonest pending request for a note.
+private func req(_ center: FakeNotificationCenter, _ noteId: String) -> ReminderRequest? {
+    center.requests.values.filter { $0.noteId == noteId }.min { $0.fireAt < $1.fireAt }
+}
+
+private func reqs(_ center: FakeNotificationCenter, _ noteId: String) -> [ReminderRequest] {
+    center.requests.values.filter { $0.noteId == noteId }.sorted { $0.fireAt < $1.fireAt }
+}
+
 @MainActor
 private func summary(_ lib: Library, _ id: String) -> NoteSummary? { lib.allNotes.first { $0.meta.id == id } }
 
@@ -49,16 +58,78 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         await lib.setReminder(id: a, at: minutes(60), repeat: .weekly, message: nil)
         await lib.setReminder(id: a, at: minutes(90), repeat: .weekly, message: nil)   // replaces it
         await lib.setReminder(id: b, at: minutes(120), repeat: .none, message: "Bring the forms")
-        #expect(Set(center.requests.keys) == ["reminder.\(a)", "reminder.\(b)"])
-        let ra = try #require(center.requests["reminder.\(a)"])
+        #expect(Set(center.requests.values.map(\.noteId)) == [a, b])
+        let ra = try #require(req(center, a))
         #expect(ra.fireAt == minutes(90) && ra.title == "Call the bank" && ra.subtitle == "Inbox · every week")
         #expect(ra.key == summary(lib, a)?.reminder?.nextKey)
-        let rb = try #require(center.requests["reminder.\(b)"])
+        let rb = try #require(req(center, b))
         #expect(rb.title == "Untitled" && rb.subtitle == "Inbox" && rb.body == "Bring the forms")
         // Nothing changed: nothing is added again.
         let before = center.added.count
         await lib.refresh()
         #expect(center.added.count == before)
+    }
+
+    @Test func repeatingSchedulesItsNextEight() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "Weekly")
+        await lib.setReminder(id: id, at: minutes(60), repeat: .weekly, message: "Bins")
+        let rs = reqs(center, id)
+        #expect(rs.count == 8)
+        #expect(rs.allSatisfy { $0.id == "reminder.\(id).\($0.key)" && $0.body == "Bins" })
+        #expect(Set(rs.map(\.key)).count == 8)
+        #expect(rs[0].key == summary(lib, id)?.reminder?.nextKey && rs[0].fireAt == minutes(60))
+        // Done of the first drops only that one (and the one after the last comes in).
+        await lib.markDone(id: id, key: rs[0].key)
+        let after = reqs(center, id)
+        #expect(after.count == 8 && Array(after.prefix(7)) == Array(rs.dropFirst()))
+        // Snooze moves the next one only.
+        let until = minutes(30)
+        await lib.snooze(id: id, until: until)
+        let snoozed = reqs(center, id)
+        #expect(snoozed.count == 8 && snoozed[0].key == rs[1].key && snoozed[0].fireAt == until)
+        #expect(Array(snoozed.dropFirst()) == Array(after.dropFirst()))
+        // Removing it clears every one.
+        await lib.clearReminder(id: id)
+        #expect(center.requests.isEmpty)
+    }
+
+    @Test func dailyRemindersShareTheSixty() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let zone = TimeZone.current
+        let ids = try await lib.run { s in
+            try (0..<9).map { i in
+                let m = try s.createNote(notebookId: nil)
+                _ = try s.setReminder(id: m.id, at: localTime(minutes(60 + Double(i)), in: zone), zone: zone.identifier, repeat: .daily, message: nil)
+                return m.id
+            }
+        }
+        await lib.refresh()
+        #expect(center.requests.count == 60)
+        // The soonest 60: six days of all nine, then the first six of the seventh day.
+        #expect(ids.map { reqs(center, $0).count } == [7, 7, 7, 7, 7, 7, 6, 6, 6])
+    }
+
+    @Test func oldStyleRequestIsReplaced() async throws {
+        let center = FakeNotificationCenter(auth: .allowed)
+        let lib = await reminderLibrary(center)
+        let id = try await note(lib, "From an older build")
+        await lib.setReminder(id: id, at: minutes(60), repeat: .none, message: nil)
+        let r = try #require(req(center, id))
+        try await center.add(ReminderRequest(id: "reminder.\(id)", noteId: id, key: r.key, fireAt: r.fireAt, title: "", subtitle: "", body: ""))
+        await lib.reminders.summarizeMissed()   // a forced pass, as at launch
+        #expect(Set(center.requests.keys) == [r.id])
+    }
+
+    @Test func messageLimitCountsScalars() {
+        let family = "👩‍👩‍👧"   // one character, five scalars
+        let long = String(repeating: family, count: 50)
+        let cut = ReminderForm.limited(long)
+        #expect(cut == String(repeating: family, count: 40))
+        #expect(cut.unicodeScalars.count == ReminderForm.messageLimit)
+        #expect(ReminderForm.limited("short") == "short")
     }
 
     @Test func bodyFallsBackToTheFirstLine() {
@@ -79,12 +150,12 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         }
         await lib.refresh()
         #expect(center.requests.count == 60)
-        #expect(center.requests["reminder.\(ids[60])"] == nil)
+        #expect(req(center, ids[60]) == nil)
         let key = try #require(summary(lib, ids[0])?.reminder?.nextKey)
         await lib.markDone(id: ids[0], key: key)
         #expect(center.requests.count == 60)
-        #expect(center.requests["reminder.\(ids[0])"] == nil)
-        #expect(center.requests["reminder.\(ids[60])"] != nil)
+        #expect(req(center, ids[0]) == nil)
+        #expect(req(center, ids[60]) != nil)
     }
 
     @Test func trashingRemovesPendingAndDelivered() async throws {
@@ -92,7 +163,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         let lib = await reminderLibrary(center)
         let id = try await note(lib, "Trash me")
         await lib.setReminder(id: id, at: minutes(30), repeat: .daily, message: nil)
-        let r = try #require(center.requests["reminder.\(id)"])
+        let r = try #require(req(center, id))
         center.deliver(Scheduled(id: r.id, noteId: id, key: r.key))
         _ = try await lib.run { try $0.trashNote(id: id) }
         await lib.refresh()
@@ -118,12 +189,17 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
     @Test func overdueIsNotRescheduled() async throws {
         let center = FakeNotificationCenter(auth: .allowed)
         let lib = await reminderLibrary(center)
+        let once = try await note(lib, "Once")
+        await lib.setReminder(id: once, at: minutes(-24 * 60), repeat: .none, message: nil)
+        #expect(summary(lib, once)?.reminder?.bucket == .overdue)
+        #expect(req(center, once) == nil)
+        // A repeating one set in the past starts clean: the past occurrence counts as Done.
         let id = try await note(lib, "Weekly")
         await lib.setReminder(id: id, at: minutes(-24 * 60), repeat: .weekly, message: nil)
         let v = try #require(summary(lib, id)?.reminder)
-        #expect(v.bucket == .overdue)
-        let r = try #require(center.requests["reminder.\(id)"])
-        #expect(r.key == v.nextKey && r.key != v.dueKey)
+        #expect(v.bucket != .overdue && v.dueKey == nil && v.missed == 0)
+        let r = try #require(req(center, id))
+        #expect(r.key == v.nextKey)
         #expect(r.fireAt == minutes(6 * 24 * 60) || abs(r.fireAt.timeIntervalSince(minutes(6 * 24 * 60))) <= 3600)   // DST may shift an hour
         #expect(r.fireAt > .now)
     }
@@ -296,7 +372,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         let year = Calendar.current.component(.year, from: .now) + 1
         _ = try await lib.run { try $0.setReminder(id: id, at: "\(year)-03-06T18:00", zone: "Europe/Berlin", repeat: .weekly, message: nil) }
         await lib.refresh()
-        let r = try #require(center.requests["reminder.\(id)"])
+        let r = try #require(req(center, id))
         #expect(r.zone.identifier == "Europe/Berlin")
         let parts = triggerComponents(r.fireAt, zone: r.zone)
         #expect(parts.timeZone?.identifier == "Europe/Berlin" && parts.hour == 18)
@@ -354,16 +430,16 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         // It fired, the OS took it off the pending list, and a pass runs before the vault moves on.
         let fired = try await note(lib, "Just fired")
         await lib.setReminder(id: fired, at: minutes(30), repeat: .none, message: nil)
-        center.fire("reminder.\(fired)")
+        center.fire(try #require(req(center, fired)).id)
         await lib.reminders.summarizeMissed()
-        #expect(center.requests["reminder.\(fired)"] == nil)
-        #expect(center.added.filter { $0.id == "reminder.\(fired)" }.count == 1)
+        #expect(req(center, fired) == nil)
+        #expect(center.added.filter { $0.noteId == fired }.count == 1)
         // Its time passed while a pass was on the way.
         let late = try await note(lib, "Late")
         lib.reminders.now = { .now.addingTimeInterval(2 * 3600) }
         _ = try await lib.run { try $0.setReminder(id: late, at: localTime(minutes(60), in: zone), zone: zone.identifier, repeat: .none, message: nil) }
         await lib.refresh()
-        #expect(center.added.allSatisfy { $0.id != "reminder.\(late)" })
+        #expect(center.added.allSatisfy { $0.noteId != late })
     }
 
     @Test func snoozeElsewhereMovesTheRequest() async throws {
@@ -374,7 +450,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         let until = minutes(120)
         _ = try await lib.run { try $0.snoozeReminder(id: id, untilMs: Int64(until.timeIntervalSince1970 * 1000)) }
         await lib.refresh()
-        #expect(center.requests["reminder.\(id)"]?.fireAt == until)
+        #expect(req(center, id)?.fireAt == until)
     }
 
     @Test func snoozeOfDeliveredReminderIsScheduled() async throws {
@@ -382,11 +458,11 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         let lib = await reminderLibrary(center)
         let id = try await note(lib, "Fired, then snoozed")
         await lib.setReminder(id: id, at: minutes(30), repeat: .none, message: nil)
-        center.fire("reminder.\(id)")   // the banner is showing
+        center.fire(try #require(req(center, id)).id)   // the banner is showing
         let until = minutes(90)
         _ = try await lib.run { try $0.snoozeReminder(id: id, untilMs: Int64(until.timeIntervalSince1970 * 1000)) }
         await lib.refresh()
-        #expect(center.requests["reminder.\(id)"]?.fireAt == until)
+        #expect(req(center, id)?.fireAt == until)
     }
 
     @Test func reconcileDuringFinishRuns() async throws {
@@ -404,7 +480,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         }
         await lib.refresh()
         await late?.value
-        #expect(center.requests["reminder.\(id)"] == nil)
+        #expect(req(center, id) == nil)
     }
 
     // MARK: Mac app

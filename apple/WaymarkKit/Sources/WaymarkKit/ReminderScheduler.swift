@@ -17,8 +17,8 @@ public struct Scheduled: Equatable, Sendable {
     }
 }
 
-/// One notification. Reminders are `reminder.<noteId>`; the missed summary is `reminders.overdue`
-/// with an empty `noteId`.
+/// One notification. Reminders are `reminder.<noteId>.<occurrence key>`, one per occurrence;
+/// the missed summary is `reminders.overdue` with an empty `noteId`.
 public struct ReminderRequest: Equatable, Sendable {
     public var id: String
     public var noteId: String
@@ -30,6 +30,10 @@ public struct ReminderRequest: Equatable, Sendable {
     /// The reminder's zone: the trigger is pinned to it, so it fires at the same instant after travel.
     public var zone: TimeZone = .current
 }
+
+/// A reminder occurrence's request id. Older builds used `reminder.<noteId>`: any id with the
+/// `reminder.` prefix is cleaned up by `noteId` and `key`, so those go too.
+func reminderRequestId(_ noteId: String, _ key: String) -> String { "reminder.\(noteId).\(key)" }
 
 /// A trigger's date, pinned to `zone`: one absolute instant, whatever zone the device is in later.
 func triggerComponents(_ fireAt: Date, zone: TimeZone) -> DateComponents {
@@ -101,7 +105,7 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
             trigger = nil
         } else {
             guard r.fireAt > .now else { return }
-            // The OS doesn't repeat it: the next occurrence is scheduled after each change.
+            // The OS doesn't repeat it: each of the next occurrences has its own request.
             trigger = UNCalendarNotificationTrigger(dateMatching: triggerComponents(r.fireAt, zone: r.zone), repeats: false)
         }
         try await center.add(UNNotificationRequest(identifier: r.id, content: c, trigger: trigger))
@@ -136,6 +140,8 @@ public final class SystemNotificationCenter: NSObject, NotificationCenterClient,
         [.banner, .list, .sound]
     }
 
+    // Deliberately nonisolated: UN calls this off the main thread, and a @MainActor method here
+    // traps in Swift 6's executor check. `handler` hops to the main actor itself.
     public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let s = Self.scheduled(response.notification.request)
         let id = response.actionIdentifier
@@ -217,6 +223,9 @@ public final class ReminderScheduler {
     /// Nothing reaches the center before the app calls `start()`.
     private var started = false
     static let limit = 60
+    /// Occurrences scheduled ahead per note, so a repeating reminder keeps notifying while
+    /// Waymark is closed, and one daily reminder can't take all 60.
+    static let perNote = 8
 
     init(center: any NotificationCenterClient, defaults: UserDefaults) {
         self.center = center
@@ -231,7 +240,7 @@ public final class ReminderScheduler {
         center.listen { [weak self] a, id, key in await self?.handle(a, noteId: id, key: key) }
     }
 
-    /// Schedules the next occurrence of the 60 soonest reminders, drops the rest, and takes
+    /// Schedules the 60 soonest occurrences (at most 8 per note), drops the rest, and takes
     /// down banners for occurrences that no longer apply (Done elsewhere, trashed, edited).
     /// One pass at a time: a call during a pass waits for one more pass over the newest notes.
     public func reconcile() async {
@@ -288,30 +297,40 @@ public final class ReminderScheduler {
         let pending = await center.pending().filter { $0.id.hasPrefix("reminder.") }
         let delivered = await center.delivered().filter { $0.id.hasPrefix("reminder.") }
         if dirty { return }   // newer notes arrived meanwhile: the next pass uses them
+        let upcoming: [UpcomingReminder]
+        do {
+            let (limit, perNote) = (UInt32(Self.limit), UInt32(Self.perNote))
+            upcoming = try await lib.run { try $0.upcomingReminders(limit: limit, perNote: perNote) }
+        } catch { lib.report(error); return }
+        if dirty { return }
         // Read after the center's answers, so the pass works on the newest notes.
         let notes = live(lib)
+        let byNote = Dictionary(notes.map { ($0.meta.id, $0) }, uniquingKeysWith: { a, _ in a })
         let at = now()
         // A banner blocks only its own occurrence at its own time: a snooze of it keeps the key.
         func mark(_ id: String, _ key: String, _ at: Date?) -> String { "\(id)|\(key)|\(Int((at ?? .distantPast).timeIntervalSince1970))" }
         let shown = Set(delivered.map { mark($0.id, $0.key, $0.fireAt) })
-        let wanted = notes.compactMap { n -> (NoteSummary, Date, String)? in
-            guard let ms = n.reminder?.nextAt, let key = n.reminder?.nextKey else { return nil }
-            return (n, instant(ms: ms), key)
+        let wanted = upcoming.compactMap { u -> (NoteSummary, Date, String)? in
+            byNote[u.noteId].map { ($0, instant(ms: u.atMs), u.key) }
         }
         // Past ones (just fired, or missed) belong to the summary, never to an immediate banner.
-        .filter { $0.1 > at && !shown.contains(mark("reminder.\($0.0.meta.id)", $0.2, $0.1)) }
-        .sorted { ($0.1, $0.0.meta.id) < ($1.1, $1.0.meta.id) }
-        .prefix(Self.limit)
+        .filter { $0.1 > at && !shown.contains(mark(reminderRequestId($0.0.meta.id, $0.2), $0.2, $0.1)) }
 
         let byId = Dictionary(pending.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var keep = Set<String>()
         var failed = false
+        var made: [String: ReminderRequest] = [:]   // one body read per note
         for (n, fireAt, key) in wanted {
-            let id = "reminder.\(n.meta.id)"
+            let id = reminderRequestId(n.meta.id, key)
             keep.insert(id)
             if let p = byId[id], p.key == key, let f = p.fireAt, abs(f.timeIntervalSince(fireAt)) < 1 { continue }
-            let r = await request(n, fireAt: fireAt, key: key, lib)
-            if dirty { return }   // superseded while reading the body
+            var r: ReminderRequest
+            if let m = made[n.meta.id] { r = m } else {
+                r = await request(n, lib)
+                if dirty { return }   // superseded while reading the body
+                made[n.meta.id] = r
+            }
+            r.id = id; r.key = key; r.fireAt = fireAt
             do { try await center.add(r) } catch { lib.report(error); failed = true }
         }
         let stale = pending.map(\.id).filter { !keep.contains($0) }
@@ -323,12 +342,13 @@ public final class ReminderScheduler {
         if !dirty { lastMarks = failed ? nil : marks(notes) }
     }
 
-    private func request(_ n: NoteSummary, fireAt: Date, key: String, _ lib: Library) async -> ReminderRequest {
+    /// The note's request, without its occurrence (`id`, `key`, `fireAt`).
+    private func request(_ n: NoteSummary, _ lib: Library) async -> ReminderRequest {
         let m = n.meta
         let book = m.notebookId.flatMap { notebookName($0, in: lib.notebooks) } ?? "Inbox"
         var body = m.reminder?.message ?? ""
         if body.isEmpty, let text = try? await lib.run({ try $0.note(id: m.id).body }) { body = firstPlainLine(text) }
-        return ReminderRequest(id: "reminder.\(m.id)", noteId: m.id, key: key, fireAt: fireAt,
+        return ReminderRequest(id: "", noteId: m.id, key: "", fireAt: .distantPast,
                                title: m.title.isEmpty ? "Untitled" : m.title,
                                subtitle: [book, m.reminder.flatMap { repeatLabel($0.repeat) }].compactMap { $0 }.joined(separator: " · "),
                                body: body,

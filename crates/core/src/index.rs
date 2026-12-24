@@ -8,7 +8,7 @@ use crate::query::Query;
 use crate::reminder::date_in;
 use crate::{
     DueFilter, FoundIn, NoteFilter, NoteMeta, NoteSummary, RemindFilter, ReminderBucket,
-    ReminderState, ReminderView, Result, due_bucket, reminder_view,
+    ReminderState, ReminderView, Result, due_bucket, reminder_view, upcoming,
 };
 
 /// Search index: a disposable cache rebuilt from the note documents.
@@ -292,6 +292,33 @@ impl Index {
             }
         }
         Ok(ids)
+    }
+
+    /// See `Vault::upcoming_reminders`.
+    pub fn upcoming(
+        &self,
+        now: i64,
+        here: &str,
+        limit: usize,
+        per_note: usize,
+    ) -> Result<Vec<(String, i64, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, reminder_json FROM notes WHERE reminder_json IS NOT NULL AND trashed = 0",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut all = vec![];
+        for row in rows {
+            let (id, json) = row?;
+            let Ok(s) = serde_json::from_str::<ReminderState>(&json) else {
+                continue;
+            };
+            for (at, key) in upcoming(&s, now, here, per_note) {
+                all.push((id.clone(), at, key));
+            }
+        }
+        all.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        all.truncate(limit);
+        Ok(all)
     }
 
     fn run(

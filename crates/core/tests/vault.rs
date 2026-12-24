@@ -877,3 +877,88 @@ fn snoozed_upcoming_done_then_repeat_continues() {
         }
     }
 }
+
+fn ms_utc(s: &str) -> i64 {
+    s.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+}
+
+#[test]
+fn editing_a_repeating_reminder_starts_clean() {
+    let (_dir, mut v, id) = vault();
+    v.set_time_zone("UTC").unwrap();
+    // Fri 2027-01-29 noon; the reminder started three Fridays ago.
+    let now = ms_utc("2027-01-29T12:00:00Z");
+    v.set_now_for_tests(Some(now));
+    v.set_reminder(&id, "2027-01-08T09:00", "UTC", Repeat::Weekly, Some("old"))
+        .unwrap();
+    v.set_reminder(&id, "2027-01-08T09:00", "UTC", Repeat::Weekly, Some("new"))
+        .unwrap();
+    let view = view_at(&mut v, now).unwrap();
+    assert_eq!((view.due_key, view.missed), (None, 0));
+    assert_eq!(view.next_at, Some(ms_utc("2027-02-05T09:00:00Z")));
+    // A one-off set in the past is still overdue.
+    v.set_reminder(&id, "2027-01-08T09:00", "UTC", Repeat::None, None)
+        .unwrap();
+    assert!(view_at(&mut v, now).unwrap().due_key.is_some());
+}
+
+#[test]
+fn zone_is_stored_by_its_canonical_name() {
+    let (_dir, mut v, id) = vault();
+    let m = v
+        .set_reminder(&id, "2027-01-04T18:00", "europe/berlin", Repeat::None, None)
+        .unwrap();
+    assert_eq!(m.reminder.unwrap().zone, BERLIN);
+    assert_eq!(
+        parse_agent_time("2027-01-04T18:00 europe/berlin", "UTC").unwrap(),
+        ("2027-01-04T18:00".to_string(), BERLIN.to_string())
+    );
+    assert_eq!(
+        parse_agent_time("2027-01-04T18:00+01:00", "europe/berlin")
+            .unwrap()
+            .1,
+        BERLIN
+    );
+}
+
+#[test]
+fn upcoming_reminders_soonest_first_with_caps() {
+    let (_dir, mut v, daily) = vault();
+    v.set_time_zone("UTC").unwrap();
+    v.set_now_for_tests(Some(ms_utc("2027-01-04T12:00:00Z")));
+    v.set_reminder(&daily, "2027-01-04T18:00", "UTC", Repeat::Daily, None)
+        .unwrap();
+    let once = v.create_note(None).unwrap().id;
+    v.set_reminder(&once, "2027-01-05T08:00", "UTC", Repeat::None, None)
+        .unwrap();
+    let trashed = v.create_note(None).unwrap().id;
+    v.set_reminder(&trashed, "2027-01-04T13:00", "UTC", Repeat::None, None)
+        .unwrap();
+    v.trash_note(&trashed).unwrap();
+
+    let all = v.upcoming_reminders(60, 3).unwrap();
+    let got: Vec<_> = all.iter().map(|u| (u.0.as_str(), u.1)).collect();
+    assert_eq!(
+        got,
+        [
+            (daily.as_str(), ms_utc("2027-01-04T18:00:00Z")),
+            (once.as_str(), ms_utc("2027-01-05T08:00:00Z")),
+            (daily.as_str(), ms_utc("2027-01-05T18:00:00Z")),
+            (daily.as_str(), ms_utc("2027-01-06T18:00:00Z")),
+        ]
+    );
+    assert!(all[0].2.ends_with("/2027-01-04T18:00"));
+    assert_eq!(v.upcoming_reminders(2, 8).unwrap().len(), 2);
+
+    // Done of the first drops only that one.
+    v.mark_reminder_done(&daily, &all[0].2).unwrap();
+    let keys: Vec<_> = v
+        .upcoming_reminders(60, 3)
+        .unwrap()
+        .into_iter()
+        .filter(|u| u.0 == daily)
+        .map(|u| u.2)
+        .collect();
+    assert_eq!(keys, [all[2].2.clone(), all[3].2.clone(), keys[2].clone()]);
+    assert!(keys[2].ends_with("/2027-01-07T18:00"));
+}
