@@ -193,7 +193,7 @@ pub fn reminder_view(s: &ReminderState, now: i64, here: &str) -> Option<Reminder
         if at <= now {
             undone = if done { 0 } else { undone + 1 };
             due = (!done).then_some((at, key));
-        } else if next.is_none() {
+        } else if next.is_none() && !done {
             next = Some((at, key));
         }
     }
@@ -387,6 +387,21 @@ mod tests {
         let v = view(&s, ms("2027-05-11T08:00", "UTC"));
         assert_eq!(v.bucket, ReminderBucket::Overdue);
         assert_eq!(v.next_key, key("2027-05-17T08:00"));
+    }
+
+    #[test]
+    fn next_skips_done_occurrences() {
+        let now = ms("2027-05-10T07:00", "UTC");
+        let mut once = state("2027-05-10T08:00", "UTC", Repeat::None);
+        once.done.push(occurrence_key("g", "2027-05-10T08:00"));
+        assert_eq!(reminder_view(&once, now, "UTC"), None);
+
+        let mut weekly = state("2027-05-10T08:00", "UTC", Repeat::Weekly);
+        weekly.done.push(occurrence_key("g", "2027-05-10T08:00"));
+        let v = view(&weekly, now);
+        assert_eq!(v.next_key, key("2027-05-17T08:00"));
+        assert_eq!(v.next_at, Some(ms("2027-05-17T08:00", "UTC")));
+        assert_eq!((v.due_at, v.bucket), (None, ReminderBucket::Upcoming));
     }
 
     #[test]
