@@ -144,8 +144,10 @@ private func noteWithAudio(_ lib: Library) async throws -> (id: String, hash: St
 private final class TrackCheck: Transcriber, @unchecked Sendable {
     let lock = NSLock()
     var tracks: [Int] = []
+    let availability: Availability
+    init(_ availability: Availability = .ready) { self.availability = availability }
     var permitted: Bool { true }
-    func available(language: String) async -> Availability { .ready }
+    func available(language: String) async -> Availability { availability }
     func live(language: String) -> LiveTranscription { FakeTranscriber().live(language: language) }
     func file(_ url: URL, language: String) async throws -> MediaTextRecord {
         let n = (try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio).count) ?? 0
@@ -172,6 +174,18 @@ private final class TrackCheck: Transcriber, @unchecked Sendable {
     await q.backfill()
     await q.idle()
     #expect(check.lock.withLock { check.tracks } == [1, 1])
+}
+
+/// Allowed, but the language isn't ready: the recording is skipped before it's decrypted.
+@MainActor @Test func queueSkipsAudioWhenLanguageIsNotReady() async throws {
+    let lib = await openLibrary()
+    let (id, hash) = try await noteWithAudio(lib)
+    let check = TrackCheck(.needsDownload)
+    let q = MediaTextQueue(library: lib, transcriber: check)
+    await q.backfill()
+    await q.idle()
+    #expect(check.lock.withLock { check.tracks }.isEmpty)
+    #expect(try await lib.run { try $0.mediaText(noteId: id, hash: hash) } == nil)
 }
 
 /// Raw ADTS AAC (Apple Notes' public.aac-audio) is read whole, not as a few frames of "MP3".

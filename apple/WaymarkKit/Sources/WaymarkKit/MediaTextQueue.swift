@@ -77,6 +77,11 @@ public actor MediaTextQueue {
 
     private func process(_ item: Item) async throws {
         let (noteId, hash) = (item.noteId, item.hash)
+        // A language that can't be transcribed here: skipped before decrypting (up to 200 MB),
+        // no entry, and the card's Transcribe stays.
+        if item.kind == .audio {
+            guard transcriber.permitted, await transcriber.available(language: RecordingSettings.language) == .ready else { return }
+        }
         // Already there (this device earlier, or another one through sync): don't recompute.
         let bytes = try await library?.run { s in
             try s.mediaText(noteId: noteId, hash: hash) == nil ? try s.media(hash: hash).bytes : nil
@@ -88,8 +93,6 @@ public actor MediaTextQueue {
             guard let image = TextRecognizer.decode(bytes) else { return }
             text = .image(lines: try await recognize(image))
         case .audio:
-            // A language that can't be transcribed here throws: no entry, and the card's Transcribe stays.
-            guard transcriber.permitted else { return }
             let file = FileManager.default.temporaryDirectory.appending(path: "transcribe-\(UUID().uuidString).\(audioExtension(bytes))")
             defer { try? FileManager.default.removeItem(at: file) }
             try bytes.write(to: file)
