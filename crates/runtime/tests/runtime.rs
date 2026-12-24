@@ -223,6 +223,14 @@ fn idle_lock_notifies_listener() {
     assert_eq!(rec.0.lock().unwrap().len(), 2);
 }
 
+/// The message the app shows for a refused lock action.
+fn why(e: waymark_core::Error) -> String {
+    match e {
+        waymark_core::Error::Invalid(m) => m,
+        other => panic!("{other}"),
+    }
+}
+
 #[test]
 fn outdated_device_blocks_locking() {
     let (d, f) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -253,7 +261,7 @@ fn outdated_device_blocks_locking() {
     let mut names = rt.lock_blockers().unwrap();
     names.sort();
     assert_eq!(names, ["Old Mac", "Old PC"]);
-    let error = rt.lock_note(&id).unwrap_err();
+    let error = why(rt.lock_note(&id).unwrap_err());
     assert!(
         error.starts_with("Update Waymark on Old ") && error.ends_with(" before locking notes"),
         "{error}"
@@ -271,8 +279,9 @@ fn recovery_key_checked_against_vault_json() {
     let [a, b, fa, fb] = &dirs;
     let (ra, _) = open(a.path());
     assert_eq!(
-        ra.set_up_lock("password1", None, Some("anything"))
-            .unwrap_err(),
+        why(ra
+            .set_up_lock("password1", None, Some("anything"))
+            .unwrap_err()),
         "Sync isn't set up"
     );
     let mine = ra
@@ -284,7 +293,7 @@ fn recovery_key_checked_against_vault_json() {
         .unwrap();
     for wrong in [other.as_str(), "not a key"] {
         assert_eq!(
-            ra.set_up_lock("password1", None, Some(wrong)).unwrap_err(),
+            why(ra.set_up_lock("password1", None, Some(wrong)).unwrap_err()),
             "That recovery key doesn't open this vault"
         );
     }
@@ -313,10 +322,10 @@ fn a_target_without_a_key_blocks_locking() {
     // No keychain: the next launch has the folder configured but not its key.
     let (rt, _) = open(d.path());
     assert!(rt.sync_status().locked);
-    let why = "Can't check your other devices: sync key unavailable";
-    assert_eq!(rt.lock_blockers(), Err(why.into()));
+    let reason = "Can't check your other devices: sync key unavailable";
+    assert_eq!(rt.lock_blockers(), Err(reason.into()));
     rt.vault().lock().unwrap().unlock("password1").unwrap();
-    assert_eq!(rt.lock_note(&id).unwrap_err(), why);
+    assert_eq!(why(rt.lock_note(&id).unwrap_err()), reason);
 }
 
 #[test]
@@ -331,7 +340,7 @@ fn a_missing_sync_folder_blocks_locking() {
     let id = rt.vault().lock().unwrap().create_note(None).unwrap().id;
     std::fs::rename(&folder, f.path().join("unmounted")).unwrap();
     assert_eq!(rt.lock_blockers(), Err("Sync folder not found".into()));
-    assert_eq!(rt.lock_note(&id).unwrap_err(), "Sync folder not found");
+    assert_eq!(why(rt.lock_note(&id).unwrap_err()), "Sync folder not found");
     assert!(!folder.exists());
 }
 

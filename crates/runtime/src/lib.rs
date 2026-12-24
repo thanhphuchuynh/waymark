@@ -226,7 +226,7 @@ impl Runtime {
     }
 
     /// Locks locked notes now. They lock even when this returns a failure to save.
-    pub fn lock_now(&self) -> Result<(), String> {
+    pub fn lock_now(&self) -> Result<(), Error> {
         let saved = {
             let mut v = self.lock_vault();
             let saved = v.lock_now();
@@ -236,19 +236,19 @@ impl Runtime {
             saved
         };
         self.listener.notes_changed();
-        saved.map_err(|e| e.to_string())
+        saved
     }
 
     /// `Vault::lock_note`, refused while a syncing device is too old to know locked notes.
-    pub fn lock_note(&self, id: &str) -> Result<NoteMeta, String> {
-        let old = self.lock_blockers()?;
+    pub fn lock_note(&self, id: &str) -> Result<NoteMeta, Error> {
+        let old = self.lock_blockers().map_err(Error::Invalid)?;
         if !old.is_empty() {
-            return Err(format!(
+            return Err(Error::Invalid(format!(
                 "Update Waymark on {} before locking notes",
                 old.join(", ")
-            ));
+            )));
         }
-        self.lock_vault().lock_note(id).map_err(|e| e.to_string())
+        self.lock_vault().lock_note(id)
     }
 
     /// `Vault::set_up_lock`. `vault_recovery` is the sync vault's recovery key, so that it opens
@@ -258,13 +258,12 @@ impl Runtime {
         password: &str,
         hint: Option<&str>,
         vault_recovery: Option<&str>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, Error> {
         if let Some(rk) = vault_recovery {
-            self.sync.check_recovery_key(rk)?;
+            self.sync.check_recovery_key(rk).map_err(Error::Invalid)?;
         }
         self.lock_vault()
             .set_up_lock(password, hint, vault_recovery)
-            .map_err(|e| e.to_string())
     }
 
     /// Last autosave error, until a save succeeds.

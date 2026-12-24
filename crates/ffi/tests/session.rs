@@ -265,3 +265,70 @@ fn agent_due_date_is_listed_for_review() {
         vec![AgentMetaChange::DueSet("2099-01-02".into())]
     );
 }
+
+#[test]
+fn lock_round_trips_through_the_ffi() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let short = s.set_up_lock("short".into(), None, None);
+    assert!(matches!(short, Err(WaymarkError::Invalid { message })
+        if message == "Use a lock password of at least 8 characters"));
+    let recovery = s
+        .set_up_lock("open sesame".into(), Some("hint".into()), None)
+        .unwrap()
+        .expect("a new recovery key");
+    let id = s.create_note(None).unwrap().id;
+    s.apply_edit(id.clone(), vec![edit(0, 0, "secret")], None)
+        .unwrap();
+    assert!(s.lock_note(id.clone()).unwrap().locked);
+    assert_eq!(s.note(id.clone()).unwrap().body, "secret");
+
+    let status = s.lock_status();
+    assert!(status.set_up && status.unlocked);
+    let key_id = status.keys[0].key_id.clone();
+    assert_eq!(status.keys[0].hint.as_deref(), Some("hint"));
+    assert_eq!(status.keys[0].notes, 1);
+    let key = s.lock_key_bytes(key_id.clone()).unwrap();
+
+    s.lock_now().unwrap();
+    assert!(!s.lock_status().unlocked);
+    assert!(matches!(
+        s.note(id.clone()),
+        Err(WaymarkError::NoteLocked { .. })
+    ));
+    assert!(matches!(s.unlock("open says me".into()),
+        Err(WaymarkError::Invalid { message }) if message == "Wrong lock password"));
+    assert!(matches!(
+        s.unlock_with_key(key_id.clone(), vec![0; 31]),
+        Err(WaymarkError::Invalid { .. })
+    ));
+    s.unlock_with_key(key_id, key).unwrap();
+    s.touch_unlocked();
+    assert_eq!(s.note(id.clone()).unwrap().body, "secret");
+
+    // Media for a locked note is only ever written sealed.
+    let png = b"\x89PNG\r\n\x1a\nsealed".to_vec();
+    let hash = s.add_media_for(id.clone(), png.clone()).unwrap().hash;
+    assert_eq!(s.media(hash.clone()).unwrap().bytes, png);
+    assert!(!d.path().join(format!("images/{hash}.png")).exists());
+
+    s.lock_now().unwrap();
+    s.unlock_recovery(recovery).unwrap();
+    s.change_lock_password("open sesame".into(), "another one".into())
+        .unwrap();
+    assert!(!s.remove_lock(id).unwrap().locked);
+    assert_eq!(s.lock_blockers().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn personal_notebook_flag_in_ffi() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_notebook("Diary".into(), None).unwrap();
+    assert!(!s.notebooks()[0].personal);
+    s.set_notebook_personal(id, true).unwrap();
+    assert!(s.notebooks()[0].personal);
+    assert!(!s.agents_see_personal(), "off by default");
+    s.set_agents_see_personal(true).unwrap();
+    assert!(s.agents_see_personal());
+}

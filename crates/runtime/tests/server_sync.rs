@@ -645,10 +645,15 @@ fn fresh_device_creates_account_and_gets_a_recovery_key() {
     assert!(recovery.len() > 20);
     // The server's vault.json vouches for it as a lock recovery key.
     assert_eq!(
-        a.set_up_lock("password1", None, Some("not a key")),
-        Err("That recovery key doesn't open this vault".into())
+        a.set_up_lock("password1", None, Some("not a key"))
+            .unwrap_err()
+            .to_string(),
+        "invalid: That recovery key doesn't open this vault"
     );
-    assert_eq!(a.set_up_lock("password1", None, Some(&recovery)), Ok(None));
+    assert_eq!(
+        a.set_up_lock("password1", None, Some(&recovery)).unwrap(),
+        None
+    );
     assert_eq!(a.lock_blockers(), Ok(vec![]));
     s.stop();
     assert_eq!(a.lock_blockers(), Err("Can't reach the sync server".into()));
