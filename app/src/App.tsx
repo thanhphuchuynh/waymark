@@ -198,7 +198,7 @@ export default function App() {
         <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={notes()} trash={trash()} tags={tags()} activeId={activeId()}
           onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
           onTrash={trashNote}
-          onMeta={onSaved} onRemind={remind}
+          onMeta={onSaved} onRemind={remind} onError={fail}
           onRestore={(id) => api.restoreNote(id).then(refreshAll).catch(fail)}
           onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
           onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />

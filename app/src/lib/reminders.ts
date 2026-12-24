@@ -73,8 +73,9 @@ export function dueTone(n: NoteSummary): Tone {
   return n.dueBucket === 'today' || n.dueBucket === 'overdue' ? n.dueBucket : 'plain'
 }
 
-/** By due date, notes without one last, ties by the latest edit. */
+/** Pinned first, then by due date, notes without one last, ties by the latest edit. */
 export function byDue(a: NoteSummary, b: NoteSummary) {
+  if (a.meta.pinned !== b.meta.pinned) return a.meta.pinned ? -1 : 1
   const x = a.meta.due || '~', y = b.meta.due || '~'
   return x < y ? -1 : x > y ? 1 : b.meta.updatedAt - a.meta.updatedAt
 }

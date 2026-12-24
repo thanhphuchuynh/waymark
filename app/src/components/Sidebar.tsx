@@ -49,6 +49,7 @@ export default function Sidebar(props: {
   /** A note's meta changed by a row button. */
   onMeta: (m: NoteMeta) => void
   onRemind: (m: NoteMeta) => void
+  onError: (e: unknown) => void
 }) {
   const [expanded, setExpanded] = createSignal(loadExpanded())
   const [adding, setAdding] = createSignal<string | null | undefined>(undefined) // parent id; null = root
@@ -106,7 +107,7 @@ export default function Sidebar(props: {
     }
   }
   const hasChips = (n: NoteSummary) => !!(n.meta.due || n.reminder || (n.meta.trashed && n.meta.reminder))
-  const act = (p: Promise<NoteMeta>) => run(p.then(props.onMeta))
+  const act = (p: Promise<NoteMeta>) => run(p.then(props.onMeta, props.onError))
   const snooze = (id: string, choice: string) => {
     const now = new Date()
     const until = choice === 'tomorrow'

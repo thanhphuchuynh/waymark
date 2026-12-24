@@ -47,6 +47,10 @@ test('dueSectionsAndSort', () => {
   expect([notes[2], notes[3], notes[1]].map(dueTone)).toEqual(['overdue', 'today', 'plain'])
   expect(dueTone(note('x', '2026-12-01', 'overdue', 0, 'completed'))).toBe('plain')
   expect(dueTone(note('x', '2026-12-01', 'overdue', 0, 'dropped'))).toBe('plain')
+  // Pinned notes stay on top, as in the other sort and on the Mac.
+  const pin = note('pin', null, null, 0)
+  pin.meta.pinned = true
+  expect([...notes, pin].sort(byDue).map((n) => n.meta.id).slice(0, 2)).toEqual(['pin', 'over'])
 })
 
 test('reminder groups: overdue oldest first, the others soonest first', () => {

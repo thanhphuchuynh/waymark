@@ -72,7 +72,7 @@ test('the Reminders list groups notes, and rows offer Done, Snooze, Edit and Rem
   const edit = vi.fn()
   render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[upcoming]} trash={[]} tags={[]}
     onOpen={() => {}} onNewNote={() => {}} onSearch={() => {}} onChanged={() => {}} onTrash={() => {}} onRestore={() => {}}
-    onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={() => {}} onRemind={edit} />)
+    onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={() => {}} onRemind={edit} onError={() => {}} />)
   expect(screen.getByText('Upcoming')).toBeTruthy()
   expect(screen.getByText('Unfiled')).toBeTruthy()
   fireEvent.click(screen.getByLabelText('Edit reminder for ETS'))
@@ -84,4 +84,20 @@ test('the Reminders list groups notes, and rows offer Done, Snooze, Edit and Rem
   expect(calls.map((c) => c[0])).toEqual(['mark_reminder_done', 'snooze_reminder', 'clear_reminder'])
   expect(calls[0][1]).toEqual({ id: 'n1', key: 'g/2030-01-04T18:00' })
   expect(calls[1][1].until).toBeGreaterThanOrEqual(before + 600_000)
+})
+
+test('a Done, Snooze or Remove that fails is reported, and the list still refreshes', async () => {
+  mockIPC(() => { throw 'disk full' })
+  const overdue: NoteSummary = { meta: meta({ reminder }), snippet: '', dueBucket: null,
+    reminder: { dueAt: 0, dueKey: 'k', nextAt: null, nextKey: null, missed: 0, bucket: 'overdue' } }
+  const onError = vi.fn(), onChanged = vi.fn(), onMeta = vi.fn()
+  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[overdue]} trash={[]} tags={[]}
+    onOpen={() => {}} onNewNote={() => {}} onSearch={() => {}} onChanged={onChanged} onTrash={() => {}} onRestore={() => {}}
+    onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={onMeta} onRemind={() => {}} onError={onError} />)
+  fireEvent.click(screen.getByLabelText('Done: ETS'))
+  fireEvent.change(screen.getByLabelText('Snooze ETS'), { target: { value: '60' } })
+  fireEvent.click(screen.getByLabelText('Remove reminder for ETS'))
+  await waitFor(() => expect(onError.mock.calls).toEqual([['disk full'], ['disk full'], ['disk full']]))
+  expect(onChanged).toHaveBeenCalledTimes(3)
+  expect(onMeta).not.toHaveBeenCalled()
 })
