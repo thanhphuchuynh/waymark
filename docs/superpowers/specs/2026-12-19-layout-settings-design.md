@@ -1,6 +1,7 @@
 # Waymark: resizable layout, editor Tab, Vim help, shortcuts, Settings
 
-Status: approved 2026-12-19
+Status: approved 2026-12-19; corrected 2026-12-25 to fit the app as it is now
+(see the plan's Rulings)
 Date: 2026-12-19
 Builds on: `2026-12-18-waymark-design.md` (the MVP, merged to main)
 
@@ -25,15 +26,15 @@ would VS Code or Zed, and to find every shortcut without reading the source.
 2. Tab does the expected thing in lists, code and autocomplete.
 3. Vim users can see what works, and get Waymark-specific `:` commands.
 4. Every shortcut is listed in one place (⌘/).
-5. One Settings panel (⌘,) for editor, appearance, keyboard, sync, agents
+5. One Settings panel (⌘,) for general, editor, keyboard, sync, agents
    and export.
 
 ## Non-goals
 
 - **Rebinding shortcuts.** The list is read-only (user's decision). Rebinding
   can come later.
-- **A light theme.** Left out (user's decision). Appearance only has the
-  accent colour.
+- **A light theme.** Left out (user's decision). The only choice of looks is
+  the accent colour.
 - **Synced settings.** Settings stay on each computer (user's decision).
 - **A separate Settings window.** Settings open as a panel in the main
   window (approach A, below).
@@ -77,10 +78,11 @@ would VS Code or Zed, and to find every shortcut without reading the source.
   least 320 px. The split is stored as a fraction, not pixels, so it
   survives window resizes.
 - **Hiding:** ⌘B toggles the sidebar, ⌥⌘I toggles the info panel. Both are
-  also in the ⌘K palette and, on macOS, the View menu. Hidden panels keep their width
-  for when they come back.
+  also in the ⌘K palette. Hidden panels keep their width for when they come
+  back.
 - **Small windows:** when there isn't room for every panel at its minimum,
-  the info panel is hidden first, then the sidebar. This replaces the
+  the info panel is hidden first, then the sidebar; if you have just asked
+  for the info panel, the sidebar goes first instead. This replaces the
   current `@media (max-width: 1180px)` shrink rule. Panels hidden this way
   come back when the window grows; panels the user hid stay hidden.
 - **Keyboard:** handles are focusable; ←/→ move the border 16 px, so resizing
@@ -90,7 +92,9 @@ would VS Code or Zed, and to find every shortcut without reading the source.
 
 ### 2. Tab in the editor
 
-- **Autocomplete showing:** Tab accepts the suggestion.
+- **Autocomplete showing:** Tab accepts the suggestion, in a table too.
+- **In a table:** Tab and Shift-Tab go to the next and previous cell
+  (`2026-12-22-tables-diagrams-math-design.md`).
 - **In a list item:** Tab nests the item one level (indent by the list
   marker's width, or the tab size); Shift-Tab moves it out one level. Works
   for `-`, `*`, `+`, `1.` and task items `- [ ]`.
@@ -98,8 +102,9 @@ would VS Code or Zed, and to find every shortcut without reading the source.
   tab size from Settings (spaces by default); Shift-Tab removes one level.
   With a multi-line selection, it indents or outdents every selected line.
 - **Escape hatch:** Esc, then Tab, moves focus out of the editor
-  (CodeMirror's standard "Esc releases Tab" behaviour). The shortcut list
-  and the docs say so.
+  (CodeMirror's standard "Esc releases Tab" behaviour), within 2 seconds and
+  also in a table. An Esc that closes the autocomplete list doesn't count.
+  The shortcut list and the docs say so.
 - **In Vim normal mode** Tab keeps Vim's meaning (jump forward), except
   straight after Esc: Esc then Tab always moves focus out, Vim on or off, so
   nobody is trapped. Vim's jump-forward is still on Ctrl-I. The rules above
@@ -116,8 +121,8 @@ would VS Code or Zed, and to find every shortcut without reading the source.
     unknown titles show "No note called …" in the status bar.
 - **In-app help:** a Vim section in the ⌘/ panel and in Settings › Keyboard.
   It lists the modes, the common motions and operators, the commands above,
-  and known gaps (no macros across notes, no `.vimrc`, registers don't reach
-  the system clipboard unless `"+` is used).
+  and known gaps (no `.vimrc`, registers don't reach the system clipboard
+  unless `"+` is used, locking a note clears registers and macros).
 - **Docs:** `docs/vim.md` in the repo with the same content in more detail,
   linked from the README.
 - The Vim on/off choice moves to `settings.json` (`editor.vim`). On first
@@ -129,24 +134,21 @@ would VS Code or Zed, and to find every shortcut without reading the source.
 - ⌘/ opens a read-only panel listing every shortcut, grouped: General, Notes,
   Panes and layout, Editor, Vim. It also opens from the palette ("Keyboard
   shortcuts"), and from Settings › Keyboard (same list).
-  On macOS it is also in the Help menu.
 - It shows ⌘ / ⌥ on macOS and Ctrl / Alt on Windows and Linux.
 - **One source of truth:** shortcuts are defined in one table in the UI code
   (keys, label, group, action). The key handler, the palette entries and
   this panel all read that table, so the list can't drift from what works.
-- **Native menu, macOS only** *(builder-check call)*: a custom menu bar keeps
-  the standard App and Edit menus (so copy and paste keep working) and adds
-  View (sidebar, info panel, split, source/preview) and Help (Keyboard
-  shortcuts, Vim help, docs). Menu items only send an event to the UI, which
-  runs the same action from the shortcut table; menu accelerators are the
-  only source for those keys on macOS, so nothing fires twice. Windows and
-  Linux keep no menu bar, as today; everything is in the palette.
+- **No menu bar of our own.** The Mac now has its own native app, and Windows
+  and Linux have none, as today; everything is in the palette.
 - Full list for v1:
 
   | Keys (macOS) | Action |
   |---|---|
   | ⌘K, ⌘P | Open the palette |
   | ⌘N | New note |
+  | ⇧⌘D | Today's Note |
+  | ⇧⌘R | Remind Me… |
+  | ⇧⌥⌘D | Due Date… |
   | ⌘W | Close tab |
   | ⌘\ | Split / unsplit |
   | ⌘B | Show / hide sidebar |
@@ -159,11 +161,11 @@ would VS Code or Zed, and to find every shortcut without reading the source.
   | ⌘E | Toggle source / preview in the focused pane |
   | Tab / ⇧Tab | Indent / outdent (editor) |
   | Esc, Tab | Move focus out of the editor |
-  | CodeMirror's own (⌘F find, ⌘D next match, ⌥-click cursors, ⌘Z undo …) | listed under Editor |
+  | CodeMirror's own (⌘F find, ⌘D next match, ⌘-click cursors, ⌘Z undo …) | listed under Editor |
 
 - **Vim and Ctrl on Windows and Linux** *(builder-check call)*: there ⌘
-  becomes Ctrl, and several app shortcuts (Ctrl-B, -W, -E, -N, -P, -D, -[,
-  -I) are Vim keys. Rule: **when Vim is on and the editor has focus, Vim gets
+  becomes Ctrl, and several app shortcuts (Ctrl-B, -W, -E, -N, -P, -[) are
+  Vim keys. Rule: **when Vim is on and the editor has focus, Vim gets
   every Ctrl key it uses**; the app handler only acts on keys Vim doesn't
   use. The shortcut table carries a `vimKey` flag per entry, the ⌘/ list
   shows those entries as "outside the editor, or via ⌘K" when Vim is on, and
@@ -174,24 +176,29 @@ would VS Code or Zed, and to find every shortcut without reading the source.
 
 A panel over the main window, same style as today's Sync panel, with a
 section list on the left. Changes apply immediately; there is no Save
-button.
+button. The sections are the Mac's (`2026-12-22-shared-rules.md` §6), plus
+Keyboard and About.
+
+- **General:** accent colour (amber, teal, blue, coral; default amber), with a
+  line that a light theme is planned; the lock password for locked notes,
+  moved from the Privacy dialog; the daily note template, moved from the
+  sidebar. The template is stored in the vault, not in `settings.json`.
 
 - **Editor:** font size (11–20, default 13), line width (narrow 72ch /
   wide 100ch / full, default wide), tab size (2 or 4, default 2), use spaces
-  (default on), line numbers (default off), spell check (default off), Vim
-  (default off).
-- **Appearance:** accent colour (amber, teal, blue, coral; default amber).
-  A line says a light theme is planned.
+  (default on), line numbers (default off), spell check (default off; not
+  available on Linux), Vim (default off).
 - **Keyboard:** the ⌘/ list and the Vim help, read-only.
 - **Sync:** today's Sync panel content, moved here. The rail's Sync button
   and the palette's "Sync settings" open Settings at this section.
-- **Agents (MCP):** whether the in-app agent endpoint is running, how many
-  agents are connected if known, and a copy button for
-  `claude mcp add waymark -- waymark-mcp` plus a JSON config block for other
-  MCP clients.
+- **Agents (MCP):** "Let agents see Personal notes", moved from the Privacy
+  dialog (stored in the vault); whether the in-app agent endpoint is running;
+  and a copy button for `claude mcp add waymark -- waymark-mcp` plus a JSON
+  config block for other MCP clients.
 - **Export:** today's export controls (export once, keep a mirror folder up
   to date, stop), moved here.
-- **About:** version, licence, links to the docs and the repo.
+- **About:** version, licence, and the addresses of the docs and the repo, to
+  copy.
 
 ### 6. `settings.json`
 
@@ -209,8 +216,9 @@ button.
                 "sidebarHidden": false, "infoHidden": false }
   }
   ```
-- **Robust to hand edits:** unknown keys are kept; missing or invalid values
-  fall back to their defaults one by one; a file that doesn't parse is
+- **Robust to hand edits:** unknown keys are kept; missing, invalid or
+  out-of-range values fall back to their defaults one by one; an edit made
+  while Waymark is open is kept and used from the next start; a file that doesn't parse is
   renamed to `settings.json.broken` and defaults are used, with a one-line
   notice in the app. The app never refuses to start because of it.
 - **Writing:** temp file then rename, like `vault.json`. Rust owns the file
