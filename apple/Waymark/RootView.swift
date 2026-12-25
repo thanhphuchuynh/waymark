@@ -83,14 +83,6 @@ struct MainView: View {
     @SceneStorage("backlinksOpen") private var backlinksOpen = true
 }
 
-extension Browser {
-    /// Shows a note another one points at, in the list too.
-    func show(_ id: String) async {
-        if !visibleNotes.contains(where: { $0.meta.id == id }) { (selection, searchText) = (.allNotes, "") }
-        await selectNote(id)
-    }
-}
-
 extension FocusedValues {
     @Entry var browser: Browser?
     @Entry var editor: EditorController?

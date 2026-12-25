@@ -27,20 +27,15 @@ extension Library {
     public func todaysNote(in notebook: String?, now: Date = .now) async -> String? {
         await drain()   // words still queued for the daily template are in the note
         let (date, time) = stamp(now)
-        guard let n = await opened({ try $0.dailyNote(date: date, time: time, notebookId: notebook) }) else { return nil }
-        if n.created { carets[n.id] = CaretStart(at: n.cursor.map(Int.init), focus: true) }
-        return n.id
+        return await opened(textFocus: true) { try $0.dailyNote(date: date, time: time, notebookId: notebook) }
     }
 
     /// The title is focused first, so the cursor waits in the text.
     func newNote(from templateId: String, in notebook: String?, now: Date = .now) async -> String? {
         let (date, time) = stamp(now)
-        guard let n = await opened({
+        return await opened(textFocus: false) {
             try $0.newFromTemplate(templateId: templateId, title: nil, notebookId: notebook, date: date, time: time)
-        }) else { return nil }
-        carets[n.id] = CaretStart(at: n.cursor.map(Int.init), focus: false)
-        titleFocus.insert(n.id)
-        return n.id
+        }
     }
 
     /// Once, for the editor of a note just made. Nothing for one locked since.
@@ -62,12 +57,18 @@ extension Library {
         return (String(t[0]), String(t[1]))
     }
 
-    private func opened(_ body: @Sendable (Session) throws -> OpenedNote) async -> OpenedNote? {
+    /// `textFocus` false: a made note's title is focused instead.
+    private func opened(textFocus: Bool, _ body: @Sendable (Session) throws -> OpenedNote) async -> String? {
         do {
             let n = try await run(body)
+            // Before the refresh: a window can select the note, and build its editor, during it.
+            if n.created {
+                carets[n.id] = CaretStart(at: n.cursor.map(Int.init), focus: textFocus)
+                if !textFocus { titleFocus.insert(n.id) }
+            }
             markStarted()
             await refresh()
-            return n
+            return n.id
         } catch {
             report(error)
             return nil

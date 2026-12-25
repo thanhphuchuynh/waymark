@@ -16,7 +16,17 @@ public final class Browser {
     }
 
     public let library: Library
-    public var selection: SidebarItem = .allNotes
+    public var selection: SidebarItem = .allNotes {
+        didSet {
+            // A search belongs to the list it was made for: a new list searches again.
+            guard selection != oldValue else { return }
+            searchTask?.cancel()
+            searchResults = []
+            guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            searchAll = false
+            search()
+        }
+    }
     public private(set) var query = ""
     /// The search field's text (the list searches when it changes).
     public var searchText = ""
@@ -105,10 +115,17 @@ public final class Browser {
 
     public func select(_ item: SidebarItem) async {
         selection = item
+        await searchTask?.value
     }
 
     public func setQuery(_ q: String) async {
         query = q
+        await search().value
+    }
+
+    @discardableResult
+    private func search() -> Task<Void, Never> {
+        let q = query
         searchTask?.cancel()
         let task = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
@@ -119,7 +136,7 @@ public final class Browser {
             if !Task.isCancelled { searchResults = found }
         }
         searchTask = task
-        await task.value
+        return task
     }
 
     /// "Search all notebooks": widen the current search.
@@ -204,13 +221,21 @@ public final class Browser {
 
     private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
 
-    public func newNote(from templateId: String) async {
+    /// The new note's id; nil: it failed, and that is reported.
+    @discardableResult
+    public func newNote(from templateId: String) async -> String? {
         await library.drain()   // the words just typed in the template are in the new note
-        if let id = await library.newNote(from: templateId, in: selectedNotebook) { await show(id) }
+        guard let id = await library.newNote(from: templateId, in: selectedNotebook) else { return nil }
+        await show(id)
+        return id
     }
 
-    public func openTodaysNote() async {
-        if let id = await library.todaysNote(in: selectedNotebook) { await show(id) }
+    /// Today's note's id; nil: it failed, and that is reported.
+    @discardableResult
+    public func openTodaysNote() async -> String? {
+        guard let id = await library.todaysNote(in: selectedNotebook) else { return nil }
+        await show(id)
+        return id
     }
 
     /// Makes the selected note a template, or stops using it as one.

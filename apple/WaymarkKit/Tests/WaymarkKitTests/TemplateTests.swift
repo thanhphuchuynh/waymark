@@ -216,3 +216,80 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     #expect(runs.allSatisfy { $0.style == .placeholder })
     #expect(placeholderRuns(text, in: ns.lineRange(for: NSRange(location: 0, length: 0))).count == 2)
 }
+
+// The lists change below with no new `setQuery`, as a click in the Mac's sidebar does.
+@MainActor @Test func templatesStayOutOfAllNotesAfterASearchInTemplates() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "Apple pie")
+    await b.createNote(); await b.setTitle("Apple tart"); let n = try #require(b.selectedNoteId)
+    await lib.refresh()
+    await b.select(.templates); await b.setQuery("apple")
+    await b.select(.allNotes)
+    #expect(b.visibleNotes.map(\.meta.id) == [n])
+    await b.select(.templates)
+    #expect(b.visibleNotes.map(\.meta.id) == [t])
+}
+
+@MainActor @Test func templatesSearchFollowsTheNotebook() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    var books: [String] = [], notes: [String] = []
+    for name in ["One", "Two"] {
+        await lib.createNotebook(name: name, parent: nil)
+        let book = try #require(lib.notebooks.first { $0.name == name }).id
+        await b.select(.notebook(book))
+        await b.createNote(); await b.setTitle("Apple \(name)")
+        books.append(book); notes.append(try #require(b.selectedNoteId))
+    }
+    await lib.refresh()
+    await b.select(.notebook(books[0])); await b.setQuery("apple")
+    await b.searchEverywhere()
+    b.selection = .notebook(books[1])
+    #expect(b.visibleNotes.isEmpty)   // not the old list's results meanwhile
+    await b.select(.notebook(books[1]))
+    #expect(b.visibleNotes.map(\.meta.id) == [notes[1]] && !b.searchAll)
+}
+
+@MainActor @Test func templatesTypedQualifierSurvivesAChangeOfList() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "Apple pie")
+    await b.select(.inbox); await b.setQuery("template:yes apple")
+    await b.select(.allNotes)
+    #expect(b.visibleNotes.map(\.meta.id) == [t])
+}
+
+@MainActor @Test func templatesCaretIsThereWhenTheListShowsTheNote() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "T", "x")
+    var early: [Bool] = []
+    lib.onRefresh = { [unowned lib] in
+        for n in lib.allNotes where !n.meta.template {
+            early.append(lib.carets[n.meta.id] != nil && lib.titleFocus.contains(n.meta.id))
+        }
+    }
+    let made = await b.newNote(from: t)
+    #expect(early.first == true)
+    #expect(made == b.selectedNoteId && made != t)
+    #expect(await b.newNote(from: "nope") == nil)
+    #expect(await b.openTodaysNote() == b.selectedNoteId)
+}
+
+@MainActor @Test func templatesShowKeepsASearchThatHasTheNote() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "Pear")
+    await b.createNote(); await b.setTitle("Apple"); let n = try #require(b.selectedNoteId)
+    await lib.refresh()
+    await b.setQuery("apple"); b.searchText = "apple"
+    await b.show(n)
+    #expect(b.searchText == "apple" && b.selection == .allNotes && b.selectedNoteId == n)
+    await b.show(t)
+    #expect(b.searchText == "" && b.selection == .templates && b.selectedNoteId == t)
+}
+
+@MainActor @Test func templatesTodaysNoteHasTheWordsJustTyped() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "Day", "old")
+    await lib.setDailyTemplate(t)
+    b.type(text: "last words", in: t)   // not waited for
+    let id = try #require(await lib.todaysNote(in: nil))
+    #expect(try await body(lib, id) == "last words")
+}
