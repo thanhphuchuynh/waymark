@@ -3,9 +3,17 @@ import Foundation
 /// The one replacement that turns `old` into `new`, in UTF-16 offsets (what the core and
 /// NSTextView use). Never splits a surrogate pair. `nil` when they're equal.
 public func singleEdit(from old: String, to new: String) -> TextEdit? {
-    let a = Array(old.utf16), b = Array(new.utf16)
+    let a = units(old as NSString), b = units(new as NSString)
     guard let (p, s) = commonEnds(a[...], b[...]) else { return nil }
     return replacement(a[...], b[...], p, s)
+}
+
+/// The characters in one piece. The text of a text view is in many: slow to read one by one, and to compare.
+func units(_ s: NSString) -> [unichar] {
+    [unichar](unsafeUninitializedCapacity: s.length) { buffer, count in
+        count = s.length
+        if let start = buffer.baseAddress { s.getCharacters(start, range: NSRange(location: 0, length: count)) }
+    }
 }
 
 /// `old` to `new` as the edits a save sends, in order, with offsets in `old`; empty when equal.
@@ -13,7 +21,7 @@ public func singleEdit(from old: String, to new: String) -> TextEdit? {
 /// same time: one replacement over two devices' line-up of a table would leave it there twice.
 /// No edit cuts a character made of several (an accent, a flag): half of one would merge broken.
 public func smallEdits(from old: String, to new: String) -> [TextEdit] {
-    let a = Array(old.utf16), b = Array(new.utf16)
+    let a = units(old as NSString), b = units(new as NSString)
     guard var (p, s) = commonEnds(a[...], b[...]) else { return [] }
     if let edits = lineEdits(a, b, p, s) { return edits }
     let o = old as NSString, n = new as NSString

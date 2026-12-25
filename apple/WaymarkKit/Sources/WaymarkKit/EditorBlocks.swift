@@ -39,7 +39,7 @@ public struct BlockLook {
 /// they aren't right it is named again, so nothing is lost when the editor can't restyle just then.
 @MainActor public final class EditorBlocks {
     public var look: BlockLook {
-        didSet { if look.width != oldValue.width || look.body != oldValue.body { layouts = [:] } }
+        didSet { if look.width != oldValue.width || look.body != oldValue.body { for i in shown.indices { shown[i].layout = nil } } }
     }
     /// Every block shows its source. Restyle the whole note after a change.
     public var showsAllSource = false
@@ -59,6 +59,8 @@ public struct BlockLook {
         var before: String?
         /// What the picture was before the last change: it stays until the new one is ready.
         var last: Renderer.Outcome?
+        /// The grid, once it was measured for this source.
+        var layout: TableLayout?
     }
 
     private let renderer: Renderer
@@ -72,7 +74,6 @@ public struct BlockLook {
     /// The text a line-up leads to: that change isn't the person's.
     private var linedUp: NSString?
 
-    private var layouts: [String: TableLayout] = [:]
     /// How many tables were measured, for the tests.
     private(set) var measured = 0
 
@@ -99,10 +100,10 @@ public struct BlockLook {
         timer?.cancel()
         (timer, storage, selection, linedUp, asking) = (nil, nil, nil, nil, nil)
         (text, shown, fences) = ("", [], [])
-        (layouts, pictures, line) = ([:], [:], [])
+        (pictures, line) = ([:], [])
     }
 
-    var holdsNothing: Bool { text.length == 0 && shown.isEmpty && layouts.isEmpty && pictures.isEmpty && line.isEmpty && asking == nil && timer == nil }
+    var holdsNothing: Bool { text.length == 0 && shown.isEmpty && pictures.isEmpty && line.isEmpty && asking == nil && timer == nil }
 
     // MARK: Changes
 
@@ -126,12 +127,18 @@ public struct BlockLook {
         return outdated()
     }
 
+    /// A copy, as what is given can be the text storage itself, which goes on changing; and in one piece, for every key.
+    private func flat(_ s: NSString) -> NSString {
+        let units = units(s)
+        return NSString(characters: units, length: units.count)
+    }
+
     /// Finds the blocks of a new text, and carries over what is known about the old ones.
     private func read(_ new: NSString) {
         // By code units: two spellings of "é" are equal as Strings.
-        guard !closed, !text.isEqual(new) else { return }
+        guard !closed, case let new = flat(new), !text.isEqual(new) else { return }
         let delta = new.length - text.length, old = shown, oldText = text
-        text = new.copy() as! NSString   // what is given can be the text storage itself, which goes on changing
+        text = new
         let blocks: [NoteBlock]
         (blocks, fences) = scanBlocks(text as String)
         let places = Dictionary(uniqueKeysWithValues: old.indices.map { (old[$0].block.range.location, $0) })
@@ -139,7 +146,12 @@ public struct BlockLook {
         func before(_ block: NoteBlock) -> [Int] {
             [block.range.location, block.range.location - delta].compactMap { places[$0] }.filter { old[$0].block.kind.isLike(block.kind) }
         }
-        let sources = blocks.map { text.substring(with: $0.range) }
+        // Native strings: a piece of a text view's text is slow to compare.
+        let sources = blocks.map { block in
+            var source = text.substring(with: block.range)
+            source.makeContiguousUTF8()
+            return source
+        }
         var was = zip(blocks, sources).map { block, source in before(block).first { old[$0].source == source } }
         // Many edits at once move a block by a part of that. It is still the same one.
         var moved = Dictionary(grouping: Set(old.indices).subtracting(was.compactMap { $0 }).sorted(by: >)) { old[$0].source }
@@ -162,7 +174,7 @@ public struct BlockLook {
             let block = blocks[i]
             var now = Shown(block: block, source: sources[i], closes: closes(block.range))
             if let i = was[i] {
-                (now.previous, now.before, now.last) = (old[i].previous, old[i].before, old[i].last)
+                (now.previous, now.before, now.last, now.layout) = (old[i].previous, old[i].before, old[i].last, old[i].layout)
                 return now
             }
             // One that is still there, only elsewhere, isn't what this was: this one is new.
@@ -182,8 +194,6 @@ public struct BlockLook {
             return now
         }
         if drawAgain { wait() }
-        let used = Set(sources)
-        layouts = layouts.filter { used.contains($0.key) }
     }
 
     /// Whether the change of a table, or the change that made it one, can be the person's typing. A table that
@@ -308,7 +318,7 @@ public struct BlockLook {
         switch state(i) {
         case .grid:
             // The header, the delimiter row, the other rows.
-            guard let layout = layouts[s.source], marks.count == layout.rowHeights.count + 1 else { return [all] }
+            guard let layout = s.layout, marks.count == layout.rowHeights.count + 1 else { return [all] }
             right = marks.enumerated().allSatisfy { n, m in
                 guard case .row(let shown, let row)? = m.mark?.part else { return n == 1 && m.mark?.isHidden == true }
                 return shown === layout && n != 1 && row == max(0, n - 1)
@@ -364,7 +374,7 @@ public struct BlockLook {
     /// The command that lines up a table the person changed and has left, once. For the next turn of the
     /// main loop after `select`, as an undo step of its own.
     public func lineUpAfterLeaving(_ text: String, selection: NSRange) -> TextCommand? {
-        guard self.text.isEqual(to: text) else { return nil }
+        guard shown.contains(where: { $0.before != nil }), self.text.isEqual(flat(text as NSString)) else { return nil }
         for i in shown.indices where shown[i].before != nil && !touches(shown[i].block.range) {
             shown[i].before = nil
             guard let command = lineUp(text, tableAt: shown[i].block.range.location, keeping: selection) else { continue }
@@ -485,7 +495,7 @@ public struct BlockLook {
         let s = shown[i], state = state(i)
         ask(for: s)
         switch (state, s.block.kind) {
-        case (.grid, .table(let table)): grid(table, layout(table, s.source), storage)
+        case (.grid, .table(let table)): grid(table, layout(i, table), storage)
         case (.table, .table(let table)): source(lines(table), table: true, storage, in: range)
         case (.plainTable, .table(let table)): source(lines(table), table: false, storage, in: range)
         case (.picture(let drawing), let kind): close(s.block.range, kind, drawing, storage)
@@ -496,23 +506,23 @@ public struct BlockLook {
         }
     }
 
-    private func layout(_ table: Table, _ source: String) -> TableLayout {
-        if let known = layouts[source] { return known }
+    private func layout(_ i: Int, _ table: Table) -> TableLayout {
+        if let known = shown[i].layout { return known }
         let new = TableLayout(table, in: text, look: look)
         measured += 1
-        layouts[source] = new
+        shown[i].layout = new
         return new
     }
 
     /// The grid shown for the table that starts at `offset`, for the tests.
-    func layout(at offset: Int) -> TableLayout? { shown.first { $0.block.range.location == offset }.flatMap { layouts[$0.source] } }
+    func layout(at offset: Int) -> TableLayout? { shown.first { $0.block.range.location == offset }?.layout }
 
     /// Closed tables that are wider than the text, for views that scroll. The lines draw the part that
     /// fits, so such a view needs a background of its own.
     public func wideTables() -> [(range: NSRange, layout: TableLayout)] {
         guard look.scrollsWideTables else { return [] }
         return shown.indices.compactMap { i in
-            guard case .grid = state(i), let layout = layouts[shown[i].source], layout.size.width > look.width else { return nil }
+            guard case .grid = state(i), let layout = shown[i].layout, layout.size.width > look.width else { return nil }
             return (shown[i].block.range, layout)
         }
     }
