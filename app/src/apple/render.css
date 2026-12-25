@@ -1,0 +1,8 @@
+body { margin: 0; font-size: 16px; }
+img { display: block; }
+/* As wide and tall as the formula, at the page's corner. */
+.math { position: absolute; left: 0; top: 0; white-space: nowrap; }
+.math .katex-display { margin: 0; }
+.math .baseline { display: inline-block; }
+/* A \tag pinned to the right edge would lie on top of a formula this narrow. */
+.math .katex-display > .katex > .katex-html > .katex-tag { position: static; margin-left: 2em; }

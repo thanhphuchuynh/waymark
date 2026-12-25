@@ -32,6 +32,11 @@ jobs:
           cache-dependency-path: app/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
         working-directory: app
+      - name: The committed drawing bundle is what the sources build
+        if: runner.os == 'macOS'
+        run: |
+          apple/scripts/build-render-js.sh
+          git diff --exit-code apple/WaymarkKit/Sources/WaymarkKit/Render app/public/licenses.txt
       - run: pnpm build
         working-directory: app
       - run: pnpm test
