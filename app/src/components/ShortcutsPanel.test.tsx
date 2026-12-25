@@ -24,7 +24,8 @@ const rowOf = (label: string) => row(SHORTCUTS.find((s) => s.label === label)!.g
 test('it takes the focus and closes three ways', () => {
   const seen = show()
   expect(dialog().getAttribute('aria-modal')).toBe('true')
-  expect(dialog().contains(document.activeElement)).toBe(true)
+  // On the list itself, so the arrows and Page Down scroll it at once.
+  expect(document.activeElement).toBe(screen.getByRole('region', { name: 'General' }).closest('[tabindex="0"]'))
   fireEvent.mouseDown(dialog())
   expect(seen.closed).toBe(0)
   fireEvent.keyDown(window, { key: 'Escape' })
@@ -44,14 +45,17 @@ test('every row is listed under its group with this system\'s keys', () => {
 test('with Vim on, Vim\'s keys say so', async () => {
   show()
   const palette = () => rowOf('Open the palette').textContent
-  expect(dialog().textContent).not.toMatch(/outside the editor|not with Vim on/)
+  expect(dialog().textContent).not.toMatch(/outside the editor|not with Vim on|in Vim's Normal/)
   await updateSettings({ editor: { vim: true } })
   expect(rowOf('Close tab').textContent).toContain('outside the editor, or from the palette')
-  expect(rowOf('Find').textContent).toContain('not with Vim on')
-  expect(palette()).toBe('Open the paletteCtrl+KCtrl+P')
+  expect(rowOf('Find').textContent).toContain("not in Vim's Normal mode")
+  expect(rowOf('Redo').textContent).toContain("not in Vim's Normal mode")
+  // Vim takes this one while inserting too.
+  expect(rowOf('Select the next match').textContent).toContain('not with Vim on')
+  expect(palette()).toBe('Open the paletteCtrl+P: outside the editorCtrl+KCtrl+P')
   expect(rowOf('Save now').textContent).toBe('Save nowCtrl+S')
   await updateSettings({ editor: { vim: false } })
-  expect(dialog().textContent).not.toMatch(/outside the editor|not with Vim on/)
+  expect(dialog().textContent).not.toMatch(/outside the editor|not with Vim on|in Vim's Normal/)
 })
 
 test('the Vim part is there with Vim on or off', async () => {

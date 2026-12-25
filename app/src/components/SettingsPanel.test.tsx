@@ -57,7 +57,12 @@ test('Keyboard shows the list of shortcuts', () => {
   show('keyboard')
   expect(screen.getByText("Shortcuts can't be changed yet.")).toBeTruthy()
   expect(within(screen.getByRole('region', { name: 'Notes' })).getByText('New note').closest('li')!.textContent).toContain('Ctrl+N')
-  expect(screen.getByRole('region', { name: 'Known gaps' })).toBeTruthy()
+  // Nothing in the list takes the focus, so its scroller does: the arrow keys then work.
+  const scroller = screen.getByRole('region', { name: 'All shortcuts' })
+  expect(scroller.getAttribute('tabindex')).toBe('0')
+  expect(within(scroller).getByRole('region', { name: 'Known gaps' })).toBeTruthy()
+  fireEvent.click(nav().getByText('Editor'))
+  expect(scroller.hasAttribute('tabindex')).toBe(false)
 })
 
 test('editor settings apply at once', async () => {

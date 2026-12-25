@@ -5,9 +5,15 @@ import { VIM_HELP } from '../lib/vimHelp'
 
 const GROUPS = [...new Set(SHORTCUTS.map((s) => s.group))]
 
-// A spare key that Vim leaves alone still works, so only a row with no other key says anything.
-const vimRemark = (s: Shortcut) =>
-  settings().editor.vim && s.keys.every((k) => s.vim?.includes(k)) ? (s.id ? 'outside the editor, or from the palette' : 'not with Vim on') : ''
+const vimRemark = (s: Shortcut) => {
+  const taken = s.keys.filter((k) => s.vim?.includes(k))
+  if (!settings().editor.vim || !taken.length) return ''
+  // A spare key that Vim leaves alone still works, so only the others are named.
+  if (taken.length < s.keys.length) return `${taken.map((k) => formatKeys(k)).join(', ')}: outside the editor`
+  if (s.id) return 'outside the editor, or from the palette'
+  // The editor's own keys work while inserting, except Ctrl+D, which Vim then takes to outdent.
+  return taken.includes('Mod-d') ? 'not with Vim on' : "not in Vim's Normal mode"
+}
 
 const Kbd = (p: { keys: string }) => (
   <kbd style={{ padding: '1px 6px', border: '1px solid var(--line-strong)', 'border-radius': '5px', background: 'var(--bg)', 'font-family': 'var(--mono)', 'font-size': '11px', 'font-variant-ligatures': 'none' }}>{p.keys}</kbd>
@@ -57,23 +63,23 @@ export function ShortcutsList() {
 
 /** The list in a dialog of its own. */
 export default function ShortcutsPanel(props: { onClose: () => void }) {
-  let dialog!: HTMLDivElement
+  let scroller!: HTMLDivElement
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') props.onClose() }
-  onMount(() => { dialog.focus(); window.addEventListener('keydown', onKey) })
+  onMount(() => { scroller.focus(); window.addEventListener('keydown', onKey) })
   onCleanup(() => window.removeEventListener('keydown', onKey))
 
   // The backdrop closes on press: a text selection dragged out of the dialog must not close it.
   return (
     <div onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': 10 }}>
-      <div ref={dialog} role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabindex="-1"
-        style={{ width: '1000px', 'max-width': '94vw', 'max-height': '90vh', display: 'flex', 'flex-direction': 'column', outline: 'none', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>
+      <div role="dialog" aria-modal="true" aria-label="Keyboard shortcuts"
+        style={{ width: '1000px', 'max-width': '94vw', 'max-height': '90vh', display: 'flex', 'flex-direction': 'column', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>
         <div style={{ display: 'flex', 'align-items': 'center', padding: '12px 14px 12px 20px', 'border-bottom': '1px solid var(--line)' }}>
           <h2 style={{ margin: 0, 'font-size': '15px', flex: 1 }}>Keyboard shortcuts</h2>
           <button class="icon-btn" aria-label="Close" onClick={props.onClose}>×</button>
         </div>
         {/* Focusable, so the arrow keys can scroll it: nothing in the list is. */}
-        <div tabindex="0" style={{ 'min-height': 0, overflow: 'auto', padding: '14px 20px 4px' }}>
+        <div ref={scroller} tabindex="0" style={{ 'min-height': 0, overflow: 'auto', padding: '14px 20px 4px' }}>
           <ShortcutsList />
         </div>
       </div>

@@ -192,7 +192,9 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
               <span style={{ flex: 1 }}>{settingsNotice()}</span><button onClick={dismissNotice}>Dismiss</button>
             </div>
           </Show>
-          <div ref={body} style={{ flex: 1, 'min-height': 0, overflow: 'auto', padding: '14px 20px 20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
+          {/* Nothing in the shortcut list takes the focus, so there the scroller does: WebKitGTK won't scroll it otherwise. */}
+          <div ref={body} tabindex={section() === 'keyboard' ? 0 : undefined} role={section() === 'keyboard' ? 'region' : undefined} aria-label={section() === 'keyboard' ? 'All shortcuts' : undefined}
+            style={{ flex: 1, 'min-height': 0, overflow: 'auto', padding: '14px 20px 20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
             <Switch>
               <Match when={section() === 'general'}>
                 <AccentPicker />

@@ -69,7 +69,7 @@ An operator works on what a motion or a text object covers: `dw` deletes to the 
 | Text object | What it covers |
 |---|---|
 | `iw` `aw` | The word, or the word with its space |
-| `iW` | Everything up to the spaces around the cursor |
+| `iW` | The word, where only spaces split words |
 | `i(` `i[` `i{` `i<` | Inside the brackets; `a(` and so on take the brackets too. `ib` and `iB` stand for `i(` and `i{` |
 | `i"` `i'` `` i` `` | Inside the quotes; `a"` takes the quotes too |
 | `ip` `ap` | The paragraph |
@@ -79,7 +79,7 @@ When selecting, `o` goes to the other end of the selection. `gv` selects the las
 
 While inserting, `Ctrl+W` deletes the word before the cursor, `Ctrl+U` deletes back to the start of the line, `Ctrl+T` and `Ctrl+D` indent and outdent, and `Ctrl+R` then a register name pastes that register.
 
-On the command line, `:s/old/new/` replaces on the line, `:%s/old/new/g` everywhere, and `:sort` sorts the lines.
+On the command line, `:s/old/new/` replaces the first match on the line, `:%s/old/new/g` everywhere, and `:sort` sorts the lines.
 
 ## Waymark commands
 
@@ -93,7 +93,12 @@ On the command line, `:s/old/new/` replaces on the line, `:%s/old/new/g` everywh
 
 ## Keys Vim takes from Waymark
 
-While the editor has the focus, these keys belong to Vim. Click outside the editor, or use the palette (`Ctrl+K`), to do what they do elsewhere.
+While the editor has the focus, these keys belong to Vim.
+
+- For the palette, a new note, closing a tab, the preview, the previous tab and the sidebar: use the palette (`Ctrl+K`), or click outside the editor first.
+- To find: `/`, or `Ctrl+F` while inserting.
+- To redo: `Ctrl+R`, or `Ctrl+Y` while inserting.
+- For the next match: `*` goes to the next place the word under the cursor is, and `cgn` then `.` changes one match after another.
 
 | Key | In Waymark | With Vim, in the editor |
 |---|---|---|
@@ -104,7 +109,10 @@ While the editor has the focus, these keys belong to Vim. Click outside the edit
 | `Ctrl+[` | Previous tab | `Esc` |
 | `Ctrl+F` | Find | A page down; it still opens Find while inserting |
 | `Ctrl+D` | Select the next match | Half a page down; outdents while inserting |
-| `Ctrl+Y` | Redo | Scrolls a line up. Redo is `Ctrl+R` |
+| `Ctrl+Y` | Redo | Scrolls a line up; redoes while inserting |
+| `Ctrl+B` | Show / hide sidebar | A page up; nothing while inserting |
+| `Ctrl+A` | Select all | Adds one to the number; selects all while inserting |
+| `Ctrl+X` | Cut | Takes one from the number; cuts while inserting |
 
 `Ctrl+V` selects a block in Normal mode, so paste with `"+p` there; while inserting, `Ctrl+V` pastes as usual. `Ctrl+C` copies when text is selected, and is `Esc` otherwise.
 
