@@ -1,0 +1,762 @@
+[
+ {
+  "name": "table with outer pipes",
+  "text": "| a | b |\n|---|---|\n| 1 | 2 |",
+  "tables": [
+   {
+    "text": "| a | b |\n|---|---|\n| 1 | 2 |",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table without outer pipes",
+  "text": "a | b\n--|--\n1 | 2",
+  "tables": [
+   {
+    "text": "a | b\n--|--\n1 | 2",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "one column",
+  "text": "| a |\n|---|\n| 1 |",
+  "tables": [
+   {
+    "text": "| a |\n|---|\n| 1 |",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "a"
+     ],
+     [
+      "1"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "header and delimiter only",
+  "text": "|a|b|\n|-|-|",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "all four alignments",
+  "text": "| a | b | c | d |\n| --- | :-- | :-: | --: |\n| 1 | 2 | 3 | 4 |",
+  "tables": [
+   {
+    "text": "| a | b | c | d |\n| --- | :-- | :-: | --: |\n| 1 | 2 | 3 | 4 |",
+    "aligns": [
+     "none",
+     "left",
+     "center",
+     "right"
+    ],
+    "rows": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "escaped pipes, also in a code span, stay in one cell",
+  "text": "| x |\n|---|\n| `a\\|b` and a \\| b |",
+  "tables": [
+   {
+    "text": "| x |\n|---|\n| `a\\|b` and a \\| b |",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "x"
+     ],
+     [
+      "`a|b` and a | b"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "a pipe in a code span splits, as in GFM",
+  "text": "|a|b|\n|-|-|\n|`x|y`|",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|`x|y`|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "`x",
+      "y`"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "empty cells",
+  "text": "|a|b|\n|-|-|\n|  |x|\n||\n|",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|  |x|\n||\n|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "",
+      "x"
+     ],
+     [
+      ""
+     ],
+     []
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "too few and too many cells",
+  "text": "|a|b|\n|-|-|\n|1|\n|1|2|3|\nfoo",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|1|\n|1|2|3|\nfoo",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1"
+     ],
+     [
+      "1",
+      "2",
+      "3"
+     ],
+     [
+      "foo"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "ended by an empty line",
+  "text": "|a|b|\n|-|-|\n|1|2|\n\nc|d",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|1|2|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "ended by a heading",
+  "text": "|a|b|\n|-|-|\n|1|2|\n# h|i",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|1|2|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "ended by a quote, a list, a rule or a fence",
+  "text": "|a|\n|-|\n> q\n\n|b|\n|-|\n- l\n\n|c|\n|-|\n---\n\n|d|\n|-|\n```\n|e|\n```",
+  "tables": [
+   {
+    "text": "|a|\n|-|",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "a"
+     ]
+    ]
+   },
+   {
+    "text": "|b|\n|-|",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "b"
+     ]
+    ]
+   },
+   {
+    "text": "|c|\n|-|",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "c"
+     ]
+    ]
+   },
+   {
+    "text": "|d|\n|-|",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "d"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "ended by the end of the note",
+  "text": "|a|b|\n|-|-|\n|1|2|\n",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|1|2|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "right under a line of text",
+  "text": "Results:\n|a|b|\n|-|-|\n|1|2|",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|1|2|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "delimiter with the wrong number of columns",
+  "text": "|a|b|\n|-|\n|1|2|",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "delimiter without a pipe or colon is a heading",
+  "text": "| a |\n---",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "a pipe in a sentence",
+  "text": "choose a | b here\nand go",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table inside a fence",
+  "text": "```\n|a|b|\n|-|-|\n```",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table inside a list",
+  "text": "- item\n|a|b|\n|-|-|",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table indented under a list",
+  "text": "- item\n\n  |a|b|\n  |-|-|",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table starting on a list marker",
+  "text": "- a|b\n-|-",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table inside a quote",
+  "text": "> |a|b|\n> |-|-|\n\n> q\n|a|b|\n|-|-|",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "table after a list has ended",
+  "text": "- item\n\n|a|b|\n|-|-|\n|1|2|",
+  "tables": [
+   {
+    "text": "|a|b|\n|-|-|\n|1|2|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "a",
+      "b"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "indented code is no table",
+  "text": "    |a|b|\n    |-|-|",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "vietnamese and emoji",
+  "text": "| Tiếng Việt | 🙂 |\n|---|---|\n| đo | 👨‍👩‍👧 |",
+  "tables": [
+   {
+    "text": "| Tiếng Việt | 🙂 |\n|---|---|\n| đo | 👨‍👩‍👧 |",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "Tiếng Việt",
+      "🙂"
+     ],
+     [
+      "đo",
+      "👨‍👩‍👧"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "mermaid",
+  "text": "```mermaid\ngraph TD\n  A --> B\n```",
+  "tables": [],
+  "mermaid": [
+   "graph TD\n  A --> B"
+  ],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "mermaid with a capital",
+  "text": "text\n```Mermaid\npie\n```\ntext",
+  "tables": [],
+  "mermaid": [
+   "pie"
+  ],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "mermaid in tildes",
+  "text": "~~~mermaid\npie\n~~~",
+  "tables": [],
+  "mermaid": [
+   "pie"
+  ],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "unclosed mermaid fence",
+  "text": "```mermaid\npie",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "another language",
+  "text": "```js\nx\n```",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "mermaid fence inside a longer fence",
+  "text": "````\n```mermaid\npie\n```\n````",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "math around two lines",
+  "text": "$$\na = b\nc = d\n$$",
+  "tables": [],
+  "mermaid": [],
+  "math": [
+   "a = b\nc = d"
+  ],
+  "inline": []
+ },
+ {
+  "name": "math alone on a line",
+  "text": "$$x$$",
+  "tables": [],
+  "mermaid": [],
+  "math": [
+   "x"
+  ],
+  "inline": []
+ },
+ {
+  "name": "unclosed math",
+  "text": "$$\nx\n\n|a|\n|-|",
+  "tables": [
+   {
+    "text": "|a|\n|-|",
+    "aligns": [
+     "none"
+    ],
+    "rows": [
+     [
+      "a"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "math inside a fence",
+  "text": "```\n$$\nx\n$$\n$$y$$\n```",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "math does not close across a fence",
+  "text": "$$\n```\n$$\n```",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "math in the middle of a line",
+  "text": "so $$x$$ is",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "inline formula",
+  "text": "$x$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "x"
+  ]
+ },
+ {
+  "name": "two formulas",
+  "text": "$a+b$ and $c$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "a+b",
+   "c"
+  ]
+ },
+ {
+  "name": "escaped dollars",
+  "text": "\\$5$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "prices",
+  "text": "$5 and $10",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "space after the opening dollar",
+  "text": "$ x$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "space before the closing dollar",
+  "text": "$x $",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "digit after the closing dollar",
+  "text": "$x$1",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "dollars in code",
+  "text": "`$x$`",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "shell variables in code",
+  "text": "`echo $HOME/$USER`",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "no italics inside formulas",
+  "text": "$a_1$ and $b_2$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "a_1",
+   "b_2"
+  ]
+ },
+ {
+  "name": "dollars in two cells",
+  "text": "|$5|$10|\n|-|-|",
+  "tables": [
+   {
+    "text": "|$5|$10|\n|-|-|",
+    "aligns": [
+     "none",
+     "none"
+    ],
+    "rows": [
+     [
+      "$5",
+      "$10"
+     ]
+    ]
+   }
+  ],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "formula in link text, not in an address",
+  "text": "[$n$](u) [q](https://a.b/?$f=x&$top=5)",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "n"
+  ]
+ }
+]

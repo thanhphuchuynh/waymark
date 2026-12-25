@@ -102,3 +102,22 @@ func runs(_ t: String) -> [(String, MDStyle)] {
     #expect(r.map(\.0) == [audio, image])
     #expect(r.map(\.1) == [.audio(hash: hash, name: "Talk"), .image(hash: hash)])
 }
+
+@Test func formulaMarksFade() {
+    let r = runs("so $a_1 + b_2$ *here*")
+    #expect(r.map(\.0) == ["$", "a_1 + b_2", "$", "*", "here", "*"])
+    #expect(r.map(\.1) == [.mark, .math(tex: "a_1 + b_2"), .mark, .mark, .italic, .mark])
+}
+
+@Test func formulasSitInsideEmphasisAndLinksButDoNotCrossTheirMarks() {
+    #expect(runs("**$x$**").contains { $0 == ("$x$", .bold) })
+    #expect(runs("[$n$](u)").contains { $0 == ("$n$", .link(url: "u")) })
+    #expect(!runs("$[a](u)$").contains { $0.1 == .link(url: "u") })
+    #expect(!runs("[q](https://a.b/?$f=x&$top=5)").contains { if case .math = $0.1 { true } else { false } })
+}
+
+@Test func inlineRunsStayInsideTheRange() {
+    let t = "| $a | b$ **c** |"
+    let cell = (t as NSString).range(of: "b$ **c**")
+    #expect(inlineRuns(t, in: cell).map(\.style) == [.mark, .bold, .mark])
+}

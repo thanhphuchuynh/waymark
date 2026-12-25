@@ -57,6 +57,8 @@ struct PhoneTheme {
             return [.strikethroughStyle: NSUnderlineStyle.single.rawValue]
         case .code, .codeBlock:
             return [.font: mono, .backgroundColor: UIColor.quaternarySystemFill]
+        case .math:
+            return [.font: mono]
         case .quote:
             return [.foregroundColor: UIColor.secondaryLabel]
         case .link, .wikiLink:
