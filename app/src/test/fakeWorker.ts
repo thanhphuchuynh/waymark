@@ -1,4 +1,7 @@
 // jsdom has no Worker: this one records what it is asked, and answers when the test says so.
+// Vitest can't make a blob address out of a jsdom Blob, and nothing here would load one.
+URL.createObjectURL = () => 'blob:fake'
+
 export class FakeWorker {
   static all: FakeWorker[] = []
   asked: { kind: string; source: string }[] = []

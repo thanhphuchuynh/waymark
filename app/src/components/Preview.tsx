@@ -15,6 +15,7 @@ export default function Preview(props: { source: string; noteId?: string; locked
   let settle: ReturnType<typeof setTimeout> | undefined
   let paint: ReturnType<typeof setTimeout> | undefined
   let gone = false
+  let again = false
 
   const render = () => {
     const before = last
@@ -37,13 +38,23 @@ export default function Preview(props: { source: string; noteId?: string; locked
   }
 
   const ask = () => {
-    for (const [kind, text] of missing) draw(kind, text).then((d) => {
-      if (gone) return
-      if (!d) return ask() // cleared for another note's lock
-      held.set(drawingKey(kind, text), d)
-      // Pictures that arrive close together are painted once.
-      paint ??= setTimeout(() => { paint = undefined; render() }, 50)
-    })
+    for (const [kind, text] of missing) {
+      const key = drawingKey(kind, text)
+      if (held.has(key)) continue // arrived, and not painted yet
+      draw(kind, text).then((d) => {
+        if (gone) return
+        if (!d) return askAgain()
+        held.set(key, d)
+        // Pictures that arrive close together are painted once.
+        paint ??= setTimeout(() => { paint = undefined; render() }, 50)
+      })
+    }
+  }
+  // Cleared for another note's lock: one new round, however many pictures were waiting.
+  const askAgain = () => {
+    if (again) return
+    again = true
+    queueMicrotask(() => { again = false; if (!gone) ask() })
   }
 
   createEffect(() => {

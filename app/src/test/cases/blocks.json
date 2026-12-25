@@ -929,5 +929,46 @@
   "inline": [
    "f(x)"
   ]
+ },
+ {
+  "name": "formula with an index in italics",
+  "text": "_Let $x_{ij}$ be the cost._",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "x_{ij}"
+  ]
+ },
+ {
+  "name": "formula with a star in italics",
+  "text": "*Let $x^*$ be.*",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "x^*"
+  ]
+ },
+ {
+  "name": "two formulas with stars in bold",
+  "text": "**Let $x^{*}$ and $y^{**}$ be.**",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "x^{*}",
+   "y^{**}"
+  ]
+ },
+ {
+  "name": "a star before a formula with a star",
+  "text": "5*3 and $a*b$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "a*b"
+  ]
  }
 ]

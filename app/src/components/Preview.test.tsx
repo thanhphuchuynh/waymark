@@ -2,9 +2,11 @@
 import { cleanup, render } from '@solidjs/testing-library'
 import { batch, createSignal } from 'solid-js'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { clearDrawings } from '../lib/diagrams'
+import { clearDrawings, draw } from '../lib/diagrams'
 import { FakeWorker } from '../test/fakeWorker'
 import Preview from './Preview'
+
+vi.mock('../lib/diagrams', { spy: true })
 
 beforeEach(() => { FakeWorker.all = []; vi.stubGlobal('Worker', FakeWorker) })
 afterEach(() => { cleanup(); clearDrawings(); vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -104,4 +106,36 @@ test("a locked note's diagram can't be dragged out and has no menu", async () =>
   const img = container.querySelector('img.diagram')!
   expect(fire(img, 'dragstart')).toBe(true)
   expect(fire(img, 'contextmenu')).toBe(true)
+})
+
+test('each clear asks once for what was waiting, however much that was', async () => {
+  open(Array.from({ length: 20 }, (_, i) => `$x_${i}$`).join(' '))
+  for (let clear = 0; clear < 2; clear++) {
+    vi.mocked(draw).mockClear()
+    clearDrawings()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.mocked(draw).mock.calls.length).toBe(20)
+  }
+})
+
+test('a worker that cannot start shows the message, and typing goes on', async () => {
+  vi.stubGlobal('Worker', class { constructor() { throw new Error('blocked') } })
+  const { container, setSource } = open(fence('pie'))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(container.querySelector('.draw-error')!.textContent).toBe('This could not be drawn.')
+  setSource('text')
+  expect(container.textContent).toContain('text')
+})
+
+test('drawn formulas stay in place while typing, also one that timed out', async () => {
+  const { container, setSource } = open('$slow$ and $x$')
+  await vi.advanceTimersByTimeAsync(5000)
+  await answer({ html: '<span class="katex">x</span>' })
+  for (const text of ['a', 'ab']) {
+    setSource(`${text} $slow$ and $x$`)
+    expect(container.querySelector('.math .katex')).toBeTruthy()
+    expect(container.querySelector('.math-error')).toBeTruthy()
+  }
+  await vi.advanceTimersByTimeAsync(600)
+  expect(asked()).toEqual(['slow', 'x'])
 })

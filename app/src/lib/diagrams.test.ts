@@ -74,3 +74,27 @@ test.each([['mermaid', 200], ['inline', 500]] as const)('at most %s pictures are
   expect(cachedDrawing(kind, '1')).toBeDefined()
   expect(cachedDrawing(kind, `${max}`)).toBeDefined()
 })
+
+test('a late word from a stopped worker is not taken for the next picture', async () => {
+  draw('mermaid', 'locked')
+  const first = worker()
+  clearDrawings()
+  draw('mermaid', 'other')
+  first.answer({ svg: 'locked', width: 1, height: 1 })
+  expect(cachedDrawing('mermaid', 'other')).toBeUndefined()
+})
+
+test('a time-out and a dead worker are not cached: the next call tries again', async () => {
+  draw('mermaid', 'slow')
+  await vi.advanceTimersByTimeAsync(5000)
+  draw('mermaid', 'dead')
+  worker().onerror!()
+  expect(cachedDrawing('mermaid', 'slow')).toBeUndefined()
+  expect(cachedDrawing('mermaid', 'dead')).toBeUndefined()
+})
+
+test("a worker that can't start gives the message, after draw() has returned", async () => {
+  vi.stubGlobal('Worker', class { constructor() { throw new Error('blocked') } })
+  const all = Array.from({ length: 3000 }, (_, i) => draw('inline', `${i}`))
+  for (const one of await Promise.all(all)) expect(one).toEqual({ error: 'This could not be drawn.' })
+})
