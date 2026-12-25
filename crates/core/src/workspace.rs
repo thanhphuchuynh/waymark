@@ -308,14 +308,19 @@ impl WorkspaceDoc {
     /// The record for `id`, locked with `key_id`. Uncommitted. Mergeable: two devices
     /// that lock the same note at once share one record.
     pub(crate) fn new_locked(&mut self, id: &str, key_id: &str) -> MetaFields {
+        // This lock's generation: its `lnote:` entries carry it, and Remove Lock tombstones it.
+        // It names the first change made here, so `lock_removed` can tell if the record came.
+        self.doc.commit();
+        let peer = self.doc.peer_id();
+        let at = self.doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+        let lock_gen = format!("{peer}-{at}");
         let rec = self
             .doc
             .get_map("locked_notes")
             .ensure_mergeable_map(id)
             .expect("a map");
         rec.insert("key_id", key_id).unwrap();
-        // This lock's generation: its `lnote:` entries carry it, and Remove Lock tombstones it.
-        rec.insert("gen", crate::new_id()).unwrap();
+        rec.insert("gen", lock_gen).unwrap();
         rec.ensure_mergeable_map("media").expect("a map");
         let fields = self.locked_fields(id).expect("just made");
         // A mergeable map comes back with what an earlier lock of this note left in it. (The
@@ -363,9 +368,20 @@ impl WorkspaceDoc {
         }
     }
 
-    /// Whether the lock of generation `lock_gen` was removed (`None`: unknown, so not known).
+    /// Whether the lock of generation `lock_gen` was removed (`None`: unknown, so not known). Also
+    /// if its record came here and the note is plain: two devices locked the note, and the
+    /// removal of the other's lock had the last word.
     pub(crate) fn lock_removed(&self, id: &str, lock_gen: Option<&str>) -> bool {
-        lock_gen.is_some_and(|g| self.removed_gens(id).iter().any(|r| r == g))
+        let Some(lock_gen) = lock_gen else {
+            return false;
+        };
+        let came = || {
+            let (peer, at) = lock_gen.split_once('-')?;
+            let (peer, at): (u64, i32) = (peer.parse().ok()?, at.parse().ok()?);
+            self.doc.oplog_vv().get(&peer).map(|next| *next > at)
+        };
+        self.removed_gens(id).iter().any(|r| r == lock_gen)
+            || (!self.is_locked(id) && came() == Some(true))
     }
 
     /// Blob ids of the locked note's sealed media.

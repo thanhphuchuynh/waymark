@@ -2873,6 +2873,48 @@ fn typing_in_a_note_locked_on_two_devices_survives_one_removal() {
     assert!(plain.contains(&true), "{plain:?}");
 }
 
+/// The iPad typed in the note and locked it, sent that, and is gone. The Mac's Remove Lock, of a
+/// lock of its own, may have the last word: then the iPad's lock is over too, and its text is
+/// all that is left of it, still sealed.
+#[test]
+fn typing_in_a_lost_devices_locked_note_survives_anothers_removal() {
+    let mut plain = vec![];
+    let base = Three::with_text(false);
+    for forget in [false, true] {
+        for busy in [MAC, PAD] {
+            let case = format!("forgotten: {forget}, last word: {busy}");
+            let mut t = base.copy(true);
+            let id = t.id.clone();
+            for i in 0..8 {
+                let name = format!("{busy} {i}");
+                t.v[busy].create_notebook(&name, None).unwrap();
+            }
+            t.v[MAC].lock_note(&id).unwrap();
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.edit(PAD, "pad ");
+            t.v[PAD].lock_note(&id).unwrap();
+            t.sync(PAD);
+            if forget {
+                let folder = t.reading(MAC);
+                forget_pad(&mut t, &folder).unwrap();
+            }
+            for i in [MAC, PHONE, MAC, PHONE] {
+                t.sync(i);
+            }
+            let mut locked = vec![];
+            for i in [MAC, PHONE] {
+                assert_eq!(t.body(i), "pad zanzibar x", "{case}, on {i}");
+                locked.push(t.v[i].note(&id).unwrap().0.locked);
+                let pending = all_files(&t.data(i).join("pending"));
+                assert!(pending.is_empty(), "{case}, on {i}: {pending:?}");
+            }
+            assert_eq!(locked[0], locked[1], "{case}");
+            plain.push(!locked[0]);
+        }
+    }
+    assert!(plain.contains(&true), "{plain:?}");
+}
+
 /// Nothing on the phone can be read without the lock key: no file, no search, no note.
 fn locked_on_phone(t: &mut Three, case: &str) {
     let id = t.id.clone();
