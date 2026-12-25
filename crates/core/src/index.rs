@@ -6,6 +6,7 @@ use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
     types::Value,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::links;
 use crate::query::Query;
@@ -64,6 +65,12 @@ SELECT n.meta_json, CASE WHEN n.fts IS NULL
   ELSE (SELECT body FROM notes_fts WHERE rowid = n.fts) END
 FROM notes n
 WHERE n.id IN (SELECT src FROM links WHERE target = ?1) AND n.id <> ?2 AND n.trashed = 0
+ORDER BY n.updated_at DESC, n.id DESC";
+
+/// The live notes whose body may hold a phrase: the search folds accents and punctuation.
+const MENTIONING: &str = "
+SELECT n.id, n.meta_json, n.fts FROM notes n
+WHERE n.trashed = 0 AND n.id IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?1)
 ORDER BY n.updated_at DESC, n.id DESC";
 
 /// Deletes the note's rows; the `links_gone` trigger takes its links.
@@ -419,6 +426,43 @@ impl Index {
             }
         }
         Ok(out)
+    }
+
+    /// Gives `take` each live note whose body may hold `phrase`, newest first, until it
+    /// returns `false`. Bodies are read one at a time, so stopping early saves the rest.
+    // ponytail: a title with no letters or digits (emoji, "???") finds nothing.
+    pub(crate) fn mentioning(
+        &self,
+        phrase: &str,
+        mut take: impl FnMut(NoteMeta, String) -> bool,
+    ) -> Result<()> {
+        // Both forms: the tokenizer doesn't compose what it can't strip (Korean).
+        let matching = format!(
+            "body : ({} OR {})",
+            quote(&phrase.nfc().collect::<String>()),
+            quote(&phrase.nfd().collect::<String>())
+        );
+        let mut by_number = self
+            .conn
+            .prepare("SELECT body FROM notes_fts WHERE rowid = ?")?;
+        let mut by_id = self
+            .conn
+            .prepare("SELECT body FROM notes_fts WHERE id = ?")?;
+        let mut st = self.conn.prepare(MENTIONING)?;
+        let mut rows = st.query([matching])?;
+        while let Some(row) = rows.next()? {
+            let (id, json): (String, String) = (row.get(0)?, row.get(1)?);
+            let body = match row.get::<_, Option<i64>>(2)? {
+                Some(fts) => by_number.query_row([fts], |r| r.get(0)).optional()?,
+                None => by_id.query_row([id], |r| r.get(0)).optional()?,
+            };
+            if let (Ok(meta), Some(body)) = (serde_json::from_str(&json), body)
+                && !take(meta, body)
+            {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Ids of live notes whose reminder matches `f`.

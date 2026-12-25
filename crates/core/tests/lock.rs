@@ -1472,3 +1472,14 @@ fn a_rebuild_gives_the_same_rows() {
     let _v = Vault::open(dir.path()).unwrap();
     assert_eq!(index_rows(&path), before);
 }
+
+#[test]
+fn a_locked_note_is_never_a_mention_or_edited_by_link() {
+    let (_d, mut v, id) = locked_note();
+    let target = v.create_note(None).unwrap().id;
+    v.set_title(&target, "zanzibar").unwrap();
+    assert!(v.is_unlocked());
+    assert!(v.unlinked_mentions(&target).unwrap().is_empty());
+    assert!(!v.link_mention(&id, &target).unwrap());
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}

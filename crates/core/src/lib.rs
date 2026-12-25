@@ -25,6 +25,7 @@ pub use export::ExportReport;
 pub use history::{HISTORY_PAGE, NoteVersion};
 pub use images::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MediaKind};
 pub use index::Index;
+pub use links::MENTIONS_MAX;
 pub use lock::{LOCK_IDLE_MS, LockKeyInfo, LockKeyRecord, LockStatus};
 pub use model::*;
 pub use note::NoteDoc;

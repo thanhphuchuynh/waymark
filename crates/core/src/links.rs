@@ -3,6 +3,10 @@
 use std::ops::Range;
 
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+/// The most notes `unlinked_mentions` gives.
+pub const MENTIONS_MAX: usize = 200;
 
 /// The characters an excerpt aims for.
 const EXCERPT: usize = 160;
@@ -10,27 +14,7 @@ const EXCERPT: usize = 160;
 /// Where the `[[…]]` links are (bytes, brackets included), outside code spans and fenced code.
 pub(crate) fn wiki_links(body: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
-    // The open fence's character and length.
-    let mut fence: Option<(u8, usize)> = None;
-    let mut start = 0;
-    for line in body.split_inclusive('\n') {
-        let at = start;
-        start += line.len();
-        let line = line.trim_end_matches(['\n', '\r']);
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        let marker = line.as_bytes().get(indent).copied().unwrap_or(0);
-        let run = run_of(&line.as_bytes()[indent..], marker);
-        if indent <= 3 && run >= 3 && matches!(marker, b'`' | b'~') {
-            match fence {
-                None => fence = Some((marker, run)),
-                Some((c, n)) if c == marker && run >= n => fence = None,
-                Some(_) => {}
-            }
-            continue;
-        }
-        if fence.is_some() {
-            continue;
-        }
+    for (at, line) in prose_lines(body) {
         let code = code_spans(line);
         let mut i = 0;
         while let Some(open) = line[i..].find("[[").map(|p| i + p) {
@@ -47,6 +31,30 @@ pub(crate) fn wiki_links(body: &str) -> Vec<Range<usize>> {
         }
     }
     out
+}
+
+/// The lines outside fenced code, each with where it starts.
+fn prose_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    // The open fence's character and length.
+    let mut fence: Option<(u8, usize)> = None;
+    let mut start = 0;
+    body.split_inclusive('\n').filter_map(move |line| {
+        let at = start;
+        start += line.len();
+        let line = line.trim_end_matches(['\n', '\r']);
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let marker = line.as_bytes().get(indent).copied().unwrap_or(0);
+        let run = run_of(&line.as_bytes()[indent..], marker);
+        if indent <= 3 && run >= 3 && matches!(marker, b'`' | b'~') {
+            match fence {
+                None => fence = Some((marker, run)),
+                Some((c, n)) if c == marker && run >= n => fence = None,
+                Some(_) => {}
+            }
+            return None;
+        }
+        fence.is_none().then_some((at, line))
+    })
 }
 
 fn run_of(s: &[u8], c: u8) -> usize {
@@ -80,6 +88,110 @@ fn code_spans(line: &str) -> Vec<Range<usize>> {
 /// decomposed, while the link to it is typed composed.
 pub(crate) fn key(title: &str) -> String {
     title.trim().nfc().collect::<String>().to_lowercase()
+}
+
+/// The first link to the title key `target`.
+pub(crate) fn link_to(body: &str, target: &str) -> Option<Range<usize>> {
+    wiki_links(body)
+        .into_iter()
+        .find(|r| key(&body[r.start + 2..r.end - 2]) == target)
+}
+
+/// Whether notes can mention this title: 3 characters or more, and nothing a link can't hold.
+pub(crate) fn mentionable(title: &str) -> bool {
+    title.trim().nfc().count() >= 3 && !title.trim().contains(['[', ']', '\n'])
+}
+
+/// The first place `title` stands in the text as a whole phrase (bytes), ignoring case and
+/// Unicode form, and not already in a link, an address or code.
+pub(crate) fn mention(body: &str, title: &str) -> Option<Range<usize>> {
+    let mut needle = String::new();
+    fold(&mut needle, title.trim());
+    let step = needle.chars().next()?.len_utf8();
+    let linked = wiki_links(body);
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    prose_lines(body).find_map(|(at, line)| {
+        // The line folded, and where each letter (with its marks) starts in both.
+        let (mut folded, mut cuts) = (String::new(), vec![]);
+        let mut from = 0;
+        let starts = line.char_indices().filter(|&(_, c)| !is_combining_mark(c));
+        for to in starts.map(|(i, _)| i).chain([line.len()]) {
+            if to > from {
+                cuts.push((folded.len(), from));
+                fold(&mut folded, &line[from..to]);
+                from = to;
+            }
+        }
+        cuts.push((folded.len(), line.len()));
+        // `None` inside a letter: a mention never ends before one of its marks.
+        let original = |f: usize| {
+            let i = cuts.binary_search_by_key(&f, |c| c.0).ok()?;
+            Some(cuts[i].1)
+        };
+        let mut skip = code_spans(line);
+        skip.extend(addresses(line));
+        let mut next = 0;
+        while let Some(f) = folded[next..].find(&needle).map(|p| next + p) {
+            next = f + step;
+            let (Some(start), Some(end)) = (original(f), original(f + needle.len())) else {
+                continue;
+            };
+            let before = line[..start].chars().rev().find(|&c| !is_combining_mark(c));
+            let hit = at + start..at + end;
+            if !word(before)
+                && !word(line[end..].chars().next())
+                && !skip.iter().any(|s| s.start < end && start < s.end)
+                && !linked
+                    .iter()
+                    .any(|l| l.start < hit.end && hit.start < l.end)
+            {
+                return Some(hit);
+            }
+        }
+        None
+    })
+}
+
+/// Appends `s` as mentions compare it: decomposed and lower case.
+fn fold(out: &mut String, s: &str) {
+    let lower = s.nfd().flat_map(char::to_lowercase);
+    // Both sigmas are one letter.
+    out.extend(lower.map(|c| if c == 'ς' { 'σ' } else { c }));
+}
+
+/// Markdown links and images, and bare `scheme://` addresses: a mention there is not prose.
+fn addresses(line: &str) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    let mut i = 0;
+    while let Some(mid) = line[i..].find("](").map(|p| i + p) {
+        i = mid + 2;
+        let Some(open) = line[..mid].rfind('[') else {
+            continue;
+        };
+        // An address may hold brackets of its own.
+        let mut depth = 0;
+        let close = line[i..].char_indices().find(|&(_, c)| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth < 0
+        });
+        if let Some((close, _)) = close {
+            out.push(open..i + close + 1);
+        }
+    }
+    let mut at = 0;
+    for word in line.split_inclusive(char::is_whitespace) {
+        if let Some(colon) = word.find("://") {
+            let scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+            let start = word[..colon].trim_end_matches(scheme).len();
+            out.push(at + start..at + word.trim_end().len());
+        }
+        at += word.len();
+    }
+    out
 }
 
 /// The text before `hit`, `hit`, and the text after it: its line, cut to about 160 characters.
@@ -138,6 +250,56 @@ mod tests {
         // A fence closes only with as many marks, and starts within 3 spaces.
         assert!(found("````\n```\n[[A]]\n````").is_empty());
         assert_eq!(found("    ```\n[[A]]"), ["[[A]]"]);
+    }
+
+    fn first<'a>(body: &'a str, title: &str) -> Option<&'a str> {
+        mention(body, title).map(|r| &body[r])
+    }
+
+    #[test]
+    fn the_first_plain_mention_is_a_whole_phrase() {
+        for (body, hit) in [
+            ("I like rust.", "rust"),
+            ("(Rust)", "Rust"),
+            ("RUST, then", "RUST"),
+        ] {
+            assert_eq!(first(body, "Rust"), Some(hit), "{body}");
+        }
+        for body in [
+            "Rusty",
+            "trust",
+            "`Rust`",
+            "```\nRust\n```",
+            "[[Rust]]",
+            "[Rust](x)",
+            "![Rust](wm-img://a)",
+            "[a](https://x.dev/w_(Rust))",
+            "https://x.dev/Rust",
+        ] {
+            assert_eq!(first(body, "Rust"), None, "{body}");
+        }
+        assert_eq!(mention("`Rust` and rust", "Rust"), Some(11..15));
+        assert_eq!(first("use C++ here", "C++"), Some("C++"));
+        assert_eq!(first("C+", "C++"), None);
+        assert_eq!(mention("un été long", "ÉTÉ"), Some(3..8));
+        assert_eq!(first("aaa-aaa aaa", "aaa aaa"), Some("aaa aaa"));
+    }
+
+    #[test]
+    fn a_mention_matches_either_unicode_form() {
+        let nfc = "Thi\u{1EBF}t k\u{1EBF}";
+        let nfd = "Thie\u{302}\u{301}t ke\u{302}\u{301}";
+        for (title, text) in [(nfc, nfd), (nfd, nfc), (nfc, nfc), (nfd, nfd)] {
+            let body = format!("👋 xem {text}.");
+            let want = body.find(text).unwrap();
+            assert_eq!(mention(&body, title), Some(want..want + text.len()));
+        }
+        // Never ending before a mark, in either form, nor starting after a marked letter.
+        assert_eq!(first("Cafe\u{301}", "Cafe"), None);
+        assert_eq!(first("Café", "Cafe"), None);
+        assert_eq!(first("e\u{301}tea", "tea"), None);
+        // A letter whose lower case is longer keeps the range exact.
+        assert_eq!(first("in İzmir now", "i\u{307}zmir"), Some("İzmir"));
     }
 
     #[test]

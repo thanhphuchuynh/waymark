@@ -241,3 +241,161 @@ fn backlinks_answer_fast_in_a_big_vault() {
     );
     assert_eq!(found.len(), 300);
 }
+
+fn mentions(v: &mut Vault, id: &str) -> Vec<String> {
+    let found = v.unlinked_mentions(id).unwrap();
+    found.into_iter().map(|b| b.id).collect()
+}
+
+#[test]
+fn mentions_leave_out_linked_notes_and_the_note_itself() {
+    let (_d, mut v) = vault();
+    v.set_now_for_tests(Some(1_000));
+    let target = note(&mut v, "Encryption design", "the encryption design");
+    let old = note(&mut v, "Old", "our encryption design, again");
+    note(&mut v, "Linked", "encryption design [[Encryption design]]");
+    let gone = note(&mut v, "Gone", "encryption design");
+    v.trash_note(&gone).unwrap();
+    v.set_now_for_tests(Some(2_000));
+    let new = note(&mut v, "New", "# Keys\nSee Encryption Design today.");
+    let found = v.unlinked_mentions(&target).unwrap();
+    assert_eq!(
+        found.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+        [new, old]
+    );
+    assert_eq!(
+        (
+            found[0].before.as_str(),
+            found[0].hit.as_str(),
+            found[0].after.as_str()
+        ),
+        ("See ", "Encryption Design", " today.")
+    );
+    v.trash_note(&target).unwrap();
+    assert!(mentions(&mut v, &target).is_empty());
+}
+
+#[test]
+fn a_mention_must_match_letters_not_just_words() {
+    let (_d, mut v) = vault();
+    let cafe = note(&mut v, "Café", "");
+    let design = note(&mut v, "Encryption design", "");
+    note(&mut v, "a", "Cafe and encryption\ndesign");
+    assert!(mentions(&mut v, &cafe).is_empty());
+    assert!(mentions(&mut v, &design).is_empty());
+}
+
+#[test]
+fn a_mention_in_either_unicode_form_is_found_and_linked() {
+    let nfc = "Thi\u{1EBF}t k\u{1EBF}";
+    let nfd = "Thie\u{302}\u{301}t ke\u{302}\u{301}";
+    for (title, text) in [(nfd, nfc), (nfc, nfd)] {
+        let (_d, mut v) = vault();
+        let target = note(&mut v, title, "");
+        let src = note(&mut v, "a", &format!("👋 {text} mới"));
+        assert_eq!(v.unlinked_mentions(&target).unwrap()[0].hit, text);
+        assert!(v.link_mention(&src, &target).unwrap());
+        assert_eq!(v.note(&src).unwrap().1, format!("👋 [[{text}]] mới"));
+        assert_eq!(sources(&mut v, &target), [src]);
+    }
+}
+
+#[test]
+fn titles_with_search_syntax_are_safe() {
+    let (_d, mut v) = vault();
+    for title in [
+        "say \"hi\" now",
+        "a* OR b",
+        "title:x",
+        "NEAR(a b)",
+        "C++",
+        "???",
+        "🚀🚀🚀",
+        "a [b] c",
+    ] {
+        let target = note(&mut v, title, "");
+        let src = note(&mut v, "src", &format!("x {title} y"));
+        let found = mentions(&mut v, &target);
+        let linked = v.link_mention(&src, &target).unwrap();
+        match title {
+            // No words for the search to find.
+            "???" | "🚀🚀🚀" => {}
+            "a [b] c" => assert!(found.is_empty() && !linked),
+            _ => assert!(found == [src] && linked, "{title}"),
+        }
+    }
+}
+
+#[test]
+fn short_titles_have_no_mentions() {
+    let (_d, mut v) = vault();
+    let go = note(&mut v, " Go ", "");
+    let ete = note(&mut v, "e\u{301}te\u{301}", "");
+    let src = note(&mut v, "a", "Go in été");
+    assert!(mentions(&mut v, &go).is_empty());
+    assert!(!v.link_mention(&src, &go).unwrap());
+    assert_eq!(mentions(&mut v, &ete), [src]);
+}
+
+#[test]
+fn linking_wraps_the_mention_and_keeps_its_spelling() {
+    let (_d, mut v) = vault();
+    let target = note(&mut v, "Encryption design", "Encryption design");
+    let src = note(&mut v, "a", "👋 See ENCRYPTION design.");
+    assert!(!v.link_mention(&target, &target).unwrap());
+    assert_eq!(mentions(&mut v, &target), std::slice::from_ref(&src));
+    assert!(v.link_mention(&src, &target).unwrap());
+    assert_eq!(v.note(&src).unwrap().1, "👋 See [[ENCRYPTION design]].");
+    assert!(mentions(&mut v, &target).is_empty());
+    assert_eq!(sources(&mut v, &target), std::slice::from_ref(&src));
+    assert!(!v.link_mention(&src, &target).unwrap());
+
+    let trashed = note(&mut v, "b", "encryption design");
+    v.trash_note(&trashed).unwrap();
+    assert!(!v.link_mention(&trashed, &target).unwrap());
+    assert_eq!(v.note(&trashed).unwrap().1, "encryption design");
+}
+
+#[test]
+fn linking_is_one_version_and_merges_with_typing() {
+    let (_d, mut v) = vault();
+    let target = note(&mut v, "Plan", "");
+    v.set_now_for_tests(Some(1_000));
+    let src = note(&mut v, "a", "the plan is");
+    let (_, base) = v.note_with_version(&src).unwrap();
+    let versions = v.history(&src, None).unwrap().len();
+    // Later than a version's gap, so the link is a version of its own.
+    v.set_now_for_tests(Some(1_000_000));
+    assert!(v.link_mention(&src, &target).unwrap());
+    assert_eq!(v.history(&src, None).unwrap().len(), versions + 1);
+    let typed = TextChange {
+        from: 11,
+        to: 11,
+        insert: " good".into(),
+    };
+    v.apply_edit_at(&src, &[typed], Some(&base)).unwrap();
+    assert_eq!(v.note(&src).unwrap().1, "the [[plan]] is good");
+}
+
+#[test]
+fn a_common_word_gives_at_most_two_hundred_mentions() {
+    let (dir, mut v) = vault();
+    let target = note(&mut v, "meeting", "");
+    let path = Store::open(dir.path()).unwrap().index_path();
+    let index = Index::open(&path).unwrap();
+    let mut meta = v.note(&target).unwrap().0;
+    for i in 0..10_000 {
+        meta.id = format!("row{i:05}");
+        index.upsert(&meta, "meeting", "", "", None, None).unwrap();
+    }
+    let start = Instant::now();
+    let found = v.unlinked_mentions(&target).unwrap();
+    // The aim is well under a second; a busy Mac gets room.
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(found.len(), MENTIONS_MAX);
+    assert_eq!(found[0].id, "row09999");
+}

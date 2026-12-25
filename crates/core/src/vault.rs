@@ -1,10 +1,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Backlink, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc,
-    NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze,
-    Store, TagDef, TextChange, WorkspaceDoc, check_local,
+    AgentEdit, Backlink, Error, Index, MENTIONS_MAX, MediaText, MetaPatch, MissingMedia, NewNote,
+    NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result,
+    Snooze, Store, TagDef, TextChange, WorkspaceDoc, check_local,
     crypto::{Key, keyed_hash, open, seal},
     due_bucket,
     images::{MediaKind, references, typed_references},
@@ -78,6 +79,20 @@ pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
         doc.reminder_state().as_ref(),
         None,
     )
+}
+
+/// `source`'s line around `hit`.
+fn backlink(source: NoteMeta, body: &str, hit: Range<usize>) -> Backlink {
+    let (before, hit, after) = links::excerpt(body, hit);
+    Backlink {
+        id: source.id,
+        title: source.title,
+        notebook_id: source.notebook_id,
+        updated_at: source.updated_at,
+        before,
+        hit,
+        after,
+    }
 }
 
 /// What seals a locked note's snapshot and its pending entries.
@@ -515,21 +530,66 @@ impl Vault {
         Ok(found
             .into_iter()
             .filter_map(|(source, body)| {
-                let link = links::wiki_links(&body)
-                    .into_iter()
-                    .find(|r| links::key(&body[r.start + 2..r.end - 2]) == target)?;
-                let (before, hit, after) = links::excerpt(&body, link);
-                Some(Backlink {
-                    id: source.id,
-                    title: source.title,
-                    notebook_id: source.notebook_id,
-                    updated_at: source.updated_at,
-                    before,
-                    hit: hit[2..hit.len() - 2].to_string(),
-                    after,
-                })
+                let link = links::link_to(&body, &target)?;
+                let mut found = backlink(source, &body, link);
+                found.hit = found.hit[2..found.hit.len() - 2].to_string();
+                Some(found)
             })
             .collect())
+    }
+
+    /// The title other notes can mention this one by; `None` when trashed or unmentionable.
+    fn mention_title(&mut self, id: &str) -> Result<Option<String>> {
+        let meta = self.meta_of(id)?;
+        let title = meta.title.trim();
+        Ok((!meta.trashed && links::mentionable(title)).then(|| title.to_string()))
+    }
+
+    /// The notes that say this one's title without linking to it, newest first. A locked
+    /// note's text isn't indexed, so it is never one.
+    pub fn unlinked_mentions(&mut self, id: &str) -> Result<Vec<Backlink>> {
+        let Some(title) = self.mention_title(id)? else {
+            return Ok(vec![]);
+        };
+        let target = links::key(&title);
+        let mut out = vec![];
+        self.index.mentioning(&title, |source, body| {
+            // An older build's row may still hold the text of a note locked since.
+            if source.id != id
+                && !self.workspace.is_locked(&source.id)
+                && links::link_to(&body, &target).is_none()
+                && let Some(hit) = links::mention(&body, &title)
+            {
+                out.push(backlink(source, &body, hit));
+            }
+            out.len() < MENTIONS_MAX
+        })?;
+        Ok(out)
+    }
+
+    /// Makes `src`'s first mention of `target`'s title a link, keeping its spelling. `false`
+    /// when there is no plain mention, or `src` is locked, trashed or the target itself.
+    pub fn link_mention(&mut self, src: &str, target: &str) -> Result<bool> {
+        let Some(title) = self.mention_title(target)? else {
+            return Ok(false);
+        };
+        // Locked is refused even while unlocked: links in a locked note aren't indexed.
+        if src == target || self.workspace.is_locked(src) {
+            return Ok(false);
+        }
+        let (meta, body) = self.note(src)?;
+        let Some(hit) = links::mention(&body, &title).filter(|_| !meta.trashed) else {
+            return Ok(false);
+        };
+        let from = body[..hit.start].encode_utf16().count();
+        let to = from + body[hit].encode_utf16().count();
+        let insert = |at, text: &str| TextChange {
+            from: at,
+            to: at,
+            insert: text.into(),
+        };
+        self.apply_edit(src, &[insert(from, "[["), insert(to, "]]")])?;
+        Ok(true)
     }
 
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
