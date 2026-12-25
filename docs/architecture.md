@@ -12,6 +12,7 @@ app/ (Tauri 2 shell + SolidJS UI)        crates/mcp (waymark-mcp, stdio)
    sync.rs    encrypted change files    crypto.rs  Argon2id + XChaCha20-Poly1305
    images.rs  content-addressed images  export.rs  one-way Markdown export
    tools.rs   the agent tools           agent.rs   vault lock + app endpoint
+   templates.rs  notes from a template, today's note
 ```
 
 ## Key ideas

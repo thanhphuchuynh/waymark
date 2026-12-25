@@ -87,6 +87,22 @@ Developers write the same shapes of note again and again: bug reports, meeting n
 - Callers pass the local date and time as text.
 - MCP: body appends, tags add, status replaces.
 
+## Calls made while building
+
+These win over the text above.
+
+- **Every app:** undoing an agent's edit to a template doesn't bring back a reminder or due date the agent removed.
+- **New notes:** the "Personal" notebook may be made before the note is saved, so a failed save can leave it empty.
+- **New notes:** if the text read from a template's images can't be saved with the note, the note stays and the text is read again.
+- **Today's Note:** with a daily template set and no notebook chosen, a blank note goes to Inbox only when that template is here and isn't Personal; a template deleted for good sends it to Personal.
+- **Mac, search:** a standing search runs again when you choose another list.
+- **Mac:** Pin, Restore, Move to Trash and Make Template in a row's menu act on that row's note.
+- **Mac, title:** an undone or redone title is saved as shown.
+- **Mac, errors:** when something you asked for fails, an alert says so.
+- **Windows and Linux, new-note menu, palette and keys:** they choose no notebook, so a note from a work template, and today's note, land in Unfiled.
+- **Windows and Linux, dialogs:** app shortcuts do nothing while Sync, Privacy, Remind Me or Version History is open.
+- **iPhone:** templates ship without the iPhone's screens for now; it reads the vault and keeps templates out of its lists, Trash aside.
+
 ## Left to the builder
 
 Chip styling details, where the banner sits in each app, palette wording, tests, within the rules above.
