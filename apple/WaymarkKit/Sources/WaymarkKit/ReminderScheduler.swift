@@ -236,6 +236,12 @@ public final class ReminderScheduler {
         self.defaults = defaults
     }
 
+    /// `start`, but only for the notes folder every copy of the app shares, as they share its
+    /// notifications: with `--data-dir`, trying the app would replace the person's reminders.
+    public func start(arguments: [String], environment: [String: String]) {
+        if resolveDataDir(arguments: arguments, environment: environment).keychain { start() }
+    }
+
     /// Becomes the center's delegate and registers the buttons. Both apps call it at launch.
     public func start() {
         guard !started else { return }

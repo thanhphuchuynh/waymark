@@ -70,6 +70,29 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         #expect(center.added.count == before)
     }
 
+    /// Every copy of the app has the same notifications: trying it on another folder leaves the
+    /// person's alone.
+    @Test func onlyTheSharedNotesFolderSchedules() async throws {
+        let runs: [([String], [String: String], Bool)] = [
+            (["Waymark", "--data-dir", "/tmp/x"], [:], false),
+            (["Waymark"], ["WAYMARK_DATA_DIR": "/tmp/y"], false),
+            (["Waymark"], [:], true),
+        ]
+        for (arguments, environment, shared) in runs {
+            let center = FakeNotificationCenter(auth: .allowed)
+            try await center.add(ReminderRequest(id: "reminder.old.key", noteId: "old", key: "key", fireAt: minutes(60),
+                                                 title: "", subtitle: "", body: ""))
+            let lib = Library(defaults: suite(), notifications: center)
+            lib.reminders.start(arguments: arguments, environment: environment)
+            await lib.open(dataDir: tempVault(), keychain: false)
+            let id = try await note(lib, "Trying")
+            await lib.setReminder(id: id, at: minutes(90), repeat: .none, message: nil)
+            await lib.reminders.summarizeMissed()
+            #expect(center.requests.values.map(\.noteId) == [shared ? id : "old"], "\(arguments) \(environment)")
+            #expect(lib.notificationsOff == false)
+        }
+    }
+
     @Test func repeatingSchedulesItsNextEight() async throws {
         let center = FakeNotificationCenter(auth: .allowed)
         let lib = await reminderLibrary(center)
