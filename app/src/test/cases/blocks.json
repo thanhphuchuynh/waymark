@@ -758,5 +758,176 @@
   "inline": [
    "n"
   ]
+ },
+ {
+  "name": "shell names",
+  "text": "Cost: $HOME/$USER",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "a path variable",
+  "text": "PATH=$PATH:$HOME",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "shell names in braces",
+  "text": "${HOME}/${USER}",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "shell commands",
+  "text": "run $(pwd)/$(date)",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "currency codes",
+  "text": "$USD,$EUR",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "currency signs in brackets",
+  "text": "(US$)/(A$)",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "a query in a bare address",
+  "text": "https://a.com/?$filter=x&$top=5",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "a query in an address in angle brackets",
+  "text": "<https://a.com/?$filter=x&$top=5>",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "shell names in bold",
+  "text": "**$HOME** and **$PATH**",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "shell names as link text",
+  "text": "[$HOME](a) [$PATH](b)",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "dollar names as wiki links",
+  "text": "[[$ref]] [[$id]]",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "prices with the sign after",
+  "text": "50$/tháng, 60$/năm",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "a price range",
+  "text": "5$-10$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "prices in a sentence",
+  "text": "giá 5$, 7$.",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "field names",
+  "text": "$ref,$_id",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": []
+ },
+ {
+  "name": "formula before a hyphen",
+  "text": "$\\alpha$-helix",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "\\alpha"
+  ]
+ },
+ {
+  "name": "formulas around a slash",
+  "text": "$a$/$b$",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "a",
+   "b"
+  ]
+ },
+ {
+  "name": "formula in underscores",
+  "text": "_$x$_",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "x"
+  ]
+ },
+ {
+  "name": "formula in bold",
+  "text": "**$x$**",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "x"
+  ]
+ },
+ {
+  "name": "formula after a Vietnamese word",
+  "text": "là $f(x)$.",
+  "tables": [],
+  "mermaid": [],
+  "math": [],
+  "inline": [
+   "f(x)"
+  ]
  }
 ]

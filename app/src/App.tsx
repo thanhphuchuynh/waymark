@@ -13,6 +13,7 @@ import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
 import { groupByNotebook } from './lib/tree'
+import { clearDrawings } from './lib/diagrams'
 
 type PaneId = 'p1' | 'p2'
 type Pane = { id: PaneId; tabs: string[]; active?: string }
@@ -64,7 +65,8 @@ export default function App() {
 
   const refreshLock = () => api.lockedAway().then((ids) => {
     // Vim's registers are shared by every editor: they must not outlive a lock.
-    if (ids.some((id) => !away().has(id))) Vim.resetVimGlobalState_()
+    // Pictures of diagrams and formulas hold a note's text too.
+    if (ids.some((id) => !away().has(id))) { Vim.resetVimGlobalState_(); clearDrawings() }
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
     if (ids.some((id) => id in bodies())) setBodies((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))))
   }, fail)
