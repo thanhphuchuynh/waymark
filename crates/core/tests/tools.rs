@@ -1143,3 +1143,72 @@ fn an_agent_cannot_give_a_template_a_reminder_or_due_date() {
     }
     assert!(v.agent_edits(&t).unwrap().is_empty());
 }
+
+#[test]
+fn a_template_is_found_however_its_accents_are_typed() {
+    let (_d, mut v) = vault();
+    let (composed, apart) = ("H\u{1ecd}p", "Ho\u{323}p");
+    for (title, asked) in [(apart, composed), (composed, apart)] {
+        let t = template(&mut v, title, title, None);
+        let id = made(&mut v, json!({ "template": asked, "title": "a" }));
+        assert_eq!(v.note(&id).unwrap().1, title);
+        v.trash_note(&t).unwrap();
+    }
+}
+
+#[test]
+fn empty_template_arguments_count_as_not_given() {
+    let (_d, mut v) = vault();
+    let t = template(&mut v, "Task", "do", None);
+    tagged(&mut v, &t, &[], Some(Status::Active));
+    let args = json!({ "template": "Task", "title": "a", "status": "" });
+    let id = made(&mut v, args);
+    assert_eq!(v.note(&id).unwrap().0.status, Some(Status::Active));
+    for blank in ["", "  "] {
+        let args = json!({ "template": blank, "title": "b", "body": "mine", "status": "" });
+        let id = made(&mut v, args);
+        let (m, body) = v.note(&id).unwrap();
+        assert_eq!((body.as_str(), m.status), ("mine", None));
+    }
+}
+
+#[test]
+fn a_note_from_a_template_with_an_image_and_dates_is_one_undoable_version() {
+    let (_d, mut v) = vault();
+    let hash = "c".repeat(64);
+    let body = format!("![Board](wm-img://{hash})\n");
+    let t = create(&mut v, "Board", &body);
+    let line = TextLine {
+        text: "seen".into(),
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 0.1,
+    };
+    v.set_media_text(&t, &hash, &MediaText::Image { lines: vec![line] })
+        .unwrap();
+    v.set_reminder(&t, "2027-12-26T18:00", "UTC", Repeat::None, None)
+        .unwrap();
+    v.set_due(&t, Some("2027-12-26"), None).unwrap();
+    v.set_template(&t, true).unwrap();
+
+    let id = made(&mut v, json!({ "template": "Board", "title": "a" }));
+    let (m, text) = v.note(&id).unwrap();
+    assert_eq!(text, body);
+    assert_eq!((m.reminder, m.due), (None, None));
+    assert!(v.media_text(&id, &hash).unwrap().is_some());
+    assert_eq!(v.history(&id, None).unwrap().len(), 1);
+    assert!(v.undo_agent_edit(&id).unwrap().trashed);
+}
+
+#[test]
+fn list_tags_hides_the_tags_of_a_personal_template() {
+    let (_d, mut v) = vault();
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let t = template(&mut v, "Diary", "", Some(&home));
+    tagged(&mut v, &t, &["therapy"], None);
+    assert_eq!(call(&mut v, "list_tags", json!({})).unwrap(), "");
+    v.set_agents_see_personal(true).unwrap();
+    assert_eq!(call(&mut v, "list_tags", json!({})).unwrap(), "#therapy");
+}

@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 use crate::{
     AgentEdit, Error, MediaKind, MediaText, MetaPatch, NoteFilter, NoteMeta, Notebook, Repeat,
-    Result, Status, TextChange, Vault, images::typed_references, parse_agent_time, reminder::zoned,
+    Result, Status, TextChange, Vault, images::typed_references, links::key, parse_agent_time,
+    reminder::zoned,
 };
 
 /// MCP `tools/list` entries.
@@ -115,10 +116,11 @@ impl Vault {
     /// unknown.
     fn agent_template(&self, name: &str) -> Result<String> {
         let name = one_line(name);
-        let wanted = name.to_lowercase();
+        // As links compare titles: an accent typed as its own character is the same title.
+        let wanted = key(&name);
         let all = self.agent_templates()?;
         if let Some((_, m)) = (all.iter())
-            .filter(|(t, _)| t.to_lowercase() == wanted)
+            .filter(|(t, _)| key(t) == wanted)
             .max_by_key(|(_, m)| (m.updated_at, &m.id))
         {
             return Ok(m.id.clone());
@@ -351,7 +353,10 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             let title = need(a, "title")?;
             let st = arg(a, "status").map(status).transpose()?;
             // Found before anything is made: an unknown one leaves nothing behind.
-            let template = (arg(a, "template").map(|n| v.agent_template(n))).transpose()?;
+            // Blank is what an agent sends for a field it doesn't use.
+            let template = (arg(a, "template").filter(|n| !n.trim().is_empty()))
+                .map(|n| v.agent_template(n))
+                .transpose()?;
             let nb = match arg(a, "notebook") {
                 Some(p) => v.ensure_notebook_path(p, !v.agents_see_personal())?,
                 None => None,
@@ -370,7 +375,9 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                     note.body.push_str(&added);
                 }
                 note.tags.extend(tags(a).unwrap_or_default());
-                note.status = st.unwrap_or(note.status);
+                if arg(a, "status") != Some("") {
+                    note.status = st.unwrap_or(note.status);
+                }
                 v.create_filled(&filled, Some(agent))?
             } else {
                 let id = v.create_note(nb.as_deref())?.id;
