@@ -27,7 +27,18 @@ final class MarkdownTextView: NSTextView {
 
     override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: 8) }
 
+    /// The text column's width, nil for the whole window.
+    var lineWidth: CGFloat? { didSet { if lineWidth != oldValue { needsLayout = true } } }
+
+    /// Centres the column; the margin leaves room for agent dots. On layout, as a note that just
+    /// opened has no width yet.
+    private func fitSides() {
+        let side = lineWidth.map { max(28, (bounds.width - $0) / 2) } ?? 28
+        if textContainerInset.width != side { textContainerInset.width = side }
+    }
+
     override func layout() {
+        fitSides()
         super.layout()
         fitBottom()
         onLayout?()
