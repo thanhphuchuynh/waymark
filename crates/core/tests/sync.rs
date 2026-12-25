@@ -446,7 +446,7 @@ fn a_note_restored_after_a_failed_empty_trash_lives() {
         assert_eq!(std::fs::read(file(broken)).unwrap(), b"no note", "{when}");
     };
     check(&mut t, "first start");
-    assert_eq!(t.a.unreadable(), [broken.clone()]);
+    assert_eq!(t.a.unreadable(), std::slice::from_ref(broken));
     check(&mut t, "second start");
     t.a.empty_trash().unwrap();
     both(&mut t);
