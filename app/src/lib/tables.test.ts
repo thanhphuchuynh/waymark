@@ -49,6 +49,35 @@ test.each([
   }
 })
 
+// The same, over made-up tables: the columns of a delimiter row grow and shrink in every mix.
+test.each(['every row', 'one row'] as const)('two devices lining up any table keep it, each cell once: %s out of line', (kind) => {
+  let seed = 1
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+  const bad: string[] = []
+  for (let run = 0; run < 3000; run++) {
+    const columns = 1 + random(4), pad = random(2) ? ' ' : ''
+    const rows = [0, 1, 2].map((r) => Array.from({ length: columns }, (_, c) => 'abcdefghijkl'[r * 4 + c].repeat(1 + random(14))))
+    const delimiter = rows[0].map(() => (random(2) ? ':' : '') + '-'.repeat(2 + random(13)) + (random(2) ? ':' : ''))
+    const written = (cells: string[]) => `|${cells.map((c) => pad + c + pad).join('|')}|`
+    let text = [rows[0], delimiter, rows[1], rows[2]].map(written).join('\n')
+    if (kind === 'one row') { // lined up, then one cell gets shorter
+      const lined = tableEdit(text, 0, 0, 'lineUp')
+      if (lined) text = apply(text, lined)
+      const r = 1 + random(2), c = random(columns)
+      const shorter = rows[r][c].slice(0, 1 + random(rows[r][c].length))
+      text = text.replace(rows[r][c], shorter)
+      rows[r][c] = shorter
+    }
+    const e = tableEdit(text, 0, 0, 'lineUp')
+    if (!e) continue
+    const merged = apply(text, { cursor: 0, changes: e.changes.map((c) => ({ ...c, insert: c.insert + c.insert })) })
+    const lines = merged.split('\n'), cells = lines.map((l) => l.split('|').slice(1, -1).map((c) => c.trim()))
+    const table = lines.length === 4 && /^\|( *:?-+:? *\|)+$/.test(lines[1]) && cells[1].length === columns
+    if (!table || [0, 2, 3].some((line, r) => cells[line].join() !== rows[r].join())) bad.push(`${text}\n=>\n${merged}`)
+  }
+  expect(bad.length, bad[0]).toBe(0)
+})
+
 test('every table of the shared block cases is found, and no other', () => {
   for (const c of blocks) {
     for (const t of c.tables) {
@@ -318,10 +347,10 @@ describe('in the editor', () => {
   test.each<[string, string, (v: EditorView) => void]>([
     ['Enter on the blank line under it', under + '‸', (v) => press(v, 'Enter')],
     ['Space there', under + '‸', (v) => type(v, ' ')],
-    ['Backspace there', under + '‸', (v) => press(v, 'Backspace')],
+    ['Backspace there', under + '‸\n\ntext', (v) => press(v, 'Backspace')],
     ['Backspace on the second blank line', under + '\n‸', (v) => press(v, 'Backspace')],
     ['deleting the paragraph under it', under + '\npara‸', (v) => v.dispatch({ changes: { from: under.length + 1, to: v.state.doc.length }, userEvent: 'delete.selection' })],
-    ['deleting that paragraph with its blank line', under + '\npara‸', (v) => v.dispatch({ changes: { from: under.length - 1, to: v.state.doc.length }, userEvent: 'delete.selection' })],
+    ['deleting that paragraph with its blank line', under + '\npara‸\n\ntext', (v) => v.dispatch({ changes: { from: under.length - 1, to: under.length + 5 }, userEvent: 'delete.selection' })],
   ])('a table nobody edited stays as it is: %s', async (_, marked, act) => {
     const v = editor(marked)
     const before = doc(v)
@@ -330,6 +359,14 @@ describe('in the editor', () => {
     move(v, doc(v).length)
     await tick()
     expect(doc(v)).toContain(under.trimEnd())
+  })
+
+  test('deleting the last row before a blank line lines the table up', async () => {
+    const v = editor('|a|\n|-|\n|b|\n|long one‸|\n\ntext')
+    v.dispatch({ changes: { from: 12, to: 23 }, userEvent: 'delete.line' })
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe('| a   |\n| --- |\n| b   |\n\ntext')
   })
 
   test('typing on the line under a table adds a row, which counts', async () => {

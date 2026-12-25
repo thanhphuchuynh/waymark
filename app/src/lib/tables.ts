@@ -224,17 +224,41 @@ function matching(a: string[], b: string[]): [number, number][] {
   return out
 }
 
+/** The characters a delimiter row keeps: pipe with pipe, and in each cell colon with colon, first dash with first
+ * and last with last. New dashes then go in between, and the spaces around them are changes of their own, so two
+ * devices that line up the same row still leave a delimiter row. A run over the whole row would instead pair one
+ * column's dashes with another's. */
+function delimiterMatching(a: string, b: string): [number, number][] {
+  const out: [number, number][] = []
+  const x = cellsOf(a), y = cellsOf(b), p = pipes(a), q = pipes(b)
+  // Lining up writes the outer pipes: a new leading one has no partner.
+  const lead = hasLeadingPipe(b) ? q.shift()! : -1
+  if (hasLeadingPipe(a)) out.push([p.shift()!, lead])
+  x.forEach((c, k) => {
+    const d = y[k], s = a.slice(c.from, c.to), t = b.slice(d.from, d.to)
+    if (s.startsWith(':') && t.startsWith(':')) out.push([c.from, d.from])
+    const first = s.indexOf('-'), last = s.lastIndexOf('-'), start = t.indexOf('-'), end = t.lastIndexOf('-')
+    if (first < last && start < end) out.push([c.from + first, d.from + start])
+    out.push([c.from + last, d.from + end])
+    if (s.endsWith(':') && t.endsWith(':')) out.push([c.to - 1, d.to - 1])
+    if (k < p.length && k < q.length) out.push([p[k], q[k]])
+  })
+  return out
+}
+
 /** One line's edits, `at` being where it starts. The characters that aren't padding are matched first, so that
- * moving a cell's padding never takes its text out and puts it in again. The first dash of a run is matched
- * with a first dash and the last with a last one: new dashes then go in between them, and the spaces around
- * the run are changes of their own, so two devices that line up the same `|---|` row still leave a delimiter
- * row. */
-function lineChanges(old: string, next: string, at: number): Change[] {
+ * moving a cell's padding never takes its text out and puts it in again. */
+function lineChanges(old: string, next: string, at: number, delimiter: boolean): Change[] {
   if (old === next) return []
   const a = characters(old), b = characters(next)
-  const text = (s: string[]) => s.flatMap((c, i) => (c === ' ' || c === '\t' ? [] : [{ i, key: c !== '-' ? c : s[i + 1] !== '-' ? '-.' : s[i - 1] !== '-' ? '-<' : c }]))
-  const ia = text(a), ib = text(b)
-  const kept = matching(ia.map((c) => c.key), ib.map((c) => c.key)).map(([x, y]) => [ia[x].i, ib[y].i])
+  let kept: number[][]
+  // A delimiter row is ASCII, so its offsets count characters too. With a column added or removed it isn't cell for cell.
+  if (delimiter && cellsOf(old).length === cellsOf(next).length) kept = delimiterMatching(old, next)
+  else {
+    const text = (s: string[]) => s.flatMap((c, i) => (c === ' ' || c === '\t' ? [] : [i]))
+    const ia = text(a), ib = text(b)
+    kept = matching(ia.map((i) => a[i]), ib.map((i) => b[i])).map(([x, y]) => [ia[x], ib[y]])
+  }
   const out: Change[] = []
   let i = 0, j = 0
   for (const [x, y] of [...kept, [a.length, b.length]]) {
@@ -289,7 +313,7 @@ function tableAt(text: string, offset: number) {
   const applied = (c: Change | null) => (c ? text.slice(0, c.from) + c.insert + text.slice(c.to) : text)
   /** Only the characters that differ: what is sent to other devices to merge. */
   const changes = (next: string[]): Change[] => {
-    if (next.length === lines.length) return lines.flatMap((l, i) => lineChanges(l, next[i], starts[i]))
+    if (next.length === lines.length) return lines.flatMap((l, i) => lineChanges(l, next[i], starts[i], i === 1))
     const e = edit(next)
     return e ? [e] : []
   }
@@ -528,7 +552,7 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
           // Line breaks or blanks added or removed beside a table leave it as it was.
           if (touched(tr.startState.doc, fromA, toA) === touched(doc, from, to)) return
           // ↩ out of a table leaves a blank line where the change is: the table is just before it.
-          const p = tr.isUserEvent('input.table') && from > 0 && isBlank(doc.lineAt(from).text) ? from - 1 : from
+          const p = from > 0 && isBlank(doc.lineAt(from).text) ? from - 1 : from
           if (!mayBeTable(doc, p)) return
           const line = doc.lineAt(p)
           const same = (m: Mark) => m.at >= line.from && m.at <= line.to
