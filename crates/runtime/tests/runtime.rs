@@ -475,6 +475,30 @@ fn a_missing_sync_folder_blocks_locking() {
     assert!(!folder.exists());
 }
 
+/// B, off since, never read C's last note. A forgets C; the first time, its snapshot can't be
+/// written.
+#[cfg(unix)]
+#[test]
+fn forgetting_a_device_in_a_folder_keeps_its_last_notes() {
+    let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, c, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let ((rb, _), (rc, _)) = (open(b.as_ref()), open(c.as_ref()));
+    rb.sync_unlock(one, "correct horse").unwrap();
+    rc.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rc, &id, "From C");
+    rc.sync_now().unwrap();
+    let idc = rc.vault().lock().unwrap().sync_device_id().unwrap();
+    let snapshots = dirs[3].path().join("snapshots");
+    std::fs::create_dir_all(&snapshots).unwrap();
+    assert!(read_only(&[&snapshots], || ra.sync_forget_device(&idc)).is_err());
+    assert_eq!(ra.sync_devices().unwrap().len(), 3, "nothing deleted");
+    ra.sync_forget_device(&idc).unwrap();
+    assert_eq!(ra.sync_devices().unwrap().len(), 2);
+    rb.sync_now().unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
+}
+
 /// Runs `f` with `dirs` read-only.
 #[cfg(unix)]
 fn read_only<T>(dirs: &[&Path], f: impl FnOnce() -> T) -> T {

@@ -241,12 +241,34 @@ impl Vault {
         Ok(out)
     }
 
-    /// Removes another device's files from the store (it re-joins from snapshots if it ever syncs again).
-    pub fn forget_device(&self, store: &dyn SyncStore, id: &str) -> Result<()> {
+    /// Removes another device's files from the store (it re-joins from snapshots if it ever
+    /// syncs again). First they are read and a snapshot is written: what is in them stays, for
+    /// devices that haven't read them and for new ones. If that fails, nothing is removed.
+    pub fn forget_device(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        device_name: &str,
+        id: &str,
+    ) -> Result<()> {
         let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
         if id == me || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(Error::Invalid("not a device you can forget".into()));
         }
+        // Its images aren't among its files: they come with a later round.
+        let _ = self.sync_round(store, key, device_name)?;
+        self.write_snapshot_now(store, key)?;
+        // What waits here for another device's change is in no snapshot, and soon in no file:
+        // it goes out from here once it lands.
+        let mut state = self.own_sync_state()?;
+        for note in self.waits.keys() {
+            state.exported.remove(&format!("note:{note}"));
+            state.exported.remove(&format!("lnote:{note}"));
+        }
+        if self.workspace.waiting()?.is_some() {
+            state.exported.remove("workspace");
+        }
+        self.store.write_sync_state(&state)?;
         Ok(store.remove_device(id)?)
     }
 }
@@ -362,10 +384,12 @@ impl Vault {
     }
 
     /// For syncing through another folder from now on: the next round that works writes a
-    /// snapshot there, for new devices and for those behind, and reads every one. A device may
-    /// have received there what never came here, and doesn't send it on.
+    /// snapshot there, for new devices and for those behind (see `write_snapshot_now`), and
+    /// reads every one. A device may have received there what never came here, and doesn't send
+    /// it on.
     pub fn enter_sync_folder(&self) -> Result<()> {
         if let Some(mut state) = self.store.read_sync_state()? {
+            state.seq += 1;
             state.snapshot_due = true;
             state.read_snapshots = true;
             self.store.write_sync_state(&state)?;
@@ -397,17 +421,26 @@ impl Vault {
         // Last, so it being there means an earlier move finished.
         let snap = format!("{}-{}", state.device_id, file_name(state.seq));
         if !to.list("snapshots")?.contains(&snap) {
-            self.write_snapshot(to, key, &state.device_id, &state)?;
+            self.write_snapshot_now(to, key)?;
+            state = self.own_sync_state()?;
         }
         state.read_snapshots = true;
         self.store.write_sync_state(&state)
     }
 
-    /// A snapshot of everything on `store` now, whatever the change-file number.
+    /// A snapshot of everything on `store` now, under a number no change file has or gets. A
+    /// device that read every file from here looks for that number next, finds only this, and
+    /// reads it: it may lack what this one received from a third device.
     pub fn write_snapshot_now(&mut self, store: &dyn SyncStore, key: &Key) -> Result<()> {
         self.flush()?;
-        let state = self.own_sync_state()?;
-        self.write_snapshot(store, key, &state.device_id, &state)
+        let mut state = self.own_sync_state()?;
+        self.skip_landed_files(store, &mut state)?;
+        state.seq += 1;
+        state.snapshot_due = true; // cut off here, the next round writes it: a gap stops others
+        self.store.write_sync_state(&state)?;
+        self.write_snapshot(store, key, &state.device_id, &state)?;
+        state.snapshot_due = false;
+        self.store.write_sync_state(&state)
     }
 
     /// One sync round against `store`: send local changes, import other devices' files,

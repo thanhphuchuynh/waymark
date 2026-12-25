@@ -142,6 +142,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/events", get(events::events))
         .route("/v1/devices", get(auth::devices))
         .route("/v1/devices/{id}", delete(auth::revoke_device))
+        .route("/v1/devices/{id}/session", delete(auth::sign_out_device))
         .route("/v1/session", delete(auth::sign_out))
         .route("/v1/password", post(auth::change_password))
         .route("/v1/password/reset", post(auth::reset_password))

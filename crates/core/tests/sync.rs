@@ -382,12 +382,15 @@ fn devices_are_listed_and_an_old_one_can_be_forgotten() {
         "{names:?}"
     );
     let office = list.iter().find(|d| !d.this_device).unwrap().id.clone();
-    t.a.forget_device(&t.folder, &office).unwrap();
+    t.a.forget_device(&t.folder, &t.key, "A", &office).unwrap();
     assert_eq!(t.a.sync_devices(&t.folder, &t.key).unwrap().len(), 1);
-    assert!(t.a.forget_device(&t.folder, "../escape").is_err());
+    assert!(
+        t.a.forget_device(&t.folder, &t.key, "A", "../escape")
+            .is_err()
+    );
     let me = list.iter().find(|d| d.this_device).unwrap().id.clone();
     assert!(
-        t.a.forget_device(&t.folder, &me).is_err(),
+        t.a.forget_device(&t.folder, &t.key, "A", &me).is_err(),
         "can't forget this device"
     );
 }
@@ -898,7 +901,7 @@ fn a_rebuilt_index_sends_what_never_went_out_and_nothing_else() {
     }
     t.a = Vault::open(data(&t, 0)).unwrap();
     t.b = Vault::open(data(&t, 1)).unwrap();
-    assert_eq!(unsent(&t, 0), [missed.clone()]);
+    assert_eq!(unsent(&t, 0), std::slice::from_ref(&missed));
     assert!(unsent(&t, 1).is_empty());
 
     let before = walk(t.folder.root());
@@ -2079,16 +2082,20 @@ impl Three {
         let id = self.id.clone();
         self.v[i].note(&id).unwrap().1
     }
-    /// The folder before the iPad's last files got here.
+    /// The folder before the iPad's last files got to the phone.
     fn without_pad(&self) -> Late {
-        let pad = format!("devices/{}/", device_id(self.data(PAD)));
-        let seen = sync_state(self.data(PHONE)).read_upto[&device_id(self.data(PAD))];
+        self.without(PAD, PHONE)
+    }
+    /// The folder before `from`'s last files got to `at`.
+    fn without(&self, from: usize, at: usize) -> Late {
+        let from = device_id(self.data(from));
+        let seen = sync_state(self.data(at)).read_upto[&from];
         Late {
             inner: FolderStore::new(self.folder.root()),
             first: device_id(self.data(MAC)),
             hidden: Mutex::new(
                 (seen + 1..seen + 9)
-                    .map(|n| format!("{pad}{n:012}.bin"))
+                    .map(|n| format!("devices/{from}/{n:012}.bin"))
                     .collect(),
             ),
             reads: Mutex::default(),
@@ -2211,6 +2218,7 @@ impl SyncStore for Late {
         Ok(ids)
     }
     fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.call()?;
         self.inner.remove_device(id)
     }
 }
@@ -2393,10 +2401,10 @@ fn a_snapshot_does_not_claim_what_only_waits_here() {
     assert!(sync_state(t.data(PHONE)).read_upto[&mac] > before);
     t.reopen(PHONE);
     t.v[PHONE].write_snapshot_now(&t.folder, &t.key).unwrap();
-    let name = t.folder.list("snapshots").unwrap();
     let mine = device_id(t.data(PHONE));
-    let name = name.iter().find(|n| n.starts_with(&mine)).unwrap();
     let covered = |t: &Three| -> std::collections::BTreeMap<String, u64> {
+        let names = t.folder.list("snapshots").unwrap();
+        let name = names.iter().find(|n| n.starts_with(&mine)).unwrap();
         let all = entries(&t.key, t.folder.root(), &format!("snapshots/{name}"));
         for (k, bytes) in &all {
             if let Some(id) = k.strip_prefix("note:") {
@@ -2645,20 +2653,133 @@ fn a_device_that_never_sent_anything_costs_nothing() {
     assert_eq!(t.body(PHONE), "x");
 }
 
-/// Only the Mac got the iPad's last change. It and the phone move to a server, the iPad doesn't.
+/// Only the Mac got the iPad's last change. It and the phone move to a server, or to another
+/// folder, and the iPad doesn't.
 #[test]
 fn a_move_brings_what_only_the_other_device_received() {
-    let mut t = Three::new(false);
-    t.edit(PAD, "pad ");
-    t.sync(PAD);
-    t.sync(MAC);
-    let server = tempfile::tempdir().unwrap();
-    let to = FolderStore::new(server.path());
-    for i in [MAC, PHONE] {
-        t.v[i].move_sync(&t.folder, &to, &t.key).unwrap();
-        t.v[i].sync(&to, &t.key, "device").unwrap();
+    let base = Three::with_text(false);
+    for to_server in [true, false] {
+        for order in [[MAC, PHONE], [PHONE, MAC]] {
+            let mut t = base.copy(false);
+            t.edit(PAD, "pad ");
+            t.sync(PAD);
+            t.sync(MAC);
+            let place = tempfile::tempdir().unwrap();
+            let to = FolderStore::new(place.path());
+            for i in order {
+                if to_server {
+                    t.v[i].move_sync(&t.folder, &to, &t.key).unwrap();
+                } else {
+                    t.v[i].enter_sync_folder().unwrap();
+                }
+                t.v[i].sync(&to, &t.key, "device").unwrap();
+            }
+            t.v[PHONE].sync(&to, &t.key, "device").unwrap();
+            let case = format!("to a server: {to_server}, in the order {order:?}");
+            assert_eq!(t.body(PHONE), "pad zanzibar x", "{case}");
+        }
     }
-    assert_eq!(t.body(PHONE), "pad x");
+}
+
+/// The Mac forgets the iPad.
+fn forget_pad(t: &mut Three, folder: &dyn SyncStore) -> waymark_core::Result<()> {
+    let pad = device_id(t.data(PAD));
+    t.v[MAC].forget_device(folder, &t.key, "Mac", &pad)
+}
+
+/// The phone was off while the iPad was used for the last time.
+#[test]
+fn forgetting_a_device_keeps_its_last_changes_for_the_others() {
+    for locked in [false, true] {
+        let base = Three::with_text(locked);
+        for (read, restart) in [(true, false), (true, true), (false, false)] {
+            let case = format!("locked: {locked}, the Mac had read it: {read}, {restart}");
+            let mut t = base.copy(locked);
+            t.edit(PAD, "pad ");
+            let new = t.v[PAD].create_note(None).unwrap().id;
+            t.v[PAD].set_title(&new, "Lisbon").unwrap();
+            t.v[PAD].create_notebook("from iPad", None).unwrap();
+            t.sync(PAD);
+            if read {
+                t.sync(MAC);
+            }
+            let folder = FolderStore::new(t.folder.root());
+            forget_pad(&mut t, &folder).unwrap();
+            assert_eq!(t.folder.devices().unwrap().len(), 2, "{case}");
+            if restart {
+                t.reopen(PHONE);
+                if locked {
+                    t.unlock(PHONE);
+                }
+            }
+            t.sync(PHONE);
+            assert_eq!(t.body(PHONE), "pad zanzibar x", "{case}");
+            assert_eq!(titles(&t.v[PHONE]), ["Lisbon", "Plans"], "{case}");
+            assert_eq!(notebook_names(&t.v[PHONE]), ["from iPad"], "{case}");
+            assert_eq!(t.sync(PHONE).sent, 0, "{case}");
+            t.edit(MAC, "later ");
+            t.sync(MAC);
+            t.sync(PHONE);
+            assert_eq!(t.body(PHONE), "later pad zanzibar x", "{case}");
+        }
+    }
+}
+
+/// The iPad's last change builds on one of the phone's that hasn't come to the Mac: the Mac
+/// can't put it in a snapshot.
+#[test]
+fn forgetting_a_device_keeps_its_change_that_still_waits() {
+    for locked in [false, true] {
+        let mut t = Three::with_text(locked).copy(locked);
+        t.edit(PHONE, "phone ");
+        t.v[PHONE].create_notebook("from phone", None).unwrap();
+        t.sync(PHONE);
+        t.sync(PAD);
+        t.edit(PAD, "pad ");
+        t.v[PAD].create_notebook("from iPad", None).unwrap();
+        t.sync(PAD);
+        let late = t.without(PHONE, MAC);
+        forget_pad(&mut t, &late).unwrap();
+        assert_eq!(t.body(MAC), "zanzibar x", "locked: {locked}");
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        for i in [MAC, MAC, PHONE] {
+            t.sync(i);
+        }
+        for i in [MAC, PHONE] {
+            assert_eq!(t.body(i), "pad phone zanzibar x", "locked: {locked}");
+            let books = notebook_names(&t.v[i]);
+            assert_eq!(books, ["from iPad", "from phone"], "locked: {locked}");
+        }
+    }
+}
+
+/// Cut off at every call to the folder, and the app ended: the iPad's files are there, or all
+/// of it is in the Mac's.
+#[test]
+fn forgetting_a_device_that_is_cut_off_removes_nothing_too_early() {
+    let base = Three::with_text(false);
+    for n in 0.. {
+        let mut t = base.copy(false);
+        t.edit(PAD, "pad ");
+        t.sync(PAD);
+        let late = t.reading(MAC);
+        *late.left.lock().unwrap() = n;
+        let cut = forget_pad(&mut t, &late).is_err();
+        assert_eq!(t.folder.devices().unwrap().len(), if cut { 3 } else { 2 });
+        t.reopen(MAC);
+        t.sync(PHONE);
+        assert_eq!(t.body(PHONE), "pad zanzibar x", "call {n}");
+        // The number the Mac took for its snapshot stops nobody.
+        t.sync(MAC);
+        t.edit(MAC, "later ");
+        t.sync(MAC);
+        t.sync(PHONE);
+        assert_eq!(t.body(PHONE), "later pad zanzibar x", "call {n}");
+        if !cut {
+            assert!(n >= 10, "{n} calls");
+            break;
+        }
+    }
 }
 
 /// The Mac's Remove Lock builds on a change of the iPad, which the phone reads second: the

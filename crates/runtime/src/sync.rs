@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
-use waymark_core::{DeviceInfo, FolderStore, SyncReport, SyncStore, now_ms};
+use waymark_core::{DeviceInfo, FolderStore, StoreError, SyncReport, SyncStore, now_ms};
 
 use crate::{Net, NewPassword, Runtime, ServerClient, ServerStore, SetupRequest, events};
 
@@ -605,11 +605,18 @@ impl Runtime {
             .collect())
     }
 
-    /// Removes another device's files from the sync folder.
+    /// Removes another device's files from the sync folder, once what is in them is safe here
+    /// and in a snapshot there. If that fails, they stay.
     pub fn sync_forget_device(&self, id: &str) -> Res<()> {
         let active = self.sync.active.lock().unwrap();
         let a = active.as_ref().ok_or("sync is not set up")?;
-        self.lock_vault().forget_device(a.store(), id).map_err(err)
+        let done = self
+            .lock_vault()
+            .forget_device(a.store(), &a.key, &self.sync.device_name, id)
+            .map_err(err);
+        drop(active);
+        self.listener.notes_changed(); // even if it failed: it may have read something new
+        done
     }
 }
 
@@ -950,13 +957,18 @@ impl Runtime {
         Ok(out)
     }
 
-    /// Signs another device out and deletes its files on the server. Reads them first and
-    /// writes a snapshot: its notes stay for devices that haven't read them, and new ones.
+    /// Signs another device out and deletes its files on the server (see `sync_forget_device`).
+    /// It is signed out first, whatever comes after: it may be stolen.
     pub fn server_revoke_device(&self, id: &str) -> Res<()> {
-        self.signed_in()?;
-        self.sync_now()?;
-        self.snapshot_now()?;
-        self.sync_forget_device(id)
+        let s = self.signed_in()?;
+        match self.sync.store(&s.url, &s.token).sign_out_device(id) {
+            Ok(()) => self.sync_forget_device(id).map_err(|e| {
+                format!("The device is signed out. Its files stay on the server for now: {e}")
+            }),
+            // An older server signs a device out only together with deleting its files.
+            Err(StoreError::NotFound) => self.sync_forget_device(id),
+            Err(e) => Err(err(e)),
+        }
     }
 
     /// A snapshot of everything on the current target now.
