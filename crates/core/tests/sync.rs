@@ -2973,3 +2973,143 @@ fn a_note_an_earlier_build_hid_comes_back() {
         t.plain_on_phone("zanzibar x", how);
     }
 }
+
+/// Every round of entering a folder is cut off a little later than the one before.
+#[test]
+fn a_round_cut_off_while_entering_a_folder_reads_no_snapshot_twice() {
+    let base = Three::with_text(false);
+    for to_server in [true, false] {
+        let mut t = base.copy(false);
+        for i in [MAC, PAD, PHONE] {
+            t.v[i].write_snapshot_now(&t.folder, &t.key).unwrap();
+        }
+        let place = tempfile::tempdir().unwrap();
+        if to_server {
+            for i in [MAC, PAD] {
+                let to = FolderStore::new(place.path());
+                t.v[i].move_sync(&t.folder, &to, &t.key).unwrap();
+            }
+        }
+        let mut late = t.reading(MAC);
+        if to_server {
+            late.inner = FolderStore::new(place.path());
+            t.v[PHONE].move_sync(&t.folder, &late, &t.key).unwrap();
+        } else {
+            t.v[PHONE].enter_sync_folder().unwrap();
+        }
+        late.reads();
+        for n in 0.. {
+            *late.left.lock().unwrap() = n;
+            if t.v[PHONE].sync(&late, &t.key, "phone").is_ok() {
+                break;
+            }
+        }
+        let mut read = late.reads();
+        read.retain(|r| r.starts_with("snapshots/"));
+        read.sort();
+        // On a server the phone's own is the one it wrote for the move.
+        assert_eq!(read.len(), if to_server { 2 } else { 3 }, "{read:?}");
+        read.dedup();
+        assert_eq!(read.len(), if to_server { 2 } else { 3 });
+    }
+}
+
+/// The Mac deletes a note for good. The phone saves the news, and then can't go on.
+#[test]
+fn a_deleted_note_goes_even_if_the_round_that_brought_it_failed() {
+    let base = Three::with_text(false);
+    for restart in [false, true] {
+        let mut t = base.copy(false);
+        let id = t.id.clone();
+        t.v[MAC].trash_note(&id).unwrap();
+        t.v[MAC].empty_trash().unwrap();
+        t.sync(MAC);
+        let blocker = t.data(PHONE).join("workspace.pending");
+        std::fs::create_dir(&blocker).unwrap();
+        let round = t.v[PHONE].sync(&t.folder, &t.key, "phone");
+        assert!(round.is_err(), "{round:?}");
+        std::fs::remove_dir(&blocker).unwrap();
+        if restart {
+            t.reopen(PHONE);
+        }
+        t.sync(PHONE);
+        assert!(titles(&t.v[PHONE]).is_empty(), "restart: {restart}");
+        assert!(t.v[PHONE].search("zanzibar").unwrap().is_empty());
+        assert!(!t.data(PHONE).join(format!("notes/{id}.loro")).exists());
+    }
+}
+
+/// A snapshot only the waiting change asks for: that it can't be read stops nothing else.
+#[test]
+fn an_unreadable_snapshot_stops_no_round_while_something_waits() {
+    let mut t = Three::new(false);
+    t.mac_builds_on_pad();
+    let late = t.without_pad();
+    let bad = t.folder.root().join("snapshots/x-000000000001.bin");
+    std::fs::create_dir_all(&bad).unwrap(); // reading it is an error
+    t.v[PHONE].add_image(&png(1)).unwrap();
+    let read = |t: &Three| {
+        let mine = device_id(t.data(PHONE));
+        let rel = format!("devices/{mine}/state");
+        let bytes = std::fs::read(t.folder.root().join(&rel)).unwrap();
+        let state = crypto::open(&t.key, rel.as_bytes(), &bytes).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        state["read_upto"][device_id(t.data(MAC))].as_u64()
+    };
+    let before = read(&t);
+    let report = t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    assert_eq!(report.skipped, 1, "the person is told");
+    assert_eq!(t.folder.list("blobs").unwrap().len(), 1, "the image went");
+    assert!(read(&t) > before, "the others see how far it is");
+    std::fs::remove_dir(&bad).unwrap();
+    t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap();
+    let report = t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    assert_eq!(report.skipped, 0);
+    assert_eq!(t.body(PHONE), "mac pad x");
+}
+
+/// One entry with two devices' changes, of which one waits, and the disk is full while that one
+/// is put aside.
+#[cfg(unix)]
+#[test]
+fn what_landed_is_saved_even_if_the_rest_cannot_be_kept() {
+    use loro::{ExportMode, LoroDoc};
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Three::new(false);
+    let plain = std::fs::read(t.data(PHONE).join(format!("notes/{}.loro", t.id))).unwrap();
+    let typing = |texts: &[&str]| {
+        let doc = LoroDoc::from_snapshot(&plain).unwrap();
+        for text in texts {
+            doc.get_text("body").insert(0, text).unwrap();
+            doc.commit();
+        }
+        doc
+    };
+    let (one, other) = (typing(&["one "]), typing(&["first "]));
+    let from = other.oplog_vv(); // without "first ", which the entry lacks
+    other.get_text("body").insert(0, "second ").unwrap();
+    other.commit();
+    one.import(&other.export(ExportMode::all_updates()).unwrap())
+        .unwrap();
+    let updates = one.export(ExportMode::updates(&from)).unwrap();
+    let key = format!("note:{}", t.id);
+    let mut file = vec![];
+    for part in [key.as_bytes(), &updates] {
+        file.extend((part.len() as u32).to_le_bytes());
+        file.extend(part);
+    }
+    let rel = "devices/other/000000000001.bin";
+    let sealed = crypto::seal(&t.key, rel.as_bytes(), &file);
+    t.folder.write(rel, &sealed).unwrap();
+    let pending = t.data(PHONE).join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    let mode = |m| std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let round = t.v[PHONE].sync(&t.folder, &t.key, "phone");
+    mode(0o755);
+    assert!(round.is_err(), "{round:?}");
+    t.sync(PHONE);
+    assert_eq!(all_files(&pending).len(), 1, "the rest waits");
+    t.reopen(PHONE);
+    assert_eq!(t.body(PHONE), "one x");
+}

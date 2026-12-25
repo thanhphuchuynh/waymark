@@ -1314,6 +1314,21 @@ fn a_merge_that_cannot_reseal_keeps_both_keys() {
     assert_eq!(p.a.note(&p.nb).unwrap().1, link(&p.hash_b));
 }
 
+/// Nothing of the locked note is here but its record: what came of it still waits.
+#[test]
+fn a_merge_says_that_a_locked_note_has_not_arrived() {
+    let mut p = pair();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    p.a = reopen(p._d[0].path(), p.a);
+    std::fs::remove_file(p._d[0].path().join(format!("notes/{}.locked", p.nb))).unwrap();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    let error = p.a.merge_lock_keys(&p.keep, &p.gone).unwrap_err();
+    let text = "a locked note hasn't fully arrived yet";
+    assert!(matches!(&error, Error::Invalid(m) if m == text), "{error}");
+}
+
 fn record_key(dir: &Path, id: &str) -> String {
     let w = std::fs::read(dir.join("workspace.loro")).unwrap();
     let w = WorkspaceDoc::from_snapshot(&w).unwrap();

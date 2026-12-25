@@ -483,7 +483,7 @@ fn forgetting_a_device_in_a_folder_keeps_its_last_notes() {
     let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
     let [a, b, c, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
     let (ra, id) = with_old_note(a.as_ref(), one);
-    let ((rb, _), (rc, _)) = (open(b.as_ref()), open(c.as_ref()));
+    let ((rb, told), (rc, _)) = (open(b.as_ref()), open(c.as_ref()));
     rb.sync_unlock(one, "correct horse").unwrap();
     rc.sync_unlock(one, "correct horse").unwrap();
     set_title(&rc, &id, "From C");
@@ -495,7 +495,12 @@ fn forgetting_a_device_in_a_folder_keeps_its_last_notes() {
     assert_eq!(ra.sync_devices().unwrap().len(), 3, "nothing deleted");
     ra.sync_forget_device(&idc).unwrap();
     assert_eq!(ra.sync_devices().unwrap().len(), 2);
+    told.0.lock().unwrap().clear();
     rb.sync_now().unwrap();
+    assert!(
+        told.0.lock().unwrap().contains(&"notes".into()),
+        "to show it"
+    );
     assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
 }
 

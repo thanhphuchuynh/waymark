@@ -183,7 +183,7 @@ impl SyncState {
 pub struct SyncReport {
     /// Change files written (0 or 1).
     pub sent: usize,
-    /// Change files imported from other devices.
+    /// Change files imported from other devices, and times snapshots brought something.
     pub received: usize,
     /// Files that could not be opened this round (still uploading, damaged, or another key).
     pub skipped: usize,
@@ -387,7 +387,8 @@ impl Vault {
     /// snapshot there, for new devices and for those behind (see `write_snapshot_now`), and
     /// reads every one. A device may have received there what never came here, and doesn't send
     /// it on.
-    pub fn enter_sync_folder(&self) -> Result<()> {
+    pub fn enter_sync_folder(&mut self) -> Result<()> {
+        self.snapshots_read.clear(); // those were another folder's
         if let Some(mut state) = self.store.read_sync_state()? {
             state.seq += 1;
             state.snapshot_due = true;
@@ -403,6 +404,7 @@ impl Vault {
     /// Sealed bytes are copied as they are: their AAD is the path, the same on both stores.
     pub fn move_sync(&mut self, from: &dyn SyncStore, to: &dyn SyncStore, key: &Key) -> Result<()> {
         self.flush()?;
+        self.snapshots_read.clear(); // those were another store's
         let mut state = self.own_sync_state()?;
         let dir = format!("devices/{}", state.device_id);
         for name in from.list(&dir)?.into_iter().chain(["state".to_string()]) {
@@ -480,6 +482,7 @@ impl Vault {
     ) -> Result<(SyncReport, ImageWork)> {
         self.late_key = Some(Key(key.0));
         self.flush()?;
+        self.purge_deleted()?; // also here: the round that brought the news may have failed
         self.fold_pending(Some(key))?;
         let mut state = self.own_sync_state()?;
         if state.version < STATE_VERSION {
@@ -551,8 +554,8 @@ impl Vault {
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
         let mut snapshots_read = state.read_snapshots;
         if state.read_snapshots {
-            self.snapshots_read.clear(); // those were another store's
             self.import_snapshots(store, key, &me, &mut state)?;
+            report.received += 1;
             state.read_snapshots = false;
             self.store.write_sync_state(&state)?;
         }
@@ -582,6 +585,7 @@ impl Vault {
                         if pruned && !snapshots_read {
                             snapshots_read = true;
                             if self.import_snapshots(store, key, &me, &mut state)? {
+                                report.received += 1;
                                 next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
                                 continue;
                             }
@@ -607,12 +611,6 @@ impl Vault {
             }
         }
         self.fold_pending(Some(key))?;
-        // What a change here still waits for may come in a snapshot: the next one of the device
-        // that sent it has it for sure.
-        if self.awaits_changes()? && !snapshots_read {
-            self.import_snapshots(store, key, &me, &mut state)?;
-            self.fold_pending(Some(key))?;
-        }
         if !self.awaits_changes()? {
             state.waiting_from.clear();
         }
@@ -644,7 +642,33 @@ impl Vault {
         )?;
         state.last_round_ms = round_start;
         self.store.write_sync_state(&state)?;
+        // What a change here still waits for may come in a snapshot: the next one of the device
+        // that sent it has it for sure. Last, and no reason to fail the round: one that can't be
+        // read is tried again in the next, and holds up nothing else.
+        if self.awaits_changes()? && !snapshots_read {
+            match self.read_for_waiting(store, key, &me, state) {
+                Ok(brought) => report.received += usize::from(brought),
+                Err(_) => report.skipped += 1,
+            }
+        }
         Ok((report, images))
+    }
+
+    fn read_for_waiting(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        me: &str,
+        mut state: SyncState,
+    ) -> Result<bool> {
+        let helped = self.import_snapshots(store, key, me, &mut state)?;
+        self.fold_pending(Some(key))?;
+        let landed = !self.awaits_changes()?;
+        if landed {
+            state.waiting_from.clear();
+        }
+        self.store.write_sync_state(&state)?;
+        Ok(helped || landed)
     }
 
     /// Records a blob `ImageWork::run` moved, unless sync started over under another id since.
@@ -724,8 +748,10 @@ impl Vault {
                 }
             }
         }
-        let rel = format!("snapshots/{me}-{}", file_name(state.seq));
+        let name = format!("{me}-{}", file_name(state.seq));
+        let rel = format!("snapshots/{name}");
         store.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
+        self.snapshots_read.insert(name); // holds nothing new for this device
         for old in store
             .list("snapshots")?
             .into_iter()
@@ -947,16 +973,8 @@ impl Vault {
             waits |= waiting.is_some();
         }
         // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
-        for id in if changed {
-            self.workspace.purged()
-        } else {
-            vec![]
-        } {
-            if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
-                self.purge_local(&id)?;
-            }
-        }
         if changed {
+            self.purge_deleted()?;
             self.convert_plain_copies(key, state)?;
         }
         // The lock generation each note's next `lnote:` entries were sealed under.
@@ -992,6 +1010,16 @@ impl Vault {
             };
         }
         Ok(waits)
+    }
+
+    /// Deletes here what was deleted for good, here or elsewhere.
+    fn purge_deleted(&mut self) -> Result<()> {
+        for id in self.workspace.purged() {
+            if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
+                self.purge_local(&id)?;
+            }
+        }
+        Ok(())
     }
 
     /// Saves what a round merged into the note. If that fails, the copy in memory goes too:
@@ -1031,12 +1059,12 @@ impl Vault {
             }
             Err(e) => return Err(e),
         };
+        if changed {
+            self.save_received(id)?; // first: read again, the file would change nothing
+        }
         let waits = !self.has(id, bytes);
         if waits {
             self.keep_plain(id, bytes, key)?;
-        }
-        if changed {
-            self.save_received(id)?;
         }
         Ok(waits)
     }

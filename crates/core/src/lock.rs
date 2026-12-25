@@ -237,7 +237,12 @@ impl Vault {
     fn move_note(&mut self, id: &str, from: &str, to: &str) -> Result<()> {
         // Read (and sealed pending entries merged) before anything changes. The lock
         // generation stays: it is the same lock, only its key differs.
-        if self.doc(id)?.meta().id != id {
+        let here = match self.doc(id) {
+            Ok(doc) => doc.meta().id == id,
+            Err(Error::NotFound(_)) => false, // all of it waits
+            Err(e) => return Err(e),
+        };
+        if !here {
             return Err(Error::Invalid(
                 "a locked note hasn't fully arrived yet".into(),
             ));
