@@ -557,8 +557,9 @@ impl Vault {
             // An older build's row may still hold the text of a note locked since.
             if source.id != id
                 && !self.workspace.is_locked(&source.id)
-                && links::link_to(&body, &target).is_none()
                 && let Some(hit) = links::mention(&body, &title)
+                // Second: most of what the search gives has no mention to begin with.
+                && links::link_to(&body, &target).is_none()
             {
                 out.push(backlink(source, &body, hit));
             }

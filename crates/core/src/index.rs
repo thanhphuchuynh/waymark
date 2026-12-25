@@ -45,7 +45,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, bod
 
 /// FTS5 string literal: user text is never parsed as FTS syntax.
 fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "\"\""))
+    // SQLite reads the query only up to a NUL.
+    format!("\"{}\"", s.replace('"', "\"\"").replace('\0', " "))
 }
 
 fn snippet(body: &str) -> String {

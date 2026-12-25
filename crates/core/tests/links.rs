@@ -289,7 +289,10 @@ fn a_mention_must_match_letters_not_just_words() {
 fn a_mention_in_either_unicode_form_is_found_and_linked() {
     let nfc = "Thi\u{1EBF}t k\u{1EBF}";
     let nfd = "Thie\u{302}\u{301}t ke\u{302}\u{301}";
-    for (title, text) in [(nfd, nfc), (nfc, nfd)] {
+    // Korean: the search doesn't compose it, so it is asked for both forms.
+    let hangul = "\u{D55C}\u{AE00}\u{B178}\u{D2B8}";
+    let jamo = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}\u{1102}\u{1169}\u{1110}\u{1173}";
+    for (title, text) in [(nfd, nfc), (nfc, nfd), (hangul, jamo), (jamo, hangul)] {
         let (_d, mut v) = vault();
         let target = note(&mut v, title, "");
         let src = note(&mut v, "a", &format!("👋 {text} mới"));
@@ -398,4 +401,14 @@ fn a_common_word_gives_at_most_two_hundred_mentions() {
     );
     assert_eq!(found.len(), MENTIONS_MAX);
     assert_eq!(found[0].id, "row09999");
+}
+
+#[test]
+fn a_nul_in_a_title_or_a_search_is_no_error() {
+    let (_d, mut v) = vault();
+    let target = note(&mut v, "Plan\0 B", "");
+    note(&mut v, "a", "Plan B");
+    assert!(mentions(&mut v, &target).is_empty());
+    v.search("Plan\0 B").unwrap();
+    v.search("\"Plan\0 B\"").unwrap();
 }

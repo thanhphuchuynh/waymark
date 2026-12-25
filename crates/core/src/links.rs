@@ -8,6 +8,9 @@ use unicode_normalization::char::is_combining_mark;
 /// The most notes `unlinked_mentions` gives.
 pub const MENTIONS_MAX: usize = 200;
 
+/// How many characters around a place are read to tell what it is part of.
+const REACH: usize = 2048;
+
 /// The characters an excerpt aims for.
 const EXCERPT: usize = 160;
 
@@ -114,7 +117,7 @@ pub(crate) fn mention(body: &str, title: &str) -> Option<Range<usize>> {
         // The line folded, and where each letter (with its marks) starts in both.
         let (mut folded, mut cuts) = (String::new(), vec![]);
         let mut from = 0;
-        let starts = line.char_indices().filter(|&(_, c)| !is_combining_mark(c));
+        let starts = line.char_indices().filter(|&(_, c)| !is_mark(c));
         for to in starts.map(|(i, _)| i).chain([line.len()]) {
             if to > from {
                 cuts.push((folded.len(), from));
@@ -136,10 +139,11 @@ pub(crate) fn mention(body: &str, title: &str) -> Option<Range<usize>> {
             let (Some(start), Some(end)) = (original(f), original(f + needle.len())) else {
                 continue;
             };
-            let before = line[..start].chars().rev().find(|&c| !is_combining_mark(c));
+            let before = line[..start].chars().rev().find(|&c| !is_mark(c));
             let hit = at + start..at + end;
             if !word(before)
                 && !word(line[end..].chars().next())
+                && !in_a_name(line, start, end)
                 && !skip.iter().any(|s| s.start < end && start < s.end)
                 && !linked
                     .iter()
@@ -152,8 +156,44 @@ pub(crate) fn mention(body: &str, title: &str) -> Option<Range<usize>> {
     })
 }
 
+/// Whether what is around `line[start..end]` makes it part of an address, a path or a file
+/// name, which a link would break. Missing a mention is better than that.
+fn in_a_name(line: &str, start: usize, end: usize) -> bool {
+    let (head, tail) = (&line[..start], &line[end..]);
+    let in_word = |c: &char| !c.is_whitespace();
+    let at = head.chars().rev().take(REACH).take_while(in_word);
+    if at
+        .chain(tail.chars().take(REACH).take_while(in_word))
+        .any(|c| c == '@')
+    {
+        return true;
+    }
+    // A `.`, `/` or `_` with more of the name on its other side; a sentence's dots have none.
+    let joins = |mark: Option<char>, beyond: Option<char>| {
+        let Some(beyond) = beyond else { return false };
+        match mark {
+            Some('.') => beyond.is_alphanumeric(),
+            Some('/' | '_') => beyond.is_alphanumeric() || "~./_".contains(beyond),
+            _ => false,
+        }
+    };
+    let mut before = head.chars().rev().filter(|&c| !is_mark(c));
+    let mut after = tail.chars();
+    joins(before.next(), before.next()) || joins(after.next(), after.next())
+}
+
+fn is_mark(c: char) -> bool {
+    // No ASCII character is one: skips the table for most text.
+    !c.is_ascii() && is_combining_mark(c)
+}
+
 /// Appends `s` as mentions compare it: decomposed and lower case.
 fn fold(out: &mut String, s: &str) {
+    // Most text, and much faster than decomposing it.
+    if s.is_ascii() {
+        out.extend(s.chars().map(|c| c.to_ascii_lowercase()));
+        return;
+    }
     let lower = s.nfd().flat_map(char::to_lowercase);
     // Both sigmas are one letter.
     out.extend(lower.map(|c| if c == 'ς' { 'σ' } else { c }));
@@ -165,12 +205,13 @@ fn addresses(line: &str) -> Vec<Range<usize>> {
     let mut i = 0;
     while let Some(mid) = line[i..].find("](").map(|p| i + p) {
         i = mid + 2;
-        let Some(open) = line[..mid].rfind('[') else {
+        let mut back = line[..mid].char_indices().rev().take(REACH);
+        let Some((open, _)) = back.find(|&(_, c)| c == '[') else {
             continue;
         };
         // An address may hold brackets of its own.
         let mut depth = 0;
-        let close = line[i..].char_indices().find(|&(_, c)| {
+        let close = line[i..].char_indices().take(REACH).find(|&(_, c)| {
             depth += match c {
                 '(' => 1,
                 ')' => -1,
@@ -283,6 +324,44 @@ mod tests {
         assert_eq!(first("C+", "C++"), None);
         assert_eq!(mention("un été long", "ÉTÉ"), Some(3..8));
         assert_eq!(first("aaa-aaa aaa", "aaa aaa"), Some("aaa aaa"));
+    }
+
+    #[test]
+    fn a_mention_is_not_part_of_an_address_or_a_file_name() {
+        for name in [
+            "me@rust.dev",
+            "rust@x.dev",
+            "@rust",
+            "www.x.dev/Rust",
+            "rust.md",
+            "x.rust",
+            "rust_lang",
+            "__rust__",
+            "~/rust",
+            "./rust",
+            "Rust/Go",
+        ] {
+            assert_eq!(first(name, "Rust"), None, "{name}");
+            // The next real mention is still offered.
+            let body = format!("{name} and RUST");
+            assert_eq!(first(&body, "Rust"), Some("RUST"), "{body}");
+        }
+        for body in ["I like rust.", "rust... then", "_rust_", "a/b, rust"] {
+            assert_eq!(first(body, "Rust"), Some("rust"), "{body}");
+        }
+        for title in [".NET", "plan.md", "a/b_c", "me@x.dev"] {
+            let body = format!("see {title}.");
+            assert_eq!(first(&body, title), Some(title));
+        }
+    }
+
+    #[test]
+    fn an_address_is_only_looked_for_so_far() {
+        // Unclosed `[](` over and over would otherwise read the rest of the line each time.
+        let body = format!("[a]({} Rust)", "x".repeat(REACH));
+        assert_eq!(first(&body, "Rust"), Some("Rust"));
+        let body = format!("{} Rust", "[](".repeat(70_000));
+        assert_eq!(first(&body, "Rust"), Some("Rust"));
     }
 
     #[test]
