@@ -18,10 +18,12 @@ export const DEFAULTS: Settings = {
 export const ACCENTS: Record<Accent, string> = { amber: '#f2a93b', teal: '#5fc4a6', blue: '#7aa7ff', coral: '#e07a5f' }
 
 const [settings, setSettings] = createSignal(DEFAULTS)
-const [settingsNotice, setNotice] = createSignal('')
-export { settings, settingsNotice }
-export const dismissNotice = () => setNotice('')
-const FAILED = "Couldn't save your settings"
+export { settings }
+// Two, so that a failed save doesn't hide the broken file, nor a good one take that back.
+const [broken, setBroken] = createSignal('')
+const [failed, setFailed] = createSignal('')
+export const settingsNotice = () => [broken(), failed()].filter(Boolean).join(' ')
+export const dismissNotice = () => { setBroken(''); setFailed('') }
 
 const show = (next: Settings) => {
   setSettings(next)
@@ -51,15 +53,15 @@ const save = (patch: SettingsPatch) => {
   return api.settingsSet(send as SettingsPatch).then(
     (notice) => {
       keys.forEach((k) => unsaved.delete(k))
-      if (notice) setNotice(notice)
-      else if (!unsaved.size && settingsNotice().startsWith(FAILED)) setNotice('')
+      if (notice) setBroken(notice)
+      if (!unsaved.size) setFailed('')
       // A choice of Vim that is in the file beats the old one, also when moving that one failed.
       if (send.editor?.vim !== undefined) localStorage.removeItem('waymark.vim')
       return true
     },
     (e) => {
       keys.forEach((k) => unsaved.add(k))
-      setNotice(`${FAILED}: ${e}. They last until you close Waymark.`)
+      setFailed(`Couldn't save your settings: ${e}. They last until you close Waymark.`)
       return false
     },
   )
@@ -72,7 +74,8 @@ export async function loadSettings(): Promise<void> {
   try {
     const { settings: saved, notice } = await api.settingsGet()
     show(saved)
-    setNotice(notice ?? '')
+    setBroken(notice ?? '')
+    setFailed('')
   } catch { return show(DEFAULTS) } // the window opens all the same
   // The Vim choice used to live in the web view; it moves to the file once.
   if (localStorage.getItem('waymark.vim') === '1') await save({ editor: { vim: true } })

@@ -2,7 +2,7 @@
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { installFakeVault } from '../test/fakeVault'
-import { DEFAULTS, loadSettings, settings, settingsNotice, updateSettings } from './settings'
+import { DEFAULTS, dismissNotice, loadSettings, settings, settingsNotice, updateSettings } from './settings'
 
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(async () => { localStorage.clear(); vault = installFakeVault(); await loadSettings() })
@@ -89,5 +89,21 @@ test('what failed goes with the next change, the latest value of it', async () =
   await updateSettings({ appearance: { accent: 'teal' } })
   expect(vault.settings.value.editor.fontSize).toBe(16)
   expect(vault.settings.value.appearance.accent).toBe('teal')
+  expect(settingsNotice()).toBe('')
+})
+
+test('the broken-file notice stays until dismissed, beside a failure', async () => {
+  const broken = 'Your file is kept as settings.json.broken.'
+  localStorage.setItem('waymark.vim', '1')
+  vault.settings.notice = broken
+  vault.settings.refuse = true
+  await loadSettings()
+  expect(settingsNotice()).toBe(`${broken} Couldn't save your settings: disk full. They last until you close Waymark.`)
+  vault.settings.refuse = false
+  await updateSettings({ editor: { tabSize: 4 } })
+  expect(settingsNotice()).toBe(broken)
+  vault.settings.refuse = true
+  await updateSettings({ editor: { tabSize: 2 } })
+  dismissNotice()
   expect(settingsNotice()).toBe('')
 })
