@@ -1,23 +1,24 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library'
-import { createSignal } from 'solid-js'
+import { createSignal, Show } from 'solid-js'
 import { afterEach, expect, test, vi } from 'vitest'
 import Resizer from './Resizer'
 
 afterEach(cleanup)
 
-const setup = (grows: 'right' | 'left' = 'right') => {
+const setup = (grows: 'right' | 'left' = 'right', start = 260) => {
   const onChange = vi.fn(), onCommit = vi.fn(), onReset = vi.fn()
-  const [value, setValue] = createSignal(260)
+  const [value, setValue] = createSignal(start)
+  const [shown, setShown] = createSignal(true)
   render(() => (
-    <Resizer label="Sidebar width" value={value()} min={180} max={480} text={`${value()} px`} grows={grows}
-      onChange={(px) => { onChange(px); setValue(px) }} onCommit={onCommit} onReset={onReset} />
+    <Show when={shown()}><Resizer label="Sidebar width" value={value()} min={180} max={480} text={`${value()} px`} grows={grows}
+      onChange={(px) => { onChange(px); setValue(px) }} onCommit={onCommit} onReset={onReset} /></Show>
   ))
   const el = screen.getByRole('separator', { name: 'Sidebar width' })
   const down = () => fireEvent.pointerDown(el, { pointerId: 1, clientX: 300, buttons: 1 })
   const move = (clientX: number, buttons = 1) => fireEvent.pointerMove(el, { pointerId: 1, clientX, buttons })
   const up = () => fireEvent.pointerUp(el, { pointerId: 1 })
-  return { el, down, move, up, onChange, onCommit, onReset }
+  return { el, setShown, down, move, up, onChange, onCommit, onReset }
 }
 
 test('is a named separator', () => {
@@ -90,4 +91,59 @@ test('double-click and Enter reset', () => {
   fireEvent.dblClick(el)
   fireEvent.keyDown(el, { key: 'Enter' })
   expect(onReset).toHaveBeenCalledTimes(2)
+})
+
+test('at a limit nothing moves and nothing is saved', () => {
+  const { el, down, move, up, onChange, onCommit } = setup('right', 480)
+  down()
+  move(360)
+  move(300)
+  up()
+  fireEvent.keyDown(el, { key: 'ArrowRight' })
+  fireEvent.keyUp(el, { key: 'ArrowRight' })
+  expect(onChange).not.toHaveBeenCalled()
+  expect(onCommit).not.toHaveBeenCalled()
+})
+
+test('a drag back to where it began keeps its last step', () => {
+  const { down, move, up, onChange, onCommit } = setup()
+  down()
+  move(340)
+  move(300)
+  up()
+  expect(onChange.mock.calls).toEqual([[300], [260]])
+  expect(onCommit).toHaveBeenCalledTimes(1)
+})
+
+test('a drag cut off by the handle going away is saved', () => {
+  const { setShown, down, move, onCommit } = setup()
+  down()
+  move(340)
+  setShown(false)
+  expect(onCommit).toHaveBeenCalledTimes(1)
+})
+
+test('only the pointer that began the drag moves or ends it', () => {
+  const { el, down, move, up, onChange, onCommit } = setup()
+  down()
+  move(340)
+  // jsdom only captures pointer 1; a second one must not get that far.
+  fireEvent.pointerDown(el, { pointerId: 2, clientX: 900, buttons: 1 })
+  fireEvent.pointerMove(el, { pointerId: 2, clientX: 950, buttons: 1 })
+  for (const end of ['pointerUp', 'pointerCancel', 'lostPointerCapture'] as const) fireEvent[end](el, { pointerId: 2 })
+  expect(onCommit).not.toHaveBeenCalled()
+  move(350)
+  up()
+  expect(onChange.mock.calls).toEqual([[300], [310]])
+  expect(onCommit).toHaveBeenCalledTimes(1)
+})
+
+test('a key released during a drag leaves it going; a held Enter resets once', () => {
+  const { el, down, move, onChange, onReset } = setup()
+  down()
+  fireEvent.keyUp(el, { key: 'Shift' })
+  move(340)
+  expect(onChange).toHaveBeenCalledTimes(1)
+  fireEvent.keyDown(el, { key: 'Enter', repeat: true })
+  expect(onReset).not.toHaveBeenCalled()
 })

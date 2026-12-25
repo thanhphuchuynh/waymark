@@ -8,7 +8,8 @@ const RAIL = 44
 const PANE = 320
 const MIN = 180
 
-/** `asked` is the panel last asked for: when there isn't room for both, the other one gives way. */
+/** `asked` is the panel last asked for: when there isn't room for both, the other one gives way.
+ *  `sidebarMax` and `infoMax` hold only when `asked` is that panel (unset counts as the sidebar). */
 export function fitLayout(width: number, l: Layout, panes: 1 | 2, asked?: Panel): Fit {
   const room = width - RAIL - PANE * panes
   const fit = { sidebar: l.sidebarHidden ? null : l.sidebarWidth, info: l.infoHidden ? null : l.infoWidth }
