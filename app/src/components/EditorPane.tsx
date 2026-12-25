@@ -9,6 +9,7 @@ import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
 import { api, type NoteMeta } from '../api'
+import { editorLook, tabKeys } from '../lib/editorKeys'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
 import { settings } from '../lib/settings'
@@ -36,7 +37,7 @@ const FORMATS: { kind: FormatKind; glyph: string; label: string; weight?: number
 ]
 
 const highlight = HighlightStyle.define([
-  { tag: t.heading, color: '#F2A93B', fontWeight: '600' },
+  { tag: t.heading, color: 'var(--accent)', fontWeight: '600' },
   { tag: [t.monospace], color: '#5FC4A6' },
   { tag: [t.link, t.url], color: '#7AA7FF' },
   { tag: [t.processingInstruction, t.meta, t.contentSeparator, t.quote], color: '#7A7E85' },
@@ -49,8 +50,8 @@ const highlight = HighlightStyle.define([
 ])
 
 const theme = EditorView.theme({
-  '&': { height: '100%', backgroundColor: 'var(--bg-pane)', color: 'var(--text-2)', fontSize: '13px' },
-  '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '22px', padding: '4px 0 24px' },
+  '&': { height: '100%', backgroundColor: 'var(--bg-pane)', color: 'var(--text-2)' },
+  '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.7', padding: '4px 0 24px' },
   '.cm-content': { caretColor: 'var(--accent)' },
   '.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
   '.cm-gutters': { backgroundColor: 'var(--bg-pane)', color: 'var(--dim)', border: 'none' },
@@ -90,11 +91,16 @@ export default function EditorPane(props: {
   let disposed = false
   const vimSlot = new Compartment()
   const chipSlot = new Compartment()
+  const lookSlot = new Compartment()
   const [text, setText] = createSignal('')
   const [locked, setLocked] = createSignal(false)
   const [shownId, setShownId] = createSignal('') // the note `text` belongs to
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
   const vimOn = createMemo(() => settings().editor.vim)
+  // Made again only for a change of the editor's settings: each new theme adds its rules to the page for good.
+  const editorSettings = createMemo(() => settings().editor)
+  const look = createMemo(() => editorLook(editorSettings()))
+  const typing = () => !vimOn() || !!(view && getCM(view)?.state.vim?.insertMode)
   // Set only when a note loads, so a late save never overwrites what is being typed.
   const [titleDraft, setTitleDraft] = createSignal('')
 
@@ -145,10 +151,12 @@ export default function EditorPane(props: {
       vimSlot.of(vimOn() ? vim() : []),
       basicSetup,
       // Before markdown(), whose own ↩ has the same precedence.
-      tableEditing(() => !vimOn() || !!(view && getCM(view)?.state.vim?.insertMode)),
+      tableEditing(typing),
+      tabKeys(typing),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(highlight),
       theme,
+      lookSlot.of(look()),
       chipSlot.of(props.template ? placeholderChips : []),
       EditorView.lineWrapping,
       autocompletion({ override: [wikiSource] }),
@@ -254,6 +262,7 @@ export default function EditorPane(props: {
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
   createEffect(on(vimOn, (v) => { view?.dispatch({ effects: vimSlot.reconfigure(v ? vim() : []) }); attachVim() }, { defer: true }))
+  createEffect(on(look, (l) => view?.dispatch({ effects: lookSlot.reconfigure(l) }), { defer: true }))
   createEffect(on(() => props.template, (t) => view?.dispatch({ effects: chipSlot.reconfigure(t ? placeholderChips : []) }), { defer: true }))
   onCleanup(() => {
     disposed = true
