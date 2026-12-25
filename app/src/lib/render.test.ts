@@ -134,3 +134,41 @@ test('other fences, unclosed diagrams and dollars in code stay as they were', ()
   renderMarkdown('````mermaid\npie\n```', none)
   expect(renderMarkdown('`$x$`', none)).toBe('<p><code>$x$</code></p>\n')
 })
+
+test.each([
+  ['an = line', '$$\na\n=\nb\n$$'],
+  ['a --- line', '$$\na\n---\nb\n$$'],
+])('a formula block right under text stays one with %s, also in a list and a quote', (_, block) => {
+  const tex = block.slice(3, -3)
+  for (const prefix of ['', '- ', '> ']) {
+    const indent = prefix === '- ' ? '  ' : prefix
+    const src = prefix + ['Thus:', ...block.split('\n')].join(`\n${indent}`)
+    expect(formulas(src, 'div'), src).toEqual([tex])
+    expect(page(renderMarkdown(src)).querySelector('h1, h2'), src).toBeNull()
+  }
+})
+
+test('an underline above a formula block, or under an unclosed one, is still a heading', () => {
+  expect(page(renderMarkdown('Title\n===\n$$x$$')).querySelector('h1')!.textContent).toBe('Title')
+  expect(page(renderMarkdown('Title\n---\n$$\nx\n$$')).querySelector('h2')!.textContent).toBe('Title')
+  expect(page(renderMarkdown('Title\n$$\n===')).querySelector('h1')).toBeTruthy()
+})
+
+test('emphasis around a whole formula stays, one whose marks it crosses is dropped', () => {
+  expect(page(renderMarkdown('_Let $x_{ij}$ be._')).querySelector('em .math')).toBeTruthy()
+  expect(page(renderMarkdown('_a $b_ c$')).querySelector('em')).toBeNull()
+})
+
+test('a dollar after a letter outside the basic plane opens no formula', () => {
+  for (const src of ['𝒳$a$', '𠀀$a$']) expect(formulas(src, 'span'), src).toEqual([])
+})
+
+test('a diagram mark written by hand in a paragraph leaves the paragraph', () => {
+  const html = renderMarkdown('keep <code data-diagram="">x</code> this', () => ({ svg: '<svg/>', width: 1, height: 1 }))
+  expect(page(html).textContent).toContain('keep x this')
+})
+
+test("a broken block's message is under its box, not inside it", () => {
+  const body = page(renderMarkdown('$$x$$', () => ({ error: 'nope' })))
+  expect(body.querySelector('.math-error + .draw-error')!.textContent).toBe('nope')
+})

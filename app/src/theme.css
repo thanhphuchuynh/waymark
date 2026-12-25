@@ -43,7 +43,7 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .preview .math-tall { max-height: 20em; overflow: hidden; vertical-align: bottom; }
 .preview .math-block { max-height: 40em; overflow: auto; position: relative; }
 .preview .math-block .katex-display { padding: 4px 0; }
-.preview .math-error code { color: #ff453a; }
+.preview .math-inline.math-error code { color: #ff453a; }
 .preview .draw-error { color: #ff453a; font-size: 12px; margin: -0.5em 0 1em; }
 .preview input[type='checkbox'] { accent-color: var(--accent); }
 .preview li:has(> input[type='checkbox']) { list-style: none; margin-left: -20px; }
