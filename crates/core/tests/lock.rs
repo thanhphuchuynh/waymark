@@ -1410,3 +1410,65 @@ fn waiting_entries_under_the_old_key_are_sealed_again() {
         b"waiting"
     );
 }
+
+/// Every note's row with its search text; `fts` numbers are not part of what a rebuild keeps.
+fn index_rows(path: &Path) -> Vec<(String, String, String, String)> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT n.id, n.meta_json, n.snippet, f.body FROM notes n
+             JOIN notes_fts f ON f.rowid = n.fts AND f.id = n.id ORDER BY n.id",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_lock_cut_short_in_the_index_leaves_no_row_naming_a_gone_search_row() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // As the app killed before the locked row is written.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER killed BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'killed'); END;",
+        )
+        .unwrap();
+    v.lock_note(&id).unwrap();
+    let gone: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM notes n WHERE n.id IS NOT
+             (SELECT id FROM notes_fts WHERE rowid = n.fts)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone, 0);
+}
+
+#[test]
+fn a_rebuild_gives_the_same_rows() {
+    let (dir, mut v, _) = locked_note();
+    for body in ["one", "two [[Plans]]"] {
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins(body)).unwrap();
+    }
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    let before = index_rows(&path);
+    assert_eq!(before.len(), 3);
+    drop(v);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+    }
+    let _v = Vault::open(dir.path()).unwrap();
+    assert_eq!(index_rows(&path), before);
+}

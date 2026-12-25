@@ -160,6 +160,8 @@ impl Vault {
 
     fn rebuild_index(&mut self, ids: &[String]) -> Result<()> {
         self.index.clear()?;
+        // First: each one scans the search table, which is still nearly empty.
+        self.index_locked_notes()?;
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
             match self
@@ -171,7 +173,7 @@ impl Vault {
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
-        self.index_locked_notes()
+        Ok(())
     }
 
     /// Rewrites every locked note's row from its record. A row that still held a note's text
@@ -193,6 +195,9 @@ impl Vault {
         if self.index.row_locked(id)? != Some(true) {
             // What is replaced held the note's text, a search row without a note row included.
             self.index.mark_scrub()?;
+            // The note row goes with its search row: left behind by a kill here, it would name
+            // a number another note can take.
+            self.index.remove(id)?;
             self.index.remove_search_rows(id)?;
         }
         let meta = NoteMeta {
