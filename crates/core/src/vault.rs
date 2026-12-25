@@ -1087,7 +1087,7 @@ impl Vault {
         )?;
         for s in &trash {
             self.workspace.purge(&s.meta.id);
-            self.workspace.remove_locked(&s.meta.id);
+            self.workspace.remove_locked(&s.meta.id, None);
         }
         self.save_workspace()?;
         for s in &trash {
@@ -1099,7 +1099,7 @@ impl Vault {
     /// Deletes the note's files, row and record here.
     pub(crate) fn purge_local(&mut self, id: &str) -> Result<()> {
         if self.workspace.is_locked(id) {
-            self.workspace.remove_locked(id);
+            self.workspace.remove_locked(id, None);
             self.save_workspace()?;
         }
         self.store.delete_note(id)?;
@@ -1187,11 +1187,12 @@ impl Vault {
     /// Trashed while Personal, in a Personal notebook, or one that isn't there (deleted, not synced yet): unknown
     /// counts as Personal. Unfiled notes aren't.
     pub(crate) fn is_private(&self, meta: &NoteMeta) -> bool {
-        (meta.trashed && meta.personal_trash)
-            || meta
-                .notebook_id
-                .as_deref()
-                .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
+        (meta.trashed && meta.personal_trash) || self.is_private_book(meta.notebook_id.as_deref())
+    }
+
+    /// See `is_private`.
+    pub(crate) fn is_private_book(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
     }
 
     /// Tags that are on notes hidden from agents and on no other, trashed ones included.

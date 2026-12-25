@@ -5,11 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::json::MapOp;
+use loro::{
+    ContainerID, ContainerTrait, ExportMode, Frontiers, ID, JsonOpContent, LoroDoc, LoroValue,
+    VersionVector,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
+use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{Waits, locked_aad, pending_aad, read_workspace};
 use crate::{
@@ -296,6 +301,54 @@ impl Vault {
 
 fn file_name(seq: u64) -> String {
     format!("{seq:012}.bin")
+}
+
+/// A map, a key in it, and the value.
+type Field = (ContainerID, String, LoroValue);
+
+/// One write into a map of a document. `Null`: the key was deleted.
+struct Write {
+    map: ContainerID,
+    key: String,
+    value: LoroValue,
+    id: ID,
+    /// Loro keeps the highest.
+    at: (u32, u64),
+    /// What it was made knowing.
+    known: Frontiers,
+    change: ID,
+}
+
+/// All writes into maps since `from`.
+fn writes(doc: &LoroDoc, from: &VersionVector) -> Result<Vec<Write>> {
+    let new = doc
+        .export_json_updates_without_peer_compression(from, &doc.oplog_vv())
+        .map_err(loro_err)?;
+    let mut out = vec![];
+    for change in new.changes {
+        let (id, deps) = (change.id, change.deps);
+        for (i, op) in change.ops.into_iter().enumerate() {
+            let (key, value) = match op.content {
+                JsonOpContent::Map(MapOp::Insert { key, value }) => (key, value),
+                JsonOpContent::Map(MapOp::Delete { key }) => (key, LoroValue::Null),
+                _ => continue,
+            };
+            let known = match i {
+                0 => deps.clone(),
+                _ => vec![ID::new(id.peer, op.counter - 1)],
+            };
+            out.push(Write {
+                map: op.container,
+                key,
+                value,
+                id: ID::new(id.peer, op.counter),
+                at: (change.lamport + (op.counter - id.counter) as u32, id.peer),
+                known: known.into(),
+                change: id,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Change-file body: repeated `[u32 key len][key][u32 len][Loro updates]`.
@@ -1013,10 +1066,24 @@ impl Vault {
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
             let before = self.workspace.doc().oplog_vv();
-            import(self.workspace.doc(), bytes)?;
+            let records = self.workspace.records();
+            let mut back = self.import_fields(self.workspace.doc(), bytes)?;
+            // Always: what is noted for a removed record has to follow what still changes in it.
+            for record in self.workspace.locked_twice() {
+                let fields = self.under_copies(self.workspace.doc(), &record)?;
+                // It knows a move from a copy.
+                back.retain(|(m, k, _)| !fields.iter().any(|(map, key, _)| map == m && key == k));
+                back.extend(fields);
+            }
+            for (record, k, value) in back {
+                self.workspace.put_back(&record, &k, value)?;
+            }
+            self.workspace.doc().commit();
             state.received(k, bytes);
             if self.workspace.doc().oplog_vv() != before {
-                if let Err(e) = self.save_workspace() {
+                // The records first: cut off in between, this is read again and they still differ.
+                let carried = self.carry_changed(&records);
+                if let Err(e) = carried.and_then(|()| self.save_workspace()) {
                     self.workspace = read_workspace(&self.store)?; // see `save_received`
                     return Err(e);
                 }
@@ -1070,6 +1137,122 @@ impl Vault {
         Ok(waits)
     }
 
+    /// `carry` for the notes whose record isn't what it was `before`.
+    fn carry_changed(&mut self, before: &HashMap<String, [LoroValue; 3]>) -> Result<()> {
+        for (id, record) in self.workspace.records() {
+            if before.get(&id) == Some(&record) || self.workspace.is_purged(&id) {
+                continue;
+            }
+            let locked = self.workspace.is_locked(&id);
+            // A plain note that isn't here yet gets it when it comes. (One still open from when it
+            // was locked isn't here as a plain one.)
+            let here = locked || self.store.read_note(&id).is_ok();
+            if here && self.doc(&id).is_ok() && self.carry(&id) && !locked {
+                self.save_received(&id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `import`, for a document with notes' metadata. Of two changes made at once Loro keeps one,
+    /// and a private note must not come out by that. Returns the notebooks to write again, with the
+    /// map they are in.
+    fn import_fields(&self, doc: &LoroDoc, updates: &[u8]) -> Result<Vec<Field>> {
+        let (before, heads) = (doc.oplog_vv(), doc.oplog_frontiers());
+        import(doc, updates)?;
+        let now = doc.oplog_frontiers();
+        if doc.oplog_vv() == before || !heads.iter().any(|h| now.contains(&h)) {
+            return Ok(vec![]); // the usual case: nothing new, or made knowing all that is here
+        }
+        // The last move of each note among the new ones, by the map it is in.
+        let mut moves: HashMap<ContainerID, Write> = HashMap::new();
+        for w in writes(doc, &before)? {
+            if w.key == "notebook_id" && moves.get(&w.map).is_none_or(|m| m.at < w.at) {
+                moves.insert(w.map.clone(), w);
+            }
+        }
+        let mut back = vec![];
+        for (id, w) in moves {
+            let place = |doc: &LoroDoc| {
+                let nb = doc.try_get_map(id.clone())?.get("notebook_id")?;
+                nb.into_value().ok()
+            };
+            let at = |known: &Frontiers| doc.fork_at(known).map_err(loro_err).map(|d| place(&d));
+            if place(doc).is_some_and(|nb| self.is_private_place(&nb)) {
+                continue;
+            }
+            if self.is_private_place(&w.value) {
+                back.push((id, w.key, w.value)); // what is here won, and that can't have known
+            } else if let Some(had) = at(&heads)?.filter(|nb| self.is_private_place(nb))
+                && at(&w.known)?.as_ref() != Some(&had)
+            {
+                back.push((id, w.key, had));
+            }
+        }
+        Ok(back)
+    }
+
+    fn is_private_place(&self, notebook: &LoroValue) -> bool {
+        self.is_private_book(as_str(notebook).as_deref())
+    }
+
+    /// Devices that lock a note at once share its record, and each copies the metadata into it. Such
+    /// a copy is no change, but Loro can keep it over one that was made under the other lock. The
+    /// fields as they should be: the last change that no later change or lock knew of, for the
+    /// notebook a Personal one first.
+    fn under_copies(&self, doc: &LoroDoc, record: &MetaFields) -> Result<Vec<Field>> {
+        // ponytail: reads the workspace's whole history, for each such note until it is locked anew.
+        // They are rare. If not: only since the first of the locks.
+        let mut all = writes(doc, &VersionVector::default())?;
+        all.retain(|w| w.map == record.meta.id());
+        let mut copying = None; // the change a lock is made in, from its `gen` to its `base:`
+        let (mut locks, mut changes) = (vec![], vec![]);
+        for w in all {
+            if w.key == "gen" {
+                copying = Some(w.change);
+                locks.push(w);
+            } else if w.key.starts_with("base:") && w.value != LoroValue::Null {
+                copying = None;
+            } else if copying != Some(w.change)
+                && w.key != "updated_at"
+                && META_KEYS.contains(&w.key.as_str())
+            {
+                changes.push(w);
+            }
+        }
+        let vv = |w: &Write| doc.frontiers_to_vv(&w.known).unwrap_or_default();
+        let known: Vec<_> = (locks.iter().map(|w| (None, vv(w))))
+            .chain(changes.iter().map(|w| (Some(&w.key), vv(w))))
+            .collect();
+        let mut last: HashMap<&str, (_, &Write)> = HashMap::new();
+        for w in &changes {
+            let of = |k: &Option<&String>| k.is_none_or(|k| *k == w.key);
+            if known.iter().any(|(k, vv)| of(k) && vv.includes_id(w.id)) {
+                continue;
+            }
+            let rank = (
+                w.key == "notebook_id" && self.is_private_place(&w.value),
+                w.at,
+            );
+            if last.get(w.key.as_str()).is_none_or(|(r, _)| *r < rank) {
+                last.insert(&w.key, (rank, w));
+            }
+        }
+        let field = |(_, w): (_, &Write)| (w.map.clone(), w.key.clone(), w.value.clone());
+        Ok(last.into_values().map(field).collect())
+    }
+
+    /// `import` for the note's own document. True if it changed more than the updates did.
+    fn import_note(&self, doc: &NoteDoc, updates: &[u8]) -> Result<bool> {
+        let back = self.import_fields(doc.doc(), updates)?;
+        for (meta, k, value) in &back {
+            let meta = doc.doc().get_map(meta.clone());
+            meta.insert(k, value.clone()).map_err(loro_err)?;
+        }
+        doc.doc().commit();
+        Ok(!back.is_empty())
+    }
+
     /// Deletes here what was deleted for good, here or elsewhere.
     fn purge_deleted(&mut self) -> Result<()> {
         for id in self.workspace.purged() {
@@ -1085,6 +1268,7 @@ impl Vault {
     /// already there, and take the file as read with nothing on disk. No typing goes with it:
     /// a round starts with a `flush` that worked, and holds the vault until it ends.
     fn save_received(&mut self, id: &str) -> Result<()> {
+        self.carry(id);
         let saved = self.save(id);
         if saved.is_err() {
             self.notes.remove(id);
@@ -1097,9 +1281,9 @@ impl Vault {
         let changed = match self.doc(id) {
             Ok(doc) => {
                 let before = doc.doc().oplog_vv();
-                import(doc.doc(), bytes)?;
+                self.import_note(&self.notes[id], bytes)?;
                 // False: already had all of it (e.g. from a snapshot), so nothing to write.
-                doc.doc().oplog_vv() != before
+                self.notes[id].doc().oplog_vv() != before
             }
             Err(Error::NotFound(_)) => {
                 let doc = NoteDoc::from_updates(bytes)?;
@@ -1158,14 +1342,18 @@ impl Vault {
         if matches!(self.doc(id), Err(Error::NotFound(_))) {
             self.notes.insert(id.to_string(), NoteDoc::empty()); // first seen here
         }
-        let doc = self.doc(id)?;
-        let before = doc.doc().oplog_vv();
-        import(doc.doc(), updates)?;
-        if doc.doc().oplog_vv() == before {
+        let before = self.doc(id)?.doc().oplog_vv();
+        if self.import_note(&self.notes[id], updates)? {
+            self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
+        }
+        if self.notes[id].doc().oplog_vv() == before {
             if before.is_empty() {
                 self.notes.remove(id); // it all waits: the note still isn't here
             }
-            return Ok(false);
+            // Cut off after the note and before its record, the last round left this undone.
+            if !self.carry(id) {
+                return Ok(false);
+            }
         }
         self.save_received(id)?;
         Ok(true)
@@ -1241,10 +1429,9 @@ impl Vault {
 
     /// Imports `updates` into the plain note and saves it; it goes out next round.
     fn merge_plain(&mut self, id: &str, updates: &[u8]) -> Result<()> {
-        let doc = self.doc(id)?;
-        let before = doc.doc().oplog_vv();
-        import(doc.doc(), updates)?;
-        if doc.doc().oplog_vv() != before {
+        let before = self.doc(id)?.doc().oplog_vv();
+        self.import_note(&self.notes[id], updates)?;
+        if self.notes[id].doc().oplog_vv() != before {
             self.save_received(id)?;
         }
         Ok(())
@@ -1328,7 +1515,7 @@ impl Vault {
             }
         }
         for part in merged.iter().map(|(_, u)| u.as_slice()).chain([updates]) {
-            import(doc.doc(), part)?;
+            self.import_note(&doc, part)?;
         }
         let waits = !landed(doc.doc(), updates);
         if waits {
@@ -1372,6 +1559,17 @@ impl Vault {
                     self.save(&id)?;
                 }
             } else {
+                // What this device changed before it knew of the lock is in here, and it may be the
+                // only one to have both without the lock key.
+                if let Ok(doc) = NoteDoc::from_snapshot(&plain) {
+                    self.notes.insert(id.clone(), doc);
+                    let carried = self.carry(&id);
+                    self.notes.remove(&id);
+                    if carried {
+                        self.save_workspace()?;
+                        self.index_locked(&id)?;
+                    }
+                }
                 self.keep_plain(&id, &plain, key)?;
                 self.store.delete_note(&id)?;
             }
@@ -1436,9 +1634,8 @@ impl Vault {
             }
             let new = matches!(self.doc(&id), Err(Error::NotFound(_)));
             let empty = NoteDoc::empty();
-            let doc = if new { &empty } else { &*self.doc(&id)? };
             for (_, _, u) in &parts {
-                import(doc.doc(), u)?;
+                self.import_note(if new { &empty } else { &self.notes[&id] }, u)?;
             }
             // Together they can be all of a plain note. If not, they wait for the rest.
             if new && (locked || empty.meta().id == id) {
@@ -1448,6 +1645,7 @@ impl Vault {
                 (parts.into_iter()).partition(|(_, _, u)| self.has(&id, u));
             if !merged.is_empty() {
                 self.index.mark_unsent(&id)?; // before the entries go: they may hold typing from here
+                self.carry(&id);
                 self.save(&id)?;
                 for (_, path, _) in merged {
                     let _ = fs::remove_file(path); // merged; a leftover merges again

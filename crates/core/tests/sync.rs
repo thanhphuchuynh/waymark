@@ -3329,3 +3329,634 @@ fn what_landed_is_saved_even_if_the_rest_cannot_be_kept() {
     t.reopen(PHONE);
     assert_eq!(t.body(PHONE), "one x");
 }
+
+/// `Three` with the note in the notebook "Home", beside "Work" and "Diary", a Personal one.
+struct Books {
+    t: Three,
+    work: String,
+    diary: String,
+}
+impl Books {
+    fn new(locked: bool) -> Books {
+        let mut t = Three::new(locked);
+        let book = |t: &mut Three, name| t.v[MAC].create_notebook(name, None).unwrap();
+        let [home, work, diary] = ["Home", "Work", "Diary"].map(|n| book(&mut t, n));
+        t.v[MAC].set_notebook_personal(&diary, true).unwrap();
+        t.move_to(MAC, &home);
+        for _ in 0..2 {
+            t.all();
+        }
+        t.v.clear();
+        Books { t, work, diary }
+    }
+}
+/// Every order for three devices to sync in.
+const ORDERS: [[usize; 3]; 6] = [
+    [MAC, PAD, PHONE],
+    [MAC, PHONE, PAD],
+    [PAD, MAC, PHONE],
+    [PAD, PHONE, MAC],
+    [PHONE, MAC, PAD],
+    [PHONE, PAD, MAC],
+];
+impl Three {
+    fn move_to(&mut self, i: usize, book: &str) {
+        let to = MetaPatch {
+            notebook_id: Some(Some(book.into())),
+            ..Default::default()
+        };
+        self.patch(i, &to);
+    }
+    fn patch(&mut self, i: usize, patch: &MetaPatch) {
+        // The clock decides between two devices' changes: never the same ms.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let id = self.id.clone();
+        self.v[i].update_meta(&id, patch).unwrap();
+    }
+    /// Everything about a note but its text and Trash, changed by one device.
+    fn change_all(&mut self, i: usize, book: &str) {
+        let id = self.id.clone();
+        self.patch(
+            i,
+            &MetaPatch {
+                notebook_id: Some(Some(book.into())),
+                tags: Some(vec!["later".into()]),
+                status: Some(Some(Status::Active)),
+                pinned: Some(true),
+            },
+        );
+        let v = &mut self.v[i];
+        v.set_title(&id, "Renamed").unwrap();
+        v.set_due(&id, Some("2031-05-01"), Some(true)).unwrap();
+    }
+    /// The note in the device's list.
+    fn listed(&self, i: usize) -> NoteMeta {
+        [false, true]
+            .iter()
+            .flat_map(|trashed| {
+                let f = NoteFilter {
+                    trashed: *trashed,
+                    ..Default::default()
+                };
+                self.v[i].list_notes(&f).unwrap()
+            })
+            .find(|s| s.meta.id == self.id)
+            .unwrap()
+            .meta
+    }
+    /// All three show the same, whether from the list or the note. Then nothing more is sent.
+    fn settled(&mut self, case: &str) -> NoteMeta {
+        for _ in 0..2 {
+            self.all();
+        }
+        let id = self.id.clone();
+        let shown = self.listed(MAC);
+        for i in [PAD, PHONE, MAC] {
+            assert_eq!(self.listed(i), shown, "{case}: device {i}");
+            if let Ok((meta, _)) = self.v[i].note(&id) {
+                assert_eq!(meta, shown, "{case}: device {i}, the note");
+            }
+        }
+        for i in [MAC, PAD, PHONE] {
+            assert_eq!(self.sync(i).sent, 0, "{case}: device {i} goes on sending");
+        }
+        shown
+    }
+    /// What `change_all` does shows.
+    fn changed(&mut self, book: &str, case: &str) -> NoteMeta {
+        let m = self.settled(case);
+        assert_eq!(m.notebook_id.as_deref(), Some(book), "{case}");
+        assert_eq!((m.status, m.pinned), (Some(Status::Active), true), "{case}");
+        assert_eq!(m.due.as_deref(), Some("2031-05-01"), "{case}");
+        assert!(m.reminder.is_some(), "{case}");
+        m
+    }
+}
+
+/// The Mac removes the lock. The iPad, not knowing, changes everything in the locked note's
+/// record, or trashes the note.
+#[test]
+fn changes_beside_a_removed_lock_are_kept() {
+    let base = Books::new(true);
+    for order in ORDERS {
+        for keys in [true, false] {
+            let case = format!("{order:?}, keys held: {keys}");
+            let mut t = base.t.copy(keys);
+            let id = t.id.clone();
+            if !keys {
+                t.unlock(MAC);
+            }
+            t.change_all(PAD, &base.diary);
+            t.v[MAC].remove_lock(&id).unwrap();
+            for i in order {
+                t.sync(i);
+            }
+            let m = t.changed(&base.diary, &case);
+            assert_eq!((m.title.as_str(), m.locked), ("Renamed", false), "{case}");
+            assert_eq!(m.tags, ["later"], "{case}");
+            assert_eq!(t.v[PHONE].search("renamed").unwrap().len(), 1, "{case}");
+            // The person has the last word.
+            t.v[PHONE].set_title(&id, "Plans").unwrap();
+            t.move_to(PHONE, &base.work);
+            let m = t.settled(&case);
+            assert_eq!(m.title, "Plans", "{case}");
+            assert_eq!(m.notebook_id.as_ref(), Some(&base.work), "{case}");
+        }
+        let mut t = base.t.copy(true);
+        let id = t.id.clone();
+        t.v[PAD].trash_note(&id).unwrap();
+        t.v[MAC].remove_lock(&id).unwrap();
+        for i in order {
+            t.sync(i);
+        }
+        assert!(t.settled(&format!("{order:?}, Trash")).trashed);
+    }
+}
+
+/// The Mac locks the note. The iPad, not knowing, changes everything in the plain note. The new
+/// title and tags were never in the record: they stay sealed until the lock goes.
+#[test]
+fn changes_beside_a_new_lock_are_kept() {
+    let base = Books::new(false);
+    for order in ORDERS {
+        for keys in [true, false] {
+            let case = format!("{order:?}, keys held: {keys}");
+            let mut t = base.t.copy(true);
+            let id = t.id.clone();
+            t.change_all(PAD, &base.diary);
+            t.v[MAC].lock_note(&id).unwrap();
+            if !keys {
+                for v in &mut t.v {
+                    v.lock_now().unwrap();
+                }
+            }
+            for i in order {
+                t.sync(i);
+            }
+            // Now all know of the lock, or will before they send again: nothing goes out plain.
+            let root = t.dirs[3].path().to_path_buf();
+            let before = all_files(&root);
+            let m = t.changed(&base.diary, &case);
+            assert_eq!((m.title.as_str(), m.locked), ("Plans", true), "{case}");
+            for f in all_files(&root).iter().filter(|f| !before.contains(f)) {
+                let rel = f.strip_prefix(&root).unwrap().to_str().unwrap();
+                if rel.starts_with("devices/") && !rel.ends_with("state") {
+                    let sent = entries(&t.key, &root, rel);
+                    assert!(
+                        !sent.iter().any(|(k, _)| k.starts_with("note:")),
+                        "{case}: {rel}"
+                    );
+                }
+            }
+            assert_eq!(m.tags, [""; 0], "{case}");
+            for i in [MAC, PAD, PHONE] {
+                let bytes = std::fs::read(t.data(i).join("workspace.loro")).unwrap();
+                let doc = loro::LoroDoc::from_snapshot(&bytes).unwrap();
+                let all = doc.export_json_updates(&Default::default(), &doc.oplog_vv());
+                for op in all.unwrap().changes.iter().flat_map(|c| &c.ops) {
+                    let op = format!("{op:?}");
+                    // A tag's color is kept by its name, for every note.
+                    let shows = op.contains("Renamed") || op.contains("later");
+                    assert!(!shows || op.contains("Root(\"tags\""), "{case}: {op}");
+                }
+                let index = Store::open(t.data(i)).unwrap().index_path();
+                for ext in ["", "-wal"] {
+                    let file = format!("{}{ext}", index.display());
+                    let bytes = std::fs::read(file).unwrap_or_default();
+                    let found = bytes.windows(7).any(|w| w == b"Renamed");
+                    assert!(!found, "{case}: index{ext} of {i}");
+                }
+            }
+            for i in [MAC, PAD, PHONE] {
+                t.unlock(i);
+            }
+            t.v[PHONE].remove_lock(&id).unwrap();
+            t.sync(PHONE);
+            let m = t.changed(&base.diary, &case);
+            assert_eq!((m.title.as_str(), m.locked), ("Renamed", false), "{case}");
+            assert_eq!(m.tags, ["later"], "{case}");
+        }
+        let mut t = base.t.copy(true);
+        let id = t.id.clone();
+        t.v[PAD].trash_note(&id).unwrap();
+        t.v[MAC].lock_note(&id).unwrap();
+        for i in order {
+            t.sync(i);
+        }
+        assert!(t.settled(&format!("{order:?}, Trash")).trashed);
+    }
+}
+
+/// The device that made the change, or the one that locked, isn't there anymore.
+#[test]
+fn a_change_beside_a_lock_needs_no_certain_device() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for (gone, rest) in [(MAC, [PAD, PHONE]), (PAD, [MAC, PHONE])] {
+            for first in [MAC, PAD] {
+                let case = format!("locked before: {locked}, {gone} is gone, {first} first");
+                let mut t = base.t.copy(true);
+                let id = t.id.clone();
+                t.change_all(PAD, &base.diary);
+                match locked {
+                    true => t.v[MAC].remove_lock(&id).unwrap(),
+                    false => t.v[MAC].lock_note(&id).unwrap(),
+                };
+                for i in [first, MAC + PAD - first] {
+                    // It leaves without having read what the other did.
+                    let late = t.without(MAC + PAD - i, i);
+                    t.v[i].sync(&late, &t.key, "device").unwrap();
+                }
+                for i in [rest, rest, rest].concat() {
+                    t.sync(i);
+                }
+                for i in rest {
+                    let m = t.listed(i);
+                    assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}: {i}");
+                    assert!(m.pinned && m.due.is_some(), "{case}: {i}");
+                    let title = if locked { "Renamed" } else { "Plans" };
+                    assert_eq!(
+                        (m.title.as_str(), m.locked),
+                        (title, !locked),
+                        "{case}: {i}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Both devices move the note, one of them to a Personal notebook. A plain place never wins,
+/// whoever was later, until someone who sees the note there moves it out.
+#[test]
+fn a_race_never_takes_a_note_out_of_personal() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        // The phone reads one side, then the other. More orders are slow, and the same to the rule.
+        for order in [[MAC, PHONE, PAD], [PAD, PHONE, MAC]] {
+            for (pad, mac) in [(&base.diary, &base.work), (&base.work, &base.diary)] {
+                // The Mac moves it before its Lock or Remove Lock, after, or between both.
+                for how in ["before", "after", "between"] {
+                    for pad_first in [true, false] {
+                        let case = format!(
+                            "locked before: {locked}, {order:?}, the Mac moves it {how}, \
+                             to Personal: {}, the iPad first: {pad_first}",
+                            mac == &base.diary
+                        );
+                        let mut t = base.t.copy(true);
+                        let id = t.id.clone();
+                        if pad_first {
+                            t.move_to(PAD, pad);
+                        }
+                        if how == "before" {
+                            t.move_to(MAC, mac);
+                        }
+                        let turn = |t: &mut Three, lock: bool| match lock {
+                            true => t.v[MAC].lock_note(&id).unwrap(),
+                            false => t.v[MAC].remove_lock(&id).unwrap(),
+                        };
+                        turn(&mut t, !locked);
+                        if how != "before" {
+                            t.move_to(MAC, mac);
+                        }
+                        if how == "between" {
+                            turn(&mut t, locked);
+                        }
+                        if !pad_first {
+                            t.move_to(PAD, pad);
+                        }
+                        for i in order {
+                            t.sync(i);
+                        }
+                        let m = t.settled(&case);
+                        assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
+                        if pad_first {
+                            continue; // moved out once is enough
+                        }
+                        t.move_to(PHONE, &base.work);
+                        let m = t.settled(&case);
+                        assert_eq!(
+                            m.notebook_id.as_ref(),
+                            Some(&base.work),
+                            "{case}: moved out"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Both devices changed the same fields: the later change stays.
+#[test]
+fn the_later_change_beside_a_lock_wins() {
+    let set = |t: &mut Three, i: usize, status, title: &str| {
+        let status = MetaPatch {
+            status: Some(Some(status)),
+            ..Default::default()
+        };
+        t.patch(i, &status);
+        let id = t.id.clone();
+        t.v[i].set_title(&id, title).unwrap();
+    };
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for order in ORDERS {
+            for pad_first in [true, false] {
+                let case =
+                    format!("locked before: {locked}, {order:?}, the iPad first: {pad_first}");
+                let mut t = base.t.copy(true);
+                let id = t.id.clone();
+                if pad_first {
+                    set(&mut t, PAD, Status::Active, "iPad");
+                }
+                match locked {
+                    true => t.v[MAC].remove_lock(&id).unwrap(),
+                    false => t.v[MAC].lock_note(&id).unwrap(),
+                };
+                set(&mut t, MAC, Status::OnHold, "Mac");
+                if !pad_first {
+                    set(&mut t, PAD, Status::Active, "iPad");
+                }
+                for i in order {
+                    t.sync(i);
+                }
+                t.settled(&case);
+                if !locked {
+                    t.v[PHONE].remove_lock(&id).unwrap();
+                    t.sync(PHONE);
+                }
+                let m = t.settled(&case);
+                let want = match pad_first {
+                    true => (Some(Status::OnHold), "Mac"),
+                    false => (Some(Status::Active), "iPad"),
+                };
+                assert_eq!((m.status, m.title.as_str()), want, "{case}");
+            }
+        }
+    }
+}
+
+/// Both lock the note at once and share one record, and each copies the metadata into it. What the
+/// iPad then changes isn't lost to the Mac's copy, also if the Mac has removed its lock again.
+#[test]
+fn changes_beside_a_second_lock_are_kept() {
+    let base = Books::new(false);
+    for removed in [false, true] {
+        for busy in [MAC, PAD] {
+            for order in [[MAC, PAD, PHONE], [PHONE, PAD, MAC]] {
+                let case = format!("removed: {removed}, last word: {busy}, {order:?}");
+                // Something to copy: a status, and a Personal notebook in half of them.
+                let start = |to: &str| {
+                    let mut t = base.t.copy(true);
+                    t.move_to(MAC, to);
+                    let status = Some(Some(Status::OnHold));
+                    let status = MetaPatch {
+                        status,
+                        ..Default::default()
+                    };
+                    t.patch(MAC, &status);
+                    t.settled(&case);
+                    for i in 0..8 {
+                        t.v[busy].create_notebook(&format!("{i}"), None).unwrap();
+                    }
+                    t
+                };
+                let race = |t: &mut Three, change: &dyn Fn(&mut Three)| {
+                    let id = t.id.clone();
+                    t.v[MAC].lock_note(&id).unwrap();
+                    t.v[PAD].lock_note(&id).unwrap();
+                    change(t);
+                    if removed {
+                        t.v[MAC].remove_lock(&id).unwrap();
+                    }
+                    for i in order {
+                        t.sync(i);
+                    }
+                };
+                let mut t = start(&base.work);
+                race(&mut t, &|t| t.change_all(PAD, &base.diary));
+                let m = t.changed(&base.diary, &case);
+                // Two titles in one place come out joined, as ever: nothing is lost.
+                assert!(m.title.contains("Renamed"), "{case}: {}", m.title);
+                assert_eq!(m.tags, ["later"], "{case}");
+                // The Mac only locked it: that is no move back to Personal.
+                let mut t = start(&base.diary);
+                race(&mut t, &|t| t.move_to(PAD, &base.work));
+                let m = t.settled(&case);
+                assert_eq!(m.notebook_id.as_ref(), Some(&base.work), "{case}");
+                // Both moved it, one to Personal.
+                let mut t = start(&base.work);
+                race(&mut t, &|t| {
+                    t.move_to(PAD, &base.diary);
+                    let none = MetaPatch {
+                        notebook_id: Some(None),
+                        ..Default::default()
+                    };
+                    t.patch(MAC, &none);
+                });
+                let m = t.settled(&case);
+                assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}: none");
+            }
+        }
+    }
+}
+
+/// Two devices move a note in the same place at once, one to Personal and one out of any notebook.
+/// The third has the first move when the second comes, and the device that made it is gone.
+#[test]
+fn taken_out_of_all_notebooks_is_no_way_out_of_personal() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for busy in [MAC, PAD] {
+            let mut t = base.t.copy(true);
+            for i in 0..8 {
+                t.v[busy].create_notebook(&format!("{i}"), None).unwrap();
+                let title = MetaPatch {
+                    pinned: Some(i % 2 == 0),
+                    ..Default::default()
+                };
+                t.patch(busy, &title);
+            }
+            t.move_to(MAC, &base.diary);
+            let none = MetaPatch {
+                notebook_id: Some(None),
+                ..Default::default()
+            };
+            t.patch(PAD, &none);
+            for i in [MAC, PHONE, PAD, PHONE] {
+                t.sync(i);
+            }
+            let case = format!("locked: {locked}, last word: {busy}");
+            let nb = t.listed(PHONE).notebook_id;
+            assert_eq!(nb.as_ref(), Some(&base.diary), "{case}");
+            let nb = t.settled(&case).notebook_id;
+            assert_eq!(nb.as_ref(), Some(&base.diary), "{case}");
+        }
+    }
+}
+
+/// The app dies in the round that brings the other side's news, with only some files written. The
+/// next round makes up for it, on this device alone.
+#[test]
+fn a_round_cut_off_beside_a_lock_is_made_up_for() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for (i, other) in [(MAC, PAD), (PAD, MAC)] {
+            // What was written before the end came. `sync.json`, that the file was read, is last.
+            for written in [
+                &["notes", "index"][..],
+                &["workspace"],
+                &["notes", "index", "workspace"],
+            ] {
+                if locked && i == MAC && written == ["workspace"] {
+                    continue; // can't be: what comes for its plain note is saved in that first
+                }
+                let case = format!("locked before: {locked}, device {i}, written: {written:?}");
+                let mut t = base.t.copy(true);
+                let id = t.id.clone();
+                t.change_all(PAD, &base.diary);
+                match locked {
+                    true => t.v[MAC].remove_lock(&id).unwrap(),
+                    false => t.v[MAC].lock_note(&id).unwrap(),
+                };
+                t.sync(i); // its own change is out
+                t.sync(other);
+
+                let files = |t: &Three| -> Vec<_> {
+                    let dir = t.data(i);
+                    let new = |f: &Path| {
+                        let name = f.strip_prefix(dir).unwrap().to_str().unwrap();
+                        written.iter().any(|w| name.starts_with(w))
+                    };
+                    all_files(dir).into_iter().filter(|f| !new(f)).collect()
+                };
+                let elsewhere = tempfile::tempdir().unwrap();
+                let close = |t: &mut Three| {
+                    t.v[i].flush().unwrap();
+                    t.v[i] = Vault::open(elsewhere.path()).unwrap();
+                };
+                close(&mut t);
+                let before: Vec<_> = (files(&t).into_iter())
+                    .map(|f| (std::fs::read(&f).unwrap(), f))
+                    .collect();
+                t.reopen(i);
+                t.unlock(i);
+                t.sync(i);
+                close(&mut t);
+                for f in files(&t) {
+                    std::fs::remove_file(f).unwrap();
+                }
+                for (bytes, f) in before {
+                    std::fs::write(f, bytes).unwrap();
+                }
+
+                t.reopen(i);
+                t.unlock(i);
+                t.sync(i);
+                let m = t.listed(i);
+                assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
+                assert_eq!((m.status, m.pinned), (Some(Status::Active), true), "{case}");
+                assert_eq!(m.locked, !locked, "{case}");
+                let m = t.changed(&base.diary, &case);
+                if !m.locked {
+                    assert_eq!(
+                        (m.title.as_str(), &m.tags[..]),
+                        ("Renamed", &["later".into()][..])
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A note that two devices locked at once, as all three know by now. Its lock is removed on the
+/// Mac, where someone also types, after the iPad changed it in the record: twice, and the second
+/// time the others have already heard of the first.
+#[test]
+fn changes_beside_the_removal_of_two_locks_are_kept() {
+    let pin = |t: &mut Three, on| {
+        let pin = MetaPatch {
+            pinned: Some(on),
+            ..Default::default()
+        };
+        t.patch(PAD, &pin);
+    };
+    let base = Books::new(false);
+    for twice in [false, true] {
+        for order in [[MAC, PAD, PHONE], [PAD, MAC, PHONE], [PHONE, PAD, MAC]] {
+            let case = format!("twice: {twice}, {order:?}");
+            let mut t = base.t.copy(true);
+            let id = t.id.clone();
+            t.v[MAC].lock_note(&id).unwrap();
+            t.v[PAD].lock_note(&id).unwrap();
+            let tags = MetaPatch {
+                tags: Some(vec!["first".into()]),
+                status: Some(Some(Status::OnHold)),
+                ..Default::default()
+            };
+            t.settled(&case);
+            t.patch(PHONE, &tags);
+            t.settled(&case);
+
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.change_all(PAD, &base.diary);
+            t.edit(MAC, "later ");
+            if twice {
+                t.sync(PAD);
+                t.sync(MAC);
+                t.sync(MAC);
+                pin(&mut t, false);
+            }
+            for i in order {
+                t.sync(i);
+            }
+            if twice {
+                assert!(!t.settled(&case).pinned, "{case}");
+                pin(&mut t, true);
+            }
+            let m = t.changed(&base.diary, &case);
+            assert!(!m.locked, "{case}");
+            assert!(m.title.contains("Renamed"), "{case}: {}", m.title);
+            assert_eq!(m.tags, ["later"], "{case}");
+        }
+    }
+}
+
+/// Two devices lock the note at once, so that its record holds the title and the tags twice. That
+/// is no change: what the phone changed, not knowing of any lock, is there after Remove Lock.
+#[test]
+fn a_title_that_two_locks_doubled_is_no_change() {
+    let base = Books::new(false);
+    for changed in [true, false] {
+        for order in ORDERS {
+            let case = format!("changed: {changed}, {order:?}");
+            let mut t = base.t.copy(true);
+            let id = t.id.clone();
+            let tags = MetaPatch {
+                tags: Some(vec!["first".into()]),
+                ..Default::default()
+            };
+            t.patch(MAC, &tags);
+            t.settled(&case);
+            if changed {
+                t.change_all(PHONE, &base.diary);
+            }
+            t.v[MAC].lock_note(&id).unwrap();
+            t.v[PAD].lock_note(&id).unwrap();
+            t.edit(MAC, "later ");
+            for i in order {
+                t.sync(i);
+            }
+            t.settled(&case);
+            t.v[PAD].remove_lock(&id).unwrap();
+            let m = t.settled(&case);
+            let (title, tag) = match changed {
+                true => ("Renamed", "later"),
+                false => ("Plans", "first"),
+            };
+            assert_eq!((m.title.as_str(), m.locked), (title, false), "{case}");
+            assert_eq!(m.tags, [tag], "{case}");
+        }
+    }
+}
