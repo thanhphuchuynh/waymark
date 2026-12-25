@@ -66,6 +66,7 @@ export default function App() {
   const [notebooks, { refetch: refetchBooks }] = createResource(() => api.notebooks(), { initialValue: [] })
   const [tags, { refetch: refetchTags }] = createResource(() => api.tags(), { initialValue: [] })
 
+  const locked = createMemo(() => new Set(notes().filter((n) => n.meta.locked).map((n) => n.meta.id)))
   const byBook = createMemo(() => groupByNotebook(notes(), notebooks()))
   const books = createMemo(() => flattenBooks(notebooks()))
   const fail = (e: unknown) => setError(String(e))
@@ -308,7 +309,7 @@ export default function App() {
         <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail}
           onHistory={historyNote() ? (m) => setHistoryOf(m.id) : undefined}
           links={<Show when={readable()}>{(m) => (
-            <LinksSection id={m().id} title={m().title} revision={revision()} books={books()} onOpen={(id) => open(id)} onError={fail} />
+            <LinksSection id={m().id} title={m().title} revision={revision()} books={books()} locked={locked()} onOpen={(id) => open(id)} onError={fail} />
           )}</Show>} />
       </div>
 

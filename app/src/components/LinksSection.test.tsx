@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library'
-import { createSignal } from 'solid-js'
+import { createSignal, Show } from 'solid-js'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { saves } from '../lib/saves'
 import { RELOAD_EVENT } from './EditorPane'
@@ -128,4 +128,50 @@ test('more than 20 are behind "Show all"', async () => {
   show()
   fireEvent.click(await screen.findByRole('button', { name: 'Show all 21' }))
   expect(screen.getByText('Note 20')).toBeTruthy()
+})
+
+const linkHeld = () => {
+  const held = { done: () => {} }
+  const base = reply
+  reply = (cmd, a) => (cmd === 'link_mention' ? new Promise<void>((r) => { held.done = r }).then(() => base(cmd, a)) : base(cmd, a))
+  return held
+}
+
+test('nothing is asked for, or thrown, after the section is gone during a Link', async () => {
+  const held = linkHeld()
+  const [open, setOpen] = createSignal<{ id: string } | undefined>({ id: 'n1' })
+  render(() => <Show when={open()}>{(m) => <LinksSection id={m().id} title="Design" revision={0} books={[]} onOpen={() => {}} onError={() => {}} />}</Show>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Link the mention in Mid' }))
+  await wait(10)
+  setOpen(undefined)
+  const before = calls.length
+  held.done()
+  await wait(20)
+  expect(calls.slice(before)).toEqual([])
+})
+
+test('linking the only mention does not say that no note links here', async () => {
+  back = {}
+  const held = linkHeld()
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Link the mention in Mid' }))
+  await wait(10)
+  expect(screen.queryByText('No notes link here yet')).toBeNull()
+  back.n1 = []
+  held.done()
+  await screen.findByText('Linked from 1 note')
+})
+
+test('cards of locked notes go at once, even when loading again fails', async () => {
+  const [locked, setLocked] = createSignal<ReadonlySet<string>>(new Set())
+  const [revision, setRevision] = createSignal(0)
+  render(() => <LinksSection id="n1" title="Design" revision={revision()} locked={locked()} books={[]} onOpen={() => {}} onError={() => {}} />)
+  await screen.findByText('Mentioned without a link · 1')
+  reply = () => { throw 'broken' }
+  setLocked(new Set(['a', 'm']))
+  setRevision(1)
+  expect(screen.queryByText('Alpha')).toBeNull()
+  expect(screen.queryByText('Mid')).toBeNull()
+  await wait(300)
+  expect(screen.queryByText('Alpha')).toBeNull()
 })

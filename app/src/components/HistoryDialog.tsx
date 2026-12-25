@@ -75,14 +75,16 @@ export default function HistoryDialog(props: {
         older = next.length === PAGE
       }
       if (dropped) return
+      // Asked before the rows are rebuilt: that drops focus.
+      const focused = listEl.contains(document.activeElement)
       setVersions(list)
       setHasOlder(older)
       setLoaded(true)
       setError('')
       const now = chosen()
       setChosen((now && stillChosen(now, list)) ?? list[0])
-      // The list is rebuilt: focus goes (back) to the chosen version.
-      if (listEl.contains(document.activeElement)) listEl.querySelector<HTMLElement>('[aria-current="true"]')?.focus()
+      // Focus goes (back) to the chosen version.
+      if (focused) listEl.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true })
       await show()
     } catch (e) {
       if (!dropped) setError(String(e))
@@ -131,8 +133,9 @@ export default function HistoryDialog(props: {
   const dayOf = (v: NoteVersion) => versionDays(versions()).find(([, list]) => list.includes(v))?.[0]
   const since = createMemo(() => sinceLine(shown()?.lines ?? []))
 
+  // The backdrop closes on press: a text selection dragged out of the dialog must not close it.
   return (
-    <div onClick={(e) => { if (e.target === e.currentTarget) props.onClose() }}
+    <div onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': 10 }}>
       <div role="dialog" aria-modal="true" aria-label="Version History"
         style={{ width: '760px', 'max-width': '94vw', height: '480px', 'max-height': '90vh', display: 'flex', 'flex-direction': 'column', overflow: 'hidden', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>
@@ -146,7 +149,7 @@ export default function HistoryDialog(props: {
         <Show when={error()}><p role="alert" style={{ margin: 0, padding: '8px 14px', color: 'var(--coral)' }}>{error()}</p></Show>
         <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
           <div ref={listEl} role="group" aria-label="Versions" tabindex="-1"
-            style={{ width: '238px', 'flex-shrink': 0, overflow: 'auto', padding: '6px', 'border-right': '1px solid var(--line)' }}>
+            style={{ width: '238px', 'flex-shrink': 0, overflow: 'auto', 'overflow-anchor': 'none', padding: '6px', 'border-right': '1px solid var(--line)' }}>
             <For each={versionDays(versions())}>{([day, list]) => (
               <>
                 <h4 class="label" style={{ margin: '8px 8px 4px' }}>{day}</h4>
@@ -166,7 +169,7 @@ export default function HistoryDialog(props: {
             <Show when={chosen()}>{(v) => (
               <div style={{ ...row, 'flex-wrap': 'wrap' }}>
                 <span>{dayOf(v())}, {time(v().at)}
-                  <Show when={shown()}> · <b style={{ color: 'var(--teal)' }}>{since().added}</b> <b style={{ color: 'var(--coral)' }}>{since().removed}</b></Show>
+                  <Show when={shown()?.lines.some((l) => l.kind !== 'same')}> · <b style={{ color: 'var(--teal)' }}>{since().added}</b> <b style={{ color: 'var(--coral)' }}>{since().removed}</b></Show>
                 </span>
                 <label style={{ 'margin-left': 'auto', display: 'flex', gap: '6px', 'align-items': 'center' }}>
                   <input type="checkbox" checked={highlight()} onChange={(e) => setHighlight(e.currentTarget.checked)} style={{ 'accent-color': 'var(--accent)' }} />

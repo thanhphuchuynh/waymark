@@ -318,3 +318,21 @@ test('restoring from the palette puts the old text in the editor as one change t
   fireEvent.keyDown(view.contentDOM, { key: 'z', code: 'KeyZ', ctrlKey: true })
   expect(view.state.doc.toString()).toBe('new text')
 })
+
+test('a change to another note leaves an open history alone', async () => {
+  render(() => <App />)
+  await newNote()
+  const other = [...vault.notes.keys()][0]
+  await newNote()
+  const reads = () => vault.sync.calls.filter((c) => c.cmd === 'history').length
+  fireEvent.click(await screen.findByRole('button', { name: 'Version History…' }))
+  await within(await screen.findByRole('dialog', { name: 'Version History' })).findByText(/1 version/)
+  await new Promise((r) => setTimeout(r, 50))
+  const before = reads()
+  const n = vault.notes.get(other)!
+  n.meta = { ...n.meta, title: 'Elsewhere', updatedAt: Date.now() + 60_000 }
+  await emit('waymark://synced')
+  await library().findByText('Elsewhere')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(reads()).toBe(before)
+})

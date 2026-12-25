@@ -13,17 +13,18 @@ const v = (version: string, more: Partial<NoteVersion> = {}): NoteVersion =>
 const meta = { id: 'n1', title: 'Plan', updatedAt: 1 } as NoteMeta
 let calls: { cmd: string; args: any }[]
 let pages: (before: string | null) => NoteVersion[]
+let changes = (version: string) => [{ kind: 'same', text: `kept ${version}` }, { kind: 'removed', text: 'gone' }, { kind: 'added', text: 'new' }]
 const called = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args)
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 beforeEach(() => {
   calls = []
   const list = [v('c', { agent: 'Claude Code' }), v('b', { at: Date.now() - 86_400_000, added: 2 }), v('a', { at: null })]
-  pages = () => list
+  pages = () => list.map((x) => ({ ...x })) // fresh objects, as over IPC: the rows are rebuilt
   mockIPC((cmd, args: any) => {
     calls.push({ cmd, args })
     if (cmd === 'history') return pages(args.before)
     if (cmd === 'version_text') return `text of ${args.version}`
-    if (cmd === 'version_changes') return [{ kind: 'same', text: `kept ${args.version}` }, { kind: 'removed', text: 'gone' }, { kind: 'added', text: 'new' }]
+    if (cmd === 'version_changes') return changes(args.version)
     if (cmd === 'restore_version') return meta
     if (cmd === 'apply_edit') return { meta, version: '2', held: false }
   })
@@ -91,11 +92,34 @@ test('a new revision keeps the chosen version, and nothing else reloads', async 
   setRevision(1)
   await wait(20)
   expect(called('history')).toHaveLength(1)
+  ;(await entry(/\+2 lines/)).focus()
   setRevision(2)
   await waitFor(() => expect(called('history')).toHaveLength(2))
   await wait(20)
   expect((await entry(/\+2 lines/)).getAttribute('aria-current')).toBe('true')
   expect(screen.getByText('kept b')).toBeTruthy()
+  expect(document.activeElement).toBe(await entry(/\+2 lines/))
+})
+
+test('no summary line when nothing changed since the version', async () => {
+  const base = changes
+  changes = () => [{ kind: 'same', text: 'kept' }]
+  show()
+  await screen.findByText('kept')
+  expect(screen.queryByText(/added since|removed/)).toBeNull()
+  changes = base
+})
+
+test('the backdrop closes on press; a selection dragged out of the dialog does not', async () => {
+  const { seen } = show()
+  const dialog = await screen.findByRole('dialog', { name: 'Version History' })
+  const backdrop = dialog.parentElement!
+  // A drag that ends outside clicks the common ancestor.
+  fireEvent.mouseDown(dialog)
+  fireEvent.click(backdrop)
+  expect(seen.closed).toBe(0)
+  fireEvent.mouseDown(backdrop)
+  expect(seen.closed).toBe(1)
 })
 
 test('"Show older versions" asks before the oldest one shown', async () => {

@@ -12,6 +12,8 @@ export default function LinksSection(props: {
   title: string
   revision: number
   books: { id: string; label: string }[]
+  /** Locked notes: their cards go at once, whatever the last load said. */
+  locked?: ReadonlySet<string>
   onOpen: (id: string) => void
   onError: (e: unknown) => void
 }) {
@@ -26,6 +28,8 @@ export default function LinksSection(props: {
   let settled: string[] = []
   let seq = 0
   let timer: number | undefined
+  // Removed from the page: nothing more is asked for, and the props may be stale.
+  let gone = false
 
   const load = async () => {
     const mine = ++seq
@@ -66,7 +70,7 @@ export default function LinksSection(props: {
     // A moment first, so that going through a list of notes asks once.
     timer = window.setTimeout(load, 250)
   }))
-  onCleanup(() => { seq++; clearTimeout(timer) })
+  onCleanup(() => { gone = true; seq++; clearTimeout(timer) })
 
   const link = async (src: string) => {
     const target = props.id
@@ -78,11 +82,14 @@ export default function LinksSection(props: {
     } catch (e) {
       props.onError(e)
     }
+    if (gone) return
     settled = [...settled, src]
     await load()
   }
 
-  const rest = () => mentions()?.filter((m) => !hidden().includes(m.id)) ?? []
+  const open = (l: Backlink) => !props.locked?.has(l.id)
+  const links = () => linked()?.filter(open)
+  const rest = () => mentions()?.filter((m) => open(m) && !hidden().includes(m.id)) ?? []
   const name = (l: Backlink) => l.title || 'Untitled'
   const card = (l: Backlink) => (
     <button class="links-card" onClick={() => props.onOpen(l.id)}>
@@ -99,10 +106,10 @@ export default function LinksSection(props: {
 
   return (
     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', 'border-top': '1px solid var(--line)', 'padding-top': '12px' }}>
-      <Show when={linked()?.length}>
-        <b>{linked()!.length === 1 ? 'Linked from 1 note' : `Linked from ${linked()!.length} notes`}</b>
-        <For each={allLinked() ? linked() : linked()!.slice(0, SHOWN)}>{(l) => <div class="links-row">{card(l)}</div>}</For>
-        {showAll(linked()!.length, allLinked(), setAllLinked)}
+      <Show when={links()?.length}>
+        <b>{links()!.length === 1 ? 'Linked from 1 note' : `Linked from ${links()!.length} notes`}</b>
+        <For each={allLinked() ? links() : links()!.slice(0, SHOWN)}>{(l) => <div class="links-row">{card(l)}</div>}</For>
+        {showAll(links()!.length, allLinked(), setAllLinked)}
       </Show>
       <Show when={rest().length}>
         <b>Mentioned without a link · {rest().length}</b>
@@ -114,7 +121,7 @@ export default function LinksSection(props: {
         )}</For>
         {showAll(rest().length, allMentions(), setAllMentions)}
       </Show>
-      <Show when={linked()?.length === 0 && mentions() && !rest().length}>
+      <Show when={links()?.length === 0 && mentions() && !rest().length && !hidden().length}>
         <span class="label">No notes link here yet</span>
       </Show>
     </div>
