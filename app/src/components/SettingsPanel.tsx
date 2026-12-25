@@ -4,6 +4,7 @@ import { api } from '../api'
 import { type Accent, ACCENTS, dismissNotice, type LineWidth, settings, settingsNotice, updateSettings } from '../lib/settings'
 import { AgentsSwitch, LockSection } from './PrivacyPanel'
 import { Btn } from './ServerSync'
+import { ShortcutsList } from './ShortcutsPanel'
 import { ExportSection, SyncSection } from './SyncPanel'
 
 export type Section = 'general' | 'editor' | 'keyboard' | 'sync' | 'agents' | 'export' | 'about'
@@ -11,6 +12,7 @@ export type Section = 'general' | 'editor' | 'keyboard' | 'sync' | 'agents' | 'e
 const SECTIONS: [Section, string, string][] = [
   ['general', 'General', 'M12 3a9 9 0 1 0 0 18c1 0 2-1 1-2s0-3 2-3h2a4 4 0 0 0 4-4 9 9 0 0 0-9-9z'],
   ['editor', 'Editor', 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4'],
+  ['keyboard', 'Keyboard', 'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8'],
   ['sync', 'Sync', 'M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18 3v4.5h-4.5M6 21v-4.5h4.5'],
   ['agents', 'Agents', 'M12 3v3M6 8h12v10H6zM9 12h.01M15 12h.01M9 16h6'],
   ['export', 'Export', 'M12 3v12M7 10l5 5 5-5M4 21h16'],
@@ -199,6 +201,11 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
                 <LockSection onBlock={setBlocked} />
               </Match>
               <Match when={section() === 'editor'}><EditorSection /></Match>
+              <Match when={section() === 'keyboard'}>
+                <p style={muted}>Shortcuts can't be changed yet.</p>
+                {/* Its own box: the columns must not be squeezed to the height left in the dialog. */}
+                <div><ShortcutsList /></div>
+              </Match>
               <Match when={section() === 'sync'}><SyncSection onBlock={setBlocked} /></Match>
               <Match when={section() === 'agents'}><AgentsSection /></Match>
               <Match when={section() === 'export'}><ExportSection /></Match>

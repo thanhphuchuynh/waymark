@@ -40,7 +40,7 @@ test('it takes the focus, lists its sections and closes three ways', async () =>
   const seen = show('about')
   expect(dialog().getAttribute('aria-modal')).toBe('true')
   expect(dialog().contains(document.activeElement)).toBe(true)
-  expect(nav().getAllByRole('button').map((b) => b.textContent)).toEqual(['General', 'Editor', 'Sync', 'Agents', 'Export', 'About'])
+  expect(nav().getAllByRole('button').map((b) => b.textContent)).toEqual(['General', 'Editor', 'Keyboard', 'Sync', 'Agents', 'Export', 'About'])
   expect(nav().getByText('About').closest('button')!.getAttribute('aria-current')).toBe('page')
   fireEvent.click(nav().getByText('Editor'))
   expect(screen.getByRole('heading', { name: 'Editor' })).toBeTruthy()
@@ -51,6 +51,13 @@ test('it takes the focus, lists its sections and closes three ways', async () =>
   expect(seen.closed).toBe(0)
   ways.forEach((way) => way())
   expect(seen.closed).toBe(3)
+})
+
+test('Keyboard shows the list of shortcuts', () => {
+  show('keyboard')
+  expect(screen.getByText("Shortcuts can't be changed yet.")).toBeTruthy()
+  expect(within(screen.getByRole('region', { name: 'Notes' })).getByText('New note').closest('li')!.textContent).toContain('Ctrl+N')
+  expect(screen.getByRole('region', { name: 'Known gaps' })).toBeTruthy()
 })
 
 test('editor settings apply at once', async () => {
