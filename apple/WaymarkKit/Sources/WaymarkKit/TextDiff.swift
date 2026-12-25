@@ -49,21 +49,24 @@ private func replacement(_ a: ArraySlice<UInt16>, _ b: ArraySlice<UInt16>, _ p: 
 }
 
 /// The changed lines, compared one with one. `nil` when their number changed or over 400 did, and for a
-/// single line unless it is a table's delimiter row: two devices' one replacement of it leaves no table.
+/// single line unless it is a table's: a delimiter row, or a row whose padding changed. Two devices'
+/// one replacement of it leaves no table, or its cells twice.
 // ponytail: the work is counted, not timed, so a busy Mac decides as a quiet one does. 450,000 units is
 // under 100 ms in the debug build: 5 for each character of a changed line, and the square of what `diff`
 // has to search. A line that doesn't fit, or was rewritten, is one edit; a real line diff, off the main
 // actor, would lift that.
-// Known limit: two devices lining up a table with no outer pipes, or with `|-|-|`, can still break it.
+// Known limits, where two devices can still break a table: lining up one with no outer pipes or with `|-|-|`,
+// and one device deleting a column while the other lines the table up.
 private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [TextEdit]? {
     let first = a[..<p].lastIndex(of: 10).map { $0 + 1 } ?? 0
     let last = a[(a.count - s)...].firstIndex(of: 10) ?? a.count
     let old = a[first..<last].split(separator: 10, omittingEmptySubsequences: false)
     let new = b[first..<(b.count - (a.count - last))].split(separator: 10, omittingEmptySubsequences: false)
-    func isDelimiterRow(_ line: ArraySlice<UInt16>) -> Bool {
-        line.contains(45) && line.allSatisfy { [9, 13, 32, 45, 58, 124].contains($0) }   // - : |
+    if old.count == 1, new.count == 1, !(isDelimiterRow(old[0]) && isDelimiterRow(new[0])) {
+        func unpadded(_ line: ArraySlice<UInt16>) -> [UInt16] { line.filter { $0 != 32 && $0 != 9 } }
+        guard old[0].contains(124), unpadded(old[0]) == unpadded(new[0]) else { return nil }
     }
-    guard old.count == new.count, old.count > 1 || isDelimiterRow(old[0]) && isDelimiterRow(new[0]) else { return nil }
+    guard old.count == new.count else { return nil }
     let changed = zip(old, new).filter { $0 != $1 }
     guard changed.count <= 400 else { return nil }
     var work = 0, edits: [TextEdit] = []
@@ -87,6 +90,10 @@ private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [Tex
     return edits
 }
 
+private func isDelimiterRow(_ line: ArraySlice<UInt16>) -> Bool {
+    line.contains(45) && line.allSatisfy { [9, 13, 32, 45, 58, 124].contains($0) }   // - : |
+}
+
 /// One line's edits. The characters that aren't padding are matched first, so that moving a cell's
 /// padding to its other side never takes the text out and puts it in again; then what is between them.
 private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>, _ work: inout Int) -> [TextEdit]? {
@@ -97,25 +104,11 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
     let a = characters(old), b = characters(new)
     func isText(_ c: [UInt16]) -> Bool { c != [32] && c != [9] }
     let ia = a.indices.filter { isText(a[$0]) }, ib = b.indices.filter { isText(b[$0]) }
-    guard let pairs = matches(ia.map { a[$0] }, ib.map { b[$0] }, &work) else { return nil }
-    var kept = pairs.map { (ia[$0.0], ib[$0.1]) }
-    // New dashes go in inside a run: the first old one stays a first one and the last a last one, so that
-    // the space on each side is an edit of its own. Two devices' " ----" side by side would leave a space
-    // inside a delimiter cell, and no table.
-    for k in kept.indices {
-        let x = kept[k].0
-        var y = kept[k].1
-        guard a[x] == [45] else { continue }
-        if x == 0 || a[x - 1] != [45] {
-            let limit = k > 0 ? kept[k - 1].1 : -1
-            while y - 1 > limit, b[y - 1] == [45] { y -= 1 }
-        }
-        if x + 1 == a.count || a[x + 1] != [45] {
-            let limit = k + 1 < kept.count ? kept[k + 1].1 : b.count
-            while y + 1 < limit, b[y + 1] == [45] { y += 1 }
-        }
-        kept[k].1 = y
-    }
+    let x = ia.map { a[$0] }, y = ib.map { b[$0] }
+    var cells: [(Int, Int)]?
+    if isDelimiterRow(old), isDelimiterRow(new) { cells = delimiterMatches(x, y) }
+    guard let pairs = cells ?? matches(x, y, &work) else { return nil }
+    let kept = pairs.map { (ia[$0.0], ib[$0.1]) }
 
     var edits: [TextEdit] = []
     var i = 0, j = 0, at = old.startIndex   // `at`: the offset of a[i] in the old text
@@ -138,6 +131,33 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
         (i, j) = (x + 1, y + 1)
     }
     return edits
+}
+
+/// `matches` for two delimiter rows with the same pipes, cell by cell: pipe with pipe, colon with colon,
+/// the first dash with the first and the last with the last. So new dashes go in between two old ones and
+/// the space on each side is an edit of its own: two devices' " ----" side by side would leave a space
+/// inside a cell, and no table. `nil` when the number of pipes differs.
+private func delimiterMatches(_ a: [[UInt16]], _ b: [[UInt16]]) -> [(Int, Int)]? {
+    let pa = a.indices.filter { a[$0] == [124] }, pb = b.indices.filter { b[$0] == [124] }
+    guard pa.count == pb.count else { return nil }
+    var out: [(Int, Int)] = []
+    var i = 0, j = 0
+    for (m, n) in zip(pa + [a.count], pb + [b.count]) {
+        var (lo, hi, from, to) = (i, m, j, n)
+        if lo < hi, from < to, a[lo] == [58], b[from] == [58] {   // :
+            out.append((lo, from))
+            (lo, from) = (lo + 1, from + 1)
+        }
+        let colon = lo < hi && from < to && a[hi - 1] == [58] && b[to - 1] == [58]
+        if colon { (hi, to) = (hi - 1, to - 1) }
+        let dashes = a[lo..<hi].indices.filter { a[$0] == [45] }, into = b[from..<to].indices.filter { b[$0] == [45] }
+        let both = min(dashes.count, into.count)
+        if both > 0 { out += zip(dashes.prefix(both - 1), into).map { ($0, $1) } + [(dashes.last!, into.last!)] }
+        if colon { out.append((hi, to)) }
+        if m < a.count, n < b.count { out.append((m, n)) }
+        (i, j) = (m + 1, n + 1)
+    }
+    return out
 }
 
 /// The positions in `a` and `b` of the characters that stay, in order. `nil` over the limit of work,

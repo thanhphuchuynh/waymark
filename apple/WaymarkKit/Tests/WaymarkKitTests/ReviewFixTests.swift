@@ -174,6 +174,79 @@ func twoDevicesLineUpAWideColumn(_ delimiter: String, _ wide: Int) async throws 
     }
 }
 
+private struct SeededTables: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {   // SplitMix64
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// The text of every cell, header first. Empty when `text` isn't one table.
+private func tableRows(_ text: String) -> [[String]] {
+    let tables = noteBlocks(text).compactMap { if case .table(let t) = $0.kind { t } else { nil } }
+    guard tables.count == 1, let t = tables.first else { return [] }
+    return ([t.header] + t.body).map { $0.cells.map((text as NSString).substring(with:)) }
+}
+
+/// Tables as people and agents write them: dashes of any number, often as wide as the header, so that
+/// lining up gives one column more of them and another fewer.
+@MainActor @Test func twoDevicesLineUpAnyTable() async throws {
+    var random = SeededTables(state: 7)
+    let lib = await openLibrary()
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    var broken: [String] = [], inCore = 0
+    for n in 0..<2000 {
+        let columns = Int.random(in: 1...4, using: &random)
+        let spaced = Bool.random(using: &random)
+        func row(_ cells: [String]) -> String {
+            spaced ? "| " + cells.joined(separator: " | ") + " |" : "|" + cells.joined(separator: "|") + "|"
+        }
+        let rows = (0..<3).map { r in
+            (0..<columns).map { c in String(repeating: Character(UnicodeScalar(UInt8(97 + r * 4 + c))), count: Int.random(in: 1...14, using: &random)) }
+        }
+        let delimiter = (0..<columns).map { _ in
+            let colons = Int.random(in: 0...3, using: &random)
+            return (colons & 1 == 1 ? ":" : "") + String(repeating: "-", count: Int.random(in: 2...14, using: &random)) + (colons & 2 == 2 ? ":" : "")
+        }
+        let table = ([row(rows[0]), row(delimiter)] + rows.dropFirst().map(row)).joined(separator: "\n")
+        guard let c = lineUp(table, tableAt: 0, keeping: NSRange(location: 0, length: 0)) else { continue }
+        let edits = smallEdits(from: table, to: apply(table, c))
+        // Both send the same edits, so what they take out goes once and what they put in stands twice.
+        let merged = NSMutableString(string: table)
+        for e in edits.reversed() {
+            merged.replaceCharacters(in: NSRange(location: Int(e.from), length: Int(e.to - e.from)), with: e.insert + e.insert)
+        }
+        if tableRows(merged as String) != rows { broken.append("\(table)\n->\n\(merged)") }
+        // The core agrees, on a few hundred of them.
+        guard n % 8 == 0 else { continue }
+        inCore += 1
+        let real = try await lib.run { session in
+            let old = try session.note(id: id).body
+            _ = try session.applyEdit(id: id, edits: [TextEdit(from: 0, to: UInt32(old.utf16.count), insert: table)], baseVersion: nil)
+            let base = try session.note(id: id).version
+            for _ in 0..<2 { _ = try session.applyEdit(id: id, edits: edits, baseVersion: base) }
+            return try session.note(id: id).body
+        }
+        if tableRows(real) != rows { broken.append("core: \(table)\n->\n\(real)") }
+    }
+    #expect(broken.isEmpty, "\(broken.count) broken, the first:\n\(broken.first ?? "")")
+    #expect(inCore > 200)
+}
+
+/// One row can be all there is to line up.
+@MainActor @Test func twoDevicesLineUpOneNewRow() async throws {
+    let table = "| Item | Who | N   |\n| ---- | --- | --- |\n| tea | Bo | 4 |"
+    for merged in try await merges(table, try linedUp(table), try linedUp(table)) {
+        #expect(tableRows(merged) == [["Item", "Who", "N"], ["tea", "Bo", "4"]], "\(merged)")
+    }
+}
+
 @MainActor @Test(arguments: ["|---|---|", "|:--|--:|"])
 func oneDeviceLinesUpWhileTheOtherAddsAColumn(_ delimiter: String) async throws {
     let table = loose.replacingOccurrences(of: "|---|---|", with: delimiter)
