@@ -9,6 +9,6 @@ Design happens here, in this folder. Don't edit or create designs on claude.ai; 
 
 Specs that link `claude.ai/artifact/QZThPjza898MaK3phnrQCj` mean `waymark/`; board `MacLocked` is `waymark/MacLocked.dc.html`.
 
-Start at `waymark/index.html`: it lists every board and links to each of its states (`MacLocked.dc.html?state=Unlocked&appearance=Light`).
+Start at `waymark/index.html`: one page that shows every board, with buttons for its states. To add a board, add a line to `BOARDS` in that file. A board also opens alone, in any state (`MacLocked.dc.html?state=Unlocked&appearance=Light`).
 
 A `.dc.html` board is drawn by `support.js`, which loads React from cdn.jsdelivr.net, so it needs a network connection. A plain `.html` board is drawn by `kit.js` and `kit.css` and works offline.

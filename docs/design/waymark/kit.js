@@ -48,4 +48,8 @@ function board(title, lead, html) {
   document.documentElement.classList.toggle('dark', d);
   document.body.innerHTML = `<div class="page"><header class="top"><div><h1>${title}</h1><p>${lead}</p></div><nav><a href="index.html">All boards</a><button id="mode">Light / Dark</button></nav></header><main>${html}</main></div>`;
   document.getElementById('mode').onclick = () => document.documentElement.classList.toggle('dark');
+  if (self !== top) { // shown inside index.html
+    document.documentElement.classList.add('embed');
+    new ResizeObserver(() => parent.postMessage({ height: document.body.offsetHeight }, '*')).observe(document.body);
+  }
 }

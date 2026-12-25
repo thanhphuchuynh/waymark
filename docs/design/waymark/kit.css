@@ -99,3 +99,7 @@ position:relative;width:860px;height:560px;border-radius:9px;overflow:hidden;bor
 .tw .rb{background:#7aa7ff1f}.tw .cd{border:1px solid var(--line);border-radius:8px;padding:8px 9px;background:var(--raise)}
 .ph .rb{padding:11px 12px}.ph .rb.two>span{flex-basis:100%}.ph .rb.two .btn{flex:1}
 .mw .rb>span{min-width:100px}.mw .rb{flex-wrap:nowrap}
+
+/* inside index.html, which has the title and the buttons; on a phone the screens swipe sideways */
+.embed .page{padding-top:12px;padding-bottom:16px}.embed .top{margin-bottom:26px}.embed .top h1,.embed .top nav{display:none}.embed .shots{zoom:.8}
+@media(max-width:700px){.embed .shots{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;gap:18px;padding-bottom:10px}.embed figure{flex-shrink:0}}
