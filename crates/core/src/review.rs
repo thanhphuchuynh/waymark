@@ -59,9 +59,12 @@ const REFUSED: &str = "You've edited these lines since; undo them by hand.";
 /// The most cells a diff's table may have: 16 MB.
 const MAX_CELLS: usize = 4_000_000;
 
+/// The most changed lines `walk` looks for: its rows then take 4 MB at most.
+const MAX_EDITS: usize = 1000;
+
 /// Line diff of `old` → `new`, every line included.
-// ponytail: O(n·m) LCS table for the lines between the common start and end, and above
-// `MAX_CELLS` that block is just removed and added; switch to Myers if that is too coarse.
+// ponytail: O(n·m) LCS table for the lines between the common start and end, `walk` when that
+// would be too large, and one removed and one added block when that finds too many changes.
 pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
     let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -70,22 +73,102 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
     let (same, a) = a.split_at(start);
     let (a, same_end) = a.split_at(a.len() - end);
     let b = &b[start..b.len() - end];
-    let line = |kind, s: &&str| DiffLine {
-        kind,
-        text: s.to_string(),
-    };
     let mut out: Vec<DiffLine> = same.iter().map(|s| line(DiffKind::Same, s)).collect();
-    if a.len() * b.len() > MAX_CELLS {
+    if a.len() * b.len() <= MAX_CELLS {
+        out.extend(diff_table(a, b));
+    } else if let Some(rows) = walk(a, b) {
+        out.extend(walked(a, b, &rows));
+    } else {
         out.extend(a.iter().map(|s| line(DiffKind::Removed, s)));
         out.extend(b.iter().map(|s| line(DiffKind::Added, s)));
-    } else {
-        diff_table(a, b, |kind, s| out.push(line(kind, &s)));
     }
     out.extend(same_end.iter().map(|s| line(DiffKind::Same, s)));
     out
 }
 
-fn diff_table<'a>(a: &[&'a str], b: &[&'a str], mut push: impl FnMut(DiffKind, &'a str)) {
+fn line(kind: DiffKind, text: &str) -> DiffLine {
+    DiffLine {
+        kind,
+        text: text.into(),
+    }
+}
+
+/// How many lines `diff_lines` shows as added and removed, without its table: a page of
+/// history counts 200 versions.
+pub(crate) fn line_counts(old: &str, new: &str) -> (u32, u32) {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    if let Some(rows) = walk(&a, &b) {
+        let edits = rows.len() - 1;
+        let removed = (edits + a.len() - b.len()) / 2;
+        return ((edits - removed) as u32, removed as u32);
+    }
+    let diff = diff_lines(old, new);
+    let count = |kind| diff.iter().filter(|l| l.kind == kind).count() as u32;
+    (count(DiffKind::Added), count(DiffKind::Removed))
+}
+
+/// Myers' diff, quick when little changed: how far into `a` one gets with the fewest edits.
+/// Row `d` is for `d` edits, and its entry `r` for `r` of them removing a line; the last row
+/// ends with both texts used up. `None`: more than `MAX_EDITS`.
+fn walk(a: &[&str], b: &[&str]) -> Option<Vec<Vec<usize>>> {
+    let mut rows: Vec<Vec<usize>> = vec![];
+    for d in 0..=MAX_EDITS {
+        let mut row = Vec::with_capacity(d + 1);
+        for r in 0..=d {
+            let (mut x, _) = step(rows.last(), r);
+            let mut y = x + d - 2 * r;
+            while x < a.len() && y < b.len() && a[x] == b[y] {
+                (x, y) = (x + 1, y + 1);
+            }
+            row.push(x);
+            if (x, y) == (a.len(), b.len()) {
+                rows.push(row);
+                return Some(rows);
+            }
+        }
+        rows.push(row);
+    }
+    None
+}
+
+/// Where in `a` the last edit of entry `r` leads from the row `before`, and whether it removes
+/// a line.
+fn step(before: Option<&Vec<usize>>, r: usize) -> (usize, bool) {
+    let Some(before) = before else {
+        return (0, false);
+    };
+    let add = before.get(r).copied();
+    let remove = r.checked_sub(1).map(|r| before[r] + 1);
+    match remove {
+        Some(x) if add.is_none_or(|add| x > add) => (x, true),
+        _ => (add.expect("a row has one entry less than the next"), false),
+    }
+}
+
+/// `walk`'s edits as lines, followed back from the end.
+fn walked(a: &[&str], b: &[&str], rows: &[Vec<usize>]) -> Vec<DiffLine> {
+    let (mut x, mut y, mut out) = (a.len(), b.len(), vec![]);
+    for d in (0..rows.len()).rev() {
+        let r = (x + d - y) / 2;
+        let (from, removes) = step(d.checked_sub(1).map(|d| &rows[d]), r);
+        out.extend(a[from..x].iter().rev().map(|s| line(DiffKind::Same, s)));
+        (x, y) = (from, from + d - 2 * r);
+        if d == 0 {
+            break;
+        }
+        if removes {
+            x -= 1;
+            out.push(line(DiffKind::Removed, a[x]));
+        } else {
+            y -= 1;
+            out.push(line(DiffKind::Added, b[y]));
+        }
+    }
+    out.reverse();
+    out
+}
+
+fn diff_table(a: &[&str], b: &[&str]) -> Vec<DiffLine> {
     let mut t = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -96,19 +179,20 @@ fn diff_table<'a>(a: &[&'a str], b: &[&'a str], mut push: impl FnMut(DiffKind, &
             };
         }
     }
-    let (mut i, mut j) = (0, 0);
+    let (mut i, mut j, mut out) = (0, 0, vec![]);
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
-            push(DiffKind::Same, a[i]);
+            out.push(line(DiffKind::Same, a[i]));
             (i, j) = (i + 1, j + 1);
         } else if j == b.len() || (i < a.len() && t[i + 1][j] >= t[i][j + 1]) {
-            push(DiffKind::Removed, a[i]);
+            out.push(line(DiffKind::Removed, a[i]));
             i += 1;
         } else {
-            push(DiffKind::Added, b[j]);
+            out.push(line(DiffKind::Added, b[j]));
             j += 1;
         }
     }
+    out
 }
 
 /// `diff_lines(a, x)` seen from `a`'s lines: which of them are gone in `x`, and which lines `x`
@@ -319,6 +403,100 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 2,500-line note in which an agent changed line 2 and added one at the end.
+    fn agent_edited_both_ends() -> (tempfile::TempDir, Vault, String) {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        type_at(&mut v, &id, "", &long_note());
+        let body = long_note().replacen("line 2\n", "LINE 2\n", 1) + "the end\n";
+        let args = serde_json::json!({ "id": id, "body": body });
+        crate::tools::call_as(&mut v, "Claude Code", "update_note", &args).unwrap();
+        (d, v, id)
+    }
+
+    fn long_note() -> String {
+        (1..=2500).map(|i| format!("line {i}\n")).collect()
+    }
+
+    /// Types `text` before `place` (ASCII only).
+    fn type_at(v: &mut Vault, id: &str, place: &str, text: &str) {
+        let at = v.note(id).unwrap().1.find(place).unwrap();
+        let typed = crate::TextChange {
+            from: at,
+            to: at,
+            insert: text.into(),
+        };
+        v.apply_edit(id, &[typed]).unwrap();
+    }
+
+    #[test]
+    fn a_change_at_both_ends_of_a_long_note_shows_only_those_lines() {
+        let (_d, mut v, id) = agent_edited_both_ends();
+        let shown = v.agent_changes(&id).unwrap();
+        let shown: Vec<_> = shown.iter().map(|l| (l.kind, l.text.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                (DiffKind::Same, "line 1"),
+                (DiffKind::Removed, "line 2"),
+                (DiffKind::Added, "LINE 2"),
+                (DiffKind::Same, "line 3"),
+                (DiffKind::Same, "line 2500"),
+                (DiffKind::Added, "the end"),
+            ]
+        );
+        assert_eq!(v.agent_lines(&id).unwrap(), [1, 2500]);
+    }
+
+    #[test]
+    fn undo_in_a_long_note_leaves_the_users_lines_where_they_are() {
+        // A new line in the middle, and a changed one.
+        for (place, typed) in [("line 1251\n", "mine\n"), ("line 1251\n", "my ")] {
+            let (_d, mut v, id) = agent_edited_both_ends();
+            type_at(&mut v, &id, place, typed);
+            assert_eq!(v.can_undo_agent_edit(&id).unwrap(), UndoCheck::Ready);
+            v.undo_agent_edit(&id).unwrap();
+            let expected = long_note().replacen(place, &format!("{typed}{place}"), 1);
+            assert!(v.note(&id).unwrap().1 == expected, "{typed:?}");
+        }
+    }
+
+    /// The table, the walk and the count agree on every pair of short texts over three lines,
+    /// and the count past `MAX_EDITS`.
+    #[test]
+    fn every_way_to_compare_lines_finds_the_fewest_changes() {
+        let text = |mut n: usize| {
+            let mut s = String::new();
+            while n > 0 {
+                s.push_str(["a\n", "b\n", "c\n"][n % 3]);
+                n /= 3;
+            }
+            s
+        };
+        let counts = |d: &[DiffLine]| {
+            let count = |kind| d.iter().filter(|l| l.kind == kind).count() as u32;
+            (count(DiffKind::Added), count(DiffKind::Removed))
+        };
+        let short: Vec<String> = (0..243).map(text).collect();
+        for (old, new) in (short.iter()).flat_map(|a| short.iter().map(move |b| (a, b))) {
+            let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+            let table = counts(&diff_table(&a, &b));
+            let walked = walked(&a, &b, &walk(&a, &b).unwrap());
+            let without = |kind| -> Vec<&str> {
+                let kept = walked.iter().filter(|l| l.kind != kind);
+                kept.map(|l| l.text.as_str()).collect()
+            };
+            assert_eq!(without(DiffKind::Added), a, "{old:?} {new:?}");
+            assert_eq!(without(DiffKind::Removed), b, "{old:?} {new:?}");
+            assert_eq!(counts(&walked), table, "{old:?} {new:?}");
+            assert_eq!(line_counts(old, new), table, "{old:?} {new:?}");
+        }
+        let long = |name: &str| (0..900).map(|i| format!("{name}{i}\nsame\n")).collect();
+        let (old, new): (String, String) = (long("x"), long("y"));
+        assert_eq!(line_counts(&old, &new), (900, 900));
+    }
 
     #[test]
     fn a_huge_rewrite_is_shown_as_one_block() {

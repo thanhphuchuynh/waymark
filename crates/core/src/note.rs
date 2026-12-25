@@ -1,5 +1,6 @@
 use loro::{
-    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, ValueOrContainer,
+    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, UpdateOptions,
+    UpdateTimeoutError, ValueOrContainer,
 };
 
 use crate::{
@@ -272,16 +273,25 @@ impl NoteDoc {
         if self.body() == body {
             return self.touch(now); // no text changes, so nobody to name
         }
-        let text = self.doc.get_text("body");
-        let updated = match message {
-            // By line: an old version can differ in every character, and comparing those takes
-            // seconds in a long note.
-            Some(_) => text.update_by_line(body, Default::default()),
-            None => text.update(body, Default::default()),
-        };
-        updated.expect("body update");
+        self.update_text(body);
         self.fields().touch(now);
         self.commit_text(now, message);
+    }
+
+    /// By character, so that what another device typed in the same paragraph keeps its place.
+    /// In a long text with little in common that takes seconds: past the limit, what is left
+    /// goes by line.
+    fn update_text(&self, body: &str) {
+        let text = self.doc.get_text("body");
+        let limit = UpdateOptions {
+            timeout_ms: Some(100.0),
+            ..Default::default()
+        };
+        match text.update(body, limit) {
+            Err(UpdateTimeoutError::Timeout) => text.update_by_line(body, Default::default()),
+            done => done,
+        }
+        .expect("body update");
     }
 
     /// Commits a text change with its date, its computer (in `peers`, by the peer that made it)
@@ -825,6 +835,62 @@ mod tests {
         assert_eq!(last_change(&n).message(), "import:folder");
         assert_eq!(peers(&n).len(), 1);
         assert_eq!(n.meta().updated_at, 1_550_000_000_000);
+    }
+
+    /// What another device typed in a paragraph that a restore changed too stays in its sentence.
+    #[test]
+    fn a_restore_merges_with_typing_in_the_same_paragraph() {
+        const AFTER: &str = " after the review with Ana.\n# Risks\n";
+        let at = |s: &str| "Ship on Friday".len() + AFTER.find(s).unwrap();
+        let (end, with) = (at("\n"), at(" with"));
+        let edit = |from, to, insert: &str| TextChange {
+            from,
+            to,
+            insert: insert.into(),
+        };
+        for (typed, merged) in [
+            (
+                edit(end, end, " Then Bo signs off."),
+                " after the review with Ana. Then Bo signs off.\n# Risks\n",
+            ),
+            (
+                edit(with, with, " meeting"),
+                " after the review meeting with Ana.\n# Risks\n",
+            ),
+            (
+                edit(end, end, "\n- [ ] book the room"),
+                " after the review with Ana.\n- [ ] book the room\n# Risks\n",
+            ),
+            (
+                edit(with, with + " with Ana".len(), ""),
+                " after the review.\n# Risks\n",
+            ),
+        ] {
+            let mut n = NoteDoc::new("n", None, 0);
+            n.set_body(&format!("Ship on Friday{AFTER}"), T);
+            let mut phone = NoteDoc::from_snapshot(&n.snapshot()).unwrap();
+            phone.apply_changes(&[typed], T).unwrap();
+            n.restore_body(&format!("Ship on Monday{AFTER}"), T);
+            n.doc.import(&phone.snapshot()).unwrap();
+            assert_eq!(n.body(), format!("Ship on Monday{merged}"));
+        }
+    }
+
+    /// Too much to compare by character within the limit.
+    #[test]
+    fn a_rewrite_of_a_long_note_ends_with_the_new_text() {
+        // 28 KB of lines with nothing in common but their ends.
+        let text = |letters: &str| -> String {
+            let line: String = letters.chars().cycle().take(69).collect();
+            format!("{line}\n").repeat(400)
+        };
+        let (old, new) = (text("aăâbcdđe"), text("oôơpqrstuư🙂"));
+        for write in [NoteDoc::set_body, NoteDoc::restore_body] {
+            let mut n = NoteDoc::new("n", None, 0);
+            n.set_body(&old, T);
+            write(&mut n, &new, T);
+            assert!(n.body() == new);
+        }
     }
 
     /// The cached document must not keep an agent's name for the user's next edit.

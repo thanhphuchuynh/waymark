@@ -4,9 +4,10 @@ use loro::{ChangeMeta, ContainerID, ContainerType, Frontiers, ID, VersionVector}
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DiffKind, DiffLine, Error, NoteDoc, NoteMeta, Result, Vault, diff_lines,
+    DiffLine, Error, NoteDoc, NoteMeta, Result, Vault, diff_lines,
     note::{as_str, field, loro_err, parse_version, token},
     reminder::date_in,
+    review::line_counts,
 };
 
 /// How many versions `Vault::history` returns at a time.
@@ -14,9 +15,6 @@ pub const HISTORY_PAGE: usize = 200;
 
 /// A longer pause between two edits starts a new version.
 const GAP_SECONDS: i64 = 300;
-
-/// Lines changed between two versions up to which `line_counts` does without `diff_lines`.
-const MAX_EDITS: isize = 1000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct NoteVersion {
@@ -58,37 +56,6 @@ fn last_id(c: &ChangeMeta) -> ID {
 
 fn ms(seconds: i64) -> i64 {
     seconds.saturating_mul(1000)
-}
-
-/// How many lines `diff_lines` shows as added and removed. In a long note edited at both ends
-/// its table takes milliseconds, and a page has 200 versions, so this is Myers' algorithm,
-/// quick when little changed. `reached[k]`: how far into `old` that many edits get when `k`
-/// more of them remove a line than add one.
-fn line_counts(old: &str, new: &str) -> (u32, u32) {
-    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-    let (n, m) = (a.len() as isize, b.len() as isize);
-    let mut reached = vec![0; 2 * MAX_EDITS as usize + 3];
-    let at = |k: isize| (k + MAX_EDITS + 1) as usize;
-    for edits in 0..=MAX_EDITS {
-        for k in (-edits..=edits).step_by(2) {
-            let (add, remove) = (reached[at(k + 1)], reached[at(k - 1)] + 1);
-            let mut x: isize = match k {
-                _ if k == -edits => add,
-                _ if k == edits => remove,
-                _ => add.max(remove),
-            };
-            while x < n && x - k < m && a[x as usize] == b[(x - k) as usize] {
-                x += 1;
-            }
-            reached[at(k)] = x;
-            if x >= n && k == n - m {
-                return (((edits - k) / 2) as u32, ((edits + k) / 2) as u32);
-            }
-        }
-    }
-    let diff = diff_lines(old, new);
-    let count = |kind| diff.iter().filter(|l| l.kind == kind).count() as u32;
-    (count(DiffKind::Added), count(DiffKind::Removed))
 }
 
 impl NoteDoc {
@@ -144,8 +111,9 @@ impl NoteDoc {
             };
             let restore = c.message() == "restore" && !self.continues(c);
             // Undated changes join this version, except those before any date, and those whose
-            // text a restore replaced: that text has to stay a version.
-            if let Some(end) = undated.take().filter(|_| out.is_empty() || restore) {
+            // text a restore or an agent replaced: that text has to stay a version.
+            let apart = out.is_empty() || restore || origin.agent.is_some();
+            if let Some(end) = undated.take().filter(|_| apart) {
                 out.push(undated_group(end));
             }
             match out.last_mut() {
@@ -171,11 +139,14 @@ impl NoteDoc {
         out
     }
 
-    /// Whether `c` is a later piece of one long change, which Loro stores in several.
+    /// Whether `c` is a later piece of one long change, which Loro stores in several. Each
+    /// builds on the piece before it alone: a change made after others came in doesn't.
     fn continues(&self, c: &ChangeMeta) -> bool {
-        c.id.counter > 0
-            && (self.doc().get_change(ID::new(c.id.peer, c.id.counter - 1)))
-                .is_some_and(|p| p.timestamp == c.timestamp && p.message == c.message)
+        c.deps.as_single().is_some_and(|before| {
+            before == ID::new(c.id.peer, c.id.counter - 1)
+                && (self.doc().get_change(before))
+                    .is_some_and(|p| p.timestamp == c.timestamp && p.message == c.message)
+        })
     }
 
     /// A page of the note's versions, newest first: the newest ones, or those older than the
@@ -504,6 +475,44 @@ mod tests {
         assert_eq!(versions(&n)[1].at, None);
     }
 
+    /// So does an agent's edit: what it replaced can be read and brought back.
+    #[test]
+    fn an_agents_edit_keeps_an_older_waymarks_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.doc(&id).unwrap().set_body("one", crate::now_ms());
+        old_waymark(v.doc(&id).unwrap(), append(" old"));
+        let args = serde_json::json!({ "id": id, "body": "rewritten" });
+        crate::tools::call_as(&mut v, "Claude Code", "update_note", &args).unwrap();
+        assert_eq!(texts(v.doc(&id).unwrap()), ["rewritten", "one old", "one"]);
+        let old = v.history(&id, None).unwrap().remove(1);
+        assert_eq!((old.at, who(&old)), (None, (None, None)));
+        v.restore_version(&id, &old.version).unwrap();
+        assert_eq!(v.note(&id).unwrap().1, "one old");
+    }
+
+    /// A computer whose clock is ahead pins everyone's later changes to one second.
+    #[test]
+    fn a_second_restore_in_the_same_second_is_a_version() {
+        let pinned = T + 20 * MIN;
+        let mut n = note();
+        n.by(mac("Mac A")).set_body("one", T);
+        n.set_body("one two", T + 10 * MIN);
+        let window = n.version();
+        n.restore_body("one", pinned);
+        let typed = TextChange {
+            from: 7,
+            to: 7,
+            insert: " typed".into(),
+        };
+        n.apply_changes_at(&[typed], Some(&window), pinned).unwrap();
+        let on_screen = n.body();
+        assert_eq!(on_screen, "one typed");
+        n.restore_body("one", pinned);
+        assert_eq!(texts(&n)[..2], ["one".to_string(), on_screen]);
+    }
+
     /// Loro stores a long change in pieces: each of them says "restore".
     #[test]
     fn a_long_restore_is_one_version() {
@@ -598,29 +607,6 @@ mod tests {
             .map(|v| (v.added, v.removed))
             .collect();
         assert_eq!(counts, [(2, 1), (3, 0)]);
-    }
-
-    #[test]
-    fn line_counts_are_those_of_the_diff() {
-        // Every pair of short texts over three lines, and a rewrite past `MAX_EDITS`.
-        let text = |mut n: usize| {
-            let mut s = String::new();
-            while n > 0 {
-                s.push_str(["a\n", "b\n", "c\n"][n % 3]);
-                n /= 3;
-            }
-            s
-        };
-        let short: Vec<String> = (0..243).map(text).collect();
-        let long = |name: &str| (0..900).map(|i| format!("{name}{i}\nsame\n")).collect();
-        let long: [String; 2] = [long("x"), long("y")];
-        let pairs = (short.iter()).flat_map(|a| short.iter().map(move |b| (a, b)));
-        for (a, b) in pairs.chain([(&long[0], &long[1]), (&long[0], &short[0])]) {
-            let d = diff_lines(a, b);
-            let count = |kind| d.iter().filter(|l| l.kind == kind).count() as u32;
-            let expected = (count(DiffKind::Added), count(DiffKind::Removed));
-            assert_eq!(line_counts(a, b), expected, "{a:?} {b:?}");
-        }
     }
 
     /// An edit made offline arrives between two pages: the token held is no longer in the list.
