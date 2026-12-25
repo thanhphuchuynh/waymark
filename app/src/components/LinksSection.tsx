@@ -5,6 +5,8 @@ import { RELOAD_EVENT } from './EditorPane'
 import { ago } from './Sidebar'
 
 const SHOWN = 20
+/** The core's `MENTIONS_MAX`: a list this long may leave some out. */
+const MENTIONS_MAX = 200
 
 /** The notes that link to this one, then those that only say its title. */
 export default function LinksSection(props: {
@@ -112,7 +114,7 @@ export default function LinksSection(props: {
         {showAll(links()!.length, allLinked(), setAllLinked)}
       </Show>
       <Show when={rest().length}>
-        <b>Mentioned without a link · {rest().length}</b>
+        <b>Mentioned without a link · {rest().length}{rest().length >= MENTIONS_MAX ? '+' : ''}</b>
         <For each={allMentions() ? rest() : rest().slice(0, SHOWN)}>{(l) => (
           <div class="links-row mention">
             {card(l)}
