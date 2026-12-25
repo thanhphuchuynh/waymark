@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
+import { batch, createComputed, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js'
 import { api, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary, type OpenedNote } from './api'
 import EditorPane, { type Cursor, PANE_EVENT, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
@@ -9,12 +9,14 @@ import PrivacyPanel from './components/PrivacyPanel'
 import LockedNote from './components/LockedNote'
 import LinksSection from './components/LinksSection'
 import HistoryDialog from './components/HistoryDialog'
+import Resizer from './components/Resizer'
 import { Vim } from '@replit/codemirror-vim'
 import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
+import { fitLayout, type Panel } from './lib/layout'
 import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
-import { dismissNotice, settings, settingsNotice, updateSettings } from './lib/settings'
+import { DEFAULTS, dismissNotice, type Layout, settings, settingsNotice, updateSettings } from './lib/settings'
 import { keysOf, matchShortcut, SHORTCUTS, type ShortcutId } from './lib/shortcuts'
 import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
@@ -150,7 +152,7 @@ export default function App() {
   const updatePane = (id: PaneId, f: (p: Pane) => Pane) => setPanes((ps) => ps.map((p) => (p.id === id ? f(p) : p)))
   // Goes up when the person opens a note or a list: an answer still on its way then stays shut.
   let ticket = 0
-  const goTo = (m: SideMode) => { ticket++; setMode(m) }
+  const goTo = (m: SideMode) => { ticket++; setMode(m); showPanel('sidebar') }
   // Where the next pane to load this note puts the cursor. Without one it only takes the keyboard.
   let start: { id: string; cursor?: number | null; title: boolean } | undefined
   const takeStart = (id: string) => {
@@ -162,6 +164,7 @@ export default function App() {
   const open = (noteId: string, where: PaneId = focused()) => {
     ticket++
     if (start?.id !== noteId) start = undefined
+    if (pane(where)?.active !== noteId) leaveInfo() // its fields are about the note open until now
     updatePane(where, (p) => ({ ...p, tabs: p.tabs.includes(noteId) ? p.tabs : [...p.tabs, noteId], active: noteId }))
     setFocused(where)
   }
@@ -188,6 +191,9 @@ export default function App() {
   const tellPane = (detail: 'preview' | 'focus') => window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail }))
   // Before another note is the open one: a half-typed tag belongs to the old one, and typing must not go on there.
   const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
+  const leaveInfo = () => { if (document.activeElement?.closest('.info-panel')) letGo() }
+  /** When what had the keyboard is gone, the open note gets it. One still loading takes it by itself. */
+  const keepKeyboard = () => { if (document.activeElement === document.body && !dialogOpen() && start?.id !== activeId()) tellPane('focus') }
   const focusPane = (id: PaneId) => {
     if (!pane(id)) return
     letGo()
@@ -216,6 +222,7 @@ export default function App() {
     setPanes([{ ...left, tabs: [...new Set([...left.tabs, ...right.tabs])] }])
     setFocused('p1')
     if (!stays && next) enter(next)
+    else keepKeyboard() // the palette leaves it with nobody
   }
   const stepTab = (by: 1 | -1) => {
     const p = pane(focused())
@@ -232,6 +239,34 @@ export default function App() {
     if (next) start = { id: next, title: false }
     else if (pane(other)?.active) focusPane(other)
   }
+
+  // The side panels and the panes: what is saved, with the border being dragged laid over it, as far as it fits.
+  const [width, setWidth] = createSignal(window.innerWidth)
+  const [askedPanel, setAskedPanel] = createSignal<Panel>()
+  const [draft, setDraft] = createSignal<Partial<Layout>>({})
+  const fit = createMemo(() => fitLayout(width(), { ...settings().layout, ...draft() }, panes().length as 1 | 2, askedPanel()))
+  const onResize = () => setWidth(window.innerWidth)
+  window.addEventListener('resize', onResize)
+  onCleanup(() => window.removeEventListener('resize', onResize))
+  /** Only the border that moved is saved: a small window shrinks the others too. */
+  const saveLayout = (layout: Partial<Layout>) => batch(() => { setDraft({}); updateSettings({ layout }) })
+  // From the draft: a panel hidden in the middle of a drag has no width on screen.
+  const commit = () => saveLayout(draft())
+  const showPanel = (panel: Panel) => {
+    if (fit()[panel] !== null) return
+    const hidden = `${panel}Hidden` as const
+    batch(() => {
+      setAskedPanel(panel)
+      if (settings().layout[hidden]) updateSettings({ layout: { [hidden]: false } })
+    })
+  }
+  // By what is on screen: a panel that is only out of room comes, too.
+  const togglePanel = (panel: Panel) => (fit()[panel] === null ? showPanel(panel) : updateSettings({ layout: { [`${panel}Hidden`]: true } }))
+  // A hidden panel leaves the page: a half-typed tag is kept first, and the note gets the keyboard after.
+  const sidebarOn = createMemo(() => fit().sidebar !== null)
+  const infoOn = createMemo(() => fit().info !== null)
+  createComputed(() => { if (!infoOn()) untrack(leaveInfo) })
+  createEffect(on([sidebarOn, infoOn], keepKeyboard, { defer: true }))
 
   // A body edit only touches its row; anything that moves a note in the tree refreshes the lists.
   const onSaved = (m: NoteMeta) => {
@@ -306,8 +341,14 @@ export default function App() {
     closeTab: closeActive,
     save: () => activeId() && saves.flush(activeId()!),
     remind: () => remind(metas()[activeId() ?? '']),
-    due: () => window.dispatchEvent(new Event(DUE_EVENT)),
+    due: () => {
+      if (!canRemind(metas()[activeId() ?? ''])) return
+      showPanel('info')
+      window.dispatchEvent(new Event(DUE_EVENT))
+    },
     split: () => (pane('p2') ? unsplit() : split()),
+    toggleSidebar: () => togglePanel('sidebar'),
+    toggleInfo: () => togglePanel('info'),
     prevTab: () => stepTab(-1),
     nextTab: () => stepTab(1),
     focusPane1: () => focusPane('p1'),
@@ -315,12 +356,13 @@ export default function App() {
     // The preview needs the focus for the arrow keys to scroll it.
     togglePreview: () => { tellPane('preview'); tellPane('focus') },
   }
+  const dialogOpen = () => !!(syncOpen() || privacy() || reminding() || historyOf())
   // Before the editor hears the key, so that one press does one thing.
   const onKey = (e: KeyboardEvent) => {
     const hit = matchShortcut(e)
     if (!hit) return
     // Nothing happens behind a dialog: what is typed there next, a passphrase for one, must not go into a note.
-    if (syncOpen() || privacy() || reminding() || historyOf()) return e.preventDefault()
+    if (dialogOpen()) return e.preventDefault()
     // In the editor Vim keeps the Ctrl keys it uses. ⌘ is never Vim's.
     if (hit.vim && e.ctrlKey && settings().editor.vim && (e.target as Element).closest?.('.cm-editor')) return
     e.preventDefault()
@@ -397,7 +439,7 @@ export default function App() {
       <Show when={saveError()}>
         <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5' }}>{saveError()} Waymark keeps your edits in memory and retries; don't quit until this goes away.</div>
       </Show>
-      <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
+      <div style={{ flex: 1, display: 'flex', 'min-height': 0, '--sidebar-w': `${fit().sidebar ?? 0}px`, '--info-w': `${fit().info ?? 0}px` }}>
         <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>
           <RailButton label="Notes" on={mode() === 'notes'} onClick={() => goTo('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
           <RailButton label={`Search (${keysOf('palette')})`} onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
@@ -415,20 +457,31 @@ export default function App() {
           <RailButton label="Sync settings" on={syncOpen()} onClick={() => setSyncOpen(true)}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
         </div>
 
-        <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={listed().notes} trash={trash()} tags={tags()} activeId={activeId()} agentsSeePersonal={agentsSee() ?? false}
-          onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
-          onTrash={trashNote}
-          templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
-          onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
-          onMeta={onSaved} onRemind={remind} onError={fail}
-          onRestore={(id) => api.restoreNote(id).then((m) => { onSaved(m); refreshAll() }).catch(fail)}
-          onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
-          onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
+        <Show when={sidebarOn()}>
+          <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={listed().notes} trash={trash()} tags={tags()} activeId={activeId()} agentsSeePersonal={agentsSee() ?? false}
+            onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
+            onTrash={trashNote}
+            templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
+            onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
+            onMeta={onSaved} onRemind={remind} onError={fail}
+            onRestore={(id) => api.restoreNote(id).then((m) => { onSaved(m); refreshAll() }).catch(fail)}
+            onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
+            onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
+          <Resizer label="Resize sidebar" grows="right" value={fit().sidebar!} min={180} max={fit().sidebarMax} text={`${fit().sidebar} px`}
+            onChange={(px) => batch(() => { setAskedPanel('sidebar'); setDraft({ sidebarWidth: px }) })} onCommit={commit}
+            onReset={() => batch(() => { setAskedPanel('sidebar'); saveLayout({ sidebarWidth: DEFAULTS.layout.sidebarWidth }) })} />
+        </Show>
 
         {/* Index, not For: a pane whose tabs change keeps its editor, with its cursor and undo. */}
-        <Index each={panes()}>{(p) => (
+        <Index each={panes()}>{(p, i) => (<>
+          {/* Under twice the least width there is nothing to move. */}
+          <Show when={i === 1 && fit().area >= 640}>
+            <Resizer label="Resize panes" grows="right" value={Math.round(fit().split * fit().area)} min={320} max={fit().area - 320}
+              text={`${Math.round(fit().split * 100)} / ${100 - Math.round(fit().split * 100)}`}
+              onChange={(px) => setDraft({ split: px / fit().area })} onCommit={commit} onReset={() => saveLayout({ split: DEFAULTS.layout.split })} />
+          </Show>
           <section aria-label={p().id === 'p1' ? 'Left pane' : 'Right pane'} onMouseDown={() => { setFocused(p().id); touch(p().active) }} onKeyDown={() => touch(p().active)} onWheel={() => touch(p().active)}
-            style={{ flex: 1, 'min-width': 0, display: 'flex', 'flex-direction': 'column', background: p().id === 'p1' ? 'var(--bg-pane)' : 'var(--bg-pane-2)', 'border-left': p().id === 'p2' ? '1px solid var(--line)' : 'none' }}>
+            style={{ flex: `${i ? 1 - fit().split : panes().length > 1 ? fit().split : 1} 1 0`, 'min-width': 0, display: 'flex', 'flex-direction': 'column', background: p().id === 'p1' ? 'var(--bg-pane)' : 'var(--bg-pane-2)', 'border-left': p().id === 'p2' ? '1px solid var(--line)' : 'none' }}>
             <div role="tablist" style={{ height: '38px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '2px', padding: '0 6px', background: 'var(--bg)', 'border-bottom': '1px solid var(--line)', overflow: 'hidden' }}>
               <For each={p().tabs}>{(id) => {
                 const on = () => p().active === id
@@ -461,13 +514,18 @@ export default function App() {
               )}
             </Show>
           </section>
-        )}</Index>
+        </>)}</Index>
 
-        <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail}
-          onHistory={historyNote() ? (m) => setHistoryOf(m.id) : undefined}
-          links={<Show when={!readable()?.template && readable()}>{(m) => (
-            <LinksSection id={m().id} title={m().title} revision={revision()} books={books()} locked={locked()} onOpen={(id) => open(id)} onError={fail} />
-          )}</Show>} />
+        <Show when={infoOn()}>
+          <Resizer label="Resize info panel" grows="left" value={fit().info!} min={180} max={fit().infoMax} text={`${fit().info} px`}
+            onChange={(px) => batch(() => { setAskedPanel('info'); setDraft({ infoWidth: px }) })} onCommit={commit}
+            onReset={() => batch(() => { setAskedPanel('info'); saveLayout({ infoWidth: DEFAULTS.layout.infoWidth }) })} />
+          <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail}
+            onHistory={historyNote() ? (m) => setHistoryOf(m.id) : undefined}
+            links={<Show when={!readable()?.template && readable()}>{(m) => (
+              <LinksSection id={m().id} title={m().title} revision={revision()} books={books()} locked={locked()} onOpen={(id) => open(id)} onError={fail} />
+            )}</Show>} />
+        </Show>
       </div>
 
       <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>

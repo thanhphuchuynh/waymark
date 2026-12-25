@@ -52,12 +52,8 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .preview .draw-error { color: #ff453a; font-size: 12px; margin: -0.5em 0 1em; }
 .preview input[type='checkbox'] { accent-color: var(--accent); }
 .preview li:has(> input[type='checkbox']) { list-style: none; margin-left: -20px; }
-.sidebar { width: 260px; }
-.info-panel { width: 232px; }
-@media (max-width: 1180px) {
-  .sidebar { width: 210px; }
-  .info-panel { width: 184px; }
-}
+.sidebar { width: var(--sidebar-w); }
+.info-panel { width: var(--info-w); }
 .links-row { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; background: var(--bg-raise); }
 .links-row.mention { border-style: dashed; background: none; }
 .links-card { display: flex; flex-direction: column; gap: 3px; text-align: left; line-height: 1.5; overflow-wrap: anywhere; }
