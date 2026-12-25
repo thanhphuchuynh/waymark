@@ -341,7 +341,8 @@ export default function App() {
           onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
           onMeta={onSaved} onRemind={remind} onError={fail}
           onRestore={(id) => api.restoreNote(id).then((m) => { onSaved(m); refreshAll() }).catch(fail)}
-          onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
+          // Also after a failure, which may mean all but one: the new list closes the tabs of those that are gone.
+          onEmptyTrash={() => api.emptyTrash().catch(fail).finally(refreshAll)}
           onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
 
         <For each={panes()}>{(p) => (

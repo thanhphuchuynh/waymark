@@ -13,6 +13,8 @@ export function installFakeVault() {
   /** An older text of a note, to give it a second version. */
   const older = new Map<string, string>()
   const locks = { refuse: false }
+  /** Notes whose file can't be removed: Empty Trash fails, but deletes the others. */
+  const stuck = new Set<string>()
   const daily = { template: null as string | null }
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
@@ -87,7 +89,12 @@ export function installFakeVault() {
         get(a.id).meta = { ...m, trashed: false, notebookId: orphan ? null : m.notebookId }
         return touch(a.id)
       }
-      case 'empty_trash': { const gone = [...notes.values()].filter((n) => n.meta.trashed); gone.forEach((n) => notes.delete(n.meta.id)); return gone.length }
+      case 'empty_trash': {
+        const gone = [...notes.values()].filter((n) => n.meta.trashed && !stuck.has(n.meta.id))
+        gone.forEach((n) => notes.delete(n.meta.id))
+        if (stuck.size) throw 'io: The file is in use'
+        return gone.length
+      }
       case 'list_notes': {
         const f = a.filter as NoteFilter
         const inBooks = f.notebookId ? desc(f.notebookId) : null
@@ -151,5 +158,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks, older, daily }
+  return { notes, books, sync, away, locks, older, daily, stuck }
 }

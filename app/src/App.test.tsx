@@ -674,3 +674,23 @@ test('a note opened from the Trash loses its tab when another device deletes it 
   await emit('waymark://synced')
   await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old two×']))
 })
+
+test('an Empty Trash that fails for one note shows what is left, and closes the tabs of the others', async () => {
+  for (const id of ['a', 'b', 'c']) seed(id, { title: `Old ${id}`, trashed: true })
+  vault.stuck.add('b')
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  for (const id of ['a', 'b']) fireEvent.click(await library().findByText(`Old ${id}`))
+  await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+  const empty = () => { fireEvent.click(library().getByText('Empty Trash')); fireEvent.click(library().getByText('Empty')) }
+  empty()
+  expect((await screen.findByRole('alert')).textContent).toContain('The file is in use')
+  await waitFor(() => expect(library().queryByText('Old a')).toBeNull())
+  expect(library().queryByText('Old c')).toBeNull()
+  expect(library().getByText('Old b')).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old b×']))
+  vault.stuck.clear()
+  empty()
+  await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
+  expect(library().queryByText('Old b')).toBeNull()
+})
