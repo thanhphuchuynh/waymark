@@ -105,6 +105,22 @@ public func tableCommand(_ text: String, selection: NSRange, _ action: TableActi
     }
 }
 
+/// What `tableCommand` can do when `selection` and `click` are in one row of a table; nil when they aren't. For a menu:
+/// each command by itself reads the whole note.
+public func tableActions(_ text: String, selection: NSRange, click: Int) -> Set<TableAction>? {
+    guard let t = TableLines(text, at: selection.location) else { return nil }
+    let start = t.starts[t.row], end = start + (t.lines[t.row] as NSString).length
+    // A row selected with its line break is still one row.
+    guard NSMaxRange(selection) <= end + t.eol.utf16.count, start <= click, click <= end else { return nil }
+    let columns = t.table.aligns.count
+    var can: Set = [TableAction.rowBelow]
+    if t.row >= 2 { can.formUnion([.rowAbove, .deleteRow]) }
+    if t.column < columns { can.formUnion([.columnLeft, .columnRight, .alignLeft, .alignCenter, .alignRight]) }
+    if t.column < columns, columns > 1 { can.insert(.deleteColumn) }
+    if lineUp(text, tableAt: selection.location, keeping: selection) != nil { can.insert(.lineUp) }
+    return can
+}
+
 /// Lines up the table that contains `offset` and moves `selection` along. nil when nothing would change, or over 200 rows.
 public func lineUp(_ text: String, tableAt offset: Int, keeping selection: NSRange) -> TextCommand? {
     guard let t = TableLines(text, at: offset), t.table.body.count <= 200 else { return nil }

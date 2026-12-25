@@ -94,7 +94,7 @@ struct StyledEditor: NSViewRepresentable {
         tv.onSelect = { [weak coordinator] in coordinator?.selected(); coordinator?.restyle() }
         tv.closedCaret = { [weak coordinator] in coordinator?.closedCaret(at: $0) }
         tv.dropPlace = { [weak c = context.coordinator] in c?.blocks.dropPlace($0) }
-        tv.tableMenu = { [weak coordinator] in coordinator?.tableMenu() }
+        tv.tableMenu = { [weak coordinator] in coordinator?.tableMenu(click: $0) }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }
             let openWindow = context.environment.openWindow
@@ -336,14 +336,12 @@ struct StyledEditor: NSViewRepresentable {
             return true
         }
 
-        /// The Table menu for the context menu, for the cell the caret is in. Nil outside a table.
-        func tableMenu() -> NSMenuItem? {
-            guard let tv, tv.isEditable, blocks.openTable != nil else { return nil }
+        /// The Table menu for the context menu, for the cell the caret is in. Nil unless the click was in that row.
+        func tableMenu(click: Int) -> NSMenuItem? {
+            guard let tv, tv.isEditable, blocks.openTable != nil,
+                  let can = tableActions(tv.string, selection: tv.selectedRange(), click: click) else { return nil }
             let item = NSMenuItem(title: "Table", action: nil, keyEquivalent: "")
-            item.submenu = NSHostingMenu(rootView: TableItems { [weak tv] action in
-                guard let tv else { return false }
-                return tableCommand(tv.string, selection: tv.selectedRange(), action) != nil
-            } run: { [weak tv] action in
+            item.submenu = NSHostingMenu(rootView: TableItems(can: can) { [weak tv] action in
                 if let tv { _ = runTable(action, in: tv) }
             })
             return item

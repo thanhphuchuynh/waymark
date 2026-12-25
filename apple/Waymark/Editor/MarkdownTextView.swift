@@ -20,7 +20,7 @@ final class MarkdownTextView: NSTextView {
     /// Where something dropped at an offset goes if a closed block is there: behind it. Nil: there is none.
     var dropPlace: ((Int) -> Int?)?
     /// The Table menu, while the caret is in a table.
-    var tableMenu: (() -> NSMenuItem?)?
+    var tableMenu: ((_ click: Int) -> NSMenuItem?)?
 
     /// Shown under the text, but no part of it: Select All, Find and copy don't see it.
     /// As tall as its `intrinsicContentSize`.
@@ -161,11 +161,12 @@ final class MarkdownTextView: NSTextView {
     /// text view picks a word there, of text nobody sees. A click in the selection leaves that as it is.
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil), caret = closedCaret?(point)
+        let click = caret ?? characterIndexForInsertion(at: point)
         let inSelection = caret.map { NSLocationInRange($0, selectedRange()) } == true
         let menu = super.menu(for: event)
         if let caret, !inSelection { open(caret, clicked: point) }
         // Not in the delegate's `textView(_:menu:for:at:)`, which comes before the caret is there.
-        if let menu, let table = tableMenu?() {
+        if let menu, let table = tableMenu?(click) {
             menu.insertItem(table, at: 0)
             menu.insertItem(.separator(), at: 1)
         }

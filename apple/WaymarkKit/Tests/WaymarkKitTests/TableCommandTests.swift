@@ -166,6 +166,34 @@ private struct Seeded: RandomNumberGenerator {
     #expect(before.selection == NSRange(location: 1, length: 0))
 }
 
+@Test func theMenuIsForOneRow() throws {
+    let first = "| a | b |\n|---|---|\n| r1 | 1 |\n| r2 | 2 |\n| r3 | 3 |", text = "\(first)\n\nwords\n\n| c | d |\n|---|---|\n| x | y |", s = text as NSString
+    func at(_ word: String) -> Int { s.range(of: word).location }
+    func menu(_ from: Int, _ to: Int, click: String) -> Set<TableAction>? { tableActions(text, selection: NSRange(location: from, length: to - from), click: at(click)) }
+    // All of the note, on the second table; and rows 1 to 3, on the third.
+    #expect(menu(0, s.length, click: "x |") == nil && menu(0, s.length, click: "a |") == nil)
+    #expect(menu(at("r1"), at("3 |") + 1, click: "r3") == nil && menu(at("r1"), at("3 |") + 1, click: "r1") == nil)
+    #expect(menu(at("r2"), at("r2"), click: "r3") == nil && menu(at("words"), at("words"), click: "words") == nil)
+    // One row, from its first character to its line break.
+    let row = s.lineRange(for: NSRange(location: at("r2"), length: 0))
+    for (from, to) in [(row.location, row.location), (at("r2"), at("2 |") + 1), (row.location, NSMaxRange(row) - 1), (row.location, NSMaxRange(row))] {
+        #expect(menu(from, to, click: "r2")?.contains(.deleteRow) == true)
+    }
+    #expect(menu(row.location, NSMaxRange(row) + 1, click: "r2") == nil)
+}
+
+/// It reads the note once for all of them: each has to be what the command itself would say.
+@Test func theMenuKnowsWhatEachCommandCanDo() {
+    let actions = Set(TableAction.allCases).subtracting([.nextCell, .previousCell, .newRow, .insertTable])
+    for text in ["| a | b |\n|---|--:|\n| 1 | 2 | 3 |\n| 4 |\n\nx", "| a |\n|---|\n| 1 |", "| a   | b   |\r\n| --- | --- |\r\n| 1   | 2   |\r\n", "a|b\n-|-\n", "x\n\n| a\u{2028} | b |\n|---|---|"] {
+        let s = text as NSString
+        for at in 0...s.length where at == 0 || s.character(at: at - 1) != 13 {   // not inside a CRLF
+            let selection = NSRange(location: at, length: 0)
+            #expect(tableActions(text, selection: selection, click: at) ?? [] == actions.filter { tableCommand(text, selection: selection, $0) != nil }, "\(text) \(at)")
+        }
+    }
+}
+
 @Test func displayWidthCountsCJKAndEmojiAsTwo() {
     #expect(displayWidth("abc") == 3)
     #expect(displayWidth("日本") == 4)

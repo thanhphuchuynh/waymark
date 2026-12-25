@@ -107,8 +107,8 @@ struct WaymarkCommands: Commands {
 
 /// The Table menu, in the menu bar and in the text's context menu.
 struct TableItems: View {
-    /// Items that aren't possible at the caret are off.
-    var can: (TableAction) -> Bool = { _ in true }
+    /// The others are off.
+    var can = Set(TableAction.allCases)
     let run: (TableAction) -> Void
 
     var body: some View {
@@ -130,7 +130,7 @@ struct TableItems: View {
     }
 
     private func item(_ title: String, _ action: TableAction) -> some View {
-        Button(title) { run(action) }.disabled(!can(action))
+        Button(title) { run(action) }.disabled(!can.contains(action))
     }
 }
 
