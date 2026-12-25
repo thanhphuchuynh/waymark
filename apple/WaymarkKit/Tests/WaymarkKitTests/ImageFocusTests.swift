@@ -47,5 +47,13 @@ private func key(_ characters: String, _ code: UInt16) -> NSEvent {
         #expect(tv.selectedRange() == NSRange(location: 17, length: 0))
     }
     #expect(tv.string == body)
+
+    // No reference to go back to (the section under the text): the selection stays.
+    image.referenceEnd = nil
+    window.makeFirstResponder(image)
+    tv.setSelectedRange(NSRange(location: 2, length: 5))
+    image.keyDown(with: key("\u{1b}", 53))
+    #expect(window.firstResponder === tv)
+    #expect(tv.selectedRange() == NSRange(location: 2, length: 5))
 }
 #endif

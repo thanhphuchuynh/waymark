@@ -62,7 +62,7 @@ struct ReviewSheet: View {
     }
 }
 
-private struct DiffRow: View {
+struct DiffRow: View {
     let line: DiffLine
     var body: some View {
         let (sign, tint): (String, Color) = switch line.kind {
@@ -72,7 +72,7 @@ private struct DiffRow: View {
         }
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(sign).foregroundStyle(tint == .clear ? Color.secondary : tint)
-            Text(line.text.isEmpty ? " " : line.text).textSelection(.enabled)
+            Text(line.text.isEmpty ? " " : line.text).strikethrough(line.kind == .removed).textSelection(.enabled)
         }
         .font(.system(.body, design: .monospaced))
         .padding(.horizontal, 8).padding(.vertical, 1)

@@ -51,6 +51,8 @@ struct WaymarkCommands: Commands {
             }
             Button("Show Changes") { browser?.showingChanges = true }
                 .disabled(browser?.agentReview == nil)
+            Button("Version History…") { browser?.showHistory() }
+                .keyboardShortcut("y", modifiers: [.command, .option]).disabled(note == nil)
             Divider()
             Button("Lock Note") { Task { await browser?.lockSelectedNote() } }
                 .disabled(selected == nil || selected?.locked == true)

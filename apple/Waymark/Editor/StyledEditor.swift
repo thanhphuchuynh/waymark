@@ -118,8 +118,10 @@ struct StyledEditor: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.forgetUndo()   // ⌘Z never edits a hidden note, and a locked one's text goes
         coordinator.removeCards()
         coordinator.removeOverlays()
+        (scroll.documentView as? MarkdownTextView)?.footer = nil   // another note's lines go with it
     }
 
     private func apply(_ tv: MarkdownTextView, _ c: Coordinator) {
@@ -147,6 +149,8 @@ struct StyledEditor: NSViewRepresentable {
         private var analysing: Set<String> = []
         private let analyzer = ImageAnalyzer()
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+        /// The window's undo manager, once this editor has changed something.
+        private weak var undo: UndoManager?
 
         init(_ p: StyledEditor) { parent = p }
 
@@ -157,7 +161,19 @@ struct StyledEditor: NSViewRepresentable {
             let flush: @Sendable (Notification) -> Void = { [weak self] _ in
                 Task { @MainActor in await self?.parent.browser?.flush() }
             }
+            // TextKit 2 sends no textDidChange for undo or redo: without this they are never saved.
+            // Only the window's manager this text is in; an editor out of its window doesn't answer.
+            let undone: @Sendable (Notification) -> Void = { [weak self] n in
+                let manager = (n.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, let tv = self.tv, tv.window != nil, tv.undoManager.map(ObjectIdentifier.init) == manager,
+                          tv.string != self.parent.browser?.latestText(for: self.parent.noteId) else { return }
+                    self.textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
+                }
+            }
             observers = [
+                NotificationCenter.default.addObserver(forName: .NSUndoManagerDidUndoChange, object: nil, queue: .main, using: undone),
+                NotificationCenter.default.addObserver(forName: .NSUndoManagerDidRedoChange, object: nil, queue: .main, using: undone),
                 NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: flush),
                 NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main, using: flush),
             ]
@@ -167,7 +183,11 @@ struct StyledEditor: NSViewRepresentable {
 
         // MARK: Typing
 
+        /// The window's undo stack would outlive the editor.
+        func forgetUndo() { undo?.removeAllActions() }
+
         func textView(_ tv: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
+            undo = tv.undoManager
             let n = NSRange(location: r.location, length: (s.map { $0 as NSString }?.length ?? 0))
             pending = pending.map { NSUnionRange($0, n) } ?? n
             return true
