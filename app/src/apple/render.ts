@@ -10,9 +10,12 @@ type Drawn = { width: number; height: number; baseline: number } | { error: stri
 
 async function draw(kind: Kind, source: string, dark: boolean): Promise<Drawn> {
   try {
-    return kind === "mermaid" ? await diagram(source, dark) : await math(kind, source, dark);
+    const drawn = kind === "mermaid" ? await diagram(source, dark) : await math(kind, source, dark);
+    // WebKit's createPDF never answers for a rectangle with a side of 0.
+    if ("error" in drawn || (drawn.width && drawn.height)) return drawn;
+    return { error: "There is nothing to draw." };
   } catch (e) {
-    return { error: String(e).replace(/\s+/g, " ").slice(0, 300) };
+    return { error: String(e).replace(/[\s\p{Cc}]+/gu, " ").slice(0, 300) };
   }
 }
 

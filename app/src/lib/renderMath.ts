@@ -1,21 +1,44 @@
 // TeX to KaTeX's HTML, for the Apple bundle and the Tauri app. A note's text is untrusted.
 import katex from "katex";
 
+const TOO_LARGE = "This formula is too large to draw.";
+
 export function renderMath(tex: string, display: boolean): { html: string } | { error: string } {
   try {
-    const html = katex.renderToString(tex, {
+    // New for each read, so a \gdef in one isn't known in the next.
+    const options = () => ({
       displayMode: display,
       trust: false,
       throwOnError: true,
-      strict: "ignore",
-      output: "html",
+      strict: "ignore" as const,
+      output: "html" as const,
       maxSize: 50,
-      // New each call, so a \gdef in one note isn't known in the next.
       macros: {},
     });
-    return { html };
+    // maxExpand bounds how often macros expand, not what they produce: a few hundred
+    // characters can read to a formula that takes minutes to build. So read it first.
+    // __parse isn't in KaTeX's types; the version is pinned.
+    const { __parse } = katex as unknown as { __parse(tex: string, options: object): unknown };
+    if (tooLarge(__parse(tex, options()))) return { error: TOO_LARGE };
+    return { html: katex.renderToString(tex, options()) };
   } catch (e) {
     const message = (e instanceof Error ? e.message : String(e)).replace("KaTeX parse error: ", "");
-    return { error: message.replace(/\s+/g, " ").slice(0, 300) };
+    return { error: message.replace(/[\s\p{Cc}]+/gu, " ").slice(0, 300) };
   }
+}
+
+/** Over 10,000 nodes, or rows stretched past what maxSize allows any other length. */
+function tooLarge(tree: unknown): boolean {
+  const left = [tree];
+  let nodes = 0;
+  while (left.length) {
+    const node = left.pop();
+    if (typeof node !== "object" || !node) continue;
+    const { type, arraystretch } = node as { type?: unknown; arraystretch?: number };
+    if (type && ++nodes > 10_000) return true;
+    if (arraystretch && arraystretch > 50) return true;
+    // `loc` leads back to the source, not to more of the formula.
+    for (const [key, child] of Object.entries(node)) if (key !== "loc") left.push(child);
+  }
+  return false;
 }

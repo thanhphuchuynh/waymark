@@ -55,6 +55,27 @@ describe("renderMath", () => {
     expect(error("\\waymark")).toMatch(/waymark/);
   });
 
+  it("doesn't build a formula that reads to too much", { timeout: 60_000 }, () => {
+    const bomb = `\\def\\a{${"x+".repeat(96)}}\\def\\b{${"\\a".repeat(31)}}\\def\\c{${"\\b".repeat(31)}}\\c`;
+    expect(bomb.length).toBeLessThanOrEqual(345);
+    expect(error(bomb)).toBe("This formula is too large to draw.");
+    expect(error("x".repeat(10_001))).toBe("This formula is too large to draw.");
+  });
+
+  it("builds a large honest formula", () => {
+    const row = Array(20).fill("a_{ij}^{2}+\\frac{1}{2}").join("&");
+    expect(html(`\\begin{matrix}${Array(20).fill(row).join("\\\\")}\\end{matrix}`, true)).toContain("katex");
+  });
+
+  it("doesn't stretch rows without bound", () => {
+    expect(error("\\def\\arraystretch{99999}\\begin{matrix}a\\end{matrix}")).toBe("This formula is too large to draw.");
+    expect(html("\\def\\arraystretch{2}\\begin{matrix}a\\end{matrix}")).toContain("katex");
+  });
+
+  it("keeps an error on one line, with no control characters", () => {
+    expect(error("\\frac{\u0000\u001b\u2028\u0085{")).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
+  });
+
   it("keeps sizes bounded", () => {
     expect(html("\\rule{10000em}{10000em}")).not.toContain("10000em");
   });
