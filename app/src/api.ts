@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { localTime } from './lib/reminders'
 
 export type Status = 'active' | 'on_hold' | 'completed' | 'dropped'
 
@@ -19,7 +20,11 @@ export interface NoteMeta {
   reminder?: Reminder | null
   /** Sealed with the lock key; title and metadata stay readable. */
   locked?: boolean
+  /** New notes can be made from it. */
+  template?: boolean
 }
+/** A note to open in the editor. `cursor` is UTF-16; `created` is false when it was there already. */
+export interface OpenedNote { id: string; cursor: number | null; created: boolean }
 export type Repeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 export interface Reminder {
   /** Changes on every edit. */
@@ -103,6 +108,12 @@ export interface Device { id: string; name: string; lastSeen: number; thisDevice
 export interface SyncStatus { folder: string | null; server: string | null; user: string | null; locked: boolean; lastSync: number | null; error: string | null }
 export interface SyncReport { sent: number; received: number; skipped: number }
 
+/** The device's date and time, as the core takes them. */
+const now = () => {
+  const [date, time] = localTime(new Date()).split('T')
+  return { date, time }
+}
+
 export const api = {
   createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
   note: (id: string) => invoke<NoteWithBody>('note', { id }),
@@ -133,6 +144,13 @@ export const api = {
   versionChanges: (id: string, version: string) => invoke<DiffLine[]>('version_changes', { id, version }),
   /** Writes the text at `version` back as a new edit. */
   restoreVersion: (id: string, version: string) => invoke<NoteMeta>('restore_version', { id, version }),
+  setTemplate: (id: string, on: boolean) => invoke<NoteMeta>('set_template', { id, on }),
+  newFromTemplate: (templateId: string, notebookId: string | null) => invoke<OpenedNote>('new_from_template', { templateId, title: null, notebookId, ...now() }),
+  /** Today's note, made from the daily template if there is none yet. */
+  dailyNote: (notebookId: string | null) => invoke<OpenedNote>('daily_note', { notebookId, ...now() }),
+  /** As chosen, also when that note can't be used any more. */
+  dailyTemplate: () => invoke<string | null>('daily_template'),
+  setDailyTemplate: (id: string | null) => invoke<void>('set_daily_template', { id }),
   notebooks: () => invoke<Notebook[]>('notebooks'),
   createNotebook: (name: string, parent?: string | null) => invoke<string>('create_notebook', { name, parent: parent ?? null }),
   renameNotebook: (id: string, name: string) => invoke<void>('rename_notebook', { id, name }),
