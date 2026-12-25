@@ -989,7 +989,9 @@ impl Vault {
             return Ok(None);
         }
         let before = doc.doc().oplog_vv();
-        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        let version = doc
+            .by(self.author(None))
+            .apply_changes_at(changes, base, self.clock().0)?;
         if let Some(u) = updates_since(doc.doc(), &before) {
             let sealed = seal(key, &pending_aad(id), &u);
             self.store.add_pending(id, PendingKind::Plain, &sealed)?;

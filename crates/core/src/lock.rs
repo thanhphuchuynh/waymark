@@ -663,6 +663,27 @@ mod tests {
     }
 
     #[test]
+    fn device_names_are_not_in_a_locked_notes_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_device_name("Mac A");
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        let typed = TextChange {
+            from: 0,
+            to: 0,
+            insert: "secret".into(),
+        };
+        v.apply_edit(&id, &[typed]).unwrap();
+        v.lock_note(&id).unwrap();
+        let record = format!("{:?}", v.workspace.doc().get_deep_value());
+        assert!(!record.contains("Mac A"), "{record}");
+        v.unlock("open sesame").unwrap();
+        let peers = v.doc(&id).unwrap().doc().get_map("peers").get_deep_value();
+        assert!(format!("{peers:?}").contains("Mac A"));
+    }
+
+    #[test]
     fn a_new_lock_starts_without_the_old_records_done_keys() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vault::open(dir.path()).unwrap();

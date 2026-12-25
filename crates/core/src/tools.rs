@@ -298,13 +298,14 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             let id = v.create_note(nb.as_deref())?.id;
             v.set_title(&id, title)?;
             if let Some(body) = arg(a, "body") {
-                v.apply_edit(
+                v.apply_edit_as(
                     &id,
                     &[TextChange {
                         from: 0,
                         to: 0,
                         insert: body.into(),
                     }],
+                    Some(agent),
                 )?;
             }
             v.update_meta(
@@ -334,7 +335,8 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                         .strip_suffix(media.trim_end())
                         .unwrap_or(body);
                 }
-                v.doc(&id)?.set_body(body, crate::now_ms());
+                let now = v.clock().0;
+                v.doc_as(&id, Some(agent))?.set_body(body, now);
             }
             if let Some(extra) = arg(a, "append") {
                 let body = v.note(&id)?.1;
@@ -344,13 +346,14 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                 } else {
                     "\n"
                 };
-                v.apply_edit(
+                v.apply_edit_as(
                     &id,
                     &[TextChange {
                         from: at,
                         to: at,
                         insert: format!("{sep}{extra}"),
                     }],
+                    Some(agent),
                 )?;
             }
             let nb = match arg(a, "notebook") {

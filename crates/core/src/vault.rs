@@ -9,7 +9,7 @@ use crate::{
     due_bucket,
     images::{MediaKind, references, typed_references},
     new_id,
-    note::MetaFields,
+    note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
 };
 
@@ -30,6 +30,8 @@ pub struct Vault {
     unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
     zone: String,
+    /// This computer's name, written beside its text changes. Empty until it is set.
+    device: String,
     /// Tests fix the clock here.
     now: Option<i64>,
     /// Lock keys opened this session, by `key_id`: in memory only, zeroed when dropped.
@@ -114,6 +116,7 @@ impl Vault {
                 .iana_name()
                 .unwrap_or("UTC")
                 .to_string(),
+            device: String::new(),
             now: None,
             unlocked: HashMap::new(),
             last_locked_use: 0,
@@ -324,7 +327,26 @@ impl Vault {
             .ok_or_else(|| Error::NoteLocked("the note is locked".into()))
     }
 
+    pub fn set_device_name(&mut self, name: &str) {
+        self.device = name.to_string();
+    }
+
+    pub(crate) fn author(&self, agent: Option<&str>) -> Author {
+        Author {
+            device: self.device.clone(),
+            agent: agent.map(str::to_string),
+        }
+    }
+
+    /// The note, for the user: see `doc_as`.
     pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        self.doc_as(id, None)
+    }
+
+    /// The note, its next text changes made by `agent` (None: the user). Set on every call, so
+    /// an agent's name never stays on a cached note.
+    pub(crate) fn doc_as(&mut self, id: &str, agent: Option<&str>) -> Result<&mut NoteDoc> {
+        let author = self.author(agent);
         if self.workspace.is_locked(id) {
             if !self.notes.contains_key(id) {
                 let doc = self.read_locked_doc(id)?;
@@ -341,13 +363,13 @@ impl Vault {
                 self.locked_key(id)?;
             }
             self.touch_unlocked();
-            return Ok(self.notes.get_mut(id).expect("just inserted"));
+            return Ok(self.notes.get_mut(id).expect("just inserted").by(author));
         }
         if !self.notes.contains_key(id) {
             let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
             self.notes.insert(id.to_string(), doc);
         }
-        Ok(self.notes.get_mut(id).expect("just inserted"))
+        Ok(self.notes.get_mut(id).expect("just inserted").by(author))
     }
 
     /// Writes the note's snapshot and refreshes its index row.
@@ -507,7 +529,7 @@ impl Vault {
         self.check_notebook(notebook_id)?;
         let id = new_id();
         self.notes
-            .insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
+            .insert(id.clone(), NoteDoc::new(&id, notebook_id, self.clock().0));
         self.save(&id)
     }
 
@@ -517,8 +539,8 @@ impl Vault {
         let (tags, new_tag) = self.clean_tags(&n.tags);
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
-        self.notes
-            .insert(id.clone(), NoteDoc::complete(&id, &n, now_ms()));
+        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(None));
+        self.notes.insert(id.clone(), doc);
         let meta = self.save(&id)?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
@@ -544,7 +566,18 @@ impl Vault {
     }
 
     pub fn apply_edit(&mut self, id: &str, changes: &[TextChange]) -> Result<NoteMeta> {
-        self.doc(id)?.apply_changes(changes, now_ms())?;
+        self.apply_edit_as(id, changes, None)
+    }
+
+    /// `apply_edit` by `agent` (None: the user).
+    pub(crate) fn apply_edit_as(
+        &mut self,
+        id: &str,
+        changes: &[TextChange],
+        agent: Option<&str>,
+    ) -> Result<NoteMeta> {
+        let now = self.clock().0;
+        self.doc_as(id, agent)?.apply_changes(changes, now)?;
         self.touch(id)
     }
 
@@ -563,8 +596,9 @@ impl Vault {
         {
             return Ok((self.locked_meta(id).expect("locked"), version));
         }
+        let now = self.clock().0;
         let doc = self.doc(id)?;
-        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        let version = doc.apply_changes_at(changes, base, now)?;
         Ok((self.touch(id)?, version))
     }
 
