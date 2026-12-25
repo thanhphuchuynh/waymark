@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+// @ts-expect-error type error without @types/node package
+import { createRequire } from "node:module";
+import { describe, expect, it, vi } from "vitest";
 import { renderMath } from "./renderMath";
 
 function html(tex: string, display = false) {
@@ -116,6 +118,46 @@ describe("renderMath", () => {
     expect(defined.length).toBeGreaterThan(2900);
     expect(defined.length).toBeLessThanOrEqual(3000);
     expect(html(defined)).toContain("katex");
+  });
+
+  // patches/katex@0.19.1.patch: KaTeX makes two objects for each column asked for.
+  it("takes at most 1,000 columns", () => {
+    const asks = (n: number) => `\\begin{alignedat}{${n}}a&b\\end{alignedat}`;
+    expect(error(asks(5000))).toContain("at most 1000");
+    expect(html(asks(1000), true)).toContain("katex");
+    // The CommonJS build is patched too.
+    const katex = createRequire(import.meta.url)("katex");
+    expect(() => katex.renderToString(asks(5000))).toThrow("at most 1000");
+  });
+
+  it("counts a name with @ as defining a macro", () => {
+    for (const name of ["\\df@tag", "\\current@color"]) {
+      expect(error("x".repeat(3000) + name), name).toBe(TOO_LARGE);
+    }
+  });
+
+  it("refuses a colour name that would be copied onto every symbol", () => {
+    expect(error(`\\textcolor{${"a".repeat(31)}}{x}`)).toBe(TOO_LARGE);
+    expect(html("\\textcolor{lightgoldenrodyellow}{x}")).toContain("lightgoldenrodyellow");
+  });
+
+  it("writes none of a note to the console", () => {
+    const spies = (["log", "error", "warn", "info", "debug"] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => {}),
+    );
+    for (const tex of [
+      "\\message{secret}x",
+      "\\errmessage{secret}x",
+      "\\show\\frac x",
+      "\\let\\a=\\message \\a{secret}x",
+      "\\def\\a{\\errmessage{secret}}\\a x",
+      "{\\def\\message#1{}}\\message{secret}x",
+      "\\global\\let\\show\\show \\show\\secret x",
+    ]) {
+      expect(html(tex), tex).not.toContain("secret");
+    }
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 
   it("keeps sizes bounded", () => {

@@ -4,8 +4,18 @@ import katex from "katex";
 const TOO_LARGE = "This formula is too large to draw.";
 
 // Every way this KaTeX version defines one (functions/def.ts and macros.ts). No word boundary:
-// refusing \definecolor too costs nothing.
-const DEFINES = /\\([gex]?def|(global)?let|futurelet|(re)?newcommand|providecommand)/;
+// refusing \definecolor too costs nothing. A name with @ is KaTeX's own, and \df@tag and
+// \current@color repeat what \tag and \color were given.
+const DEFINES = /\\([gex]?def|(global)?let|futurelet|(re)?newcommand|providecommand|[a-zA-Z]*@)/;
+
+// These print their argument to the console, and no text of a note goes into a log. Ours are
+// looked up before KaTeX's, and a note has no way to remove them.
+type Expander = { consumeArgs(n: number): unknown; popToken(): unknown };
+const SILENT = {
+  "\\message": (context: Expander) => (context.consumeArgs(1), ""),
+  "\\errmessage": (context: Expander) => (context.consumeArgs(1), ""),
+  "\\show": (context: Expander) => (context.popToken(), ""),
+};
 
 export function renderMath(tex: string, display: boolean): { html: string } | { error: string } {
   // Reading takes time and memory too, far more once a macro can repeat a long body.
@@ -19,7 +29,7 @@ export function renderMath(tex: string, display: boolean): { html: string } | { 
       strict: "ignore" as const,
       output: "html" as const,
       maxSize: 50,
-      macros: {},
+      macros: { ...SILENT },
     });
     // maxExpand bounds how often macros expand, not what they produce: a few hundred
     // characters can read to a formula that takes minutes to build. So read it first.
@@ -40,13 +50,20 @@ function tooLarge(tree: unknown): boolean {
   while (left.length) {
     const node = left.pop();
     if (typeof node !== "object" || !node) continue;
-    const { type, arraystretch, body } = node as { type?: unknown; arraystretch?: number; body?: string };
+    const { type, arraystretch, body, color } = node as {
+      type?: unknown;
+      arraystretch?: number;
+      body?: string;
+      color?: unknown;
+    };
     if (type) nodes++;
     // \verb holds its text in one node, and a table's \hline lines are bare booleans.
     if (type === "verb") nodes += body!.length;
     if (Array.isArray(node) && typeof node[0] === "boolean") nodes += node.length;
     if (nodes > 10_000) return true;
     if (arraystretch && arraystretch > 50) return true;
+    // A colour's name is copied onto every symbol in it; the longest CSS name has 20 letters.
+    if (typeof color === "string" && color.length > 30) return true;
     // `loc` leads back to the source, not to more of the formula.
     for (const [key, child] of Object.entries(node)) if (key !== "loc") left.push(child);
   }
