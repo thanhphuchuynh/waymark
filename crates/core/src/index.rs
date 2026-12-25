@@ -385,7 +385,8 @@ impl Index {
         Ok(())
     }
 
-    /// Ids that need reindexing at startup: marked dirty, or with a row in neither direction.
+    /// The notes with a row, and those that need reindexing at startup: marked dirty, or written
+    /// by an older build, which leaves the note's links out.
     pub fn ids(&self) -> Result<(Vec<String>, Vec<String>)> {
         let col = |sql: &str| -> Result<Vec<String>> {
             let mut st = self.conn.prepare(sql)?;
@@ -394,7 +395,10 @@ impl Index {
                 .collect::<std::result::Result<_, _>>()?;
             Ok(rows)
         };
-        Ok((col("SELECT id FROM notes")?, col("SELECT id FROM dirty")?))
+        Ok((
+            col("SELECT id FROM notes")?,
+            col("SELECT id FROM dirty UNION SELECT id FROM notes WHERE fts IS NULL")?,
+        ))
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
