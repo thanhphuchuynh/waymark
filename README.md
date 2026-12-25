@@ -355,7 +355,7 @@ The automated tests can't type with a composing keyboard or judge colours. After
 | Sync passphrase-derived key | your OS keychain (only once sync is set up) |
 | Sync folder | wherever you chose; it holds only encrypted files |
 
-**Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there, can't be edited or restored, and the sync message names it. Waymark tries again at every sync, at every start and when you empty the Trash.
+**Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there and can't be edited or restored. Waymark names it when you sync or empty the Trash, and tries again each time and at every start.
 
 ## Develop
 
