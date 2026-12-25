@@ -4,8 +4,8 @@ import EditorPane, { type Cursor, PANE_EVENT, RELOAD_EVENT } from './components/
 import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
-import SyncPanel from './components/SyncPanel'
-import PrivacyPanel from './components/PrivacyPanel'
+import SettingsPanel, { type Section } from './components/SettingsPanel'
+import ShortcutsPanel from './components/ShortcutsPanel'
 import LockedNote from './components/LockedNote'
 import LinksSection from './components/LinksSection'
 import HistoryDialog from './components/HistoryDialog'
@@ -64,11 +64,13 @@ export default function App() {
   const [bodies, setBodies] = createSignal<Record<string, string>>({})
   const [cursor, setCursor] = createSignal<Cursor>()
   const [vimMode, setVimMode] = createSignal<string | null>(null)
-  const [syncOpen, setSyncOpen] = createSignal(false)
+  // The section Settings was opened at.
+  const [settingsAt, setSettingsAt] = createSignal<Section>()
+  const [shortcutsOpen, setShortcutsOpen] = createSignal(false)
   const [reminding, setReminding] = createSignal<NoteMeta>()
-  const [privacy, setPrivacy] = createSignal(false)
   // The note whose Version History is open.
   const [historyOf, setHistoryOf] = createSignal<string>()
+  const dialogOpen = createMemo(() => !!(settingsAt() || shortcutsOpen() || reminding() || historyOf()))
   // Goes up when another note may have changed, so backlinks and mentions are asked for again.
   const [revision, setRevision] = createSignal(0)
   const bump = () => setRevision((r) => r + 1)
@@ -92,8 +94,14 @@ export default function App() {
   const byBook = createMemo(() => groupByNotebook(listed().notes, notebooks()))
   const books = createMemo(() => flattenBooks(notebooks()))
   const fail = (e: unknown) => setError(String(e))
+  /** One dialog at a time: Lock Note asks for Settings only once it has an answer. */
+  const openSettings = (section: Section = 'general') => {
+    if (dialogOpen()) return
+    setPalette(false)
+    setSettingsAt(section)
+  }
   const toggleVim = () => updateSettings({ editor: { vim: !settings().editor.vim } })
-  const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags(); bump() }
+  const refreshAll = () => { bump(); return Promise.all([refetchNotes(), refetchTrash(), refetchBooks(), refetchTags()]) }
 
   const refreshLock = () => api.lockedAway().then((ids) => {
     // Vim's registers are shared by every editor: they must not outlive a lock.
@@ -112,7 +120,7 @@ export default function App() {
       await saves.flush(m.id)
       if (!m.locked) {
         const s = await api.lockStatus()
-        if (!s.set_up || !s.unlocked) return setPrivacy(true)
+        if (!s.set_up || !s.unlocked) return openSettings()
       }
       onSaved(await (m.locked ? api.removeLock(m.id) : api.lockNote(m.id)))
       afterLockChange()
@@ -205,6 +213,15 @@ export default function App() {
   const keepKeyboard = () => {
     if (document.activeElement === document.body && !palette() && !dialogOpen() && start?.id !== activeId()) tellPane('focus')
   }
+  // The person's place before a dialog opened: what had the keyboard.
+  let place: Element | null = null
+  createComputed(on(dialogOpen, (open) => { if (open) place = document.activeElement }))
+  createEffect(on(dialogOpen, (open) => {
+    if (open) return
+    // The text goes through its editor, which knows the caret.
+    if (place instanceof HTMLElement && !place.matches('.cm-content')) place.focus({ preventScroll: true })
+    keepKeyboard() // that place is gone, or was the text
+  }, { defer: true }))
   const focusPane = (id: PaneId) => {
     if (!pane(id)) return
     letGo()
@@ -324,7 +341,10 @@ export default function App() {
       if (mine !== ticket) return
       setMode('notes')
       // Gone on to the palette or a dialog meanwhile, the person keeps the keyboard there.
-      if (document.activeElement !== had) return show(m.id)
+      if (document.activeElement !== had) {
+        place = null // a dialog hands it to this note when it closes
+        return show(m.id)
+      }
       letGo()
       start = { id: m.id, cursor: null, title: false } // with a cursor, so that a preview turns to the source
       open(m.id)
@@ -340,6 +360,7 @@ export default function App() {
       if (mine !== ticket || focused() !== where) return
       setMode('notes')
       if (!r.created) return show(r.id)
+      place = null
       start = { id: r.id, cursor: r.cursor, title }
       open(r.id, where)
     } catch (e) { fail(e) }
@@ -423,10 +444,11 @@ export default function App() {
     focusPane2: () => focusPane('p2'),
     // The preview needs the focus for the arrow keys to scroll it.
     togglePreview: () => { tellPane('preview'); tellPane('focus') },
+    settings: () => openSettings(),
+    shortcuts: () => setShortcutsOpen(true),
   }
   /** Whether the sidebar shows this list. */
   const onList = (m: SideMode) => sidebarOn() && mode() === m
-  const dialogOpen = () => !!(syncOpen() || privacy() || reminding() || historyOf())
   // Before the editor hears the key, so that one press does one thing.
   const onKey = (e: KeyboardEvent) => {
     const hit = matchShortcut(e)
@@ -495,8 +517,8 @@ export default function App() {
           <span style={{ flex: 1 }}>{error()}</span><button onClick={() => setError('')}>Dismiss</button>
         </div>
       </Show>
-      {/* Its own line, so that neither message hides the other. */}
-      <Show when={settingsNotice()}>
+      {/* Its own line, so that neither message hides the other. Settings shows it itself. */}
+      <Show when={!settingsAt() && settingsNotice()}>
         <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5', display: 'flex', gap: '12px' }}>
           <span style={{ flex: 1 }}>{settingsNotice()}</span><button onClick={dismissNotice}>Dismiss</button>
         </div>
@@ -509,7 +531,8 @@ export default function App() {
       <Show when={saveError()}>
         <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5' }}>{saveError()} Waymark keeps your edits in memory and retries; don't quit until this goes away.</div>
       </Show>
-      <div style={{ flex: 1, display: 'flex', 'min-height': 0, '--sidebar-w': `${fit().sidebar ?? 0}px`, '--info-w': `${fit().info ?? 0}px` }}>
+      {/* Inert behind a dialog: Tab can't get here, and nothing typed there does. */}
+      <div inert={dialogOpen()} style={{ flex: 1, display: 'flex', 'min-height': 0, '--sidebar-w': `${fit().sidebar ?? 0}px`, '--info-w': `${fit().info ?? 0}px` }}>
         <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>
           <RailButton label="Notes" on={onList('notes')} onClick={() => goTo('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
           <RailButton label={`Search (${keysOf('palette')})`} onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
@@ -523,16 +546,19 @@ export default function App() {
           <RailButton label="Tags" on={onList('tags')} onClick={() => goTo('tags')}><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></RailButton>
           <RailButton label="Trash" on={onList('trash')} onClick={() => goTo('trash')}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></RailButton>
           <div style={{ flex: 1 }} />
-          <RailButton label="Privacy" on={privacy()} onClick={() => setPrivacy(true)}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></RailButton>
-          <RailButton label="Sync settings" on={syncOpen()} onClick={() => setSyncOpen(true)}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
+          {/* A click here leaves the keyboard where it is, so that it goes back there after the dialog. */}
+          <div onMouseDown={(e) => e.preventDefault()} style={{ display: 'contents' }}>
+          <RailButton label="Privacy" onClick={() => openSettings()}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></RailButton>
+          <RailButton label="Sync settings" onClick={() => openSettings('sync')}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
+          <RailButton label="Settings" onClick={() => openSettings()}><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2" /></RailButton>
+          </div>
         </div>
 
         <Show when={sidebarOn()}>
           <Sidebar mode={mode()} notebooks={notebooks()} byBook={byBook()} notes={listed().notes} trash={trash()} tags={tags()} activeId={activeId()} agentsSeePersonal={agentsSee() ?? false}
             onOpen={(id) => open(id)} onNewNote={newNote} onSearch={() => setPalette(true)} onChanged={refreshAll}
             onTrash={trashNote}
-            templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
-            onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
+            templates={listed().templates} onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
             onMeta={onSaved} onRemind={remind} onError={fail}
             onRestore={(id) => api.restoreNote(id).then((m) => { onSaved(m); refreshAll() }).catch(fail)}
             onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
@@ -599,8 +625,8 @@ export default function App() {
         </Show>
       </div>
 
-      <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
-        <button onClick={() => setSyncOpen(true)} title={sync()?.error ?? undefined} style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': '11px', color: 'var(--muted)' }}>
+      <footer inert={dialogOpen()} style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
+        <button onMouseDown={(e) => e.preventDefault()} onClick={() => openSettings('sync')} title={sync()?.error ?? undefined} style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': '11px', color: 'var(--muted)' }}>
           <span aria-hidden="true" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: syncLabel().color }} />{syncLabel().text}
         </button>
         <span>{listed().notes.length} notes</span>
@@ -615,12 +641,12 @@ export default function App() {
         </button>
       </footer>
 
-      <Show when={syncOpen()}>
-        <SyncPanel onClose={() => { setSyncOpen(false); refetchSync(); refreshAll() }} />
+      <Show when={settingsAt()}>
+        <SettingsPanel start={settingsAt()!} templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
+          // The lists are drawn again: a row that had the keyboard is gone then.
+          onClose={() => { setSettingsAt(undefined); refetchSync(); refetchAgents(); refreshLock(); refreshAll().then(keepKeyboard) }} />
       </Show>
-      <Show when={privacy()}>
-        <PrivacyPanel onClose={() => { setPrivacy(false); refetchAgents(); afterLockChange() }} />
-      </Show>
+      <Show when={shortcutsOpen()}><ShortcutsPanel onClose={() => setShortcutsOpen(false)} /></Show>
       <Show when={historyOf()} keyed>{(id) => (
         <HistoryDialog note={metas()[id]} revision={changedAt(id)} onClose={() => setHistoryOf(undefined)}
           onRestored={(m) => {
@@ -644,11 +670,11 @@ export default function App() {
           { label: 'Show Reminders', run: () => goTo('reminders') },
           { label: 'Show Tags', run: () => goTo('tags') },
           { label: 'Show Trash', run: () => goTo('trash') },
-          { label: 'Sync settings', run: () => setSyncOpen(true) },
+          { label: 'Sync settings', run: () => openSettings('sync') },
           { label: 'Lock Now', run: lockNow },
-          { label: 'Privacy', run: () => setPrivacy(true) },
+          { label: 'Privacy', run: () => openSettings() },
           ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
-          { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
+          { label: 'Export to Markdown…', run: () => openSettings('export') },
           ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),
         ]} />
       </Show>

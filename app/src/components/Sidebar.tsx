@@ -62,9 +62,6 @@ export default function Sidebar(props: {
   onError: (e: unknown) => void
   /** By title. `notes` and `byBook` hold none of them. */
   templates: NoteSummary[]
-  /** The daily note template's id, as chosen, also when it is no longer a template. */
-  dailyTemplate: string | null
-  onDailyTemplate: (id: string | null) => void
   onNewFrom: (id: string) => void
   onNewTemplate: () => void
   onToday: () => void
@@ -295,7 +292,6 @@ export default function Sidebar(props: {
     <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'font-size': '11px', color: 'var(--muted)', 'pointer-events': 'none' }}>▾</span>
     </span>
   )
-  const missing = () => !!props.dailyTemplate && !props.templates.some((n) => n.meta.id === props.dailyTemplate)
   const Templates = () => (
     <>
       <div style={{ display: 'flex', 'align-items': 'center', gap: '2px', 'margin-top': '8px' }}>
@@ -312,16 +308,6 @@ export default function Sidebar(props: {
         </div>}>
           {(n) => <NoteRow n={n} depth={0} />}
         </For>
-        <label style={{ display: 'flex', 'flex-direction': 'column', gap: '4px', padding: '6px 8px' }}>
-          <span class="label">Daily note template</span>
-          {/* Set again after the options change: one that comes while "missing" is selected loses to it. */}
-          <select ref={(el) => createEffect(() => { props.templates.length; el.value = props.dailyTemplate ?? '' })}
-            class="field" style={{ height: '24px', 'font-size': '12px' }} onChange={(e) => props.onDailyTemplate(e.currentTarget.value || null)}>
-            <option value="" selected={!props.dailyTemplate}>Blank</option>
-            <For each={props.templates}>{(n) => <option value={n.meta.id} selected={n.meta.id === props.dailyTemplate}>{n.meta.title || 'Untitled'}</option>}</For>
-            <Show when={missing()}><option value={props.dailyTemplate!} selected>Blank (template missing)</option></Show>
-          </select>
-        </label>
       </Show>
     </>
   )

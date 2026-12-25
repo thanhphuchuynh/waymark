@@ -124,21 +124,3 @@ export function LockSection(props: { onBlock: (on: boolean) => void }) {
     </>
   )
 }
-
-/** The lock password and the agents switch in a dialog of their own, until Settings has them. */
-export default function PrivacyPanel(props: { onClose: () => void }) {
-  const [blocked, setBlocked] = createSignal(false)
-  return (
-    <div role="dialog" aria-label="Privacy" onClick={(e) => { if (e.target === e.currentTarget && !blocked()) props.onClose() }}
-      style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'flex-start', 'justify-content': 'center', 'padding-top': '8vh', 'z-index': 10 }}>
-      <div style={{ width: '460px', 'max-width': '92vw', 'max-height': '84vh', overflow: 'auto', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px', padding: '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
-        <div style={{ display: 'flex', 'align-items': 'center' }}>
-          <h2 style={{ margin: 0, 'font-size': '15px', flex: 1 }}>Privacy</h2>
-          <Show when={!blocked()}><button class="icon-btn" aria-label="Close" onClick={props.onClose}>×</button></Show>
-        </div>
-        <AgentsSwitch />
-        <LockSection onBlock={setBlocked} />
-      </div>
-    </div>
-  )
-}

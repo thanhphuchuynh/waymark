@@ -1,6 +1,6 @@
 import { getVersion } from '@tauri-apps/api/app'
-import { createResource, createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
-import { api } from '../api'
+import { createEffect, createResource, createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
+import { api, type NoteSummary } from '../api'
 import { type Accent, ACCENTS, dismissNotice, type LineWidth, settings, settingsNotice, updateSettings } from '../lib/settings'
 import { AgentsSwitch, LockSection } from './PrivacyPanel'
 import { Btn } from './ServerSync'
@@ -94,6 +94,27 @@ const AccentPicker = () => (
   </fieldset>
 )
 
+type Daily = {
+  templates: NoteSummary[]
+  /** The daily note template's id, as chosen, also when it is no longer a template. */
+  dailyTemplate: string | null
+  onDailyTemplate: (id: string | null) => void
+}
+function DailyPicker(p: Daily) {
+  const missing = () => !!p.dailyTemplate && !p.templates.some((n) => n.meta.id === p.dailyTemplate)
+  return (
+    <Row id="daily" label="Daily note template" hint="Used by Today's Note. It follows you to your other devices.">
+      {/* Set again after the options change: one that comes while "missing" is selected loses to it. */}
+      <select id="daily" aria-describedby="daily-hint" ref={(el) => createEffect(() => { p.templates.length; el.value = p.dailyTemplate ?? '' })}
+        class="field" style={{ 'max-width': '240px' }} onChange={(e) => p.onDailyTemplate(e.currentTarget.value || null)}>
+        <option value="" selected={!p.dailyTemplate}>Blank</option>
+        <For each={p.templates}>{(n) => <option value={n.meta.id} selected={n.meta.id === p.dailyTemplate}>{n.meta.title || 'Untitled'}</option>}</For>
+        <Show when={missing()}><option value={p.dailyTemplate!} selected>Blank (template missing)</option></Show>
+      </select>
+    </Row>
+  )
+}
+
 /** Text to paste somewhere else. Addresses too: this app can't open a browser. */
 const CopyText = (p: { title: string; text: string }) => {
   const [said, setSaid] = createSignal('')
@@ -147,7 +168,7 @@ function AboutSection() {
 }
 
 /** Everything Waymark can be told, one section at a time. */
-export default function SettingsPanel(props: { start: Section; onClose: () => void }) {
+export default function SettingsPanel(props: { start: Section; onClose: () => void } & Daily) {
   let dialog!: HTMLDivElement
   let body!: HTMLDivElement
   const [section, setSection] = createSignal(props.start)
@@ -165,8 +186,9 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
   onCleanup(() => window.removeEventListener('keydown', onKey))
 
   // The backdrop closes on press: a text selection dragged out of the dialog must not close it.
+  // The browser would then move the keyboard to what was pressed, which is nothing.
   return (
-    <div onMouseDown={(e) => { if (e.target === e.currentTarget) close() }}
+    <div onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); close() } }}
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': 10 }}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1"
         style={{ width: '760px', 'max-width': '94vw', height: '520px', 'max-height': '90vh', display: 'flex', overflow: 'hidden', outline: 'none', 'accent-color': 'var(--accent)', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>
@@ -199,7 +221,8 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
               <Match when={section() === 'general'}>
                 <AccentPicker />
                 <p style={muted}>A light theme is planned.</p>
-                <h3 style={{ ...heading, 'border-top': '1px solid var(--line)', 'padding-top': '14px' }}>Locked Notes</h3>
+                <DailyPicker templates={props.templates} dailyTemplate={props.dailyTemplate} onDailyTemplate={props.onDailyTemplate} />
+                <h3 style={heading}>Locked Notes</h3>
                 <LockSection onBlock={setBlocked} />
               </Match>
               <Match when={section() === 'editor'}><EditorSection /></Match>

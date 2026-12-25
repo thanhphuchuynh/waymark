@@ -134,8 +134,9 @@ export default function HistoryDialog(props: {
   const since = createMemo(() => sinceLine(shown()?.lines ?? []))
 
   // The backdrop closes on press: a text selection dragged out of the dialog must not close it.
+  // The browser would then move the keyboard to what was pressed, which is nothing.
   return (
-    <div onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}
+    <div onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); props.onClose() } }}
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': 10 }}>
       <div role="dialog" aria-modal="true" aria-label="Version History"
         style={{ width: '760px', 'max-width': '94vw', height: '480px', 'max-height': '90vh', display: 'flex', 'flex-direction': 'column', overflow: 'hidden', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>

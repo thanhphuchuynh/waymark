@@ -26,10 +26,10 @@ test('it takes the focus and closes three ways', () => {
   expect(dialog().getAttribute('aria-modal')).toBe('true')
   // On the list itself, so the arrows and Page Down scroll it at once.
   expect(document.activeElement).toBe(screen.getByRole('region', { name: 'General' }).closest('[tabindex="0"]'))
-  fireEvent.mouseDown(dialog())
+  expect(fireEvent.mouseDown(dialog())).toBe(true)
   expect(seen.closed).toBe(0)
   fireEvent.keyDown(window, { key: 'Escape' })
-  fireEvent.mouseDown(dialog().parentElement!)
+  expect(fireEvent.mouseDown(dialog().parentElement!)).toBe(false) // or the keyboard goes to nothing
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   expect(seen.closed).toBe(3)
 })

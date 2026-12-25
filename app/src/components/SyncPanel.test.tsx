@@ -3,8 +3,9 @@ import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { installFakeVault } from '../test/fakeVault'
-import SettingsPanel from './SettingsPanel'
+import Settings, { type Section } from './SettingsPanel'
 
+const SettingsPanel = (p: { start: Section; onClose: () => void }) => <Settings {...p} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} />
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(() => { vault = installFakeVault() })
 afterEach(() => { cleanup(); clearMocks() })

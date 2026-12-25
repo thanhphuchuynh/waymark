@@ -1,6 +1,6 @@
 // Every keyboard shortcut, once. The key handler, the palette and each label that names a key read this table.
 
-export type ShortcutId = 'palette' | 'newNote' | 'today' | 'closeTab' | 'save' | 'remind' | 'due' | 'split' | 'toggleSidebar' | 'toggleInfo' | 'prevTab' | 'nextTab' | 'focusPane1' | 'focusPane2' | 'togglePreview'
+export type ShortcutId = 'palette' | 'newNote' | 'today' | 'closeTab' | 'save' | 'remind' | 'due' | 'split' | 'toggleSidebar' | 'toggleInfo' | 'prevTab' | 'nextTab' | 'focusPane1' | 'focusPane2' | 'togglePreview' | 'settings' | 'shortcuts'
 export type Shortcut = {
   /** Left out for the editor's own keys: they are only shown. */
   id?: ShortcutId
@@ -31,6 +31,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'focusPane1', keys: ['Mod-1'], label: 'Focus left pane', group: 'Panes and layout' },
   { id: 'focusPane2', keys: ['Mod-2'], label: 'Focus right pane', group: 'Panes and layout' },
   { id: 'togglePreview', keys: ['Mod-e'], label: 'Source / preview', group: 'Panes and layout', vim: ['Mod-e'], note: true },
+  { id: 'settings', keys: ['Mod-,'], label: 'Settings', group: 'General' },
+  { id: 'shortcuts', keys: ['Mod-/'], label: 'Keyboard shortcuts', group: 'General' },
   { keys: ['Tab'], label: 'Indent, or next table cell', group: 'Editor' },
   { keys: ['Shift-Tab'], label: 'Outdent, or previous table cell', group: 'Editor' },
   { keys: ['Enter'], label: 'New row (in a table)', group: 'Editor' },

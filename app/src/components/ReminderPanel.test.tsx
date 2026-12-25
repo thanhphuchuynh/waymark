@@ -70,7 +70,7 @@ test('the Reminders list groups notes, and rows offer Done, Snooze, Edit and Rem
   const upcoming: NoteSummary = { meta: meta({ reminder }), snippet: '', dueBucket: null,
     reminder: { dueAt: null, dueKey: null, nextAt: Date.parse('2030-01-04T17:00Z'), nextKey: 'g/2030-01-04T18:00', missed: 0, bucket: 'upcoming' } }
   const edit = vi.fn()
-  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[upcoming]} trash={[]} tags={[]} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} onNewFrom={() => {}} onNewTemplate={() => {}} onToday={() => {}}
+  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[upcoming]} trash={[]} tags={[]} templates={[]} onNewFrom={() => {}} onNewTemplate={() => {}} onToday={() => {}}
     onOpen={() => {}} onNewNote={() => {}} onSearch={() => {}} onChanged={() => {}} onTrash={() => {}} onRestore={() => {}}
     onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={() => {}} onRemind={edit} onError={() => {}} />)
   expect(screen.getByText('Upcoming')).toBeTruthy()
@@ -93,7 +93,7 @@ test('a Done, Snooze or Remove that fails is reported, and the list still refres
   const overdue: NoteSummary = { meta: meta({ reminder }), snippet: '', dueBucket: null,
     reminder: { dueAt: 0, dueKey: 'k', nextAt: null, nextKey: null, missed: 0, bucket: 'overdue' } }
   const onError = vi.fn(), onChanged = vi.fn(), onMeta = vi.fn()
-  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[overdue]} trash={[]} tags={[]} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} onNewFrom={() => {}} onNewTemplate={() => {}} onToday={() => {}}
+  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[overdue]} trash={[]} tags={[]} templates={[]} onNewFrom={() => {}} onNewTemplate={() => {}} onToday={() => {}}
     onOpen={() => {}} onNewNote={() => {}} onSearch={() => {}} onChanged={onChanged} onTrash={() => {}} onRestore={() => {}}
     onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={onMeta} onRemind={() => {}} onError={onError} />)
   fireEvent.click(screen.getByLabelText('Done: ETS'))

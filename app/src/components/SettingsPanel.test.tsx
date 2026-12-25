@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
+import { createSignal } from 'solid-js'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { api, type LockStatus } from '../api'
+import { api, type LockStatus, type NoteSummary } from '../api'
 import { loadSettings, settings, updateSettings } from '../lib/settings'
 import { installFakeVault } from '../test/fakeVault'
 import SettingsPanel, { type Section } from './SettingsPanel'
@@ -18,11 +19,13 @@ beforeEach(async () => {
 })
 afterEach(() => { cleanup(); clearMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-const show = (start: Section) => {
-  const seen = { closed: 0 }
-  render(() => <SettingsPanel start={start} onClose={() => seen.closed++} />)
+const show = (start: Section, templates: () => NoteSummary[] = () => [], dailyTemplate: string | null = null) => {
+  const seen = { closed: 0, daily: vi.fn() }
+  render(() => <SettingsPanel start={start} onClose={() => seen.closed++} templates={templates()} dailyTemplate={dailyTemplate} onDailyTemplate={seen.daily} />)
   return seen
 }
+const template = (id: string, title: string): NoteSummary =>
+  ({ meta: { id, title, notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 0, updatedAt: 0, template: true }, snippet: '' })
 const dialog = () => screen.getByRole('dialog', { name: 'Settings' })
 const nav = () => within(screen.getByRole('navigation', { name: 'Settings sections' }))
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement
@@ -47,8 +50,11 @@ test('it takes the focus, lists its sections and closes three ways', async () =>
   expect(nav().getAllByRole('button').filter((b) => b.hasAttribute('aria-current')).map((b) => b.textContent)).toEqual(['Editor'])
   expect(screen.getByText('settings.json').parentElement!.textContent).toBe('Saved on this computer in settings.json')
   // A press inside is no press on the backdrop.
-  fireEvent.mouseDown(dialog())
+  expect(fireEvent.mouseDown(dialog())).toBe(true)
   expect(seen.closed).toBe(0)
+  // After the press on the backdrop the browser would move the keyboard to what was pressed: nothing.
+  expect(fireEvent.mouseDown(dialog().parentElement!)).toBe(false)
+  seen.closed = 0
   ways.forEach((way) => way())
   expect(seen.closed).toBe(3)
 })
@@ -117,6 +123,39 @@ test('the accent changes the page', async () => {
   fireEvent.click(accents.getByLabelText('Teal'))
   expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#5fc4a6')
   await waitFor(() => expect(vault.settings.value.appearance.accent).toBe('teal'))
+})
+
+test('the daily picker sets Blank or a template', () => {
+  const { daily } = show('general', () => [template('t1', 'Daily log')])
+  const picker = screen.getByLabelText('Daily note template') as HTMLSelectElement
+  expect(document.getElementById(picker.getAttribute('aria-describedby')!)?.textContent).toBe("Used by Today's Note. It follows you to your other devices.")
+  expect([...picker.options].map((o) => o.textContent)).toEqual(['Blank', 'Daily log'])
+  expect(picker.value).toBe('')
+  fireEvent.change(picker, { target: { value: 't1' } })
+  expect(daily).toHaveBeenCalledWith('t1')
+  fireEvent.change(picker, { target: { value: '' } })
+  expect(daily).toHaveBeenLastCalledWith(null)
+})
+
+test('a daily template that is no longer one is shown as missing', () => {
+  const { daily } = show('general', () => [template('t1', 'Daily log')], 'gone')
+  const picker = screen.getByLabelText('Daily note template') as HTMLSelectElement
+  expect(within(picker).getByRole<HTMLOptionElement>('option', { name: 'Blank (template missing)' }).selected).toBe(true)
+  fireEvent.change(picker, { target: { value: '' } })
+  expect(daily).toHaveBeenCalledWith(null)
+})
+
+test('the daily picker follows a template that goes and comes back', () => {
+  const [templates, setTemplates] = createSignal<NoteSummary[]>([])
+  show('general', templates, 't1')
+  const shown = () => (screen.getByLabelText('Daily note template') as HTMLSelectElement).selectedOptions[0].textContent
+  expect(shown()).toBe('Blank (template missing)')
+  setTemplates([template('t1', 'Daily log')])
+  expect(shown()).toBe('Daily log')
+  setTemplates([template('t2', 'Bug')])
+  expect(shown()).toBe('Blank (template missing)')
+  setTemplates([template('t2', 'Bug'), template('t1', 'Daily log')])
+  expect(shown()).toBe('Daily log')
 })
 
 test('spelling is off on Linux', () => {
