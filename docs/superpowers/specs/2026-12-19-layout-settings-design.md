@@ -247,3 +247,57 @@ Keyboard and About.
   commands.
 - Whether layout widths are written on drag end or debounced, as long as a
   drag doesn't write on every mouse move.
+
+## Calls made while building
+
+Where these differ from the text above, these hold.
+
+**Settings and `settings.json`**
+
+- There is no macOS menu bar with these commands: releases don't ship this app on a Mac.
+- The Privacy dialog is gone. The rail's Privacy button, and Lock Note while locking isn't set up or is locked, open Settings › General.
+- Agents says whether the agent connection runs, not how many agents are connected.
+- About shows addresses to copy; the app can't open a browser.
+- Spell check is off on Linux and its switch is disabled there.
+- Line numbers are off after the update.
+- What is left open (preview or source per pane, open notebooks, sort, group by due date) stays in web-view storage.
+- A value outside its limits becomes the default, not the nearest limit.
+- Each write reads the file again and changes only its own keys. A read-only file is not replaced.
+- A setting whose save failed is sent again with the next change; the notice stays until all are saved.
+
+**Keys**
+
+- Ctrl and ⌘ both count on every system; only the labels differ.
+- App shortcuts come before CodeMirror's: in the editor Ctrl+[ and Ctrl+] no longer indent, and Ctrl+/ no longer comments a line.
+- Modifiers must match exactly, and AltGr is never a shortcut.
+- With Vim on, the list says of Find "not in Vim's Normal mode".
+- Unsplit keeps the right pane's tabs by adding them to the left one.
+- Ctrl+N gives the keyboard to the new note.
+
+**Tab**
+
+- A nested item is indented by the marker width of the item above, or the tab size if that is more.
+- Tab and Shift+Tab move an item with everything under it; a wrapped line at the margin moves too.
+- A moved item is numbered for its new place: 1 when it is the first there, else one more than the item before it (moved out with no numbered item before it, it keeps its number). Items inside it keep theirs.
+- After Shift+Tab, numbered items that end up under the moved one count from 1, or on from its last numbered sub-item.
+- An Esc that closes the completion list doesn't count for "Esc, then Tab".
+- A Tab that ends a word being composed does nothing else.
+
+**Vim**
+
+- `:e` opens only the note with exactly that title (NFC, trimmed, letter case ignored), not the first search hit as `[[links]]` do.
+
+**Layout**
+
+- Line width applies to the editor only, and text stays on the left.
+- The panel you ask for wins: when there isn't room, the other one goes.
+- Whatever needs a hidden panel shows it.
+- Hiding one side panel in a narrow window doesn't bring in the other that was out for lack of room, until you ask for it or the window or the panes change.
+- Enter on a handle resets it.
+- A hidden panel is taken out of the page: it forgets its scroll position. A half-typed notebook name is kept, as when clicking elsewhere.
+
+**The web view**
+
+- Right-click gives the web view's menu only in a field, on selected text and on a picture in the preview; never on a link, or a picture inside one.
+- A dropped file or link never replaces the app; a link dropped on a field goes in as text.
+

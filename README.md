@@ -128,7 +128,7 @@ The automated tests never post a real notification.
 
 The sidebar has a **Personal** section with its own notebooks, for everyday notes you want kept away from work. A notebook is Personal with everything inside it, and so are its notes. Make one with **New Notebook** in that section, or, on a computer, drag a notebook or note in or out (the Windows and Linux app also has a **Move to Personal** button on a notebook). Inbox stays a work space. All Notes and search in the app include Personal notes.
 
-- **Agents** don't see Personal: they can't list, search, read, change or delete those notes, or create one there, and tags used only there aren't listed. A note whose notebook is missing is treated as Personal. The sidebar says "Agents can't see Personal". To change that, turn on **Let agents see Personal notes** (Mac: **Settings › Agents**; Windows and Linux: **Privacy**). It's off by default and syncs to your other devices, and locked notes stay hidden either way.
+- **Agents** don't see Personal: they can't list, search, read, change or delete those notes, or create one there, and tags used only there aren't listed. A note whose notebook is missing is treated as Personal. The sidebar says "Agents can't see Personal". To change that, turn on **Let agents see Personal notes** (**Settings › Agents**). It's off by default and syncs to your other devices, and locked notes stay hidden either way.
 - **Export**, one-off or a mirrored folder, always skips Personal, whatever the setting says. A mirrored folder drops a note you've just moved into Personal about 10 seconds after you stop editing, or when you quit.
 - A notebook you move from Personal to the top level of the sidebar stays Personal. A trashed Personal note whose notebook is gone is restored into a notebook called "Personal".
 
@@ -140,7 +140,7 @@ Personal notes are **not encrypted** on your disk, and they appear in Spotlight.
 
 **Update Waymark on every device before you lock anything.** An older version doesn't know about locked notes and would keep the plain one. Waymark refuses to lock while a device in your sync is out of date ("Update Waymark on <names> before locking notes"), or while it can't read the device list (the sync folder or server is out of reach). A device that isn't on the list (it has never synced) can't be checked.
 
-**Password, hint and recovery key.** The first lock asks for a lock password of at least 8 characters and an optional hint. With sync set up, you can enter your recovery key so it also opens locked notes; "I don't have it", or no sync, gives you a new lock recovery key, shown only once: save it somewhere safe. **Waymark can't open locked notes without the lock password or the recovery key.** Change the password in **Settings** (Mac: **General**; Windows and Linux: **Privacy**); the recovery key stays the same, and the hint is cleared.
+**Password, hint and recovery key.** The first lock asks for a lock password of at least 8 characters and an optional hint. With sync set up, you can enter your recovery key so it also opens locked notes; "I don't have it", or no sync, gives you a new lock recovery key, shown only once: save it somewhere safe. **Waymark can't open locked notes without the lock password or the recovery key.** Change the password in **Settings › General**; the recovery key stays the same, and the hint is cleared.
 
 **Touch ID and Face ID.** Turn on **Use Touch ID** (Mac) or **Use Face ID** (iPhone) to unlock without typing. The lock password always works. The Windows and Linux app has the password only.
 
@@ -169,8 +169,84 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 
 - **Mac:** drag a note and a notebook into and out of Personal; use **New Notebook** in the Personal section and the **Settings › Agents** switch; go through the set-password and unlock sheets; unlock with Touch ID; check that Quick Look and Share are not offered for a locked note; press **Lock Now**; with a note unlocked, check that sleep, display sleep and screen lock each lock it.
 - **iPhone:** make a notebook in Personal; set a lock password; lock, unlock with Face ID and remove a lock; with a locked note open, open the app switcher and check it is covered; leave the app and check the note has locked (and that "Not everything was saved" appears only if something couldn't be saved).
-- **Windows and Linux (Tauri app):** drag a notebook into and out of Personal and use **Move to Personal**; in **Privacy**, try the agents switch, set a lock password and **Lock Now**; lock, unlock and remove a lock on a note; type something, then close the window (the close button or Alt+F4; Waymark defines no Ctrl+Q): it should ask only if something couldn't be saved. If you run it on a Mac, check Cmd+Q does the same.
+- **Windows and Linux (Tauri app):** drag a notebook into and out of Personal and use **Move to Personal**; in **Settings › Agents**, try the Personal switch; in **Settings › General**, set a lock password and press **Lock Now**; lock, unlock and remove a lock on a note; type something, then close the window (the close button or Alt+F4; Waymark defines no Ctrl+Q): it should ask only if something couldn't be saved. If you run it on a Mac, check Cmd+Q does the same.
 - **Two devices:** lock a note on one, sync, and check the other shows it locked and opens it with the same password; set a lock password on two devices before they sync, then **Merge**.
+
+## Settings, shortcuts and layout (Windows and Linux)
+
+**Settings** opens with Ctrl+, or the gear button at the bottom of the left bar. Changes apply at once; there is no Save button. Esc or × closes it.
+
+| Section | What is there |
+|---|---|
+| General | Accent colour, the password for [locked notes](#locked-notes), the daily note template |
+| Editor | Font size, line width, tab size, spaces or tabs, line numbers, spell checking, Vim mode |
+| Keyboard | Every shortcut and the Vim help |
+| Sync | Sync setup and devices |
+| Agents | Whether agents see [Personal](#personal) notes, and the text that connects an agent |
+| Export | Export once, or keep a folder mirrored |
+| About | The version, and addresses to copy |
+
+**Shortcuts.** Ctrl+/ shows them all. With Vim mode on, some Ctrl keys belong to Vim while you are in the editor: see [Vim mode](docs/vim.md).
+
+**Resizing.** Drag the border beside the sidebar, between the two panes or beside the info panel. Double-click a border to put it back. Without a mouse, move to a border with Tab, then use the arrow keys, or press Enter to put it back.
+
+**Hiding.** Ctrl+B hides or shows the sidebar, Ctrl+Alt+I the info panel. Something that needs a hidden panel, such as a button in the left bar or **Due Date…**, shows it again.
+
+**Narrow windows.** When there isn't room for everything, the info panel is hidden first, then the sidebar. They come back when you widen the window. If you ask for a panel there is no room for, the other one gives way.
+
+**Tab in the editor.** With Vim mode on, this is what Tab does while you are inserting.
+
+- While suggestions are showing, Tab takes one.
+- In a table, Tab and Shift+Tab go to the next and previous cell.
+- In a list, Tab puts the item, and everything under it, one level in. Shift+Tab moves it out.
+- Elsewhere, Tab indents and Shift+Tab takes an indent away.
+- To leave the editor with the keyboard, press **Esc, then Tab** within 2 seconds. An Esc that only closes the suggestions doesn't count.
+
+### Known limits of settings and layout
+
+- There is no light theme yet.
+- Shortcuts can't be changed.
+- There is no spell checking on Linux.
+- Settings stay on this computer: they don't sync. The daily note template and **Let agents see Personal notes** are part of your notes, so those two do.
+- Ctrl+F searches the Markdown source, not the preview.
+- A link in the preview has no right-click menu. To copy it, select its text and copy that.
+- In a list numbered 100 or higher that is indented with tabs or 4 spaces, Shift+Tab can turn the next item into plain text in the preview.
+- With Vim, `:e` opens only the note with exactly that title (capitals don't matter).
+
+### Check by hand on Windows and Linux
+
+No automated test opens a real window. Check on Windows 11 and on Linux (X11 and Wayland):
+
+**Window and layout**
+
+- Drag each border fast, out of the window and over its edge, let go there, and come back (WebView2 and WebKitGTK must keep hearing the drag). Do the same at 150% display scale.
+- Press Alt+Tab in the middle of a drag.
+- Make the window 900×600 with two panes, then wider again.
+- In a small window, open **Settings › General**, type `1234` as password and again to verify, then press **Set**: the message at the end can be seen.
+- With Narrator or NVDA, and with Orca: each border says its name and value and the arrow keys reach it; Settings is announced; nothing behind it is read.
+
+**Keys and typing**
+
+- On US, German, French and Polish keyboards, `{ } [ ] \ @` typed with AltGr appear in the editor. Ctrl+Alt+I, Ctrl+/, Ctrl+[ and Ctrl+1 work; they may be missed only where AltGr types that sign, or the system reports Ctrl+Alt as AltGr.
+- Ctrl+P, Ctrl+F, Ctrl+N, Ctrl+Shift+R and Ctrl+S, in and out of the editor, with Vim on and off: the web view opens no print, find or save window or new window of its own, and doesn't reload. F5 and Ctrl+R don't reload on Windows.
+- With Settings open, press Ctrl+Z: the note behind stays as it was.
+- Type half a new notebook name, then press Ctrl+B (on Linux above all): the name is not lost.
+- With Vim: `"+y` and `"+p` work with another app; Esc then Tab leaves the editor and Shift+Tab comes back; Ctrl+X cuts while inserting; see how far Ctrl+F, Ctrl+D, Ctrl+E and Ctrl+Y scroll.
+- With an input method (Vietnamese Telex, Japanese), press Tab in a list and in a table. On Linux with ibus, a Tab that ends a Vietnamese word may need a second press; also try Esc then Tab.
+- Spell checking works on Windows.
+
+**Closing, menus and dropped files**
+
+- While a recovery key is on the screen, close the window, also from the taskbar with the window minimised: Waymark asks first.
+- On Linux, right-click selected text, a picture and empty space: a menu comes for the first two only.
+- Drop a file from the file manager on the window, on Settings, on the preview and on the editor: Waymark is never replaced by the file, and a picture dropped on the editor is added to the note.
+
+**settings.json**
+
+- Edit it in Notepad while Waymark is closed; then break it; then make it read-only. On Windows also try it held open by another program.
+- Change the font size several times quickly, then compare the file with the window.
+- Start Waymark a second time while it is open: the open window comes forward.
+- Update from v0.1.0 with Vim on: it is still on.
 
 ## Use it from Claude Code (or any MCP client)
 
@@ -236,6 +312,9 @@ The automated tests can't type with a composing keyboard or judge colours. After
 | Notes, search index, images | macOS `~/Library/Application Support/app.waymark.desktop/vault`, Windows `%APPDATA%\app.waymark.desktop\vault`, Linux `~/.local/share/app.waymark.desktop/vault` |
 | Sync passphrase-derived key | your OS keychain (only once sync is set up) |
 | Sync folder | wherever you chose; it holds only encrypted files |
+| Settings (Windows and Linux) | `settings.json`, in the `vault` folder above |
+
+**`settings.json`** holds this computer's editor, colour and layout settings. You can edit it while Waymark is closed; an edit made while it is open is used from the next start. A value that isn't allowed, such as a font size of 24, becomes its default, and the rest stays. If the file isn't valid JSON, Waymark uses the default settings, keeps your file as `settings.json.broken` (replacing an earlier one) and tells you. If the file is read-only, Waymark says it couldn't save, and your changes last until you close it.
 
 ## Develop
 
