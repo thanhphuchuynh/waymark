@@ -521,6 +521,80 @@ pub struct DiffLine {
     pub text: String,
 }
 
+impl From<waymark_core::DiffLine> for DiffLine {
+    fn from(l: waymark_core::DiffLine) -> Self {
+        use waymark_core::DiffKind as K;
+        DiffLine {
+            kind: match l.kind {
+                K::Same => DiffKind::Same,
+                K::Removed => DiffKind::Removed,
+                K::Added => DiffKind::Added,
+            },
+            text: l.text,
+        }
+    }
+}
+
+/// A note that links to, or mentions, another one: the line, cut around `hit`. These are
+/// pieces of text, not offsets, so there is no range to convert.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Backlink {
+    pub id: String,
+    pub title: String,
+    pub notebook_id: Option<String>,
+    pub updated_at: i64,
+    pub before: String,
+    /// The link's or mention's text, without brackets.
+    pub hit: String,
+    pub after: String,
+}
+
+impl From<waymark_core::Backlink> for Backlink {
+    fn from(b: waymark_core::Backlink) -> Self {
+        Backlink {
+            id: b.id,
+            title: b.title,
+            notebook_id: b.notebook_id,
+            updated_at: b.updated_at,
+            before: b.before,
+            hit: b.hit,
+            after: b.after,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct NoteVersion {
+    /// For `version_text`, `version_changes`, `restore_version` and `history`'s `before`.
+    pub version: String,
+    /// When its last edit was made (ms), as recorded: it can be missing, in the future or
+    /// outside the calendar.
+    pub at: Option<i64>,
+    /// The computer it was made on, if that is known.
+    pub device: Option<String>,
+    /// The agent that made it.
+    pub agent: Option<String>,
+    /// Where it was imported from ("applenotes", "folder").
+    pub import: Option<String>,
+    /// Lines against the next older version.
+    pub added: u32,
+    pub removed: u32,
+}
+
+impl From<waymark_core::NoteVersion> for NoteVersion {
+    fn from(v: waymark_core::NoteVersion) -> Self {
+        NoteVersion {
+            version: v.version,
+            at: v.at,
+            device: v.device,
+            agent: v.agent,
+            import: v.import,
+            added: v.added,
+            removed: v.removed,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ImageData {
     pub bytes: Vec<u8>,
@@ -1127,20 +1201,67 @@ impl Session {
     }
 
     pub fn agent_changes(&self, id: String) -> Res<Vec<DiffLine>> {
-        use waymark_core::DiffKind as K;
         Ok(self
             .v()
             .agent_changes(&id)?
             .into_iter()
-            .map(|l| DiffLine {
-                kind: match l.kind {
-                    K::Same => DiffKind::Same,
-                    K::Removed => DiffKind::Removed,
-                    K::Added => DiffKind::Added,
-                },
-                text: l.text,
-            })
+            .map(Into::into)
             .collect())
+    }
+
+    /// The notes that link to this one, newest first.
+    pub fn backlinks(&self, id: String) -> Res<Vec<Backlink>> {
+        Ok(self
+            .v()
+            .backlinks(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// The notes that say this one's title without linking to it, newest first.
+    pub fn unlinked_mentions(&self, id: String) -> Res<Vec<Backlink>> {
+        Ok(self
+            .v()
+            .unlinked_mentions(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Makes `src`'s first mention of `target` a link; `false` when there is none to make.
+    pub fn link_mention(&self, src: String, target: String) -> Res<bool> {
+        Ok(self.v().link_mention(&src, &target)?)
+    }
+
+    /// The note's versions, newest first, a page at a time; `before` is the oldest version
+    /// already shown.
+    pub fn history(&self, id: String, before: Option<String>) -> Res<Vec<NoteVersion>> {
+        Ok(self
+            .v()
+            .history(&id, before.as_deref())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn version_text(&self, id: String, version: String) -> Res<String> {
+        Ok(self.v().version_text(&id, &version)?)
+    }
+
+    /// What changed in the note's text from `version` to now.
+    pub fn version_changes(&self, id: String, version: String) -> Res<Vec<DiffLine>> {
+        Ok(self
+            .v()
+            .version_changes(&id, &version)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Writes the text at `version` back as a new edit.
+    pub fn restore_version(&self, id: String, version: String) -> Res<NoteMeta> {
+        Ok(self.v().restore_version(&id, &version)?.into())
     }
 
     /// Current-text line indices an unreviewed agent edit wrote (for tinting).
