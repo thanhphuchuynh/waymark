@@ -560,6 +560,15 @@ fn a_write_that_landed_but_errored_is_not_overwritten() {
     assert!(own.join("000000000002.bin").exists());
     t.b.sync(&store, &t.key, "B").unwrap();
     assert_eq!(titles(&t.b), vec!["one", "two"]);
+    // Nor does a snapshot take its number: B wouldn't look at it.
+    t.a.set_title(&id, "three").unwrap();
+    store.lose_reply.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    t.b.sync(&store, &t.key, "B").unwrap();
+    t.a.set_title(&id, "four").unwrap();
+    t.a.write_snapshot_now(&store, &t.key).unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["four", "one"]);
 }
 
 #[test]
@@ -2993,7 +3002,11 @@ fn a_note_an_earlier_build_hid_comes_back() {
         let sealed = t.data(PHONE).join(format!("notes/{id}.locked"));
         let hidden = std::fs::read(&sealed).unwrap();
         t.v[MAC].remove_lock(&id).unwrap();
-        t.all();
+        t.sync(MAC);
+        if how == "a snapshot" {
+            t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap();
+        }
+        t.all(); // the phone has read that snapshot too
         t.v.pop(); // closed
         std::fs::remove_file(t.data(PHONE).join(format!("notes/{id}.loro"))).unwrap();
         std::fs::write(&sealed, hidden).unwrap();
@@ -3005,7 +3018,7 @@ fn a_note_an_earlier_build_hid_comes_back() {
                 t.sync(PHONE);
                 t.unlock(PHONE);
             }
-            _ => t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap(),
+            _ => {}
         }
         if how != "unlock after a round" {
             t.sync(PHONE);
