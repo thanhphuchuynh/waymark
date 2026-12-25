@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/te
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { PANE_EVENT } from './components/EditorPane'
-import type { NoteMeta } from './api'
+import { api, type NoteMeta } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
@@ -1218,6 +1218,13 @@ test('the palette has no Remind Me or Due Date for a template or a note in the T
   expect(shown()).toEqual(['Remind Me…', 'Due Date…', 'Close tab'])
 })
 
+/** The same, typed into Vim's prompt. */
+const typed = (view: EditorView, command: string) => {
+  press(':', view.contentDOM, { code: 'Semicolon', shiftKey: true, ctrlKey: false })
+  const prompt = document.querySelector<HTMLInputElement>('.cm-vim-panel input')!
+  prompt.value = command
+  fireEvent.keyDown(prompt, { key: 'Enter', keyCode: 13 })
+}
 /** A command of Vim's `:` line, run in this editor. */
 const ex = (view: EditorView, command: string) => Vim.handleEx(getCM(view) as never, command)
 const vimNotes = async (...names: string[]) => {
@@ -1264,9 +1271,10 @@ test("`:q` typed into Vim's prompt, with nothing thrown", async () => {
 
 test(':wq and :x save, then close', async () => {
   await vimNotes('One', 'Two', 'Three')
+  editor().focus()
   for (const [command, id] of [['wq', 'c'], ['x', 'b']]) {
     const text = vault.notes.get(id)!.body
-    await typingIn('Left pane', text).catch(() => editor().focus())
+    await typingIn('Left pane', text)
     editor().dispatch({ changes: { from: 0, insert: 'more ' } })
     ex(editor(), command)
     await pause()
@@ -1305,7 +1313,7 @@ test(':e Beta opens it; :e Nope says so', async () => {
 test(':sp and :vs open the split, and leave one that is open', async () => {
   await vimNotes('One')
   for (const command of ['sp', 'vs']) {
-    ex(viewIn('Left pane'), command)
+    typed(viewIn('Left pane'), command)
     await typingIn('Right pane', 'text one')
     ex(viewIn('Left pane'), command)
     await pause()
@@ -1314,4 +1322,77 @@ test(':sp and :vs open the split, and leave one that is open', async () => {
     await pause()
     expect(screen.queryByRole('region', { name: 'Right pane' })).toBeNull()
   }
+})
+
+const said = () => screen.getByRole('status').textContent
+
+test(':e takes the whole title, and nothing from the Trash', async () => {
+  seed('beta', { title: 'Beta' })
+  seed('gone', { title: 'Plan', trashed: true })
+  seed('holidays', { title: 'Planning holidays' })
+  await vimNotes('One')
+  for (const title of ['Bet', 'Plan']) {
+    ex(editor(), `e ${title}`)
+    await waitFor(() => expect(said()).toBe(`No note called “${title}”`))
+    expect(screen.getByRole('status').title).toBe(said())
+    expect(tabs()).toEqual(['One'])
+  }
+})
+
+test.each<[string, string, Partial<NoteMeta>[]]>([
+  ['a template', 'Meeting', [{ title: 'Meeting 12 Dec' }, { title: 'Meeting', template: true }]],
+  ['a title stored decomposed', 'tiếng việt', [{ title: 'Tiếng Việt khác' }, { title: ' Tiếng Việt '.normalize('NFD') }]],
+  ['a title without words', '🎉', [{ title: 'Party' }, { title: '🎉' }]],
+  ['the last changed of two', 'Twin', [{ title: 'Twin', updatedAt: 1 }, { title: 'Twin', updatedAt: 9 }]],
+  ['the pinned one of two', 'Twin', [{ title: 'Twin', updatedAt: 9 }, { title: 'Twin', pinned: true }]],
+])(':e opens %s', async (_, title, notes) => {
+  notes.forEach((meta, i) => seed(`n${i}`, meta, `text ${i}`)) // the last one is wanted
+  await vimNotes('One')
+  ex(editor(), `e ${title}`)
+  await typingIn('Left pane', `text ${notes.length - 1}`)
+  expect(said()).toBe('')
+})
+
+/** Holds the next save until the returned function is called. */
+const slowSave = () => {
+  const send = api.applyEdit
+  let release!: () => void
+  const held = new Promise<void>((r) => { release = r })
+  vi.spyOn(api, 'applyEdit').mockImplementationOnce(async (...a) => { await held; return send(...a) })
+  return release
+}
+
+test('a slow :wq leaves the keyboard in a dialog opened meanwhile', async () => {
+  await vimNotes('One', 'Two')
+  const release = slowSave()
+  editor().focus()
+  editor().dispatch({ changes: { from: 0, insert: 'more ' } })
+  ex(editor(), 'wq')
+  await pause()
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  const field = (await screen.findByRole('dialog', { name: 'Sync' })).querySelector<HTMLElement>('input, button')!
+  field.focus()
+  release()
+  await waitFor(() => expect(tabs()).toEqual(['One']))
+  await pause()
+  expect(document.activeElement).toBe(field)
+})
+
+test('a slow :wq leaves the keyboard in the pane clicked meanwhile', async () => {
+  await vimNotes('One', 'Two')
+  splitKey()
+  await openAll('Three')
+  press('1', window, { code: 'Digit1' })
+  const release = slowSave()
+  viewIn('Left pane').dispatch({ changes: { from: 0, insert: 'more ' } })
+  ex(viewIn('Left pane'), 'wq')
+  await pause()
+  fireEvent.mouseDown(inPane('Right pane'))
+  viewIn('Right pane').focus()
+  release()
+  await waitFor(() => expect(tabs()).toEqual(['One']))
+  await pause()
+  await typingIn('Right pane', 'text three')
+  press('w') // the app's focus stayed on the right too
+  expect([tabs(), tabs('Right pane')]).toEqual([['One'], ['Two']])
 })

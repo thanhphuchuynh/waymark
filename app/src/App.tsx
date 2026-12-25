@@ -297,24 +297,38 @@ export default function App() {
     api.setDailyTemplate(id).catch(fail).finally(refetchDaily)
   }
   const trashNote = (id: string) => api.trashNote(id).then(() => { closeEverywhere(id); refreshAll() }).catch(fail)
-  const openWikilink = async (title: string, show: (id: string) => void = open) => {
+  const openWikilink = async (title: string) => {
     const hits = await api.search(`title:"${title.replace(/"/g, '')}"`).catch(() => [])
     const exact = hits.find((h) => h.meta.title.toLowerCase() === title.toLowerCase()) ?? hits[0]
-    if (!exact) return false
+    if (exact) open(exact.meta.id)
+  }
+
+  // As the core compares titles (links.rs).
+  const titleKey = (t: string) => t.trim().normalize('NFC').toLowerCase()
+  /** `:e` opens only the note with that very title: what is typed next goes into it. Of two, the pinned one, else the last changed. */
+  const editTitle = (title: string, where: PaneId) => {
+    const [hit] = notes().filter((n) => titleKey(n.meta.title) === titleKey(title))
+      .sort((a, b) => Number(b.meta.pinned) - Number(a.meta.pinned) || b.meta.updatedAt - a.meta.updatedAt)
+    if (!hit) return setMissing(title)
     setMissing('')
-    show(exact.meta.id)
-    return true
+    enter(hit.meta.id, where)
   }
 
   /** A command of Vim's `:` line. It is about the pane it was typed in, also when another has the app's focus. */
   const runVim = async (where: PaneId, noteId: string, command: VimCommand, arg?: string) => {
     if (command === 'save') return saves.flushAll()
-    if (command === 'open') {
-      if (arg && !(await openWikilink(arg, (id) => enter(id, where)))) setMissing(arg)
-      return
+    if (command === 'open') return arg ? editTitle(arg, where) : undefined
+    if (command === 'saveClose') {
+      const had = document.activeElement
+      let lost = false
+      const off = saves.onFailed((id) => { lost ||= id === noteId })
+      await saves.flush(noteId)
+      off()
+      // The failure is on screen already, and the tab stays.
+      if (lost) return
+      // Gone on to a dialog or the other pane: the tab closes, and the keyboard stays there.
+      if (document.activeElement !== had) return closeTab(where, noteId)
     }
-    // A save that failed is on screen already, and the tab stays.
-    if (command === 'saveClose' && (await saves.flushAllReporting()) !== null) return
     if (pane(where)?.active !== noteId || (command === 'split' && pane('p2'))) return
     setFocused(where)
     if (command === 'split') split()
@@ -498,7 +512,7 @@ export default function App() {
           <span aria-hidden="true" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: syncLabel().color }} />{syncLabel().text}
         </button>
         <span>{listed().notes.length} notes</span>
-        <span role="status">{missing() && `No note called “${missing()}”`}</span>
+        <span role="status" title={missing() ? `No note called “${missing()}”` : undefined} style={{ 'min-width': 0, overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{missing() && `No note called “${missing()}”`}</span>
         <div style={{ flex: 1 }} />
         <Show when={activeId()}>
           <span>{words()} words</span>
