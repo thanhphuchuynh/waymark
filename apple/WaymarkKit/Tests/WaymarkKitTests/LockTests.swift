@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import WaymarkKit
 
 private let password = "correct horse"
@@ -110,6 +111,26 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         #expect(try await body(lib, id) == "secret words and more")
         try await lib.removeLock(id)
         #expect(lib.allNotes.first { $0.meta.id == id }?.meta.locked == false)
+    }
+
+    @Test func lockNowDropsPictures() async throws {
+        let lib = await lockLibrary()
+        let (b, id) = try await lockedNote(lib, body: "$x^2$")
+        await b.selectNote(id)
+        #expect(b.openNote?.body == "$x^2$")
+        let key = Renderer.Key(kind: .inline, source: "x^2", dark: false)
+        var view: WKWebView?
+        lib.renderer.place = { view = $0 }
+        lib.renderer.timeout = .seconds(60)   // the Mac may be busy
+        _ = await lib.renderer.render(key)
+        #expect(lib.renderer.cached(key) != nil && lib.renderer.drawn == 1)
+        weak var made = view
+        view = nil
+        #expect(made != nil)
+        await lib.lockNow()
+        #expect(lib.renderer.cached(key) == nil)
+        for _ in 0..<200 where made != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(made == nil)
     }
 
     @Test func idleLockArrivesThroughListener() async throws {
