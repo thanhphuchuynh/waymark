@@ -186,43 +186,44 @@ export default function App() {
     else setNotes((list: NoteSummary[]) => list.map((n) => (n.meta.id === m.id ? { ...n, meta: m } : n)))
   }
 
-  // The open note's notebook; with a template open, Unfiled.
-  const currentBook = () => {
-    const m = metas()[activeId() ?? '']
-    return m && !m.template ? m.notebookId : null
-  }
   const newNote = async (notebookId?: string | null) => {
+    const mine = ++ticket
     try {
-      const nb = notebookId !== undefined ? notebookId : currentBook()
+      // The open note's notebook; with a template open, Unfiled.
+      const current = metas()[activeId() ?? '']
+      const nb = notebookId !== undefined ? notebookId : current && !current.template ? current.notebookId : null
       const m = await api.createNote(nb)
-      setMode('notes')
       refetchNotes()
+      if (mine !== ticket) return
+      setMode('notes')
       open(m.id)
     } catch (e) { fail(e) }
   }
   const openMade = async (make: () => Promise<OpenedNote>, title: boolean) => {
+    setPalette(false) // Ctrl+Shift+D works with it open, and typing must not go on behind it
     const mine = ++ticket
     const where = focused()
     try {
       const r = await make()
       refetchNotes()
-      if (mine !== ticket) return
+      // Gone to another note, list or pane meanwhile: it must not take the focus.
+      if (mine !== ticket || focused() !== where) return
       setMode('notes')
       if (r.created) start = { id: r.id, cursor: r.cursor, title }
-      open(r.id, pane(where) ? where : 'p1')
+      open(r.id, where)
     } catch (e) { fail(e) }
   }
-  // Typing held for the template goes first, so that it is in the new note.
-  const newFrom = (templateId: string) => {
-    const book = currentBook()
-    openMade(() => saves.flushAll().then(() => api.newFromTemplate(templateId, book)), true)
-  }
   // A second press while the first is on its way shares its answer, so there is one note.
-  let today: Promise<OpenedNote> | undefined
-  const openToday = () => {
-    const book = currentBook()
-    openMade(() => (today ??= saves.flushAll().then(() => api.dailyNote(book)).finally(() => { today = undefined })), false)
+  const asked = new Map<string, Promise<OpenedNote>>()
+  // Typing held for a template goes first, so that it is in the new note.
+  const once = (key: string, make: () => Promise<OpenedNote>) => {
+    let answer = asked.get(key)
+    if (!answer) asked.set(key, (answer = saves.flushAll().then(make).finally(() => asked.delete(key))))
+    return answer
   }
+  // No notebook: nobody chose one, and the core keeps a Personal template's note in Personal.
+  const newFrom = (templateId: string) => openMade(() => once(templateId, () => api.newFromTemplate(templateId, null)), true)
+  const openToday = () => openMade(() => once('today', () => api.dailyNote(null)), false)
   const newTemplate = () => openMade(async () => {
     const { id } = await api.setTemplate((await api.createNote(null)).id, true)
     return { id, cursor: null, created: true }
@@ -327,7 +328,7 @@ export default function App() {
           templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
           onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
           onMeta={onSaved} onRemind={remind} onError={fail}
-          onRestore={(id) => api.restoreNote(id).then(refreshAll).catch(fail)}
+          onRestore={(id) => api.restoreNote(id).then((m) => { onSaved(m); refreshAll() }).catch(fail)}
           onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
           onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
 

@@ -77,6 +77,8 @@ test('the Reminders list groups notes, and rows offer Done, Snooze, Edit and Rem
   expect(screen.getByText('Unfiled')).toBeTruthy()
   fireEvent.click(screen.getByLabelText('Edit reminder for ETS'))
   expect(edit).toHaveBeenCalledWith(upcoming.meta)
+  // As on the menu beside New note: an arrow on the closed list must not snooze.
+  expect(fireEvent.keyDown(screen.getByLabelText('Snooze ETS'), { key: 'ArrowDown' })).toBe(false)
   fireEvent.click(screen.getByLabelText('Done: ETS'))
   const before = Date.now()
   fireEvent.change(screen.getByLabelText('Snooze ETS'), { target: { value: '10' } })

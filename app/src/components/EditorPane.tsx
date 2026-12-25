@@ -57,7 +57,7 @@ const theme = EditorView.theme({
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#3a4558', color: 'var(--text)' },
   '.cm-fat-cursor': { background: 'var(--accent) !important' },
   // A template's chips. CodeMirror has its own grey style for this class, and highlighting colours the spans inside.
-  '.cm-placeholder': { display: 'inline', userSelect: 'text', verticalAlign: 'baseline', borderRadius: '4px', padding: '1px 3px', background: '#2f3d55', color: '#a9c6ff' },
+  '.cm-placeholder': { display: 'inline', userSelect: 'text', verticalAlign: 'baseline', borderRadius: '4px', padding: '1px 3px', background: '#619dfc38', color: '#a9c6ff' },
   '.cm-placeholder span': { color: 'inherit' },
 }, { dark: true })
 
