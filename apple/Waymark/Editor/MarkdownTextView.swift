@@ -106,52 +106,29 @@ final class MarkdownTextView: NSTextView {
 
     // MARK: Keeping the place
 
-    /// A line that stays where it is in the window while lines above it get another height.
-    private var place: (line: Int, y: CGFloat)?
+    private var place: LinePlace?
 
-    /// Call it before lines change their height: the next layout scrolls so that one line keeps its
-    /// place. That is the line at `offset`, else the caret's while the text has the focus, else the first in sight.
+    /// Call it before lines change their height: the next layout scrolls so that one line keeps its place.
     func holdPlace(at offset: Int? = nil) {
         guard place == nil, window != nil else { return }
         needsLayout = true
-        let seen = visibleRect, focused = window?.firstResponder === self
-        for at in [offset, focused ? selectedRange().location : nil, focused ? NSMaxRange(selectedRange()) : nil].compactMap({ $0 }) {
-            guard let y = top(of: at), seen.minY <= y, y < seen.maxY else { continue }
-            place = (at, y - seen.minY)
-            return
-        }
-        if let first = paragraph(at: seen.minY), let y = top(of: first) { place = (first, y - seen.minY) }
-    }
-
-    /// The start of the paragraph at a height of the view.
-    private func paragraph(at y: CGFloat) -> Int? {
-        guard let layout = textLayoutManager, let content = layout.textContentManager,
-              let f = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(0, y - textContainerOrigin.y))) else { return nil }
-        return content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
+        place = LinePlace(in: self, at: offset)
     }
 
     private func restorePlace() {
-        guard let (line, y) = place else { return }
-        place = nil
-        // Scrolling lays other lines out, which can move this one again.
-        for _ in 0..<3 {
-            guard let now = top(of: line), abs(now - y - visibleRect.minY) >= 0.5 else { return }
-            if now - y + visibleRect.height > frame.height { sizeToFit() }   // it hasn't grown yet
-            scroll(NSPoint(x: visibleRect.minX, y: now - y))
-            textLayoutManager?.textViewportLayoutController.layoutViewport()
-        }
+        place?.restore(in: self)
+        if !inLiveResize { place = nil }
     }
 
-    /// The top of the line at `offset`, in the view.
-    private func top(of offset: Int) -> CGFloat? {
-        guard let layout = textLayoutManager, let content = layout.textContentManager,
-              let at = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
-        layout.ensureLayout(for: NSTextRange(location: at))
-        // The empty last line is in the paragraph before it.
-        guard let f = layout.textLayoutFragment(for: at) ?? content.location(at, offsetBy: -1).flatMap(layout.textLayoutFragment(for:)) else { return nil }
-        let i = offset - content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
-        let line = f.textLineFragments.last { $0.characterRange.location <= i }
-        return f.layoutFragmentFrame.minY + (line?.typographicBounds.minY ?? 0) + textContainerOrigin.y
+    /// The same line through all of it: at each step anew, the lines would creep away.
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        holdPlace()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        needsLayout = true   // which lets go of it
     }
 
     // MARK: The selection
@@ -167,7 +144,7 @@ final class MarkdownTextView: NSTextView {
         isSelecting = false
         if plain, selectedRange().length == 0, let caret = closedCaret?(point) {
             setSelectedRange(NSRange(location: caret, length: 0))
-            holdPlace(at: paragraph(at: point.y))   // what was clicked stays under the pointer
+            holdPlace(at: line(at: point.y)?.location)   // what was clicked stays under the pointer
         }
         onSelect?()
     }
@@ -180,7 +157,7 @@ final class MarkdownTextView: NSTextView {
         let menu = super.menu(for: event)
         if let caret, !inSelection {
             setSelectedRange(NSRange(location: caret, length: 0))
-            holdPlace(at: paragraph(at: point.y))
+            holdPlace(at: line(at: point.y)?.location)
             onSelect?()
         }
         // Not in the delegate's `textView(_:menu:for:at:)`, which comes before the caret is there.

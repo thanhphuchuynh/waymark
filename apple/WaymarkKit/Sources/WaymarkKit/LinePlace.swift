@@ -1,0 +1,80 @@
+#if os(macOS)
+import AppKit
+
+/// A line of a text view that stays where it is in the window while lines above it get another height.
+@MainActor public struct LinePlace {
+    private let line: Int, y: CGFloat
+
+    /// The line at `offset`, else the caret's while the text has the focus, else the first in sight.
+    public init?(in tv: NSTextView, at offset: Int? = nil) {
+        let seen = tv.visibleRect, focused = tv.window?.firstResponder === tv
+        // Before all else, and no line is asked for that isn't in sight: layout there changes the heights that
+        // TextKit estimates, and with them what is in sight.
+        guard let first = tv.line(at: seen.minY + 1), let top = tv.top(of: first.location) else { return nil }
+        let end = tv.line(at: seen.maxY).map(NSMaxRange) ?? .max
+        for at in [offset, focused ? tv.selectedRange().location : nil, focused ? NSMaxRange(tv.selectedRange()) : nil].compactMap({ $0 }) {
+            guard first.location <= at, at <= end, let y = tv.top(of: at), seen.minY <= y, y < seen.maxY else { continue }
+            (line, self.y) = (at, y - seen.minY)
+            return
+        }
+        (line, y) = (first.location, top - seen.minY)
+    }
+
+    /// After the layout: scrolls so that the line is where it was.
+    public func restore(in tv: NSTextView) {
+        // AppKit asks this a moment later (Writing Tools), also when the caret is far away. Laid out only then, its line
+        // would change the heights above the window, and the text would move.
+        _ = tv.firstRect(forCharacterRange: NSRange(location: tv.selectedRange().location, length: 0), actualRange: nil)
+        for _ in 0..<5 {
+            // So does the next layout, which asks what is at the top of the window: that lays out lines above it.
+            _ = tv.line(at: tv.visibleRect.minY)
+            tv.layOut(from: line, height: tv.visibleRect.height - y)
+            guard let now = tv.top(of: line), abs(now - y - tv.visibleRect.minY) >= 0.5 else { return }
+            if now - y + tv.visibleRect.height > tv.frame.height { tv.sizeToFit() }   // it hasn't grown yet
+            tv.scroll(NSPoint(x: tv.visibleRect.minX, y: now - y))
+            tv.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+    }
+}
+
+extension NSTextView {
+    /// The text of the line at a height of the view.
+    public func line(at y: CGFloat) -> NSRange? {
+        let y = max(0, y - textContainerOrigin.y)
+        guard let layout = textLayoutManager, let content = layout.textContentManager, let f = layout.textLayoutFragment(for: CGPoint(x: 0, y: y)),
+              let line = f.textLineFragments.last(where: { f.layoutFragmentFrame.minY + $0.typographicBounds.minY <= y }) ?? f.textLineFragments.first else { return nil }
+        let start = content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
+        return NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+    }
+
+    /// Lays out the text from the line at `offset` on, as far as `height`, line under line. By itself TextKit lays out
+    /// what is in the window, where it guesses that to be: lines above it that get their height later overlap it.
+    func layOut(from offset: Int, height: CGFloat) {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: offset) else { return }
+        for _ in 0..<2 {
+            guard let top = top(of: offset) else { return }
+            var bottom: CGFloat?, end = start, joined = true
+            layout.enumerateTextLayoutFragments(from: start, options: .ensuresLayout) { f in
+                if let bottom, abs(f.layoutFragmentFrame.minY - bottom) >= 0.5 { joined = false }
+                (bottom, end) = (f.layoutFragmentFrame.maxY, f.rangeInElement.endLocation)
+                return bottom! + textContainerOrigin.y < top + height
+            }
+            guard !joined, let range = NSTextRange(location: start, end: end) else { return }
+            layout.invalidateLayout(for: range)
+        }
+    }
+
+    /// The top of the line at `offset`, in the view.
+    func top(of offset: Int) -> CGFloat? {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+              let at = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
+        layout.ensureLayout(for: NSTextRange(location: at))
+        // The empty last line is in the paragraph before it.
+        guard let f = layout.textLayoutFragment(for: at) ?? content.location(at, offsetBy: -1).flatMap(layout.textLayoutFragment(for:)) else { return nil }
+        let i = offset - content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
+        let line = f.textLineFragments.last { $0.characterRange.location <= i }
+        return f.layoutFragmentFrame.minY + (line?.typographicBounds.minY ?? 0) + textContainerOrigin.y
+    }
+}
+#endif
