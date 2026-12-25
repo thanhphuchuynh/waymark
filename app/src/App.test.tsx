@@ -603,15 +603,16 @@ test('two quick presses on New Note from This make one note', async () => {
   expect(screen.getAllByRole('tab')).toHaveLength(2)
 })
 
-test('a restored template has its button and Stop Using as Template at once', async () => {
+test('a template in the Trash has no banner; restored, it has one, its button and Stop Using as Template at once', async () => {
   seed('t1', { title: 'Log', template: true, trashed: true })
   render(() => <App />)
   fireEvent.click(screen.getByLabelText('Trash'))
   fireEvent.click(await library().findByText('Log'))
-  await screen.findByRole('note')
-  expect(screen.queryByRole('button', { name: 'New Note from This' })).toBeNull()
+  await waitFor(() => expect(title().value).toBe('Log'))
+  expect(screen.queryByRole('note')).toBeNull()
   fireEvent.click(library().getByLabelText('Restore Log'))
   expect(await screen.findByRole('button', { name: 'New Note from This' })).toBeTruthy()
+  expect(screen.getByRole('note').textContent).toContain('This is a template.')
   expect(panel().getByText('Stop Using as Template')).toBeTruthy()
 })
 
