@@ -1,26 +1,16 @@
 import { open } from '@tauri-apps/plugin-dialog'
-import { createResource, createSignal, For, type JSX, Match, Show, Switch } from 'solid-js'
+import { createResource, createSignal, For, onCleanup, Match, Show, Switch } from 'solid-js'
 import { api } from '../api'
+import ServerSync, { ago, Btn, Field } from './ServerSync'
 
-type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string }
-
-const Field = (p: { label: string; value: string; onInput: (v: string) => void; type?: string }) => (
-  <label style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-    <span class="label">{p.label}</span>
-    <input class="field" type={p.type ?? 'password'} value={p.value} onInput={(e) => p.onInput(e.currentTarget.value)} />
-  </label>
-)
-const Btn = (p: { onClick: () => void; children: JSX.Element; primary?: boolean; disabled?: boolean; danger?: boolean }) => (
-  <button class="field" disabled={p.disabled} onClick={p.onClick}
-    style={{ 'align-self': 'flex-start', cursor: p.disabled ? 'default' : 'pointer', opacity: p.disabled ? 0.5 : 1,
-      background: p.primary ? 'var(--accent)' : undefined, color: p.primary ? '#111418' : p.danger ? 'var(--coral)' : undefined, 'font-weight': p.primary ? 600 : 400 }}>
-    {p.children}
-  </button>
-)
+type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string } | { kind: 'serverKey'; key: string }
 
 /** Settings › Sync: choose a folder, create or unlock its encrypted vault, see status. */
 export default function SyncPanel(props: { onClose: () => void }) {
   const [status, { refetch }] = createResource(() => api.syncStatus())
+  // Keeps the status line current: a revoked device shows as signed out while the panel is open.
+  const poll = setInterval(refetch, 5000)
+  onCleanup(() => clearInterval(poll))
   const [step, setStep] = createSignal<Step>({ kind: 'status' })
   const [pass, setPass] = createSignal('')
   const [pass2, setPass2] = createSignal('')
@@ -30,9 +20,14 @@ export default function SyncPanel(props: { onClose: () => void }) {
   const [oldPass, setOldPass] = createSignal('')
   const [newPass, setNewPass] = createSignal('')
   const [note, setNote] = createSignal('')
+  const [picked, setPicked] = createSignal<'folder' | 'server'>()
+  const mode = () => picked() ?? (status()?.server ? 'server' : 'folder')
+  // A sign-in in flight may return a recovery key: closing the panel then would lose it.
+  const [signingIn, setSigningIn] = createSignal(false)
+  const showingKey = () => step().kind === 'recovery' || step().kind === 'serverKey'
+  const close = () => { if (!signingIn()) props.onClose() }
   const [exp, { refetch: refetchExport }] = createResource(() => api.exportStatus())
   const [devices, { refetch: refetchDevices }] = createResource(() => status()?.folder && !status()?.locked, () => api.syncDevices().catch(() => []))
-  const ago = (ms: number) => { const d = Math.floor((Date.now() - ms) / 864e5); return !ms ? 'never' : d < 1 ? 'today' : `${d} days ago` }
   const [keepMirrored, setKeepMirrored] = createSignal(false)
   const exportTo = () => act(async () => {
     const folder = await open({ directory: true, title: 'Export notes as Markdown files into…' })
@@ -66,15 +61,30 @@ export default function SyncPanel(props: { onClose: () => void }) {
   })
 
   return (
-    <div role="dialog" aria-label="Sync" onClick={(e) => { if (e.target === e.currentTarget && step().kind !== 'recovery') props.onClose() }}
+    <div role="dialog" aria-label="Sync" onClick={(e) => { if (e.target === e.currentTarget && !showingKey()) close() }}
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'flex-start', 'justify-content': 'center', 'padding-top': '12vh', 'z-index': 10 }}>
       <div style={{ width: '460px', 'max-width': '92vw', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px', padding: '20px', display: 'flex', 'flex-direction': 'column', gap: '14px' }}>
         <div style={{ display: 'flex', 'align-items': 'center' }}>
           <h2 style={{ margin: 0, 'font-size': '15px', flex: 1 }}>Sync</h2>
-          <Show when={step().kind !== 'recovery'}><button class="icon-btn" aria-label="Close" onClick={props.onClose}>×</button></Show>
+          <Show when={!showingKey()}><button class="icon-btn" aria-label="Close" onClick={close}>×</button></Show>
         </div>
         <Switch>
           <Match when={step().kind === 'status'}>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <For each={[['folder', 'Folder'], ['server', 'Waymark server']] as const}>{([m, label]) => (
+                <button class="field" aria-pressed={mode() === m} disabled={busy()} onClick={() => { setPicked(m); setError(''); setNote('') }}
+                  style={{ flex: 1, cursor: 'pointer', background: mode() === m ? 'var(--bg-sel)' : undefined, 'font-weight': mode() === m ? 600 : 400 }}>{label}</button>
+              )}</For>
+            </div>
+            <Show when={mode() === 'folder'} fallback={
+              <Show when={status()}>{(st) => (
+                <ServerSync status={st()} busy={busy()} act={act} setNote={setNote} refetch={refetch} setSigningIn={setSigningIn}
+                  onKey={(key) => setStep({ kind: 'serverKey', key })} />
+              )}</Show>
+            }>
+            <Show when={!status()?.server} fallback={
+              <p style={{ margin: 0, color: 'var(--text-2)' }}>This computer syncs with a Waymark server. Sign out of this computer first to sync with a folder.</p>
+            }>
             <Show when={status()?.folder && !status()?.locked} fallback={
               <>
                 <Show when={status()?.locked} fallback={
@@ -95,8 +105,11 @@ export default function SyncPanel(props: { onClose: () => void }) {
                     <span style={{ flex: 1 }}>{d.name}{d.thisDevice ? ' (this computer)' : ''} <span style={{ color: 'var(--muted)' }}>· {ago(d.lastSeen)}</span></span>
                     <Show when={!d.thisDevice}>
                       <button class="icon-btn" aria-label={`Forget ${d.name}`} title="Remove its files from the sync folder"
-                        onClick={() => window.confirm(`Forget ${d.name}? Its sync files are removed; if it syncs again it starts over from a snapshot.`)
-                          && act(async () => { await api.syncForgetDevice(d.id); await refetchDevices() })}>×</button>
+                        onClick={async () => {
+                          // The dialog plugin makes confirm() async in the app: always await it.
+                          if (await window.confirm(`Forget ${d.name}? Its sync files are removed; if it syncs again it starts over from a snapshot.`))
+                            act(async () => { await api.syncForgetDevice(d.id); await refetchDevices() })
+                        }}>×</button>
                     </Show>
                   </div>
                 )}</For>
@@ -111,6 +124,8 @@ export default function SyncPanel(props: { onClose: () => void }) {
                 </div>
               </details>
               <Btn danger disabled={busy()} onClick={() => act(async () => { await api.syncDisconnect(); await refetch() })}>Stop syncing on this computer</Btn>
+            </Show>
+            </Show>
             </Show>
             <div style={{ 'border-top': '1px solid var(--line)', 'padding-top': '14px', display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
               <h2 style={{ margin: 0, 'font-size': '15px' }}>Export</h2>
@@ -144,6 +159,17 @@ export default function SyncPanel(props: { onClose: () => void }) {
                 <p style={{ margin: 0, color: 'var(--text-2)' }}><code>{s().folder}</code> already holds a Waymark vault. Unlock it to merge its notes with the ones on this computer.</p>
                 <Field label="Passphrase or recovery key" value={pass()} onInput={setPass} />
                 <Btn primary disabled={busy() || !pass()} onClick={() => unlock(s().folder)}>{busy() ? 'Unlocking…' : 'Unlock'}</Btn>
+              </>
+            )}
+          </Match>
+          <Match when={step().kind === 'serverKey' && (step() as { key: string })}>
+            {(s) => (
+              <>
+                <h3 style={{ margin: 0, 'font-size': '14px' }}>Save your recovery key</h3>
+                <code style={{ 'font-size': '15px', padding: '12px', background: 'var(--bg)', 'border-radius': '6px', 'user-select': 'all', 'text-align': 'center' }}>{s().key}</code>
+                <Btn onClick={() => act(async () => { await navigator.clipboard.writeText(s().key); setNote('Copied.') })}>Copy</Btn>
+                <p style={{ margin: 0, color: 'var(--text-2)' }}>Save this recovery key. Waymark can't show it again.</p>
+                <Btn primary onClick={() => { setStep({ kind: 'status' }); setNote('') }}>I’ve saved it</Btn>
               </>
             )}
           </Match>

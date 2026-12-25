@@ -1,0 +1,33 @@
+[package]
+name = "waymark-ffi"
+version = "0.1.0"
+description = "UniFFI surface over waymark-core and waymark-runtime, for the Swift Mac app"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib", "lib"]
+name = "waymark_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+waymark-core = { path = "../core" }
+waymark-runtime = { path = "../runtime" }
+uniffi = "0.33"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"
+# For the synthetic Apple Notes store (crates/core/tests/support).
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+prost = { version = "0.14.6", default-features = false, features = ["derive"] }
+rusqlite = { version = "0.44", features = ["bundled"] }

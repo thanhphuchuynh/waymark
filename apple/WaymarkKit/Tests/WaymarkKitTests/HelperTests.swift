@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+@testable import WaymarkKit
+
+func meta(_ id: String, book: String? = nil, tags: [String] = [], status: NoteStatus? = nil,
+          pinned: Bool = false, trashed: Bool = false, agent: Bool = false,
+          title: String? = nil, created: Int64 = 0, updated: Int64 = 0) -> NoteMeta {
+    NoteMeta(id: id, title: title ?? id, notebookId: book, tags: tags, status: status, pinned: pinned,
+             trashed: trashed, createdAt: created, updatedAt: updated, agent: agent)
+}
+func summary(_ m: NoteMeta) -> NoteSummary { NoteSummary(meta: m, snippet: "") }
+
+let books = [Notebook(id: "w", name: "Work", children: [
+    Notebook(id: "m", name: "waymark", children: []), Notebook(id: "a", name: "api", children: [])])]
+let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), meta("4", book: "w"),
+             meta("5", book: "m", trashed: true), meta("6")].map(summary)
+
+@Test func deleteNotebookCountIncludesChildren() {
+    #expect(noteCount(in: "w", books: books, notes: notes) == 4)
+    #expect(descendantIds(of: "w", in: books) == ["w", "m", "a"])
+}
+
+@Test func inboxIsUnfiledAndAgentsIsMarked() {
+    #expect(matches(meta("x"), .inbox, descendants: []))
+    #expect(!matches(meta("x", book: "m"), .inbox, descendants: []))
+    #expect(matches(meta("x", agent: true), .agents, descendants: []))
+    #expect(!matches(meta("x", trashed: true, agent: true), .agents, descendants: []))
+    #expect(matches(meta("x", trashed: true), .trash, descendants: []))
+    #expect(!matches(meta("x", trashed: true), .allNotes, descendants: []))
+    #expect(matches(meta("x", book: "m"), .notebook("w"), descendants: ["w", "m"]))
+    #expect(matches(meta("x", tags: ["rust"]), .tag("rust"), descendants: []))
+    #expect(matches(meta("x", status: .onHold), .status(.onHold), descendants: []))
+}
+
+@Test func sortPutsPinnedFirst() {
+    let list = [meta("new", updated: 9), meta("old", pinned: true, updated: 1), meta("mid", updated: 5)].map(summary)
+    #expect(sorted(list, by: .edited).map(\.meta.id) == ["old", "new", "mid"])
+    let titled = [meta("b", title: "beta"), meta("a", title: "Alpha")].map(summary)
+    #expect(sorted(titled, by: .title).map(\.meta.id) == ["a", "b"])
+}
+
+@Test func datesFollowTheRule() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "UTC")!
+    cal.locale = Locale(identifier: "en_GB")
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 15))!
+    func ms(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970 * 1000) }
+    #expect(noteDate(ms(now.addingTimeInterval(-30)), now: now, calendar: cal) == "Just now")
+    #expect(noteDate(ms(now.addingTimeInterval(-240)), now: now, calendar: cal) == "4 min ago")
+    #expect(noteDate(ms(now.addingTimeInterval(-3600)), now: now, calendar: cal) == "1 hour ago")
+    #expect(noteDate(ms(now.addingTimeInterval(-3 * 3600)), now: now, calendar: cal) == "3 hours ago")
+    let tue = cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 9))!
+    #expect(noteDate(ms(tue), now: now, calendar: cal) == "Tuesday")
+    let nov = cal.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 9))!
+    #expect(noteDate(ms(nov), now: now, calendar: cal) == "2 Nov 2026")
+}
+
+@Test func syncLineCopy() {
+    // The same lines on both apps, naming the device they run on.
+    #if os(iOS)
+    let stay = "Notes stay on this iPhone.", safe = "Your notes on this iPhone are safe."
+    #else
+    let stay = "Notes stay on this Mac.", safe = "Your notes on this Mac are safe."
+    #endif
+    let now = Date()
+    let at = Int64(now.timeIntervalSince1970 * 1000) - 120_000
+    let ok = SyncState(folder: "/Users/x/iCloud/Waymark", server: nil, user: nil, locked: false, lastSync: at, error: nil)
+    #expect(syncLine(nil, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "Not syncing", detail: stay, tone: .off, action: .setUp))
+    #expect(syncLine(SyncState(folder: nil, server: nil, user: nil, locked: false, lastSync: nil, error: nil), folderExists: true, syncing: false, now: now).title == "Not syncing")
+    #expect(syncLine(ok, folderExists: true, syncing: true, now: now) == SyncLine(title: "Syncing…", detail: "Waymark", tone: .busy, action: nil))
+    #expect(syncLine(ok, folderExists: true, syncing: false, now: now) == SyncLine(title: "Synced 2 min ago", detail: "Waymark", tone: .ok, action: nil))
+    var locked = ok; locked.locked = true
+    #expect(syncLine(locked, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "Sync is locked", detail: "Enter your passphrase to sync.", tone: .warning, action: .unlock))
+    #expect(syncLine(ok, folderExists: false, syncing: false, now: now)
+            == SyncLine(title: "Sync folder not found", detail: "Waymark was moved or deleted. \(safe)", tone: .warning, action: .locate))
+    var bad = ok; bad.error = "1 file(s) in the sync folder could not be read yet"
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "1 change file couldn’t be read", detail: "Other changes synced.", tone: .error, action: .details))
+    bad.error = "3 file(s) in the sync folder could not be read yet"
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now).title == "3 change files couldn’t be read")
+    bad.error = "disk full"
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "Sync failed", detail: "disk full", tone: .error, action: .details))
+}
+
+@Test func describeUsesTheErrorsOwnWords() {
+    #expect(describe(WaymarkError.VaultInUse) == "Waymark is open in another app.")
+    #expect(describe(WaymarkError.Sync(message: "can't reach the server")) == "Can't reach the server")
+}
+
+@Test func dataDirPrefersArgumentThenEnvironment() {
+    #expect(resolveDataDir(arguments: ["Waymark", "--data-dir", "/tmp/x"], environment: ["WAYMARK_DATA_DIR": "/tmp/y"])
+            == (URL(filePath: "/tmp/x"), false))
+    #expect(resolveDataDir(arguments: ["Waymark"], environment: ["WAYMARK_DATA_DIR": "/tmp/y"]) == (URL(filePath: "/tmp/y"), false))
+    #expect(resolveDataDir(arguments: ["Waymark"], environment: [:]) == (URL(filePath: defaultDataDir()), true))
+}
+
+@Test func singleEditIsUTF16AndKeepsSurrogates() {
+    #expect(singleEdit(from: "👋x", to: "👋y") == TextEdit(from: 2, to: 3, insert: "y"))
+    #expect(singleEdit(from: "a👋", to: "a👍") == TextEdit(from: 1, to: 3, insert: "👍"))
+    #expect(singleEdit(from: "abc", to: "abXc") == TextEdit(from: 2, to: 2, insert: "X"))
+    #expect(singleEdit(from: "same", to: "same") == nil)
+}

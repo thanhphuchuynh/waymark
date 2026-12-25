@@ -13,9 +13,13 @@ use serde_json::{Value, json};
 use crate::{Error, Result};
 
 /// The desktop app's vault folder (Tauri's app data dir for `app.waymark.desktop`, plus `vault`).
+/// On iPhone: `Application Support/Waymark/vault` in the app's container.
 pub fn default_data_dir() -> std::path::PathBuf {
     use std::path::PathBuf;
     let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if cfg!(target_os = "ios") {
+        return home().join("Library/Application Support/Waymark/vault");
+    }
     let base = if cfg!(target_os = "macos") {
         home().join("Library/Application Support")
     } else if cfg!(windows) {
@@ -65,10 +69,11 @@ pub struct Endpoint {
 const ENDPOINT_FILE: &str = "app-endpoint.json";
 
 /// Starts the app's agent endpoint on 127.0.0.1 and records it for `waymark-mcp`.
-/// `handle(tool, args)` runs each call (with the vault locked by the caller's own means).
+/// `handle(agent, tool, args)` runs each call (with the vault locked by the caller's own means).
+/// `agent` is the name the MCP client gave; older `waymark-mcp` binaries send none ("").
 pub fn serve(
     dir: &Path,
-    handle: impl Fn(&str, &Value) -> Result<String> + Send + Sync + 'static,
+    handle: impl Fn(&str, &str, &Value) -> Result<String> + Send + Sync + 'static,
 ) -> Result<Endpoint> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let ep = Endpoint {
@@ -115,7 +120,11 @@ pub fn serve(
                 let reply = if !ok {
                     json!({ "err": "bad token" })
                 } else {
-                    match handle(req["tool"].as_str().unwrap_or(""), &req["args"]) {
+                    match handle(
+                        req["agent"].as_str().unwrap_or(""),
+                        req["tool"].as_str().unwrap_or(""),
+                        &req["args"],
+                    ) {
                         Ok(s) => json!({ "ok": s }),
                         Err(e) => json!({ "err": e.to_string() }),
                     }
@@ -130,6 +139,7 @@ pub fn serve(
 /// Sends one tool call to the running app. `Err(io)` means no app is listening (fall back to direct access).
 pub fn call_app(
     dir: &Path,
+    agent: &str,
     tool: &str,
     args: &Value,
 ) -> std::io::Result<std::result::Result<String, String>> {
@@ -143,7 +153,7 @@ pub fn call_app(
     writeln!(
         &stream,
         "{}",
-        json!({ "token": ep.token, "tool": tool, "args": args })
+        json!({ "token": ep.token, "agent": agent, "tool": tool, "args": args })
     )?;
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;

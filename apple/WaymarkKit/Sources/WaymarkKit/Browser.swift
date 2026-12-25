@@ -1,0 +1,460 @@
+import Foundation
+import ImageIO
+import Observation
+import UniformTypeIdentifiers
+
+/// One window's view of the library: what's selected, searched and open.
+@Observable @MainActor
+public final class Browser {
+    /// New text for the open note, offered to the editor. The editor takes it only if it still
+    /// shows `from` (nothing typed since); otherwise it declines and the offer comes again later.
+    public struct Reload: Equatable, Sendable {
+        public let id: String
+        public let from: String
+        public let text: String
+        let version: String
+    }
+
+    public let library: Library
+    public var selection: SidebarItem = .allNotes
+    public private(set) var query = ""
+    /// The search field's text (the list searches when it changes).
+    public var searchText = ""
+    /// The right panel: an image or a recording of the open note.
+    public var panel: SidePanel?
+    public var searchAll = false
+    public var sort: NoteSort {
+        didSet { defaults.set(sort.rawValue, forKey: "sort") }
+    }
+    /// Group by Due Date: the list shows `dueSections(visibleNotes)`.
+    public var groupByDue: Bool {
+        didSet { defaults.set(groupByDue, forKey: "groupByDue") }
+    }
+    public private(set) var selectedNoteId: String?
+    public private(set) var openNote: NoteWithVersion?
+    public private(set) var pendingReload: Reload?
+    /// The open note's unreviewed agent edits; `nil` when there are none.
+    public private(set) var agentReview: AgentReview?
+    /// The review sheet is open (the agent bar and Note › Show Changes open it).
+    public var showingChanges = false
+    /// The Mac's import sheet (File › Import…).
+    public var showingImport = false
+    /// The reminder or due date panel, for the note it names.
+    public var metaSheet: MetaSheet?
+    /// The lock's set-up or password sheet, which Lock Note, Remove Lock or a locked note asked for.
+    public var lockSheet: LockSheet?
+    /// Why Lock Note or Remove Lock failed.
+    public var lockError: String?
+    @ObservationIgnored private var afterLockSheet: (@MainActor () async throws -> Void)?
+    private var searchResults: [NoteSummary] = []
+
+    @ObservationIgnored private let defaults: UserDefaults
+    /// Per note: the text the core has from this window, and its version.
+    @ObservationIgnored private var sent: [String: String] = [:]
+    @ObservationIgnored private var versions: [String: String] = [:]
+    /// Per note: the newest text typed here, saved or still queued.
+    @ObservationIgnored private var typed: [String: String] = [:]
+    /// Notes changed elsewhere while this window was typing in them: offer a reload after the next save.
+    @ObservationIgnored private var stale: Set<String> = []
+    @ObservationIgnored private var lastTyped = Date.distantPast
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var listRefresh: Task<Void, Never>?
+
+    public init(library: Library, defaults: UserDefaults = .standard) {
+        self.library = library
+        self.defaults = defaults
+        sort = NoteSort(rawValue: defaults.string(forKey: "sort") ?? "") ?? .edited
+        groupByDue = defaults.bool(forKey: "groupByDue")
+        library.register(self)
+    }
+
+    public var visibleNotes: [NoteSummary] {
+        let ids: Set<String> = if case .notebook(let id) = selection { descendantIds(of: id, in: library.notebooks) } else { [] }
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            // In the order of its groups.
+            if selection == .reminders { return library.reminderGroups().flatMap(\.1) }
+            return sorted(library.allNotes.filter { matches($0.meta, selection, descendants: ids) }, by: sort)
+        }
+        // Search results keep their ranking.
+        return searchResults.filter { searchAll ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
+    }
+
+    public func select(_ item: SidebarItem) async {
+        selection = item
+    }
+
+    public func setQuery(_ q: String) async {
+        query = q
+        searchTask?.cancel()
+        let task = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            // Scope in the core too: its results are capped, so filtering afterwards could miss matches.
+            let scoped = searchAll ? q : q + scope()
+            let found = (try? await library.run { try $0.search(query: scoped) }) ?? []
+            if !Task.isCancelled { searchResults = found }
+        }
+        searchTask = task
+        await task.value
+    }
+
+    /// "Search all notebooks": widen the current search.
+    public func searchEverywhere() async {
+        searchAll = true
+        await setQuery(query)
+    }
+
+    private func scope() -> String {
+        switch selection {
+        case .notebook(let id): notebookName(id).map { " book:\"\($0)\"" } ?? ""
+        case .tag(let t): " tag:\"\(t)\""
+        case .status(let s): " status:" + (s == .onHold ? "on_hold" : "\(s)")
+        case .reminders: " remind:any"
+        default: ""
+        }
+    }
+
+    private func notebookName(_ id: String) -> String? {
+        func find(_ list: [Notebook]) -> String? {
+            for b in list { if b.id == id { return b.name }; if let n = find(b.children) { return n } }
+            return nil
+        }
+        return find(library.notebooks)
+    }
+
+    public func selectNote(_ id: String?) async {
+        await flush()
+        if id != selectedNoteId { panel = nil }
+        selectedNoteId = id
+        pendingReload = nil
+        agentReview = nil
+        guard let id else { openNote = nil; return }
+        guard let n = try? await library.run({ try $0.note(id: id) }) else { openNote = nil; return }
+        guard id == selectedNoteId else { return }
+        openNote = n
+        sent[id] = n.body
+        typed[id] = nil
+        versions[id] = n.version
+        stale.remove(id)
+        await loadReview(id)
+    }
+
+    /// A new note in the selected notebook (or unfiled), selected.
+    public func createNote() async {
+        await flush()
+        let book: String? = if case .notebook(let id) = selection { id } else { nil }
+        guard let m = try? await library.run({ try $0.createNote(notebookId: book) }) else { return }
+        library.markStarted()
+        await library.refresh()
+        if !matches(m, selection, descendants: book.map { descendantIds(of: $0, in: library.notebooks) } ?? []) {
+            selection = .allNotes
+        }
+        await selectNote(m.id)
+    }
+
+    // MARK: Saving
+
+    /// Queues `op` after everything already queued in this window.
+    @discardableResult
+    private func enqueue(_ op: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = queue
+        let task = Task { @MainActor in
+            await previous?.value
+            await op()
+        }
+        queue = task
+        return task
+    }
+
+    /// The editor's whole text after a change to note `id`. Queues the save synchronously, so a
+    /// keystroke is never behind a note switch or a quit.
+    public func type(text: String, in id: String) {
+        lastTyped = .now
+        library.recorder.typed(id, from: typed[id] ?? sent[id] ?? "", to: text)
+        typed[id] = text
+        enqueue { await self.send(id: id, text: text) }
+    }
+
+    /// `type`, then waits for the save. `noteId` defaults to the selected note.
+    public func edit(text: String, in noteId: String? = nil) async {
+        guard let id = noteId ?? selectedNoteId else { return }
+        type(text: text, in: id)
+        await flush()
+    }
+
+    /// What an editor built now should show for note `id`: the newest text typed here (even if
+    /// its save is still queued), else the open note's body.
+    public func latestText(for id: String) -> String? {
+        typed[id] ?? (openNote?.meta.id == id ? openNote?.body : nil)
+    }
+
+    /// Waits until everything queued in this window is saved.
+    public func flush() async { await queue?.value }
+
+    private func send(id: String, text: String) async {
+        var from = sent[id], base = versions[id]
+        do {
+            // Not read here, or dropped by a lock: the edit is against what the note holds now.
+            if from == nil {
+                let n = try await library.run { try $0.note(id: id) }
+                (from, base) = (n.body, n.version)
+            }
+            guard let e = singleEdit(from: from ?? "", to: text) else { sent[id] = text; return }
+            let base = base
+            let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            versions[id] = v
+            sent[id] = text
+            // Keep the open note current: a view built again from it (the phone reopening it) shows what was saved.
+            if openNote?.meta.id == id { openNote?.body = text; openNote?.version = v }
+            library.noteEdited(id, by: self)
+            if id == selectedNoteId {
+                scheduleListRefresh()
+                // Typing can rewrite an agent's lines: their tint and Undo change.
+                if agentReview != nil { await loadReview(id) }
+            }
+        } catch {
+            // Not saved: the editor still has the text, and the next save sends it again.
+            library.report(error)
+            stale.insert(id)
+            library.keepUnsavedError()
+            return
+        }
+        if stale.contains(id) { Task { await self.offerReload(id) } }
+    }
+
+    private func scheduleListRefresh() {
+        listRefresh?.cancel()
+        listRefresh = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { await library.refresh() }
+        }
+    }
+
+    // MARK: Locking
+
+    private func isLocked(_ id: String) -> Bool { library.allNotes.contains { $0.meta.id == id && $0.meta.locked } }
+    private func unsaved(_ id: String) -> Bool { typed[id] != nil && typed[id] != sent[id] }
+
+    /// Locked, and no held key opens it.
+    private func isAway(_ id: String) -> Bool { library.lockedAway.contains(id) }
+
+    var holdsUnsavedLockedText: Bool { typed.keys.contains { isAway($0) && unsaved($0) } }
+
+    /// Notes no held key opens: after the saves still queued, forget their text and close
+    /// their image or recording. Typing that couldn't be saved stays.
+    func dropLockedText() {
+        enqueue {
+            for id in Set(self.sent.keys).union(self.typed.keys) where self.isAway(id) && !self.unsaved(id) {
+                (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
+            }
+            if let id = self.selectedNoteId, self.isAway(id) {
+                (self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, false, nil)
+                if !self.unsaved(id) { self.openNote = nil }
+            }
+            self.library.keepUnsavedError()
+        }
+    }
+
+    /// Quick Look, Open in Preview, drag-out and Share write or hand over plain copies: only
+    /// for an open note that isn't locked.
+    public var openNotePreviewAllowed: Bool {
+        guard let note = openNote else { return false }
+        return previewAllowed(note.meta) && !isLocked(note.meta.id)
+    }
+
+    /// Note › Lock Note. The first time it sets the lock up, and with the keys away it asks for
+    /// the password (`lockSheet`); the note locks once that sheet is done.
+    public func lockSelectedNote() async {
+        guard let id = selectedNoteId else { return }
+        let lock = library.lock
+        await withKeys(lock.setUp && lock.unlocked, setUp: true) { try await self.library.lockNote(id) }
+    }
+
+    /// Note › Remove Lock: asks for the password first if the keys are away.
+    public func removeLockFromSelectedNote() async {
+        guard let id = selectedNoteId else { return }
+        await withKeys(library.lock.setUp && !isAway(id), setUp: false) { try await self.library.removeLock(id) }
+    }
+
+    /// The set-up or password sheet closed; `done`: it worked. Runs what was waiting for it.
+    public func lockSheetDone(_ done: Bool) async {
+        let action = afterLockSheet
+        (lockSheet, afterLockSheet) = (nil, nil)
+        if done, let action { await lockAction(action) }
+    }
+
+    /// `ready`: the keys it needs are held. Else the set-up (`setUp`, the first time) or password sheet first.
+    private func withKeys(_ ready: Bool, setUp: Bool, _ action: @escaping @MainActor () async throws -> Void) async {
+        if ready { await lockAction(action); return }
+        guard library.lock.setUp || setUp else { return }
+        afterLockSheet = action
+        lockSheet = library.lock.setUp ? .unlock : .setUp
+    }
+
+    private func lockAction(_ action: @MainActor () async throws -> Void) async {
+        lockError = nil
+        do { try await action() } catch { lockError = describe(error) }
+    }
+
+    /// Keys for notes `ids` are back: typing a lock held up is saved, and the selected one opens again.
+    func keysBack(_ ids: Set<String>) async {
+        enqueue {
+            for (id, text) in self.typed where ids.contains(id) && self.unsaved(id) {
+                await self.send(id: id, text: text)
+            }
+        }
+        if let id = selectedNoteId, ids.contains(id), openNote == nil { await selectNote(id) }
+    }
+
+    // MARK: Changes from elsewhere (agents, sync, other windows)
+
+    func externalChange(_ id: String?) async {
+        guard let open = selectedNoteId, id == nil || id == open else { return }
+        if Date.now.timeIntervalSince(lastTyped) < 0.3 { stale.insert(open); return }
+        await offerReload(open)
+    }
+
+    func offerReload(_ id: String) async {
+        guard id == selectedNoteId, let from = sent[id] else { return }
+        guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
+        openNote?.meta = n.meta
+        await loadReview(id)
+        // A save landed meanwhile: its text is newer than this read. Try again after it.
+        guard sent[id] == from else { stale.insert(id); return }
+        stale.remove(id)
+        if n.body == from {
+            versions[id] = n.version
+        } else {
+            pendingReload = Reload(id: id, from: from, text: n.body, version: n.version)
+        }
+    }
+
+    /// The editor showed `r.from` and now shows `r.text`. False if the offer is out of date.
+    @discardableResult
+    public func acceptReload(_ r: Reload) -> Bool {
+        guard pendingReload == r, sent[r.id] == r.from else { declineReload(r); return false }
+        pendingReload = nil
+        library.recorder.changedElsewhere(r.id)
+        sent[r.id] = r.text
+        typed[r.id] = r.text
+        versions[r.id] = r.version
+        if openNote?.meta.id == r.id { openNote?.body = r.text; openNote?.version = r.version }
+        return true
+    }
+
+    /// The editor had unsent typing: keep it; the reload is offered again after the next save.
+    public func declineReload(_ r: Reload) {
+        if pendingReload == r { pendingReload = nil }
+        stale.insert(r.id)
+    }
+
+    // MARK: Agent review
+
+    private func loadReview(_ id: String) async {
+        let r = try? await library.run { try $0.agentReview(id) }
+        if id == selectedNoteId { agentReview = r ?? nil }
+    }
+
+    /// Accepts the agents' changes: the marker and tints go.
+    public func keepAgentEdits() async {
+        guard let id = selectedNoteId else { return }
+        await update(id) { try $0.keepAgentEdits(id: $1) }
+        showingChanges = false
+        library.noteEdited(id, by: self)   // other windows on this note drop the bar too
+        await loadReview(id)
+        await library.refresh()
+    }
+
+    /// Takes the agents' changes back, keeping the user's. The editor gets the result as a
+    /// reload: one undoable replacement, so ⌘Z brings the agent's text back.
+    public func undoAgentEdit() async {
+        guard let id = selectedNoteId else { return }
+        await update(id) { try $0.undoAgentEdit(id: $1) }
+        showingChanges = false
+        // Other windows on this note must reload too, or their next keystrokes land at offsets
+        // computed against text that still has the agent's lines.
+        library.noteEdited(id, by: self)
+        await offerReload(id)
+        await library.refresh()
+    }
+
+    // MARK: Editor support
+
+    /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
+    public func addImage(_ data: Data) async throws -> String {
+        // Before it is stored: a refused file would stay behind, in a locked note sealed into it.
+        let type = CGImageSourceCreateWithData(data as CFData, nil).flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+        guard let type, [UTType.png, .jpeg, .gif, .webP].contains(type) else {
+            throw WaymarkError.Invalid(message: "only PNG, JPEG, GIF and WebP images can be added")
+        }
+        let note = selectedNoteId
+        let hash: String
+        if let note {
+            // For the note: a locked one's file may only be written sealed.
+            hash = try await library.run { try $0.addMediaFor(noteId: note, bytes: data).hash }
+        } else {
+            hash = try await library.run { try $0.addImage(bytes: data) }
+        }
+        library.imageCache.setObject(data as NSData, forKey: hash as NSString)
+        if let note { await library.mediaText.enqueue(noteId: note, hash: hash, kind: .image) }
+        return "![](wm-img://\(hash))"
+    }
+
+    /// Opens the note a `[[wiki link]]` names (title, ignoring case). False if there's none.
+    public func openNote(titled title: String) async -> Bool {
+        let t = title.trimmingCharacters(in: .whitespaces)
+        guard let n = library.allNotes.first(where: { !$0.meta.trashed && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
+        else { return false }
+        if !visibleNotes.contains(where: { $0.meta.id == n.meta.id }) { selection = .allNotes; query = "" }
+        await selectNote(n.meta.id)
+        return true
+    }
+
+    // MARK: Note details
+
+    private func update(_ id: String?, _ body: @escaping @Sendable (Session, String) throws -> NoteMeta) async {
+        guard let id = id ?? selectedNoteId else { return }
+        await enqueue {
+            do {
+                let m = try await self.library.run { try body($0, id) }
+                if self.openNote?.meta.id == id { self.openNote?.meta = m }
+            } catch { self.library.report(error) }
+            self.scheduleListRefresh()
+        }.value
+    }
+
+    /// Queues a title change for note `id` without waiting (the title field calls this as you type).
+    public func queueTitle(_ t: String, for id: String) {
+        enqueue {
+            do {
+                let m = try await self.library.run { try $0.setTitle(id: id, title: t) }
+                if self.openNote?.meta.id == id { self.openNote?.meta = m }
+            } catch { self.library.report(error) }
+            self.scheduleListRefresh()
+        }
+    }
+
+    public func setTitle(_ t: String, for id: String? = nil) async { await update(id) { try $0.setTitle(id: $1, title: t) } }
+    public func setStatus(_ s: NoteStatus?) async { await update(nil) { try $0.setStatus(id: $1, status: s) }; await library.refresh() }
+    public func setTags(_ t: [String]) async { await update(nil) { try $0.setTags(id: $1, tags: t) }; await library.refresh() }
+    public func setPinned(_ p: Bool) async { await update(nil) { try $0.setPinned(id: $1, pinned: p) }; await library.refresh() }
+    public func move(toNotebook book: String?) async { await update(nil) { try $0.setNotebook(id: $1, notebookId: book) }; await library.refresh() }
+    public func trash() async {
+        await update(nil) { try $0.trashNote(id: $1) }
+        await library.refresh()
+        await selectNote(nil)
+    }
+    public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+}
+
+public enum LockSheet: String, Identifiable, Sendable {
+    case setUp, unlock
+    public var id: String { rawValue }
+}
+
+public enum MetaSheet: Hashable, Identifiable, Sendable {
+    case reminder(String), due(String)
+    public var id: Self { self }
+    public var noteId: String { switch self { case .reminder(let id), .due(let id): id } }
+}

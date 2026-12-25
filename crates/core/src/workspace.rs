@@ -1,8 +1,15 @@
-use loro::{ExportMode, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId};
+use std::collections::{BTreeSet, HashSet};
 
-use crate::{Error, Notebook, Result, TagDef};
+use loro::{
+    Container, ExportMode, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId,
+    ValueOrContainer,
+};
 
-/// The workspace document: notebook tree (`notebooks`) and tag colors (`tags`).
+use crate::{Error, LockKeyRecord, Notebook, Result, TagDef, note::MetaFields};
+
+/// The workspace document: notebook tree (`notebooks`), tag colors (`tags`), purged note ids
+/// (`purged`), imported source ids (`imported_sources`), wrapped lock keys (`lock_keys`),
+/// vault-wide `settings`, and the metadata records of locked notes (`locked_notes`).
 pub struct WorkspaceDoc {
     doc: LoroDoc,
 }
@@ -57,6 +64,27 @@ impl WorkspaceDoc {
             .collect()
     }
 
+    /// Source ids already imported: kept after the note is purged, so re-imports skip it.
+    pub fn mark_imported(&mut self, source: &str) {
+        self.doc
+            .get_map("imported_sources")
+            .insert(source, true)
+            .unwrap();
+        self.doc.commit();
+    }
+
+    pub fn was_imported(&self, source: &str) -> bool {
+        self.doc.get_map("imported_sources").get(source).is_some()
+    }
+
+    pub fn imported_sources(&self) -> BTreeSet<String> {
+        self.doc
+            .get_map("imported_sources")
+            .keys()
+            .map(|k| k.to_string())
+            .collect()
+    }
+
     pub fn snapshot(&self) -> Vec<u8> {
         self.doc
             .export(ExportMode::Snapshot)
@@ -96,23 +124,283 @@ impl WorkspaceDoc {
         self.tree().children(parent).unwrap_or_default()
     }
 
-    fn build(&self, id: TreeID) -> Notebook {
+    /// The node's own flag, not the inherited one.
+    fn flagged(&self, id: TreeID) -> bool {
+        match self.tree().get_meta(id).map(|m| m.get_value()) {
+            Ok(LoroValue::Map(m)) => matches!(m.get("personal"), Some(LoroValue::Bool(true))),
+            _ => false,
+        }
+    }
+
+    /// Flagged itself or under a flagged notebook.
+    pub fn is_personal(&self, id: &str) -> bool {
+        let Ok(mut t) = self.live(id) else {
+            return false;
+        };
+        loop {
+            if self.flagged(t) {
+                return true;
+            }
+            match self.tree().parent(t) {
+                Some(TreeParentId::Node(p)) => t = p,
+                _ => return false,
+            }
+        }
+    }
+
+    /// Every notebook in a Personal subtree.
+    pub fn personal_ids(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut stack = self.notebooks();
+        while let Some(b) = stack.pop() {
+            if b.personal {
+                out.insert(b.id);
+            }
+            stack.extend(b.children);
+        }
+        out
+    }
+
+    /// Personal is a top-level property: the notebook moves to the root either way.
+    pub fn set_personal(&mut self, id: &str, on: bool) -> Result<()> {
+        let t = self.live(id)?;
+        if self.tree().parent(t) != Some(TreeParentId::Root) {
+            self.move_notebook(id, None)?;
+        }
+        let meta = self.tree().get_meta(t).map_err(loro_err)?;
+        if on {
+            meta.insert("personal", true).map_err(loro_err)?;
+        } else {
+            meta.delete("personal").map_err(loro_err)?;
+        }
+        self.doc.commit();
+        Ok(())
+    }
+
+    pub fn agents_see_personal(&self) -> bool {
+        matches!(
+            self.doc.get_map("settings").get_value(),
+            LoroValue::Map(m) if matches!(m.get("agents_see_personal"), Some(LoroValue::Bool(true)))
+        )
+    }
+
+    pub fn set_agents_see_personal(&mut self, on: bool) {
+        self.doc
+            .get_map("settings")
+            .insert("agents_see_personal", on)
+            .unwrap();
+        self.doc.commit();
+    }
+
+    /// Lock keys, oldest first. A record this version can't read is left out.
+    pub fn lock_keys(&self) -> Vec<(String, LockKeyRecord)> {
+        let LoroValue::Map(m) = self.doc.get_map("lock_keys").get_value() else {
+            return vec![];
+        };
+        let mut keys: Vec<(String, LockKeyRecord)> = m
+            .iter()
+            .filter_map(|(id, v)| match v {
+                LoroValue::String(json) => Some((id.to_string(), serde_json::from_str(json).ok()?)),
+                _ => None,
+            })
+            .collect();
+        keys.sort_by(|a, b| (a.1.created, &a.0).cmp(&(b.1.created, &b.0)));
+        keys
+    }
+
+    /// Whether any lock key exists, including one this version can't read.
+    pub(crate) fn has_lock_keys(&self) -> bool {
+        !self.doc.get_map("lock_keys").is_empty()
+    }
+
+    pub fn put_lock_key(&mut self, id: &str, record: &LockKeyRecord) {
+        let json = serde_json::to_string(record).expect("plain data");
+        self.doc.get_map("lock_keys").insert(id, json).unwrap();
+        self.doc.commit();
+    }
+
+    pub fn remove_lock_key(&mut self, id: &str) {
+        self.doc.get_map("lock_keys").delete(id).unwrap();
+        self.doc.commit();
+    }
+
+    /// Merged-away lock keys: each sealed with the key that took its place, so that what was
+    /// sealed with it (late edits, other devices' files) still opens.
+    pub(crate) fn retired_lock_keys(&self) -> Vec<(String, Vec<u8>)> {
+        let LoroValue::Map(m) = self.doc.get_map("retired_lock_keys").get_value() else {
+            return vec![];
+        };
+        m.iter()
+            .filter_map(|(id, v)| match v {
+                LoroValue::Binary(b) => Some((id.to_string(), b.to_vec())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn retire_lock_key(&mut self, id: &str, sealed: Vec<u8>) {
+        let retired = self.doc.get_map("retired_lock_keys");
+        retired.insert(id, sealed).unwrap();
+        self.doc.commit();
+    }
+
+    pub(crate) fn set_locked_key_id(&mut self, id: &str, key_id: &str) {
+        if let Some(rec) = self.locked_record(id) {
+            rec.insert("key_id", key_id).unwrap();
+            self.doc.commit();
+        }
+    }
+
+    fn locked_record(&self, id: &str) -> Option<LoroMap> {
+        match self.doc.get_map("locked_notes").get(id) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn locked_ids(&self) -> Vec<String> {
+        let notes = self.doc.get_map("locked_notes");
+        let mut ids: Vec<String> = notes
+            .keys()
+            .map(|k| k.to_string())
+            .filter(|k| self.locked_record(k).is_some())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn is_locked(&self, id: &str) -> bool {
+        self.locked_record(id).is_some()
+    }
+
+    /// The record's metadata: the source of truth while the note is locked.
+    pub(crate) fn locked_fields(&self, id: &str) -> Option<MetaFields> {
+        let rec = self.locked_record(id)?;
+        Some(MetaFields {
+            title: rec.ensure_mergeable_text("title").ok()?,
+            tags: rec.ensure_mergeable_list("tags").ok()?,
+            done: rec.ensure_mergeable_map("reminder_done").ok()?,
+            meta: rec,
+        })
+    }
+
+    pub fn locked_key_id(&self, id: &str) -> Option<String> {
+        match self.locked_record(id)?.get("key_id") {
+            Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The record for `id`, locked with `key_id`. Uncommitted. Mergeable: two devices
+    /// that lock the same note at once share one record.
+    pub(crate) fn new_locked(&mut self, id: &str, key_id: &str) -> MetaFields {
+        let rec = self
+            .doc
+            .get_map("locked_notes")
+            .ensure_mergeable_map(id)
+            .expect("a map");
+        rec.insert("key_id", key_id).unwrap();
+        // This lock's generation: its `lnote:` entries carry it, and Remove Lock tombstones it.
+        rec.insert("gen", crate::new_id()).unwrap();
+        rec.ensure_mergeable_map("media").expect("a map");
+        let fields = self.locked_fields(id).expect("just made");
+        // A mergeable map comes back with what an earlier lock of this note left in it. (The
+        // caller sets every other field, `media` included.)
+        for k in fields
+            .done
+            .keys()
+            .map(|k| k.to_string())
+            .collect::<Vec<_>>()
+        {
+            fields.done.delete(&k).unwrap();
+        }
+        fields
+    }
+
+    /// Removes the record and, in the same commit, tombstones its generation: a device that
+    /// sees the record gone also learns that entries of that lock may now go plain.
+    pub fn remove_locked(&mut self, id: &str) {
+        if self.doc.get_map("locked_notes").get(id).is_some() {
+            if let Some(lock_gen) = self.locked_gen(id) {
+                let removed = self.doc.get_map("removed_locks");
+                let gens = removed.ensure_mergeable_map(id).expect("a map");
+                gens.insert(&lock_gen, crate::now_ms()).unwrap();
+            }
+            self.doc.get_map("locked_notes").delete(id).unwrap();
+            self.doc.commit();
+        }
+    }
+
+    /// The generation of the note's current lock.
+    pub(crate) fn locked_gen(&self, id: &str) -> Option<String> {
+        match self.locked_record(id)?.get("gen") {
+            Some(ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Generations of the note's locks that were removed.
+    pub(crate) fn removed_gens(&self, id: &str) -> Vec<String> {
+        match self.doc.get_map("removed_locks").get(id) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => {
+                m.keys().map(|k| k.to_string()).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Whether the lock of generation `lock_gen` was removed (`None`: unknown, so not known).
+    pub(crate) fn lock_removed(&self, id: &str, lock_gen: Option<&str>) -> bool {
+        lock_gen.is_some_and(|g| self.removed_gens(id).iter().any(|r| r == g))
+    }
+
+    /// Blob ids of the locked note's sealed media.
+    pub fn locked_media(&self, id: &str) -> Vec<String> {
+        match self.locked_record(id).and_then(|r| r.get("media")) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => {
+                m.keys().map(|k| k.to_string()).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    pub fn set_locked_media(&mut self, id: &str, ids: &[String]) {
+        let Some(rec) = self.locked_record(id) else {
+            return;
+        };
+        let media = rec.ensure_mergeable_map("media").expect("a map");
+        for old in self.locked_media(id) {
+            if !ids.contains(&old) {
+                media.delete(&old).unwrap();
+            }
+        }
+        for new in ids {
+            if media.get(new).is_none() {
+                media.insert(new, true).unwrap();
+            }
+        }
+        self.doc.commit();
+    }
+
+    fn build(&self, id: TreeID, inherited: bool) -> Notebook {
         let sid = id.to_string();
+        let personal = inherited || self.flagged(id);
         Notebook {
             name: self.name(&sid).unwrap_or_default(),
             children: self
                 .children_of(TreeParentId::Node(id))
                 .into_iter()
-                .map(|c| self.build(c))
+                .map(|c| self.build(c, personal))
                 .collect(),
             id: sid,
+            personal,
         }
     }
 
     pub fn notebooks(&self) -> Vec<Notebook> {
         self.children_of(TreeParentId::Root)
             .into_iter()
-            .map(|r| self.build(r))
+            .map(|r| self.build(r, false))
             .collect()
     }
 
@@ -124,10 +412,10 @@ impl WorkspaceDoc {
         };
         let n = tree.children_num(p).unwrap_or(0);
         let id = tree.create_at(p, n).map_err(loro_err)?;
-        tree.get_meta(id)
-            .map_err(loro_err)?
-            .insert("name", name)
-            .map_err(loro_err)?;
+        let meta = tree.get_meta(id).map_err(loro_err)?;
+        meta.insert("name", name).map_err(loro_err)?;
+        // For merging same-name notebooks (the older stays); missing on older notebooks = 0.
+        meta.insert("created", crate::now_ms()).map_err(loro_err)?;
         self.doc.commit();
         Ok(id.to_string())
     }
@@ -154,9 +442,21 @@ impl WorkspaceDoc {
             }
             None => TreeParentId::Root,
         };
+        // Read before the move: an inherited flag is lost with the parent.
+        let keep = new_parent.is_none() && self.is_personal(id);
         let tree = self.tree();
         let n = tree.children_num(p).unwrap_or(0);
         tree.mov_to(t, p, n).map_err(loro_err)?;
+        // Under a parent the section is inherited; an own flag would override it.
+        if new_parent.is_some() && self.flagged(t) {
+            let meta = tree.get_meta(t).map_err(loro_err)?;
+            meta.delete("personal").map_err(loro_err)?;
+        }
+        // At the top level nothing is inherited: keep agents and export out.
+        if keep {
+            let meta = tree.get_meta(t).map_err(loro_err)?;
+            meta.insert("personal", true).map_err(loro_err)?;
+        }
         self.doc.commit();
         Ok(())
     }
@@ -168,6 +468,51 @@ impl WorkspaceDoc {
         self.tree().delete(t).map_err(loro_err)?;
         self.doc.commit();
         Ok(gone)
+    }
+
+    fn created(&self, id: TreeID) -> i64 {
+        match self.tree().get_meta(id).map(|m| m.get_value()) {
+            Ok(LoroValue::Map(m)) => match m.get("created") {
+                Some(LoroValue::I64(n)) => *n,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    /// Two sibling notebooks of the same section whose names differ only in case:
+    /// `(older, newer)`.
+    pub fn same_name_pair(&self) -> Option<(String, String)> {
+        let mut levels = vec![(TreeParentId::Root, false)];
+        while let Some((parent, inherited)) = levels.pop() {
+            let mut kids: Vec<((String, bool), i64, String)> = self
+                .children_of(parent)
+                .into_iter()
+                .map(|c| {
+                    let personal = inherited || self.flagged(c);
+                    levels.push((TreeParentId::Node(c), personal));
+                    let name = self.name(&c.to_string()).unwrap_or_default();
+                    (
+                        (name.to_lowercase(), personal),
+                        self.created(c),
+                        c.to_string(),
+                    )
+                })
+                .collect();
+            kids.sort();
+            if let Some(w) = kids.windows(2).find(|w| w[0].0 == w[1].0) {
+                return Some((w[0].2.clone(), w[1].2.clone()));
+            }
+        }
+        None
+    }
+
+    pub fn children(&self, id: &str) -> Vec<String> {
+        let Ok(t) = self.live(id) else { return vec![] };
+        self.children_of(TreeParentId::Node(t))
+            .iter()
+            .map(|c| c.to_string())
+            .collect()
     }
 
     /// `id` plus every notebook below it.

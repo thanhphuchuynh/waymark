@@ -21,6 +21,11 @@ export function groupByNotebook(notes: NoteSummary[], books?: Notebook[]): Map<s
   return g
 }
 
+/** Top-level notebooks by section; their children go with them. */
+export function splitPersonal(books: Notebook[]) {
+  return { personal: books.filter((b) => b.personal), work: books.filter((b) => !b.personal) }
+}
+
 export interface Heading { level: number; text: string; line: number }
 
 /** ATX headings outside fenced code blocks; `line` is 1-based. */

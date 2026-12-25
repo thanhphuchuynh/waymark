@@ -12,6 +12,9 @@ pub enum Error {
     Invalid(String),
     #[error("locked: {0}")]
     Locked(String),
+    /// A locked note, or a lock action, while its lock key isn't held.
+    #[error("note locked: {0}")]
+    NoteLocked(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

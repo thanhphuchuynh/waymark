@@ -1,0 +1,112 @@
+import AppKit
+import SwiftUI
+import WaymarkKit
+
+/// The right panel in recording mode: the transcript following the sound, and the controls.
+struct PlaybackPanel: View {
+    let browser: Browser
+    let editor: EditorController
+    let noteId: String
+    let hash: String
+    @ObservedObject var player: AudioPlayer
+    @State private var transcript: (text: String, words: [Word])?
+    @State private var layout = TranscriptLayout()
+    @State private var loaded = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let mine = player.current == hash
+        let time = mine ? player.currentTime : 0
+        let word = mine ? wordIndex(at: time, in: transcript?.words ?? []) : nil
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                Text(name).font(.headline).lineLimit(2)
+                Spacer()
+                Button("Close", systemImage: "xmark") { browser.panel = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
+            transcriptView(word: word)
+            Divider()
+            HStack(spacing: 18) {
+                Text(recordingTime(time.rounded(.down))).monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button("Back 15 seconds", systemImage: "gobackward.15") { player.skip(-15) }
+                Button(player.playing == hash ? "Pause" : "Play", systemImage: player.playing == hash ? "pause.fill" : "play.fill") { toggle() }
+                    .font(.title2)
+                Button("Forward 15 seconds", systemImage: "goforward.15") { player.skip(15) }
+                Spacer()
+                Picker("Speed", selection: $player.rate) {
+                    ForEach([0.75, 1, 1.25, 1.5, 2] as [Float], id: \.self) { Text("\($0.formatted())×").tag($0) }
+                }
+                .labelsHidden().fixedSize()
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            HStack(spacing: 14) {
+                Button("Copy Transcript") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(transcript?.text ?? "", forType: .string)
+                }
+                Button("Insert into Note", action: insert)
+            }
+            .buttonStyle(.link).font(.callout)
+            .disabled(transcript?.text.isEmpty != false)
+        }
+        .padding(14)
+        .contentShape(Rectangle())
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onTapGesture { focused = true }
+        .onKeyPress(.space) { toggle(); return .handled }
+        .onAppear { focused = true }
+        .task(id: browser.library.mediaTextRevision) {
+            transcript = await browser.library.transcript(noteId: noteId, hash: hash)
+            layout = transcript.map { TranscriptLayout($0.text, $0.words) } ?? TranscriptLayout()
+            loaded = true
+        }
+    }
+
+    private var name: String {
+        let body = browser.openNote?.body ?? ""
+        let names = markdownRuns(body).lazy.compactMap { if case .audio(hash, let n) = $0.style { n } else { nil } }
+        return names.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Recording"
+    }
+
+    /// Past lines grey, the word being spoken highlighted; a click on a word moves there.
+    private func transcriptView(word: Int?) -> some View {
+        let current = layout.line(of: word)
+        return ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if let transcript {
+                        if layout.lines.isEmpty { Text(transcript.text.isEmpty ? "No speech found" : transcript.text).textSelection(.enabled) }
+                        ForEach(layout.lines.indices, id: \.self) { i in
+                            Text(layout.text(i, current: word))
+                                .tint(i < (current ?? 0) ? Color.secondary : Color.primary)
+                                .id(i)
+                        }
+                    } else if loaded {
+                        Text("No transcript. Use Transcribe on the card.").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: current) { _, i in if let i { scroll.scrollTo(i, anchor: .center) } }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            if let i = Int(url.lastPathComponent), let words = transcript?.words, words.indices.contains(i) {
+                Task { await player.seek(hash: hash, to: Double(words[i].startMs) / 1000) }
+                focused = true
+            }
+            return .handled
+        })
+    }
+
+    private func toggle() { Task { await player.toggle(hash: hash) } }
+
+    private func insert() {
+        guard let tv = editor.textView, tv.isEditable, !tv.hasMarkedText(), let at = audioRange(hash, in: tv.string),
+              let c = textInsertion(transcript?.text ?? "", after: at, in: tv.string) else { NSSound.beep(); return }
+        applyCommand(c, in: tv)
+    }
+}

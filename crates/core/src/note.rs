@@ -1,6 +1,11 @@
-use loro::{ExportMode, LoroDoc, LoroValue};
+use loro::{
+    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, ValueOrContainer,
+};
 
-use crate::{Error, MetaPatch, NoteMeta, Result, Status, TextChange};
+use crate::{
+    AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Reminder,
+    ReminderState, Result, Snooze, Status, TextChange, occurrence_key,
+};
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
 pub struct NoteDoc {
@@ -13,6 +18,40 @@ fn loro_err(e: impl std::fmt::Display) -> Error {
 
 impl NoteDoc {
     pub fn new(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
+        let n = NoteDoc::uncommitted(id, notebook_id, now);
+        n.doc.commit();
+        n
+    }
+
+    /// A note with all of `new`'s content as a single change.
+    pub(crate) fn complete(id: &str, new: &NewNote, now: i64) -> NoteDoc {
+        let created = new.created_at.unwrap_or(now);
+        let n = NoteDoc::uncommitted(id, new.notebook_id.as_deref(), created);
+        let meta = n.doc.get_map("meta");
+        if let Some(s) = new.status {
+            meta.insert("status", s.as_str()).unwrap();
+        }
+        meta.insert("pinned", new.pinned).unwrap();
+        meta.insert("trashed", new.trashed).unwrap();
+        meta.insert("updated_at", new.updated_at.unwrap_or(created))
+            .unwrap();
+        if let Some(source) = &new.source {
+            meta.insert("source", source.as_str()).unwrap();
+        }
+        n.doc.get_text("title").insert(0, &new.title).unwrap();
+        n.doc.get_text("body").insert(0, &new.body).unwrap();
+        let tags = n.doc.get_list("tags");
+        for t in &new.tags {
+            tags.push(t.as_str()).unwrap();
+        }
+        if let Some(msg) = &new.commit_message {
+            n.doc.set_next_commit_message(msg);
+        }
+        n.doc.commit();
+        n
+    }
+
+    fn uncommitted(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
         let n = NoteDoc {
             doc: LoroDoc::new(),
         };
@@ -24,7 +63,6 @@ impl NoteDoc {
         meta.insert("trashed", false).unwrap();
         meta.insert("created_at", now).unwrap();
         meta.insert("updated_at", now).unwrap();
-        n.doc.commit();
         n
     }
 
@@ -38,6 +76,13 @@ impl NoteDoc {
         let doc = LoroDoc::new();
         doc.import(bytes).map_err(loro_err)?;
         Ok(NoteDoc { doc })
+    }
+
+    /// A note with no content yet, for updates to be imported into.
+    pub(crate) fn empty() -> NoteDoc {
+        NoteDoc {
+            doc: LoroDoc::new(),
+        }
     }
 
     pub(crate) fn doc(&self) -> &LoroDoc {
@@ -54,37 +99,137 @@ impl NoteDoc {
         self.doc.get_text("body").to_string()
     }
 
-    pub fn meta(&self) -> NoteMeta {
-        let m = self.doc.get_map("meta").get_value();
-        let tags = match self.doc.get_list("tags").get_value() {
-            LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
-            _ => vec![],
-        };
-        NoteMeta {
-            id: field(&m, "id").and_then(as_str).unwrap_or_default(),
-            title: self.doc.get_text("title").to_string(),
-            notebook_id: field(&m, "notebook_id").and_then(as_str),
-            tags,
-            status: field(&m, "status")
-                .and_then(as_str)
-                .and_then(|s| Status::parse(&s)),
-            pinned: matches!(field(&m, "pinned"), Some(LoroValue::Bool(true))),
-            trashed: matches!(field(&m, "trashed"), Some(LoroValue::Bool(true))),
-            created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
-            updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
-            agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
+    /// The note's metadata containers, for the shared setters and readers.
+    pub(crate) fn fields(&self) -> MetaFields {
+        MetaFields {
+            meta: self.doc.get_map("meta"),
+            done: self.doc.get_map("reminder_done"),
+            title: self.doc.get_text("title"),
+            tags: self.doc.get_list("tags"),
         }
     }
 
+    /// The document's own metadata. Stale for a locked note, whose record holds it: read
+    /// `Vault::meta_of` there.
+    pub fn meta(&self) -> NoteMeta {
+        let id = field(&self.doc.get_map("meta").get_value(), "id").and_then(as_str);
+        self.fields().meta(&id.unwrap_or_default())
+    }
+
+    pub fn set_due(&mut self, due: Option<&str>, now: i64) {
+        self.fields().set_due(due, now);
+        self.doc.commit();
+    }
+
+    /// The whole reminder is one value, so concurrent edits never mix two of them.
+    pub fn set_reminder(&mut self, r: Option<&Reminder>, now: i64) {
+        self.fields().set_reminder(r, now);
+        self.doc.commit();
+    }
+
+    /// Marks an occurrence Done. `updated_at` stays.
+    pub fn add_reminder_done(&mut self, key: &str) {
+        self.fields().add_reminder_done(key);
+        self.doc.commit();
+    }
+
+    /// `updated_at` stays.
+    pub fn set_reminder_snooze(&mut self, s: Option<&Snooze>) {
+        self.fields().set_reminder_snooze(s);
+        self.doc.commit();
+    }
+
+    /// The reminder with the Done and Snooze entries that belong to its current gen.
+    pub fn reminder_state(&self) -> Option<ReminderState> {
+        self.fields().reminder_state()
+    }
+
     pub fn set_title(&mut self, title: &str, now: i64) {
-        let t = self.doc.get_text("title");
-        t.update(title, Default::default()).expect("title update");
-        self.touch(now);
+        self.fields().set_title(title, now);
+        self.doc.commit();
+    }
+
+    /// Records an agent's change and marks the note. `after` is the version right after the
+    /// agent's change (before this record was added).
+    pub fn push_agent_edit(&mut self, e: &AgentEdit) {
+        let list = self.doc.get_list("agent_edits");
+        let m = list.push_container(LoroMap::new()).expect("record");
+        m.insert("agent", e.agent.as_str()).unwrap();
+        m.insert("at", e.at).unwrap();
+        m.insert("before", e.before.as_str()).unwrap();
+        m.insert("after", e.after.as_str()).unwrap();
+        m.insert("reviewed", false).unwrap();
+        if list.len() > AGENT_EDITS_KEPT {
+            list.delete(0, list.len() - AGENT_EDITS_KEPT).unwrap();
+        }
+        self.doc.get_map("meta").insert("agent", true).unwrap();
+        self.doc.commit();
+    }
+
+    fn agent_records(&self) -> Vec<LoroMap> {
+        let list = self.doc.get_list("agent_edits");
+        (0..list.len())
+            .filter_map(|i| match list.get(i) {
+                Some(ValueOrContainer::Container(Container::Map(m))) => Some(m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Unreviewed agent edits, oldest first.
+    pub fn agent_edits(&self) -> Vec<AgentEdit> {
+        self.agent_records()
+            .iter()
+            .map(|m| m.get_deep_value())
+            .filter(|v| !matches!(field(v, "reviewed"), Some(LoroValue::Bool(true))))
+            .map(|v| AgentEdit {
+                agent: field(&v, "agent").and_then(as_str).unwrap_or_default(),
+                at: field(&v, "at").and_then(as_i64).unwrap_or(0),
+                before: field(&v, "before").and_then(as_str).unwrap_or_default(),
+                after: field(&v, "after").and_then(as_str).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// The user reviewed the agent's changes (Keep, or after Undo): clears the mark.
+    pub fn review_agent_edits(&mut self) {
+        for m in self.agent_records() {
+            m.insert("reviewed", true).unwrap();
+        }
+        self.doc.get_map("meta").insert("agent", false).unwrap();
+        self.doc.commit();
     }
 
     pub fn set_agent(&mut self, agent: bool) {
         self.doc.get_map("meta").insert("agent", agent).unwrap();
         self.doc.commit();
+    }
+
+    /// Stores recognised text or a transcript. Machine-made: `updated_at` and the agent mark stay.
+    // ponytail: one JSON string per hash; split word timings out if a 2-hour transcript makes merges slow.
+    pub fn set_media_text(&mut self, hash: &str, t: &MediaText) {
+        let json = serde_json::to_string(t).expect("media json");
+        self.doc
+            .get_map("media")
+            .insert(hash, json)
+            .expect("media insert");
+        self.doc.set_next_commit_message("media");
+        self.doc.commit();
+    }
+
+    pub fn media_text(&self, hash: &str) -> Option<MediaText> {
+        field(&self.doc.get_map("media").get_value(), hash).and_then(parse_json)
+    }
+
+    /// Every entry, including ones whose reference is no longer in the body.
+    pub fn media_texts(&self) -> Vec<(String, MediaText)> {
+        match self.doc.get_map("media").get_value() {
+            LoroValue::Map(m) => m
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_string(), parse_json(v.clone())?)))
+                .collect(),
+            _ => vec![],
+        }
     }
 
     /// Replaces the body by diff, so concurrent edits elsewhere in the text survive.
@@ -107,7 +252,7 @@ impl NoteDoc {
     }
 
     /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
-    /// other edits were merged since: they are applied on a fork at `base` and merged back.
+    /// the body was edited since: they are applied on a fork at `base` and merged back.
     /// Returns the version matching the editor's text afterwards.
     pub fn apply_changes_at(
         &mut self,
@@ -115,41 +260,50 @@ impl NoteDoc {
         base: Option<&str>,
         now: i64,
     ) -> Result<String> {
-        let base = match base {
-            None => None,
-            Some(hex) => {
-                let bytes: Option<Vec<u8>> = (0..hex.len())
-                    .step_by(2)
-                    .map(|i| {
-                        hex.get(i..i + 2)
-                            .and_then(|h| u8::from_str_radix(h, 16).ok())
-                    })
-                    .collect();
-                Some(
-                    bytes
-                        .and_then(|b| loro::Frontiers::decode(&b).ok())
-                        .ok_or_else(|| Error::Invalid("bad version".into()))?,
-                )
-            }
-        };
-        match base {
-            Some(f) if f != self.doc.oplog_frontiers() => {
-                let mut fork = NoteDoc {
-                    doc: self.doc.fork_at(&f).map_err(loro_err)?,
-                };
+        let base = base.map(parse_version).transpose()?;
+        if let Some(f) = base.filter(|f| *f != self.doc.oplog_frontiers()) {
+            let mut fork = NoteDoc {
+                doc: self.doc.fork_at(&f).map_err(loro_err)?,
+            };
+            // Same body (only recognised text, the title, tags... moved): the offsets still fit,
+            // and the current version goes back, so the editor's next edit needs no fork.
+            if fork.body() != self.body() {
                 fork.apply_changes(changes, now)?;
                 let updates = fork
                     .doc
                     .export(ExportMode::updates(&self.doc.oplog_vv()))
                     .map_err(loro_err)?;
                 self.doc.import(&updates).map_err(loro_err)?;
-                Ok(fork.version())
-            }
-            _ => {
-                self.apply_changes(changes, now)?;
-                Ok(self.version())
+                return Ok(fork.version());
             }
         }
+        self.apply_changes(changes, now)?;
+        Ok(self.version())
+    }
+
+    /// The body as it was at `version` ("" = before the note existed).
+    pub fn body_at(&self, version: &str) -> Result<String> {
+        if version.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(self.fork(version)?.body())
+    }
+
+    /// The meta as it was at `version` ("" = before the note existed).
+    pub fn meta_at(&self, version: &str) -> Result<NoteMeta> {
+        if version.is_empty() {
+            let doc = LoroDoc::new();
+            return Ok(NoteDoc { doc }.meta());
+        }
+        Ok(self.fork(version)?.meta())
+    }
+
+    fn fork(&self, version: &str) -> Result<NoteDoc> {
+        let doc = self
+            .doc
+            .fork_at(&parse_version(version)?)
+            .map_err(loro_err)?;
+        Ok(NoteDoc { doc })
     }
 
     pub fn apply_changes(&mut self, changes: &[TextChange], now: i64) -> Result<()> {
@@ -183,42 +337,231 @@ impl NoteDoc {
     }
 
     pub fn patch_meta(&mut self, patch: &MetaPatch, now: i64) {
-        let meta = self.doc.get_map("meta");
+        self.fields().patch_meta(patch, now);
+        self.doc.commit();
+    }
+
+    /// `updated_at` stays. Only written when it changes, so another device's mark survives a merge.
+    pub fn set_personal_trash(&mut self, on: bool) {
+        self.fields().set_personal_trash(on);
+        self.doc.commit();
+    }
+
+    pub fn set_trashed(&mut self, trashed: bool, now: i64) {
+        self.fields().set_trashed(trashed, now);
+        self.doc.commit();
+    }
+
+    fn touch(&mut self, now: i64) {
+        self.fields().touch(now);
+        self.doc.commit();
+    }
+}
+
+/// A note's metadata: the note document's own containers, or a locked note's record in the
+/// workspace. The setters don't commit; the owner of the document does.
+pub(crate) struct MetaFields {
+    pub(crate) meta: LoroMap,
+    pub(crate) done: LoroMap,
+    pub(crate) title: LoroText,
+    pub(crate) tags: LoroList,
+}
+
+/// Plain values of `meta` that make up a note's metadata (shared rules §3), title and tags aside.
+const META_KEYS: [&str; 13] = [
+    "notebook_id",
+    "status",
+    "pinned",
+    "trashed",
+    "created_at",
+    "updated_at",
+    "agent",
+    "source",
+    "template",
+    "due",
+    "reminder",
+    "reminder_snooze",
+    "personal_trash",
+];
+
+impl MetaFields {
+    pub(crate) fn meta(&self, id: &str) -> NoteMeta {
+        let m = self.meta.get_value();
+        let tags = match self.tags.get_value() {
+            LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
+            _ => vec![],
+        };
+        NoteMeta {
+            id: id.to_string(),
+            title: self.title.to_string(),
+            notebook_id: field(&m, "notebook_id").and_then(as_str),
+            tags,
+            status: field(&m, "status")
+                .and_then(as_str)
+                .and_then(|s| Status::parse(&s)),
+            pinned: matches!(field(&m, "pinned"), Some(LoroValue::Bool(true))),
+            trashed: matches!(field(&m, "trashed"), Some(LoroValue::Bool(true))),
+            created_at: field(&m, "created_at").and_then(as_i64).unwrap_or(0),
+            updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
+            agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
+            source: field(&m, "source").and_then(as_str),
+            due: field(&m, "due").and_then(as_str),
+            reminder: field(&m, "reminder").and_then(parse_json),
+            personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
+            locked: false,
+        }
+    }
+
+    pub(crate) fn reminder_state(&self) -> Option<ReminderState> {
+        let reminder = self.meta("").reminder?;
+        let prefix = occurrence_key(&reminder.r#gen, "");
+        let done = match self.done.get_value() {
+            LoroValue::Map(m) => m
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .map(|k| k.to_string())
+                .collect(),
+            _ => vec![],
+        };
+        let snooze = field(&self.meta.get_value(), "reminder_snooze")
+            .and_then(parse_json::<Snooze>)
+            .filter(|s| s.r#gen == reminder.r#gen);
+        Some(ReminderState {
+            reminder,
+            done,
+            snooze,
+        })
+    }
+
+    pub(crate) fn set_title(&self, title: &str, now: i64) {
+        self.title
+            .update(title, Default::default())
+            .expect("title update");
+        self.touch(now);
+    }
+
+    pub(crate) fn patch_meta(&self, patch: &MetaPatch, now: i64) {
         if let Some(nb) = &patch.notebook_id {
-            meta.insert("notebook_id", opt_str(nb.as_deref())).unwrap();
+            self.meta
+                .insert("notebook_id", opt_str(nb.as_deref()))
+                .unwrap();
         }
         if let Some(st) = &patch.status {
             let v = st
                 .map(|s| LoroValue::from(s.as_str()))
                 .unwrap_or(LoroValue::Null);
-            meta.insert("status", v).unwrap();
+            self.meta.insert("status", v).unwrap();
         }
         if let Some(p) = patch.pinned {
-            meta.insert("pinned", p).unwrap();
+            self.meta.insert("pinned", p).unwrap();
         }
         if let Some(tags) = &patch.tags {
-            let list = self.doc.get_list("tags");
-            list.clear().unwrap();
-            for t in tags {
-                list.push(t.as_str()).unwrap();
-            }
+            self.set_tags(tags);
         }
         self.touch(now);
     }
 
-    pub fn set_trashed(&mut self, trashed: bool, now: i64) {
-        self.doc.get_map("meta").insert("trashed", trashed).unwrap();
+    fn set_tags(&self, tags: &[String]) {
+        self.tags.clear().unwrap();
+        for t in tags {
+            self.tags.push(t.as_str()).unwrap();
+        }
+    }
+
+    pub(crate) fn set_trashed(&self, trashed: bool, now: i64) {
+        self.meta.insert("trashed", trashed).unwrap();
         self.touch(now);
     }
 
-    fn touch(&mut self, now: i64) {
-        self.doc.get_map("meta").insert("updated_at", now).unwrap();
-        self.doc.commit();
+    /// `updated_at` stays. Only written when it changes, so another device's mark survives a merge.
+    pub(crate) fn set_personal_trash(&self, on: bool) {
+        if on != self.meta("").personal_trash {
+            self.meta.insert("personal_trash", on).unwrap();
+        }
     }
+
+    pub(crate) fn set_due(&self, due: Option<&str>, now: i64) {
+        self.meta.insert("due", opt_str(due)).unwrap();
+        self.touch(now);
+    }
+
+    pub(crate) fn set_reminder(&self, r: Option<&Reminder>, now: i64) {
+        let json = r.map(|r| serde_json::to_string(r).expect("reminder json"));
+        self.meta
+            .insert("reminder", opt_str(json.as_deref()))
+            .unwrap();
+        self.touch(now);
+    }
+
+    pub(crate) fn add_reminder_done(&self, key: &str) {
+        self.done.insert(key, true).unwrap();
+    }
+
+    pub(crate) fn set_reminder_snooze(&self, s: Option<&Snooze>) {
+        let json = s.map(|s| serde_json::to_string(s).expect("snooze json"));
+        self.meta
+            .insert("reminder_snooze", opt_str(json.as_deref()))
+            .unwrap();
+    }
+
+    pub(crate) fn touch(&self, now: i64) {
+        self.meta.insert("updated_at", now).unwrap();
+    }
+
+    /// Makes `other` hold the same metadata: every field, the title, the tags and the Done keys.
+    pub(crate) fn copy_into(&self, other: &MetaFields) {
+        for k in META_KEYS {
+            match self.meta.get(k) {
+                Some(ValueOrContainer::Value(v)) => {
+                    if other.meta.get(k).and_then(|o| o.into_value().ok()) != Some(v.clone()) {
+                        other.meta.insert(k, v).unwrap();
+                    }
+                }
+                None if other.meta.get(k).is_some() => other.meta.delete(k).unwrap(),
+                _ => {}
+            }
+        }
+        let title = self.title.to_string();
+        if other.title.to_string() != title {
+            other
+                .title
+                .update(&title, Default::default())
+                .expect("title update");
+        }
+        if other.tags.get_value() != self.tags.get_value() {
+            let tags: Vec<String> = match self.tags.get_value() {
+                LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
+                _ => vec![],
+            };
+            other.set_tags(&tags);
+        }
+        for k in self.done.keys() {
+            if other.done.get(&k).is_none() {
+                other.done.insert(&k, true).unwrap();
+            }
+        }
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(v: LoroValue) -> Option<T> {
+    serde_json::from_str(&as_str(v)?).ok()
 }
 
 fn opt_str(s: Option<&str>) -> LoroValue {
     s.map(LoroValue::from).unwrap_or(LoroValue::Null)
+}
+
+fn parse_version(hex: &str) -> Result<loro::Frontiers> {
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect();
+    bytes
+        .and_then(|b| loro::Frontiers::decode(&b).ok())
+        .ok_or_else(|| Error::Invalid("bad version".into()))
 }
 
 fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
@@ -239,5 +582,43 @@ fn as_i64(v: LoroValue) -> Option<i64> {
     match v {
         LoroValue::I64(i) => Some(i),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Forking to apply an edit leaves a new peer in the history, and syncs it everywhere.
+    #[test]
+    fn edit_after_media_write_does_not_fork() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.set_body("hello", 0);
+        let before = n.version();
+        n.set_media_text(&"a".repeat(64), &MediaText::Image { lines: vec![] });
+        let peers = n.doc.oplog_vv().len();
+        let typed = TextChange {
+            from: 5,
+            to: 5,
+            insert: " world".into(),
+        };
+        let version = n.apply_changes_at(&[typed], Some(&before), 1).unwrap();
+        assert_eq!(n.body(), "hello world");
+        assert_eq!(n.doc.oplog_vv().len(), peers);
+        assert_eq!(version, n.version());
+    }
+
+    #[test]
+    fn meta_at_reads_the_old_due_date() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.set_due(Some("2027-01-05"), 1);
+        let version = n.version();
+        n.set_due(None, 2);
+        assert_eq!(
+            n.meta_at(&version).unwrap().due.as_deref(),
+            Some("2027-01-05")
+        );
+        assert_eq!(n.meta_at("").unwrap().due, None);
+        assert_eq!(n.meta().due, None);
     }
 }

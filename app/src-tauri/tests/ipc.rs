@@ -4,18 +4,7 @@ use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
 
 fn invoke(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, args: Value) -> Value {
-    let req = InvokeRequest {
-        cmd: cmd.into(),
-        callback: tauri::ipc::CallbackFn(0),
-        error: tauri::ipc::CallbackFn(1),
-        url: "tauri://localhost".parse().unwrap(),
-        body: tauri::ipc::InvokeBody::Json(args),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-    };
-    get_ipc_response(w, req)
-        .map(|b| b.deserialize::<Value>().unwrap())
-        .unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+    try_invoke(w, cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"))
 }
 
 type App = (
@@ -205,13 +194,16 @@ fn pasted_image_bytes_are_stored_and_served() {
     let dir = tempfile::tempdir().unwrap();
     let (app, w) = app(dir.path());
     let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 32]].concat();
+    let note = invoke(&w, "create_note", json!({ "notebookId": null }));
+    let mut headers = tauri::http::HeaderMap::new();
+    headers.insert("note-id", note["id"].as_str().unwrap().parse().unwrap());
     let req = InvokeRequest {
         cmd: "add_image".into(),
         callback: tauri::ipc::CallbackFn(0),
         error: tauri::ipc::CallbackFn(1),
         url: "tauri://localhost".parse().unwrap(),
         body: tauri::ipc::InvokeBody::Raw(png.clone()),
-        headers: Default::default(),
+        headers,
         invoke_key: INVOKE_KEY.to_string(),
     };
     let hash: String = get_ipc_response(&w, req).unwrap().deserialize().unwrap();
@@ -230,9 +222,13 @@ fn agents_reach_the_running_app_and_need_its_token() {
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
     let (_app, w) = app(dir.path());
-    let reply =
-        waymark_core::agent::call_app(dir.path(), "create_note", &json!({ "title": "via app" }))
-            .expect("app listening");
+    let reply = waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "via app" }),
+    )
+    .expect("app listening");
     assert!(reply.unwrap().starts_with("Created note"));
     let notes = invoke(&w, "list_notes", json!({ "filter": { "trashed": false } }));
     assert_eq!(notes[0]["meta"]["title"], "via app");
@@ -346,7 +342,7 @@ fn only_agent_writes_tell_the_ui_to_refresh() {
         "listener works"
     );
     let call = |tool: &str, args: Value| {
-        waymark_core::agent::call_app(dir.path(), tool, &args)
+        waymark_core::agent::call_app(dir.path(), "test-agent", tool, &args)
             .unwrap()
             .unwrap()
     };
@@ -370,4 +366,175 @@ fn unreadable_notes_are_reported_to_the_ui() {
     std::fs::write(dir.path().join("notes/0198-bad.loro"), b"garbage").unwrap();
     let (_app, w) = app(dir.path());
     assert_eq!(invoke(&w, "vault_problems", json!({})), json!(["0198-bad"]));
+}
+
+#[test]
+fn in_this_app_the_users_own_edit_clears_the_agent_dot() {
+    // The Tauri app has no Keep / Undo review yet, so editing a note accepts the agent's change.
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let id = |r: Result<String, String>| r.unwrap().trim_start_matches("Created note ").to_string();
+    let a = id(waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "a" }),
+    )
+    .unwrap());
+    let b = id(waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "b" }),
+    )
+    .unwrap());
+    let c = id(waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "c" }),
+    )
+    .unwrap());
+    let e = invoke(
+        &w,
+        "apply_edit",
+        json!({ "id": a, "changes": [{ "from": 0, "to": 0, "insert": "x" }] }),
+    );
+    assert_eq!(e["meta"]["agent"], false);
+    assert_eq!(
+        invoke(&w, "set_title", json!({ "id": b, "title": "B" }))["agent"],
+        false
+    );
+    assert_eq!(
+        invoke(
+            &w,
+            "update_meta",
+            json!({ "id": c, "patch": { "pinned": true } })
+        )["agent"],
+        false
+    );
+}
+
+#[test]
+fn server_commands_accept_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let url = "http://127.0.0.1:9";
+    // Each error comes from the runtime, before any network call: the args arrived.
+    let fails = |cmd: &str, args: Value, with: &str| {
+        let e = try_invoke(&w, cmd, args).unwrap_err();
+        assert!(e.contains(with), "{cmd}: {e}");
+    };
+    let short = "use a password of at least 12 characters";
+    fails(
+        "server_sign_in",
+        json!({ "url": url, "user": "a", "password": "short", "setupCode": "c" }),
+        short,
+    );
+    fails(
+        "server_change_password",
+        json!({ "old": "o", "new": "short", "signOutOthers": true }),
+        short,
+    );
+    fails(
+        "server_reset_password",
+        json!({ "url": url, "user": "a", "recoveryKey": "k", "new": "short", "code": null }),
+        short,
+    );
+    let signed_out = "not signed in to a Waymark server";
+    fails("server_devices", json!({}), signed_out);
+    fails("server_revoke_device", json!({ "id": "x" }), signed_out);
+}
+
+#[test]
+fn reminder_commands_accept_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let m = invoke(&w, "create_note", json!({ "notebookId": null }));
+    let id = m["id"].as_str().unwrap();
+    let m = invoke(
+        &w,
+        "set_reminder",
+        json!({ "id": id, "at": "2099-01-01T09:00", "zone": "UTC", "repeat": "weekly", "message": "hi" }),
+    );
+    assert_eq!(m["reminder"]["repeat"], "weekly");
+    let key = format!(
+        "{}/2099-01-01T09:00",
+        m["reminder"]["gen"].as_str().unwrap()
+    );
+    invoke(
+        &w,
+        "snooze_reminder",
+        json!({ "id": id, "until": 4_070_908_800_000_i64 }),
+    );
+    invoke(&w, "mark_reminder_done", json!({ "id": id, "key": key }));
+    let m = invoke(&w, "clear_reminder", json!({ "id": id }));
+    assert!(m["reminder"].is_null());
+    let m = invoke(
+        &w,
+        "set_due",
+        json!({ "id": id, "due": "2099-01-01", "remind": true }),
+    );
+    assert_eq!(m["due"], "2099-01-01");
+    assert_eq!(m["reminder"]["at"], "2099-01-01T09:00");
+    let m = invoke(
+        &w,
+        "set_due",
+        json!({ "id": id, "due": null, "remind": null }),
+    );
+    assert!(m["due"].is_null() && m["reminder"].is_null());
+}
+
+/// The image bytes are the request body, so the note they go into travels as a header:
+/// without it a locked note's image could be written plain.
+#[test]
+fn a_locked_notes_image_is_only_written_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    invoke(
+        &w,
+        "set_up_lock",
+        json!({ "password": "password1", "hint": null, "vaultRecoveryKey": null }),
+    );
+    invoke(&w, "lock_note", json!({ "id": id }));
+    let png = b"\x89PNG\r\n\x1a\nsecret pixels".to_vec();
+    let add = |headers: &[(&'static str, &str)], bytes: Vec<u8>| {
+        let mut map = tauri::http::HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(*name, value.parse().unwrap());
+        }
+        get_ipc_response(
+            &w,
+            InvokeRequest {
+                cmd: "add_image".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Raw(bytes),
+                headers: map,
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+    };
+    assert!(add(&[], png.clone()).is_err(), "no note named");
+    assert!(add(&[("note-id", &id)], b"not an image".to_vec()).is_err());
+    let hash = add(&[("note-id", &id)], png)
+        .unwrap()
+        .deserialize::<String>()
+        .unwrap();
+    assert!(!dir.path().join(format!("images/{hash}.png")).exists());
+
+    let served = waymark_app_lib::serve_image(app.handle(), &hash);
+    assert_eq!(served.status(), 200);
+    // The webview must not keep a copy of what was opened from a sealed file.
+    assert_eq!(served.headers()["cache-control"], "no-store");
+    invoke(&w, "lock_now", json!({}));
+    assert_eq!(
+        waymark_app_lib::serve_image(app.handle(), &hash).status(),
+        404
+    );
 }

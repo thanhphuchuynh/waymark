@@ -222,3 +222,107 @@ fn an_export_that_fails_midway_still_records_what_it_wrote() {
             .unwrap();
     assert!(m.contains(&"first.md".to_string()), "{m:?}");
 }
+
+#[test]
+fn recordings_are_copied_and_links_rewritten() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let (h, _) = v.add_media(b"ID3\x04\0\0talk").unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "talk").unwrap();
+    v.apply_edit(&id, &ins(&format!("![Talk](wm-audio://{h})")))
+        .unwrap();
+    v.export_markdown(out.path()).unwrap();
+    let text = std::fs::read_to_string(out.path().join("talk.md")).unwrap();
+    assert!(text.contains(&format!("![Talk](_audio/{h}.mp3)")), "{text}");
+    assert!(out.path().join(format!("_audio/{h}.mp3")).exists());
+    // A second export removes the copy once nothing links to it.
+    v.trash_note(&id).unwrap();
+    v.export_markdown(out.path()).unwrap();
+    assert!(!out.path().join(format!("_audio/{h}.mp3")).exists());
+}
+
+#[test]
+fn front_matter_has_due_remind_repeat() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let mut note = |title: &str, repeat| {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        v.set_due(&id, Some("2026-12-26"), None).unwrap();
+        v.set_reminder(&id, "2026-12-26T18:00", "Europe/Berlin", repeat, None)
+            .unwrap();
+    };
+    note("weekly", Repeat::Weekly);
+    note("once", Repeat::None);
+    v.export_markdown(out.path()).unwrap();
+    let read = |n: &str| std::fs::read_to_string(out.path().join(n)).unwrap();
+    let want = "\ndue: 2026-12-26\nremind: 2026-12-26T18:00 Europe/Berlin\n";
+    let weekly = read("weekly.md");
+    assert!(
+        weekly.contains(&format!("{want}repeat: weekly\n")),
+        "{weekly}"
+    );
+    let once = read("once.md");
+    assert!(once.contains(want) && !once.contains("repeat:"), "{once}");
+}
+
+#[test]
+fn export_skips_personal() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    let sub = v.create_notebook("sub", Some(&home)).unwrap();
+    let h = v
+        .add_image(&[b"\x89PNG\r\n\x1a\n".as_slice(), &[1; 16]].concat())
+        .unwrap();
+    let mut note = |title: &str, nb: Option<&str>| {
+        let id = v.create_note(nb).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        id
+    };
+    let diary = note("diary", Some(&sub));
+    note("work", None);
+    v.apply_edit(&diary, &ins(&format!("![x](wm-img://{h})")))
+        .unwrap();
+    // Exported while still work: the next run takes the files away.
+    v.export_markdown(out.path()).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    // The agents setting does not open export.
+    v.set_agents_see_personal(true).unwrap();
+    let r = v.export_markdown(out.path()).unwrap();
+    assert_eq!(r.written, 1);
+    assert_eq!(files(out.path()), [".waymark-export.json", "work.md"]);
+}
+
+#[test]
+fn export_skips_a_note_in_an_unknown_notebook() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    let nb = v.create_notebook("Work", None).unwrap();
+    let id = v.create_note(Some(&nb)).unwrap().id;
+    v.set_title(&id, "stray").unwrap();
+    // As a sync can leave it: the note is here, its notebook isn't.
+    drop(v);
+    std::fs::remove_file(data.path().join("workspace.loro")).unwrap();
+    let mut v = Vault::open(data.path()).unwrap();
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 0);
+}
+
+#[test]
+fn export_skips_locked() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    for title in ["diary", "work"] {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        if title == "diary" {
+            v.lock_note(&id).unwrap();
+        }
+    }
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 1);
+    v.lock_now().unwrap();
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 1);
+    assert_eq!(files(out.path()), [".waymark-export.json", "work.md"]);
+}

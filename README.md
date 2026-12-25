@@ -2,28 +2,175 @@
 
 # Waymark
 
-Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). There's no server to run and no account to create.
+Markdown notes for developers. Plain Markdown, nested notebooks, tags and statuses, fast search, and an MCP server so coding agents like Claude Code can read and write your notes. Local-first, with end-to-end encrypted sync through a folder you already sync (iCloud Drive, Dropbox, Syncthing). On desktop there's no server to run and no account to create. The [iPhone app](#run-on-your-own-iphone) needs your own sync server, and a computer on folder sync has to switch to that server to share notes with the phone.
 
-**Status: alpha.** Desktop only (macOS, Windows, Linux). Mobile comes later.
+**Status: alpha.** Desktop (macOS, Windows, Linux), plus an iPhone app you [build yourself](#run-on-your-own-iphone).
 
 ## Features
 
 - **Editor:** CodeMirror 6 with Markdown highlighting, live preview, Vim mode, `[[note links]]`, and split panes with tabs.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
+- **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
+- **Personal and locked notes:** a [Personal](#personal) section that agents and export skip, and [locked notes](#locked-notes) encrypted with their own password.
 - **Images:** paste or drop screenshots. They're stored locally and synced encrypted.
 - **Sync:** choose a folder that another app already syncs between your computers. Waymark writes only encrypted files there (XChaCha20-Poly1305, key from your passphrase via Argon2id). Edits from different computers merge automatically (CRDTs, via [Loro](https://loro.dev)). If you lose both your passphrase and your recovery key, your synced notes can't be decrypted, by anyone.
-- **Agents:** the `waymark-mcp` server gives agents seven tools: search, read, create, update, set status, list notebooks, list tags. Notes an agent changed get an amber dot.
-- **Export:** every note as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
+- **Agents:** the `waymark-mcp` server gives agents ten tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags. They never see locked notes, and see [Personal](#personal) ones only if you allow it. Notes an agent changed get an amber dot.
+- **Export:** every note outside Personal that isn't locked, as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
 
 ## Install
 
 Builds are **not code-signed yet**. Signing costs money every year, and we'll add it once sponsors cover it. Until then:
 
-- **macOS (Homebrew):** `brew install --cask waymark-notes/tap/waymark` handles everything.
-- **macOS (`.dmg` from [Releases](https://github.com/waymark-notes/waymark/releases)):** after dragging Waymark to Applications, right-click it, choose **Open**, then **Open** again. You only need to do this once. If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/Waymark.app`.
+- **macOS (Homebrew):** a tap is planned; for now use the `.dmg`.
+- **macOS (`.dmg` from [Releases](https://github.com/thanhphuchuynh/waymark/releases)):** after dragging Waymark to Applications, right-click it, choose **Open**, then **Open** again. You only need to do this once. If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/Waymark.app`.
+- **macOS app:** on a Mac, Waymark is a native app (SwiftUI, macOS 15 or newer). Because it isn't signed, macOS may ask once after each update before Waymark can read its saved sync passphrase from the Keychain: choose **Always Allow**.
+- **Windows and Linux** use the cross-platform Tauri app.
 - **Windows (`.msi` or `.exe`):** if SmartScreen appears, click **More info**, then **Run anyway**.
 - **Linux:** use the AppImage (`chmod +x` it) or the `.deb`.
+
+## Import from Apple Notes
+
+On a Mac, choose **File › Import…** (⇧⌘I). The **Apple Notes** tab goes Connect, Preview, Done; nothing is created until you press Import. It only reads: Apple Notes' data is never changed.
+
+**Before you start.** Notes that are only on your iPhone ("On My iPhone") aren't on the Mac: move them to iCloud first. Password-protected notes are skipped, even while unlocked: remove the lock first (in Notes, the note's lock menu › Remove Lock).
+
+**Permission.** macOS protects Notes' data, and may ask to let Waymark "access data from other apps". If it refuses, open **System Settings › Privacy & Security › Full Disk Access**, turn on **Waymark**, and choose **Try Again**. Because the app isn't signed, you may be asked again after an update.
+
+**Preview** shows the counts, what is already imported and how many locked notes will be skipped. Choose whether notebooks go inside "From Apple Notes" or at the top level, whether to **Keep dates**, and whether to **Include Recently Deleted** (those go to Waymark's Trash).
+
+**What comes across:**
+
+- Folders become notebooks with the same nesting (one per account if you have more than one). Pins, dates and `#tags` are kept.
+- Formatting becomes Markdown, including checklists with their ticks. Tables become Markdown tables.
+- Photos, scans and drawings become images; HEIC and TIFF become JPEG. Images over 20 MB are skipped.
+- Recordings become cards you can play on the Mac and iPhone.
+- PDFs and other files are **not** imported. They are listed under **Things to check** with the note's name, as is anything else that couldn't be converted. When there is something to check, an import log note is saved in Inbox.
+
+Running it again adds only new notes; notes you already imported aren't updated. In the Tauri app's preview (Windows, Linux), lines typed one under another show merged into one paragraph; the text itself keeps the line breaks.
+
+**If reading fails,** or if you'd rather not give permission: on macOS 26 or later, export from Notes with **File › Export as › Markdown** and import that folder on the **Markdown files** tab. Folders and checklist ticks may be lost on the way, and the two routes don't recognise each other's notes, so using both can duplicate them.
+
+**Check against your own notes.** The reader follows an undocumented format, so check it once: open **File › Import… › Apple Notes**, stop at Preview, and compare the note and folder counts with Notes. Then import and spot-check a checklist, a table, a scan and a recording.
+
+## Text in images
+
+On the Mac and iPhone, Waymark reads the words in your images with Apple's Vision, on the device: when you paste, drop or import one, when one arrives through sync, and at launch for any it hasn't read. The text is stored in the note and syncs with it, so another device doesn't read it again. Reading it doesn't move the note to the top of the list.
+
+- **Search** finds these words, and a result that matched only there says **Found in image**. Agents get the text too, under a "Text in image" heading when they read the note.
+- **Live Text:** drag over an image in a Mac note to select the text in it. Right-click for Copy, Look Up and Translate, plus **Search Waymark**, **Copy All Text in Image** and **Open Image**; press Space for Quick Look. On the iPhone, press and hold the text to select it, or press and hold elsewhere on the image for **Copy All Text**.
+- **Viewer:** click or tap an image to see it large, with its text listed line by line and **Copy Text**. On the Mac it's a panel beside the note that also outlines the line you point at, and has **Insert into Note** and **Open in Preview**.
+
+## Recordings
+
+Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) or the iPhone (the **Record** button in the bar above the keyboard; there's no hardware-keyboard shortcut). The words appear as you speak, and **Stop** puts a card in the note where you pressed Record. A recording is one Markdown line, `![title](wm-audio://…)`, stored as AAC in M4A (mono, 64 kbps, about 29 MB an hour).
+
+**Playing.** Open a card to see the transcript with the spoken word highlighted; click or tap a word to jump there. Skip back or forward 15 seconds, play at 0.75× to 2×, **Copy Transcript** or **Insert into Note**. On the Mac, Space plays and pauses while the panel has focus. You can't play a recording while you're recording.
+
+**Search and agents.** Transcripts are searched like note text (**Found in recording**), and agents get them under a "Transcript" heading.
+
+**Permissions and language.** The first recording asks for the microphone and speech recognition. Without speech recognition you still get the audio, just no transcript. The language is your system's until you pick another in **Settings › Recording** or while recording.
+
+**On this device only.** Audio is never sent to a server to be transcribed. If the language isn't available on the device, the recording is saved without a transcript. If it only needs a download (macOS and iOS 26), Waymark offers it, and the system fetches it from Apple. A card with no transcript has a **Transcribe** button for later.
+
+**Interrupted recordings.** If Waymark crashes or is closed by iOS while recording, the next launch puts what was recorded in a new Inbox note, "Recovered recording <date>". If the microphone is disconnected and no other input takes over, recording stops and the audio is kept. On the Mac, quitting while recording asks first, then saves the recording into its note.
+
+**On the iPhone,** recording carries on with the screen locked or another app in front. After a call, it resumes into the same recording if iOS allows; otherwise it stops and keeps the audio. If Waymark was in the background, the whole recording is transcribed after you press Stop.
+
+### Known limits of images and recordings
+
+- The Mac app isn't signed, so macOS may ask for the microphone and speech recognition again after an update.
+- The Tauri app (Windows, Linux) only searches this text: it doesn't read images, record, play recordings or show transcripts.
+- You can't add an audio file by dropping it into a note.
+- Search doesn't highlight the matched words on an image.
+- While recording, Waymark also keeps an uncompressed copy for crash recovery, about 350 MB an hour, deleted when you stop.
+
+## Reminders and due dates
+
+A **reminder** tells you when to come back to a note. A **due date** says which day it has to be done. A note can have one of each.
+
+**Setting a reminder.** ⇧⌘R (Ctrl+Shift+R on Windows and Linux), or **Remind Me…**: on the Mac in the Note menu, the toolbar or a note's right-click menu; on the iPhone in the note's menu or by pressing and holding a note; in the Windows and Linux app in the panel beside the note. Pick **Later today**, **Tomorrow**, **This weekend**, **Next week** or your own date and time, a repeat, and an optional message of up to 200 characters. The note then shows a chip such as "Fri 26 Dec, 18:00 · every week"; click it to edit, or × to remove.
+
+**Setting a due date.** ⇧⌥⌘D (Ctrl+Shift+Alt+D), or **Due Date…** in the same menus. In the Windows and Linux app it's the **Due date** field in the panel beside the note. **Remind me at 09:00 that day** also sets the note's reminder; moving the due date moves that reminder, but never one you set by hand. The due chip is amber on the day and red after it, until the note is Completed or Dropped. Note lists can sort by **Due Date**, and status lists can **Group by Due Date**: Overdue, Today, This week (the next 6 days), Later, No due date.
+
+**Repeats** are every day, every weekday (Monday to Friday), every week, every month or every year. A monthly reminder set for the 31st fires on the last day of shorter months, and on the 31st again when there is one (29 February works the same way for yearly ones).
+
+**Travelling.** A reminder keeps its clock time in the time zone where you set it, also across daylight-saving changes. Elsewhere it is shown, and fires, converted: 18:00 set in Berlin shows as 12:00 in New York. A due date is just a day.
+
+**Done and Snooze.** The **Reminders** list in the sidebar has Overdue, Today and Upcoming. Done and Snooze (10 minutes, 1 hour, tomorrow 09:00) are on its rows (Mac: right-click; iPhone: swipe) and, on the Mac and iPhone, on the notification. Done finishes one occurrence, so a repeating reminder carries on. Both sync: a Done on one device stops that occurrence on the others, and takes its notification down once they have synced and Waymark has run there.
+
+**Missed reminders** stay under Overdue until you act on them. Only the newest missed occurrence is listed, with "missed N times" for the older ones. When Waymark starts (and, on the Mac and iPhone, on waking or returning to it) one notification says how many are overdue.
+
+**Notifications** are made on your device; no server sends them, and they work offline. The Mac and iPhone ask for permission when you set your first reminder. If you refuse, the reminder panel says "Notifications are off for Waymark" and reminders still appear in the list.
+
+**Moving a note to the Trash removes its reminder;** restoring the note doesn't bring it back.
+
+**Search** with `due:overdue`, `due:today`, `due:week` (the 6 days after today), `due:any`, `due:none`, and `remind:overdue`, `remind:today`, `remind:upcoming`, `remind:any`.
+
+**Agents** can use `set_reminder`, `clear_reminder` and `set_due`; search results and note reading show both. An agent's change marks the note. In the Mac and iPhone apps it is also listed for review and can be undone; the Windows and Linux app has no review or Undo.
+
+### Known limits of reminders
+
+- The Windows and Linux app only notifies while it is running. Clicking its notification opens the note; Done and Snooze are in the list. It repeats the overdue summary at every start, and doesn't tell you if your system has notifications turned off.
+- On the Mac and iPhone the next 8 occurrences of each reminder, and the 60 soonest in all, are scheduled with the system; later ones are scheduled the next time Waymark runs.
+- Notification delivery from the unsigned Mac app while Waymark is closed hasn't been checked yet (see below). There is no fallback if macOS refuses it.
+- A locked note's reminder message isn't encrypted, but its notification shows only the title and "Locked note".
+
+### Check reminders by hand
+
+The automated tests never post a real notification.
+
+- **Mac:** allow notifications, set a reminder a few minutes ahead, quit Waymark and wait: the banner appears. Try **Open**, **Done**, **Snooze 10 Minutes**, **Snooze 1 Hour** and **Tomorrow 09:00** from it.
+- **iPhone:** set a reminder, swipe Waymark away, then press **Done** (and, with another reminder, a Snooze) on the banner. Reopen Waymark: the change is there.
+- **Windows and Linux:** with Waymark running, click a reminder notification: the app comes forward with that note. On Windows this works only while the toast is on screen; on Linux it depends on your notification server.
+
+## Personal
+
+The sidebar has a **Personal** section with its own notebooks, for everyday notes you want kept away from work. A notebook is Personal with everything inside it, and so are its notes. Make one with **New Notebook** in that section, or, on a computer, drag a notebook or note in or out (the Windows and Linux app also has a **Move to Personal** button on a notebook). Inbox stays a work space. All Notes and search in the app include Personal notes.
+
+- **Agents** don't see Personal: they can't list, search, read, change or delete those notes, or create one there, and tags used only there aren't listed. A note whose notebook is missing is treated as Personal. The sidebar says "Agents can't see Personal". To change that, turn on **Let agents see Personal notes** (Mac: **Settings › Agents**; Windows and Linux: **Privacy**). It's off by default and syncs to your other devices, and locked notes stay hidden either way.
+- **Export**, one-off or a mirrored folder, always skips Personal, whatever the setting says. A mirrored folder drops a note you've just moved into Personal about 10 seconds later, or when you quit.
+- A notebook you move from Personal to the top level of the sidebar stays Personal. A trashed Personal note whose notebook is gone is restored into a notebook called "Personal".
+
+Personal notes are **not encrypted** on your disk, and they appear in Spotlight. Lock a note for that.
+
+## Locked notes
+
+**Lock Note** encrypts a note's text, history, images, recordings and transcripts with a lock key that only your lock password or lock recovery key opens. **Remove Lock** stores it plain again.
+
+**Update Waymark on every device before you lock anything.** An older version doesn't know about locked notes and would keep the plain one. Waymark refuses to lock while a device in your sync is out of date ("Update Waymark on <names> before locking notes"), or while it can't read the device list (the sync folder or server is out of reach). A device that isn't on the list (it has never synced) can't be checked.
+
+**Password, hint and recovery key.** The first lock asks for a lock password of at least 8 characters and an optional hint. With sync set up, you can enter your recovery key so it also opens locked notes; "I don't have it", or no sync, gives you a new lock recovery key, shown only once: save it somewhere safe. **Waymark can't open locked notes without the lock password or the recovery key.** Change the password in **Settings** (Mac: **General**; Windows and Linux: **Privacy**); the recovery key stays the same, and the hint is cleared.
+
+**Touch ID and Face ID.** Turn on **Use Touch ID** (Mac) or **Use Face ID** (iPhone) to unlock without typing. The lock password always works. The Windows and Linux app has the password only.
+
+**When notes lock again.** One unlock opens all locked notes on that device. They lock after 5 minutes without using a locked note (playing its recording counts as using it), when you choose **Lock Now** (⌃⌘L on the Mac), and when you quit. A slow sync can delay the 5-minute lock. The Mac also locks when it sleeps, its display sleeps or its screen locks. The iPhone locks when you leave the app. The Windows and Linux app does **not** lock on sleep or screen lock.
+
+**What stays visible.** The title, notebook, tags, status, pin, Trash state, dates, due date and reminder (including its message) are not encrypted, so a locked note can still be listed, moved and reminded about. Search matches its title only, its snippet says "Locked", and its notification says "Locked note". Agents, export and Spotlight skip it. On the Mac and iPhone you can't open its images in Quick Look or Preview, share it or drag its images out. In the Windows and Linux app you can't drag a locked note's images out or use the image menu to save or copy them.
+
+**Sync and other devices.** Locked notes sync encrypted with the lock key, and other devices ask for the same lock password. A device that still has a plain copy of a note locked elsewhere merges it into the locked note once it is unlocked; until then it keeps and syncs that copy encrypted with your sync key, not your lock password. Changes that arrive while a device is locked wait, and are merged when you unlock.
+
+**Two lock passwords.** If two devices set up locking before they had synced, Settings says "Two lock passwords are in use". Unlock both and choose **Merge**: notes under the newer password move to the older one. **The newer password stops working, and so does its lock recovery key.** Keep the older one's.
+
+### Known limits of locked notes
+
+- **Copies made before locking stay as they were.** They stay in the sync files of devices that haven't synced since, and images already uploaded stay encrypted with your sync key, not your lock password. Waymark also can't reach Time Machine or other backups, files you exported or shared earlier, or text you copied elsewhere. A mirrored export folder drops the note about 10 seconds after you lock it, or at quit. A note locked on another device keeps its Spotlight entry on a Mac until Waymark runs and syncs there. An image or recording that an unlocked note also uses stays plain.
+- **Other devices keep the plain note until you unlock there.** A device that already had the note holds its images and recordings **unencrypted** until you unlock on that device (and the locked copies have arrived), or until the 30-day cleanup removes them; the cleanup waits while a locked file hasn't arrived. The note's text is kept, and sent in sync files, encrypted with your sync key only, not your lock password, until that device unlocks.
+- **A recording in progress when a note is locked from another device** stays unencrypted in `recordings-in-progress/` in the data folder until you unlock.
+- **Typing that arrives after a note was locked from another device** is kept until you unlock, encrypted with your sync key only, not your lock password. If it can't be kept, Waymark says so.
+- **Touch ID and Face ID protect the saved copy of the key only inside Waymark.** The Keychain item isn't bound to your fingerprint or face (the check is Waymark's own); beyond that, only the Keychain's per-app access protects it.
+- **No recording into a locked note** ("Remove the lock to record, or record in another note and move it in."), and recordings in locked notes are never transcribed. Choosing **Lock Note** while recording stops and saves the recording first.
+- Text you copy from a locked note's editor goes to the clipboard as usual, including Universal Clipboard.
+- The Windows and Linux app unlocks with the password or recovery key only, and doesn't lock on sleep or screen lock.
+
+### Check by hand
+
+The automated tests don't click through the apps, and Touch ID and Face ID weren't tested by the build (they need a real finger or face).
+
+- **Mac:** drag a note and a notebook into and out of Personal; use **New Notebook** in the Personal section and the **Settings › Agents** switch; go through the set-password and unlock sheets; unlock with Touch ID; check that Quick Look and Share are not offered for a locked note; press **Lock Now**; with a note unlocked, check that sleep, display sleep and screen lock each lock it.
+- **iPhone:** make a notebook in Personal; set a lock password; lock, unlock with Face ID and remove a lock; with a locked note open, open the app switcher and check it is covered; leave the app and check the note has locked (and that "Not everything was saved" appears only if something couldn't be saved).
+- **Windows and Linux (Tauri app):** drag a notebook into and out of Personal and use **Move to Personal**; in **Privacy**, try the agents switch, set a lock password and **Lock Now**; lock, unlock and remove a lock on a note; type something, then close the window (the close button or Alt+F4; Waymark defines no Ctrl+Q): it should ask only if something couldn't be saved. If you run it on a Mac, check Cmd+Q does the same.
+- **Two devices:** lock a note on one, sync, and check the other shows it locked and opens it with the same password; set a lock password on two devices before they sync, then **Merge**.
 
 ## Use it from Claude Code (or any MCP client)
 
@@ -34,6 +181,53 @@ claude mcp add waymark -- waymark-mcp
 ```
 
 While the Waymark app is running, agent edits go through it and appear live. When it's closed, `waymark-mcp` opens your notes directly. Use `--data-dir <folder>` (or `WAYMARK_DATA_DIR`) to point it at a different vault.
+
+## Run on your own iPhone
+
+There is no App Store build: you build the app with Xcode and sign it with your own Apple ID (a free one works). You need a Mac with Xcode, an iPhone on iOS 18 or newer, Rust, and `xcodegen`:
+
+```sh
+brew install xcodegen
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+```
+
+1. On the iPhone, turn on **Settings › Privacy & Security › Developer Mode** (the phone restarts). If the switch isn't there yet, connect the phone to your Mac with Xcode open.
+2. Build the Rust core, generate the project and open it:
+
+   ```sh
+   apple/scripts/build-core.sh --ios
+   xcodegen --spec apple/project.yml
+   open apple/Waymark.xcodeproj
+   ```
+
+   Run `build-core.sh --ios` again after a fresh clone, and after building the Mac app (a Mac build removes the iPhone libraries). Xcode compiles the Swift package before the app's own build step, so skipping this fails the build.
+3. Set up signing. Make your signing file (git ignores it):
+
+   ```sh
+   cp apple/WaymarkPhone/Local.xcconfig.example apple/WaymarkPhone/Local.xcconfig
+   ```
+
+   Add your Apple ID in **Xcode › Settings › Accounts**. To find your personal team id, pick your team in the WaymarkPhone target's **Signing & Capabilities** tab, then run:
+
+   ```sh
+   grep DEVELOPMENT_TEAM apple/Waymark.xcodeproj/project.pbxproj
+   ```
+
+   In `Local.xcconfig`, set `DEVELOPMENT_TEAM` to that id and `PRODUCT_BUNDLE_IDENTIFIER` to an id of your own (for example `com.yourname.waymark`). Then run `xcodegen --spec apple/project.yml` again: it replaces what you picked in Xcode, so the file is what counts from now on.
+4. Choose the **WaymarkPhone** scheme and your iPhone, then press **Run**.
+5. The first time, iOS refuses to open the app. On the phone, go to **Settings › General › VPN & Device Management**, tap your developer profile and trust it.
+
+With a free Apple ID the app stops opening after **7 days**: press Run again to renew it. Your notes stay on the phone across rebuilds as long as the bundle id and team stay the same. Deleting the app deletes them.
+
+The iPhone app syncs only through a [Waymark sync server](crates/server/README.md), not a sync folder. To get your notes, choose **Join a synced vault** on first launch, or later **Settings › Sync**. Agents can't connect to the phone itself; their edits arrive through sync.
+
+### Check by hand on your phone
+
+The automated tests can't type with a composing keyboard or judge colours. After installing, check:
+
+- With the Vietnamese Telex keyboard (or another composing keyboard), type a few words, leave the note and reopen it: nothing is lost or doubled.
+- Type `[[` and part of a title, and tap a suggestion while the last word is still being composed: you get the whole `[[Title]]`.
+- After an agent edits a note and it syncs to the phone, the changed lines are tinted and readable in light and dark mode.
 
 ## Where your data lives
 
@@ -54,6 +248,24 @@ cd app && pnpm test                         # UI tests
 ```
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
+
+### Building the Mac app's core
+
+The native Mac app (in progress, `apple/`) reaches the Rust core through UniFFI.
+`apple/scripts/build-core.sh` builds `crates/ffi` into `apple/build/WaymarkCore.xcframework`
+and generates the Swift bindings; then `swift test --package-path apple/WaymarkKit` runs the
+Swift tests. Add `--universal` for an Intel + Apple Silicon build (needs
+`rustup target add x86_64-apple-darwin`).
+
+To build and run the Mac app itself (needs Xcode and `brew install xcodegen`):
+
+```sh
+xcodegen --spec apple/project.yml
+xcodebuild -project apple/Waymark.xcodeproj -scheme Waymark -derivedDataPath apple/build/dd build
+open apple/build/dd/Build/Products/Debug/Waymark.app --args --data-dir /tmp/waymark-try
+```
+
+Leave out `--args --data-dir …` to open the same notes as the Tauri app (only one of the two can have them open at a time).
 
 ## License
 

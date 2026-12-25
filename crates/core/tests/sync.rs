@@ -1,4 +1,7 @@
 use std::path::Path;
+use std::result::Result;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use waymark_core::SNAPSHOT_EVERY;
 use waymark_core::crypto::{KdfParams, Key, VaultFile};
 use waymark_core::*;
@@ -49,7 +52,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 
 struct Two {
     _d: Vec<tempfile::TempDir>,
-    folder: Folder,
+    folder: FolderStore,
     key: Key,
     a: Vault,
     b: Vault,
@@ -61,7 +64,7 @@ fn two() -> Two {
         Vault::open(d[1].path()).unwrap(),
     );
     Two {
-        folder: Folder::new(d[2].path()),
+        folder: FolderStore::new(d[2].path()),
         key: key(),
         a,
         b,
@@ -195,14 +198,14 @@ fn folder_holds_no_plaintext() {
 }
 
 /// `n` rounds on `v`, each with one new note, so each writes a change file.
-fn rounds(v: &mut Vault, f: &Folder, k: &Key, name: &str, n: usize) {
+fn rounds(v: &mut Vault, f: &FolderStore, k: &Key, name: &str, n: usize) {
     for i in 0..n {
         let id = v.create_note(None).unwrap().id;
         v.set_title(&id, &format!("{name}{i:02}")).unwrap();
         v.sync(f, k, name).unwrap();
     }
 }
-fn change_files(f: &Folder) -> usize {
+fn change_files(f: &FolderStore) -> usize {
     walk(&f.root().join("devices")).len()
 }
 fn device_id(data: &Path) -> String {
@@ -387,4 +390,1108 @@ fn devices_are_listed_and_an_old_one_can_be_forgotten() {
         t.a.forget_device(&t.folder, &me).is_err(),
         "can't forget this device"
     );
+}
+
+#[test]
+fn agent_records_travel_with_sync() {
+    let mut t = two();
+    let out = tools::call_as(
+        &mut t.a,
+        "Claude Code",
+        "create_note",
+        &serde_json::json!({ "title": "From A" }),
+    )
+    .unwrap();
+    let id = out.trim_start_matches("Created note ").to_string();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).unwrap().0.agent);
+    assert_eq!(
+        t.b.agent_edits(&id).unwrap().last().unwrap().agent,
+        "Claude Code"
+    );
+}
+
+#[test]
+fn undo_reverts_agent_edits_made_on_two_devices() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "a\nb\nc\nd\n")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    tools::call_as(
+        &mut t.a,
+        "Agent A",
+        "update_note",
+        &serde_json::json!({ "id": id, "body": "a\nB\nc\nd\n" }),
+    )
+    .unwrap();
+    tools::call_as(
+        &mut t.b,
+        "Agent B",
+        "update_note",
+        &serde_json::json!({ "id": id, "body": "a\nb\nc\nD\n" }),
+    )
+    .unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(t.a.note(&id).unwrap().1, "a\nB\nc\nD\n");
+    assert_eq!(t.a.can_undo_agent_edit(&id).unwrap(), UndoCheck::Ready);
+    t.a.undo_agent_edit(&id).unwrap();
+    assert_eq!(
+        t.a.note(&id).unwrap().1,
+        "a\nb\nc\nd\n",
+        "both agents' edits are reverted"
+    );
+}
+
+/// A folder store whose `list` or `read` can be made to fail like an unreachable server.
+struct Flaky {
+    inner: FolderStore,
+    /// `(dir, n)`: listing `dir` fails after `n` more successes.
+    fail_list: Mutex<Option<(String, usize)>>,
+    fail_read: AtomicBool,
+    /// The next write lands, but its reply is lost.
+    lose_reply: AtomicBool,
+}
+impl Flaky {
+    fn new(root: &Path) -> Flaky {
+        Flaky {
+            inner: FolderStore::new(root),
+            fail_list: Mutex::new(None),
+            fail_read: AtomicBool::new(false),
+            lose_reply: AtomicBool::new(false),
+        }
+    }
+    fn check(flag: &AtomicBool) -> Result<(), StoreError> {
+        match flag.load(Relaxed) {
+            true => Err(StoreError::Other("offline".into())),
+            false => Ok(()),
+        }
+    }
+}
+impl SyncStore for Flaky {
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(rel, bytes)?;
+        match self.lose_reply.swap(false, Relaxed) {
+            true => Err(StoreError::Other("connection dropped".into())),
+            false => Ok(()),
+        }
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
+        Flaky::check(&self.fail_read)?;
+        self.inner.read(rel)
+    }
+    fn remove(&self, rel: &str) -> Result<(), StoreError> {
+        self.inner.remove(rel)
+    }
+    fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
+        if let Some((d, left)) = self.fail_list.lock().unwrap().as_mut()
+            && d == dir
+        {
+            match *left {
+                0 => return Err(StoreError::Other("offline".into())),
+                _ => *left -= 1,
+            }
+        }
+        self.inner.list(dir)
+    }
+    fn devices(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.devices()
+    }
+    fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.inner.remove_device(id)
+    }
+}
+
+#[test]
+fn a_failed_list_stops_the_round_and_prunes_nothing() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    t.a.add_image(b"\x89PNG\r\n\x1a\nnot really").unwrap();
+    // A has read a file of B's, so A's receive loop never needs the snapshots.
+    let id = t.b.create_note(None).unwrap().id;
+    t.b.set_title(&id, "from b").unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap();
+    for i in 0..SNAPSHOT_EVERY + 5 {
+        let id = t.a.create_note(None).unwrap().id;
+        t.a.set_title(&id, &format!("a{i:02}")).unwrap();
+        t.a.sync(&store, &t.key, "A").unwrap();
+    }
+    t.b.sync(&store, &t.key, "B").unwrap(); // now A could prune
+    let devices = t.folder.root().join("devices");
+    let blobs = t.folder.root().join("blobs");
+    let (n, before) = (files(&devices), mtimes(&blobs));
+    assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 6, 1));
+    let own = format!("devices/{}", device_id(t._d[0].path()));
+    // The image listing (upload and download), then prune's two listings.
+    for (dir, skip) in [("blobs", 0), ("snapshots", 0), (&own, 0)] {
+        *store.fail_list.lock().unwrap() = Some((dir.to_string(), skip));
+        assert!(t.a.sync(&store, &t.key, "A").is_err(), "{dir} {skip}");
+        assert_eq!(files(&devices), n, "{dir} {skip}");
+        assert_eq!(mtimes(&blobs), before, "{dir} {skip}");
+    }
+}
+
+#[test]
+fn a_write_that_landed_but_errored_is_not_overwritten() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "one").unwrap();
+    store.lose_reply.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    let own = t
+        .folder
+        .root()
+        .join("devices")
+        .join(device_id(t._d[0].path()));
+    let first = std::fs::read(own.join("000000000001.bin")).unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap(); // B reads file 1 and never will again
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "two").unwrap();
+    t.a.sync(&store, &t.key, "A").unwrap();
+    assert_eq!(std::fs::read(own.join("000000000001.bin")).unwrap(), first);
+    assert!(own.join("000000000002.bin").exists());
+    t.b.sync(&store, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["one", "two"]);
+}
+
+#[test]
+fn a_failed_read_is_not_mistaken_for_a_pruned_file() {
+    let mut t = two();
+    let store = Flaky::new(t.folder.root());
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&store, &t.key, "A").unwrap();
+    store.fail_read.store(true, Relaxed);
+    assert!(t.b.sync(&store, &t.key, "B").is_err());
+    let s: SyncState =
+        serde_json::from_slice(&std::fs::read(t._d[1].path().join("sync.json")).unwrap()).unwrap();
+    assert!(!s.read_upto.contains_key(&device_id(t._d[0].path())));
+}
+
+fn own_id(v: &Vault, store: &FolderStore, key: &Key) -> String {
+    let devices = v.sync_devices(store, key).unwrap();
+    devices.into_iter().find(|d| d.this_device).unwrap().id
+}
+
+#[test]
+fn moving_to_a_new_store_lets_a_fresh_device_catch_up() {
+    let mut t = two();
+    for title in ["one", "two"] {
+        let id = t.a.create_note(None).unwrap().id;
+        t.a.set_title(&id, title).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let id = t.b.create_note(None).unwrap().id;
+    t.b.set_title(&id, "three").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // A's change files are pruned: only its snapshot on the new store can carry "one" and "two".
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let a_dir = format!("devices/{}", own_id(&t.a, &t.folder, &t.key));
+    assert!(
+        t.folder.list(&a_dir).unwrap().is_empty(),
+        "A's files pruned"
+    );
+
+    let (d2, dc) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let to = FolderStore::new(d2.path());
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    t.b.move_sync(&t.folder, &to, &t.key).unwrap();
+    let mut c = Vault::open(dc.path()).unwrap();
+    c.sync(&to, &t.key, "C").unwrap();
+    assert_eq!(titles(&c), titles(&t.a));
+    assert_eq!(titles(&c), vec!["one", "three", "two"]);
+}
+
+#[test]
+fn move_sync_twice_copies_nothing_new() {
+    let mut t = two();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "x").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    let to = FolderStore::new(d2.path());
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    let mtimes = || {
+        let mut m: Vec<_> = walk(d2.path())
+            .into_iter()
+            .chain(to.devices().unwrap().iter().map(|id| {
+                d2.path().join(format!("devices/{id}/state")) // no .bin: `walk` misses it
+            }))
+            .map(|p| (p.clone(), std::fs::metadata(p).unwrap().modified().unwrap()))
+            .collect();
+        m.sort();
+        m
+    };
+    let before = mtimes();
+    assert_eq!(before.len(), 3, "change file, snapshot, state");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    t.a.move_sync(&t.folder, &to, &t.key).unwrap();
+    assert_eq!(mtimes(), before);
+}
+
+#[test]
+fn a_vault_that_never_synced_keeps_other_snapshots() {
+    let mut t = two();
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.b.write_snapshot_now(&t.folder, &t.key).unwrap();
+    assert_eq!(t.folder.list("snapshots").unwrap().len(), 2);
+}
+
+#[test]
+fn imported_sources_sync() {
+    let mut t = two();
+    t.a.create_complete_note(&NewNote {
+        source: Some("applenotes:A1".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.was_imported("applenotes:A1"));
+}
+
+fn line(s: &str) -> MediaText {
+    MediaText::Image {
+        lines: vec![TextLine {
+            text: s.into(),
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 0.1,
+        }],
+    }
+}
+
+/// A note with an image reference, on both devices.
+fn shared_image_note(t: &mut Two, hash: &str) -> (String, String) {
+    let id = t.a.create_note(None).unwrap().id;
+    let body = format!("![x](wm-img://{hash})");
+    t.a.apply_edit(&id, &ins(0, &body)).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    // Past the send margin, so only the media write itself can get the note sent again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    (id, body)
+}
+
+#[test]
+fn media_text_alone_reaches_the_other_device() {
+    let mut t = two();
+    let hash = "a".repeat(64);
+    let (id, _) = shared_image_note(&mut t, &hash);
+    t.a.set_media_text(&id, &hash, &line("seen")).unwrap();
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.media_text(&id, &hash).unwrap(), Some(line("seen")));
+    // Once sent, it isn't sent again.
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+}
+
+#[test]
+fn two_devices_write_same_media_key() {
+    let mut t = two();
+    let hash = "a".repeat(64);
+    let (id, body) = shared_image_note(&mut t, &hash);
+    t.a.set_media_text(&id, &hash, &line("from A")).unwrap();
+    t.b.set_media_text(&id, &hash, &line("from B")).unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    let got = t.a.media_text(&id, &hash).unwrap().unwrap();
+    assert!(got == line("from A") || got == line("from B"));
+    assert_eq!(t.b.media_text(&id, &hash).unwrap(), Some(got));
+    assert_eq!(t.a.note(&id).unwrap().1, body);
+    assert_eq!(t.b.note(&id).unwrap().1, body);
+    assert!(t.a.missing_media_text().unwrap().is_empty());
+    assert!(t.b.missing_media_text().unwrap().is_empty());
+}
+
+/// A daily reminder both devices have, and its gen.
+fn shared_reminder(t: &mut Two) -> (String, String) {
+    let id = t.a.create_note(None).unwrap().id;
+    // An old `updated_at`: Done and Snooze then reach the other device only if marked unsent,
+    // not through the 1 s margin of `changed_since`.
+    t.a.set_now_for_tests(Some(1_000));
+    let r =
+        t.a.set_reminder(&id, "2027-01-04T18:00", "UTC", Repeat::Daily, None);
+    let gen_ = r.unwrap().reminder.unwrap().r#gen;
+    t.a.set_now_for_tests(None);
+    both(t);
+    (id, gen_)
+}
+fn both(t: &mut Two) {
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+}
+/// The reminder state as written on each device (the same on both, or this panics).
+fn reminder_state(t: &Two, id: &str) -> Option<ReminderState> {
+    let [a, b] = [0, 1].map(|i| {
+        let bytes = Store::open(t._d[i].path()).unwrap().read_note(id).unwrap();
+        let mut s = NoteDoc::from_snapshot(&bytes).unwrap().reminder_state();
+        if let Some(s) = &mut s {
+            s.done.sort();
+        }
+        s
+    });
+    assert_eq!(a, b);
+    a
+}
+
+#[test]
+fn done_on_one_device_snooze_on_other_merges() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    let first = occurrence_key(&g, "2027-01-04T18:00");
+    let second = occurrence_key(&g, "2027-01-05T18:00");
+    // 2027-01-05T19:00Z, an hour after the second occurrence.
+    let now = 1_799_175_600_000;
+    t.a.mark_reminder_done(&id, &second).unwrap();
+    t.b.mark_reminder_done(&id, &first).unwrap();
+    t.b.snooze_reminder(&id, now - 60_000).unwrap();
+    both(&mut t);
+    let s = reminder_state(&t, &id).unwrap();
+    assert_eq!(s.done, [first, second]);
+    assert!(s.snooze.is_some());
+    assert_eq!(reminder_view(&s, now, "UTC").unwrap().due_at, None);
+}
+
+#[test]
+fn edit_on_one_device_done_on_other() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    t.a.set_reminder(&id, "2027-01-04T19:00", "UTC", Repeat::Daily, None)
+        .unwrap();
+    t.b.mark_reminder_done(&id, &occurrence_key(&g, "2027-01-04T18:00"))
+        .unwrap();
+    both(&mut t);
+    let s = reminder_state(&t, &id).unwrap();
+    assert_eq!(s.reminder.at, "2027-01-04T19:00");
+    assert!(s.done.is_empty());
+}
+
+#[test]
+fn two_devices_done_same_occurrence() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    let key = occurrence_key(&g, "2027-01-04T18:00");
+    t.a.mark_reminder_done(&id, &key).unwrap();
+    t.b.mark_reminder_done(&id, &key).unwrap();
+    both(&mut t);
+    assert_eq!(reminder_state(&t, &id).unwrap().done, [key]);
+}
+
+#[test]
+fn done_and_snooze_alone_reach_the_other_device() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    let key = occurrence_key(&g, "2027-01-04T18:00");
+    t.a.mark_reminder_done(&id, &key).unwrap();
+    both(&mut t);
+    assert_eq!(reminder_state(&t, &id).unwrap().done, [key]);
+    t.b.snooze_reminder(&id, 9_000).unwrap();
+    both(&mut t);
+    let snooze = reminder_state(&t, &id).unwrap().snooze;
+    assert_eq!(snooze.map(|s| s.until), Some(9_000));
+}
+
+#[test]
+fn clear_on_one_device_done_on_other() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    t.a.clear_reminder(&id).unwrap();
+    t.b.mark_reminder_done(&id, &occurrence_key(&g, "2027-01-04T18:00"))
+        .unwrap();
+    both(&mut t);
+    assert_eq!(reminder_state(&t, &id), None);
+}
+
+#[test]
+fn both_devices_set_a_reminder() {
+    let mut t = two();
+    let (id, _) = shared_reminder(&mut t);
+    let a =
+        t.a.set_reminder(&id, "2027-01-06T08:00", "UTC", Repeat::Weekly, Some("a"));
+    let b = t.b.set_reminder(
+        &id,
+        "2027-01-07T09:00",
+        "Europe/Berlin",
+        Repeat::None,
+        Some("b"),
+    );
+    let (a, b) = (a.unwrap().reminder.unwrap(), b.unwrap().reminder.unwrap());
+    both(&mut t);
+    let won = reminder_state(&t, &id).unwrap().reminder;
+    assert!(won == a || won == b, "one definition wins whole: {won:?}");
+}
+
+#[test]
+fn set_on_one_device_snooze_on_other() {
+    let mut t = two();
+    let (id, _) = shared_reminder(&mut t);
+    let new =
+        t.a.set_reminder(&id, "2027-01-04T19:00", "UTC", Repeat::Daily, None);
+    let new = new.unwrap().reminder.unwrap();
+    t.b.snooze_reminder(&id, 9_000).unwrap();
+    both(&mut t);
+    let s = reminder_state(&t, &id).unwrap();
+    assert_eq!(s.reminder, new);
+    assert_eq!(s.snooze, None, "the snooze was for the old reminder");
+}
+
+#[test]
+fn both_devices_snooze() {
+    let mut t = two();
+    let (id, g) = shared_reminder(&mut t);
+    t.a.snooze_reminder(&id, 9_000).unwrap();
+    t.b.snooze_reminder(&id, 12_000).unwrap();
+    both(&mut t);
+    let snooze = reminder_state(&t, &id).unwrap().snooze.unwrap();
+    assert_eq!(snooze.r#gen, g);
+    assert!([9_000, 12_000].contains(&snooze.until), "{snooze:?}");
+}
+
+#[test]
+fn clear_vs_set_merges_whole() {
+    let mut t = two();
+    let (id, _) = shared_reminder(&mut t);
+    t.a.clear_reminder(&id).unwrap();
+    let new = t.b.set_reminder(
+        &id,
+        "2027-01-07T09:00",
+        "Europe/Berlin",
+        Repeat::Weekly,
+        Some("new"),
+    );
+    let new = new.unwrap().reminder.unwrap();
+    both(&mut t);
+    // `reminder_state` also asserts that both devices ended the same.
+    let merged = reminder_state(&t, &id).map(|s| s.reminder);
+    assert!(
+        merged.is_none() || merged.as_ref() == Some(&new),
+        "a mix: {merged:?}"
+    );
+}
+
+#[test]
+fn personal_flag_and_setting_sync() {
+    let mut t = two();
+    let nb = t.a.create_notebook("Diary", None).unwrap();
+    t.a.set_notebook_personal(&nb, true).unwrap();
+    t.a.set_agents_see_personal(true).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.notebooks()[0].personal);
+    assert!(t.b.agents_see_personal());
+}
+
+#[test]
+fn a_note_locked_elsewhere_leaves_no_text_in_the_index() {
+    let mut t = two();
+    t.a.set_up_lock("open sesame", None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "Plans").unwrap();
+    t.a.apply_edit(&id, &ins(0, "zanzibar")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.search("zanzibar").unwrap().len(), 1);
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.search("zanzibar").unwrap().is_empty());
+    let hits = t.b.search("plans").unwrap();
+    assert_eq!((hits.len(), hits[0].snippet.as_str()), (1, "Locked"));
+    let index = Store::open(t._d[1].path()).unwrap().index_path();
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+            assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "index{ext}");
+        }
+    }
+}
+
+#[test]
+fn a_lock_learned_while_closed_leaves_no_text_in_the_index() {
+    let mut t = two();
+    t.a.set_up_lock("open sesame", None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "zanzibar")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.lock_note(&id).unwrap();
+    // B is closed; its workspace learns of the lock without B reindexing (as a crash in
+    // lock_note after the record was saved leaves it).
+    let spare = tempfile::tempdir().unwrap();
+    drop(std::mem::replace(
+        &mut t.b,
+        Vault::open(spare.path()).unwrap(),
+    ));
+    let b_dir = t._d[1].path();
+    std::fs::copy(
+        t._d[0].path().join("workspace.loro"),
+        b_dir.join("workspace.loro"),
+    )
+    .unwrap();
+    let b = Vault::open(b_dir).unwrap();
+    assert!(b.search("zanzibar").unwrap().is_empty());
+    drop(b);
+    let index = Store::open(b_dir).unwrap().index_path();
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+            assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "index{ext}");
+        }
+    }
+}
+
+const PW: &str = "open sesame";
+
+/// A's note "Plans" (body "zanzibar"), known to both devices as a plain note.
+fn shared_note(t: &mut Two) -> String {
+    t.a.set_up_lock(PW, None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "Plans").unwrap();
+    t.a.apply_edit(&id, &ins(0, "zanzibar")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    id
+}
+/// A locks the shared note; both sync once. B learns the lock but holds no key.
+fn locked_note(t: &mut Two) -> String {
+    let id = shared_note(t);
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    id
+}
+fn data(t: &Two, i: usize) -> &Path {
+    t._d[i].path()
+}
+/// Every file under `dir`, whatever its name.
+fn all_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for p in rd.flatten().map(|e| e.path()) {
+        if p.is_dir() {
+            out.extend(all_files(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+fn holds(path: &Path, needle: &[u8]) -> bool {
+    let b = std::fs::read(path).unwrap();
+    b.windows(needle.len()).any(|w| w == needle)
+}
+/// The entry keys of a change file, opened with the vault key.
+fn entry_keys(t: &Two, path: &Path) -> Vec<String> {
+    let rel = path
+        .strip_prefix(t.folder.root())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut b = &crypto::open(&t.key, rel.as_bytes(), &std::fs::read(path).unwrap()).unwrap()[..];
+    let mut keys = vec![];
+    let take = |b: &mut &[u8]| {
+        let len = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+        let v = b[4..4 + len].to_vec();
+        *b = &b[4 + len..];
+        v
+    };
+    while !b.is_empty() {
+        keys.push(String::from_utf8(take(&mut b)).unwrap());
+        take(&mut b);
+    }
+    keys
+}
+fn pending_files(data: &Path, id: &str) -> Vec<std::path::PathBuf> {
+    all_files(&data.join("pending").join(id))
+}
+
+#[test]
+fn locked_note_reaches_unlocked_device() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    let a_dir = t.folder.root().join("devices").join(device_id(data(&t, 0)));
+    let before: Vec<_> = walk(&a_dir);
+    t.b.unlock(PW).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    t.a.apply_edit(&id, &ins(8, " beach")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar beach");
+    let later: Vec<_> = walk(&a_dir)
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert!(!later.is_empty());
+    for p in later {
+        let keys = entry_keys(&t, &p);
+        assert!(keys.contains(&format!("lnote:{id}")), "{keys:?}");
+        assert!(!keys.contains(&format!("note:{id}")), "{keys:?}");
+    }
+    // What A sent at the lock too: the change file after the lock carries no plain copy.
+    assert!(!t.b.has_unsaved());
+}
+
+#[test]
+fn keyless_device_keeps_pending_sealed() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    assert!(titles(&t.b).contains(&"Plans".to_string()));
+    let pending = pending_files(data(&t, 1), &id);
+    assert!(!pending.is_empty());
+    for p in &pending {
+        assert!(!holds(p, b"zanzibar"), "{p:?}");
+    }
+    assert!(!data(&t, 1).join(format!("notes/{id}.loro")).exists());
+    t.b.unlock(PW).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    assert!(pending_files(data(&t, 1), &id).is_empty());
+}
+
+#[test]
+fn plain_edit_before_seeing_lock_survives() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.apply_edit(&id, &ins(0, "late ")).unwrap();
+    t.a.lock_note(&id).unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert_eq!(t.a.note(&id).unwrap().1, "late zanzibar");
+    assert!(!data(&t, 1).join(format!("notes/{id}.loro")).exists());
+    for p in pending_files(data(&t, 1), &id) {
+        assert!(!holds(&p, b"zanzibar"), "{p:?}");
+    }
+    // B unlocks later and has its own edit too.
+    t.b.unlock(PW).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "late zanzibar");
+}
+
+#[test]
+fn plain_edit_on_an_unlocked_device_merges_into_the_sealed_note() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    t.b.apply_edit(&id, &ins(0, "late ")).unwrap();
+    t.a.lock_note(&id).unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "late zanzibar");
+    }
+    assert!(!data(&t, 1).join(format!("notes/{id}.loro")).exists());
+    assert!(data(&t, 1).join(format!("notes/{id}.locked")).exists());
+}
+
+#[test]
+fn meta_edits_on_two_devices_merge() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.b.set_title(&id, "Renamed").unwrap();
+    let pin = MetaPatch {
+        pinned: Some(true),
+        ..Default::default()
+    };
+    t.a.update_meta(&id, &pin).unwrap();
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    for v in [&t.a, &t.b] {
+        let s = v.list_notes(&NoteFilter::default()).unwrap();
+        let n = s.iter().find(|s| s.meta.id == id).unwrap();
+        assert_eq!((n.meta.title.as_str(), n.meta.pinned), ("Renamed", true));
+        assert_eq!(v.search("renamed").unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn remove_lock_reaches_keyless_device() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.a.unlock(PW).unwrap();
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    assert!(!t.b.note(&id).unwrap().0.locked);
+    assert_eq!(t.b.search("zanzibar").unwrap().len(), 1);
+    // The sealed entries B got while locked wait for a key (never dropped unmerged).
+    for p in pending_files(data(&t, 1), &id) {
+        assert!(p.extension().is_some_and(|e| e == "sealed"), "{p:?}");
+    }
+    t.b.unlock(PW).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(pending_files(data(&t, 1), &id).is_empty());
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+}
+
+#[test]
+fn remove_lock_elsewhere_keeps_this_devices_sealed_edits() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    // B types in the locked note; before it syncs, A removes the lock.
+    t.b.apply_edit(&id, &ins(0, "mine ")).unwrap();
+    t.b.flush().unwrap();
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "mine zanzibar");
+    }
+    assert!(!data(&t, 1).join(format!("notes/{id}.locked")).exists());
+    // Reopening (the open-time cleanup) loses nothing.
+    let spare = tempfile::tempdir().unwrap();
+    drop(std::mem::replace(
+        &mut t.b,
+        Vault::open(spare.path()).unwrap(),
+    ));
+    let mut b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(b.note(&id).unwrap().1, "mine zanzibar");
+}
+
+#[test]
+fn remove_lock_merges_plain_pending_entries() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.apply_edit(&id, &ins(0, "late ")).unwrap();
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // B's plain copy goes to pending
+    assert!(!pending_files(data(&t, 1), &id).is_empty());
+    t.b.unlock(PW).unwrap();
+    t.b.remove_lock(&id).unwrap(); // before any round merged the plain entry
+    // Reopened before the next round: the plain entry must survive the open-time cleanup.
+    let spare = tempfile::tempdir().unwrap();
+    drop(std::mem::replace(
+        &mut t.b,
+        Vault::open(spare.path()).unwrap(),
+    ));
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "late zanzibar");
+    assert!(pending_files(data(&t, 1), &id).is_empty());
+}
+
+#[test]
+fn a_plain_entry_for_a_locked_note_waits_on_a_keyless_device() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let c_dir = tempfile::tempdir().unwrap();
+    let mut c = Vault::open(c_dir.path()).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap();
+    t.b.apply_edit(&id, &ins(0, "late ")).unwrap(); // B hasn't seen the lock
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap(); // C learns the lock
+    assert!(!c_dir.path().join(format!("notes/{id}.loro")).exists());
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // sends its plain edit, then learns the lock
+    // A plain entry for a note C knows is locked, and C has no key: kept, not a failed round.
+    c.sync(&t.folder, &t.key, "C").unwrap();
+    assert!(matches!(c.note(&id), Err(Error::NoteLocked(_))));
+    for p in pending_files(c_dir.path(), &id) {
+        assert!(!holds(&p, b"late"), "{p:?}");
+    }
+    c.unlock(PW).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap();
+    assert_eq!(c.note(&id).unwrap().1, "late zanzibar");
+}
+
+#[test]
+fn new_device_bootstraps_locked_note_from_snapshot() {
+    let mut t = two();
+    t.a.set_up_lock(PW, None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&id, "Plans").unwrap();
+    t.a.apply_edit(&id, &ins(0, "zanzibar")).unwrap();
+    t.a.lock_note(&id).unwrap();
+    rounds(&mut t.a, &t.folder, &t.key, "a", SNAPSHOT_EVERY as usize);
+    assert_eq!(change_files(&t.folder), 0, "pruned");
+    let c_dir = tempfile::tempdir().unwrap();
+    let mut c = Vault::open(c_dir.path()).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap();
+    assert!(titles(&c).contains(&"Plans".to_string()));
+    assert!(!pending_files(c_dir.path(), &id).is_empty());
+    c.unlock(PW).unwrap();
+    assert_eq!(c.note(&id).unwrap().1, "zanzibar");
+}
+
+#[test]
+fn a_lock_writes_a_snapshot_with_no_plain_copy() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let snaps = all_files(&t.folder.root().join("snapshots"));
+    let mine: Vec<_> = snaps
+        .iter()
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&device_id(data(&t, 0)))
+        })
+        .collect();
+    assert_eq!(mine.len(), 1);
+    let keys = entry_keys(&t, mine[0]);
+    assert!(keys.contains(&format!("lnote:{id}")), "{keys:?}");
+    assert!(!keys.contains(&format!("note:{id}")), "{keys:?}");
+}
+
+fn png(seed: u8) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+    b.extend([seed; 32]);
+    b
+}
+
+#[test]
+fn locked_media_blob_round_trip() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.a.unlock(PW).unwrap();
+    let (hash, _) = t.a.add_media_for(&id, &png(7)).unwrap();
+    t.a.apply_edit(&id, &ins(0, &format!("![](wm-img://{hash})\n")))
+        .unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let sealed = all_files(&data(&t, 1).join("media"));
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert!(sealed[0].extension().is_some_and(|e| e == "locked"));
+    assert!(!holds(&sealed[0], &png(7)[8..]));
+    assert!(t.b.media(&hash).is_err(), "no key, no image");
+    t.b.unlock(PW).unwrap();
+    assert_eq!(t.b.media(&hash).unwrap().0, png(7));
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(all_files(&data(&t, 1).join("images")).is_empty());
+    let report = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(report.skipped, 0);
+}
+
+#[test]
+fn device_state_reports_version() {
+    let mut t = two();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let devices = t.a.sync_devices(&t.folder, &t.key).unwrap();
+    assert_eq!(devices.len(), 2);
+    for d in devices {
+        assert_eq!(d.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    }
+}
+
+/// Locked on both; B (key held) types "mine " into it and saves; returns the id.
+fn b_edits_locked(t: &mut Two) -> String {
+    let id = shared_note(t);
+    t.b.unlock(PW).unwrap();
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.apply_edit(&id, &ins(0, "mine ")).unwrap();
+    t.b.flush().unwrap();
+    id
+}
+
+#[test]
+fn idle_lock_then_remove_lock_elsewhere_keeps_the_edit() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.b.sync(&t.folder, &t.key, "B").unwrap(); // its lnote: goes out
+    t.b.lock_now().unwrap(); // idle lock: keys and open docs gone
+    t.a.remove_lock(&id).unwrap(); // before A read B's file
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // A gets an lnote: for a note with no record: merged with the key it still holds.
+    assert_eq!(t.a.note(&id).unwrap().1, "mine zanzibar");
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    assert_eq!(t.b.note(&id).unwrap().1, "mine zanzibar");
+}
+
+#[test]
+fn keyless_device_keeps_its_sealed_edit_after_remove_lock_elsewhere() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.b.lock_now().unwrap(); // the edit is only in B's sealed file
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar", "plain, from A");
+    let kept = pending_files(data(&t, 1), &id);
+    assert!(!kept.is_empty(), "the sealed edit waits");
+    for p in &kept {
+        assert!(!holds(p, b"mine"), "{p:?}");
+    }
+    t.b.unlock(PW).unwrap();
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "mine zanzibar");
+    }
+    assert!(pending_files(data(&t, 1), &id).is_empty());
+}
+
+#[test]
+fn a_crash_after_the_workspace_import_loses_no_sealed_edit() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    // B crashed mid-import: the workspace (no record) and A's plain file landed, its own
+    // sealed file is still there, and the change file is unread.
+    let spare = tempfile::tempdir().unwrap();
+    drop(std::mem::replace(
+        &mut t.b,
+        Vault::open(spare.path()).unwrap(),
+    ));
+    for f in ["workspace.loro".to_string(), format!("notes/{id}.loro")] {
+        std::fs::copy(data(&t, 0).join(&f), data(&t, 1).join(&f)).unwrap();
+    }
+    t.b = Vault::open(data(&t, 1)).unwrap(); // the open-time cleanup runs
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.unlock(PW).unwrap();
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "mine zanzibar");
+    }
+}
+
+#[test]
+fn an_lnote_before_its_lock_record_never_reaches_the_plain_note() {
+    lnote_before_record(false);
+}
+
+/// An older lock's tombstone doesn't let a newer lock's entry go plain.
+#[test]
+fn an_lnote_of_a_new_lock_ignores_the_old_locks_tombstone() {
+    lnote_before_record(true);
+}
+
+fn lnote_before_record(locked_before: bool) {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let c_dir = tempfile::tempdir().unwrap();
+    let mut c = Vault::open(c_dir.path()).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap();
+    t.b.unlock(PW).unwrap(); // B holds the key and still has its plain copy
+    c.unlock(PW).unwrap();
+    if locked_before {
+        t.a.lock_note(&id).unwrap();
+        t.a.remove_lock(&id).unwrap(); // a tombstone everywhere for that first lock
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        c.sync(&t.folder, &t.key, "C").unwrap();
+    }
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap(); // C learns the lock
+    c.apply_edit(&id, &ins(0, "secretword ")).unwrap();
+    c.sync(&t.folder, &t.key, "C").unwrap(); // C's lnote: goes out
+    // B reads C's file while A's (with the record) can't be read yet.
+    let a_dir = t.folder.root().join("devices").join(device_id(data(&t, 0)));
+    let hidden = t.folder.root().join("hidden-a");
+    std::fs::rename(&a_dir, &hidden).unwrap();
+    let b_files = t.folder.root().join("devices").join(device_id(data(&t, 1)));
+    let before = walk(&b_files);
+    for _ in 0..2 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    assert!(!holds(
+        &data(&t, 1).join(format!("notes/{id}.loro")),
+        b"secretword"
+    ));
+    assert!(t.b.search("secretword").unwrap().is_empty());
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    for p in walk(&b_files).into_iter().filter(|p| !before.contains(p)) {
+        assert!(!entry_keys(&t, &p).contains(&format!("note:{id}")), "{p:?}");
+    }
+    // A's record arrives: the note is locked here too, and C's text merges into it.
+    std::fs::rename(&hidden, &a_dir).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).unwrap().0.locked);
+    assert_eq!(t.b.note(&id).unwrap().1, "secretword zanzibar");
+    assert!(!data(&t, 1).join(format!("notes/{id}.loro")).exists());
+    assert!(t.b.search("secretword").unwrap().is_empty());
+}
+
+#[test]
+fn unlock_merges_a_kept_sealed_edit_without_a_round() {
+    let mut t = two();
+    let id = b_edits_locked(&mut t);
+    t.b.lock_now().unwrap();
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    t.b.unlock(PW).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "mine zanzibar", "no round needed");
+}
+
+#[test]
+fn typing_that_arrives_after_a_lock_from_elsewhere_is_kept_until_unlock() {
+    let mut t = two();
+    t.a.set_up_lock("open sesame", None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "plans")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let (_, open_at) = t.b.note_with_version(&id).unwrap(); // what B's editor shows
+    t.a.lock_note(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(t.b.note(&id).is_err());
+
+    // Two saves in a row: the second builds on the version the first returned.
+    let (meta, v1) =
+        t.b.apply_edit_at(&id, &ins(5, " zanzibar"), Some(&open_at))
+            .unwrap();
+    assert!(meta.locked);
+    t.b.apply_edit_at(&id, &ins(14, " quagga"), Some(&v1))
+        .unwrap();
+    assert!(t.b.note(&id).is_err(), "still locked");
+    for path in walk(t._d[1].path()) {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(8).any(|w| w == b"zanzibar"),
+            "{}",
+            path.display()
+        );
+    }
+
+    t.b.unlock("open sesame").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "plans zanzibar quagga");
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(t.a.note(&id).unwrap().1, "plans zanzibar quagga");
 }

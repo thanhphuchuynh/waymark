@@ -1,11 +1,11 @@
-//! One-way Markdown export: every live note as `<notebook path>/<title>.md` with YAML frontmatter.
+//! One-way Markdown export: every live note outside Personal as `<notebook path>/<title>.md` with YAML frontmatter.
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{NoteFilter, Notebook, Result, Vault};
+use crate::{NoteFilter, Notebook, Repeat, Result, Vault};
 
 const MANIFEST: &str = ".waymark-export.json";
 
@@ -97,13 +97,13 @@ fn folders(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String, Stri
     }
 }
 
-/// A manifest entry Waymark could have written: a relative `.md` or `_images/` path made only of
+/// A manifest entry Waymark could have written: a relative `.md`, `_images/` or `_audio/` path made only of
 /// plain components, not passing through a symlink.
 fn ours(dest: &Path, rel: &str) -> bool {
     use std::path::Component;
     let p = Path::new(rel);
     if !p.components().all(|c| matches!(c, Component::Normal(_)))
-        || !(rel.ends_with(".md") || rel.starts_with("_images/"))
+        || !(rel.ends_with(".md") || rel.starts_with("_images/") || rel.starts_with("_audio/"))
     {
         return false;
     }
@@ -121,7 +121,7 @@ fn ours(dest: &Path, rel: &str) -> bool {
 }
 
 impl Vault {
-    /// Writes every live note under `dest`. Edits made to the files are not read back (one-way).
+    /// Writes every live note outside Personal under `dest`. Edits made to the files are not read back (one-way).
     pub fn export_markdown(&mut self, dest: &Path) -> Result<ExportReport> {
         let mut dirs = vec![];
         folders(&self.notebooks(), "", &mut dirs);
@@ -141,7 +141,14 @@ impl Vault {
         notes.sort_by(|a, b| (a.meta.created_at, &a.meta.id).cmp(&(b.meta.created_at, &b.meta.id)));
         let res: Result<()> = (|| {
             for s in notes {
+                if s.meta.locked {
+                    continue;
+                }
                 let (meta, body) = self.note(&s.meta.id)?;
+                // Personal never leaves the app, whatever the agents setting says.
+                if self.is_private(&meta) {
+                    continue;
+                }
                 let (dir, label) = dirs
                     .iter()
                     .find(|(id, _, _)| Some(id) == meta.notebook_id.as_ref())
@@ -166,24 +173,26 @@ impl Vault {
                         break;
                     }
                 }
-                // Images: copy next to the export and point the link at the copy.
+                // Images and recordings: copy next to the export and point the link at the copy.
                 let up = "../".repeat(rel.matches('/').count());
                 let mut text = body.clone();
                 for hash in crate::images::references(&body)
                     .map(String::from)
                     .collect::<BTreeSet<_>>()
                 {
-                    if let Ok((bytes, mime)) = self.image(&hash) {
-                        let file = format!(
-                            "_images/{hash}.{}",
-                            mime.trim_start_matches("image/").replace("jpeg", "jpg")
-                        );
-                        fs::create_dir_all(dest.join("_images"))?;
+                    if let Ok((bytes, mime)) = self.media(&hash) {
+                        let (dir, scheme) = if mime.starts_with("audio/") {
+                            ("_audio", "wm-audio")
+                        } else {
+                            ("_images", "wm-img")
+                        };
+                        let file = format!("{dir}/{hash}.{}", crate::images::extension(mime));
+                        fs::create_dir_all(dest.join(dir))?;
                         if !dest.join(&file).exists() {
                             fs::write(dest.join(&file), bytes)?; // content-addressed: an existing copy is identical
                         }
                         written.insert(file.clone());
-                        text = text.replace(&format!("wm-img://{hash}"), &format!("{up}{file}"));
+                        text = text.replace(&format!("{scheme}://{hash}"), &format!("{up}{file}"));
                     }
                 }
                 let q = |s: &str| serde_json::to_string(s).expect("json");
@@ -201,6 +210,15 @@ impl Vault {
                 );
                 if let Some(st) = meta.status {
                     fm += &format!("status: {}\n", st.as_str());
+                }
+                if let Some(due) = &meta.due {
+                    fm += &format!("due: {due}\n");
+                }
+                if let Some(r) = &meta.reminder {
+                    fm += &format!("remind: {} {}\n", r.at, r.zone);
+                    if r.repeat != Repeat::None {
+                        fm += &format!("repeat: {}\n", r.repeat.as_str());
+                    }
                 }
                 fm += &format!(
                     "pinned: {}\ncreated: {}\nupdated: {}\n---\n\n",

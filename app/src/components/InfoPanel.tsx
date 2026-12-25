@@ -1,12 +1,21 @@
-import { createSignal, For, Show } from 'solid-js'
-import { api, type NoteMeta, type Status } from '../api'
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
+import { api, type NoteMeta, type NoteSummary, type Status } from '../api'
+import { remindChoice, toggleStartsOn } from '../lib/reminders'
+import { Chips } from './ReminderPanel'
 import { outline } from '../lib/tree'
 import { ago, STATUS_ROWS } from './Sidebar'
 
 export const GOTO_EVENT = 'waymark:goto-line'
+/** Due Date… (⇧⌥⌘D): show the Info tab and focus the date field. */
+export const DUE_EVENT = 'waymark:due'
 
 export default function InfoPanel(props: {
   meta?: NoteMeta
+  /** The open note's row in the lists, for what its reminder and due date are doing now. */
+  summary?: NoteSummary
+  onRemind: (m: NoteMeta) => void
+  /** Lock Note, or Remove Lock on a locked one. */
+  onLock?: (m: NoteMeta) => void
   body: string
   books: { id: string; label: string }[]
   onSaved: (m: NoteMeta) => void
@@ -22,6 +31,23 @@ export default function InfoPanel(props: {
     setTagDraft('')
     if (extra.length && props.meta) update({ tags: [...props.meta.tags, ...extra] })
   }
+  // The due date and toggle are a draft until saved, and start again when the saved ones change.
+  const saved = createMemo(() => `${props.meta?.id}|${props.meta?.due}|${props.meta?.reminder?.fromDue}`)
+  const [due, setDue] = createSignal('')
+  const [remind, setRemind] = createSignal(true)
+  createEffect(on(saved, () => {
+    setDue(props.meta?.due ?? '')
+    setRemind(toggleStartsOn(props.meta?.due, props.meta?.reminder))
+  }))
+  const dirty = () => !!due() && (due() !== props.meta?.due || remind() !== toggleStartsOn(props.meta.due, props.meta.reminder))
+  const saveDue = (date: string | null) => {
+    const m = props.meta
+    if (m) api.setDue(m.id, date, date ? remindChoice(remind(), m.due, m.reminder) : null).then(props.onSaved).catch(props.onError)
+  }
+  let dueInput: HTMLInputElement | undefined
+  const onDue = () => { setTab('info'); dueInput?.focus() }
+  window.addEventListener(DUE_EVENT, onDue)
+  onCleanup(() => window.removeEventListener(DUE_EVENT, onDue))
   const tabBtn = (id: 'info' | 'outline', label: string) => (
     <button aria-pressed={tab() === id} onClick={() => setTab(id)}
       style={{ height: '26px', padding: '0 10px', 'border-radius': '6px', 'font-size': '12px', background: tab() === id ? 'var(--bg-hover)' : 'none', color: tab() === id ? 'var(--text)' : 'var(--muted)' }}>{label}</button>
@@ -47,6 +73,22 @@ export default function InfoPanel(props: {
                   <For each={STATUS_ROWS}>{(s) => <option value={s.status}>{s.name}</option>}</For>
                 </select>
               </div>
+              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', 'align-items': 'flex-start' }}>
+                <Chips note={{ ...props.summary, snippet: '', meta: m() }}
+                  onEdit={m().trashed ? undefined : () => props.onRemind(m())}
+                  onRemove={m().trashed ? undefined : () => api.clearReminder(m().id).then(props.onSaved).catch(props.onError)} />
+                <Show when={!m().trashed}>
+                  <button class="field" title="Remind Me… (⇧⌘R)" onClick={() => props.onRemind(m())}>Remind Me…</button>
+                  <span class="label" aria-hidden="true">Due date</span>
+                  <input ref={dueInput} type="date" class="field" aria-label="Due date" style={{ width: '100%' }} value={due()} onInput={(e) => setDue(e.currentTarget.value)} />
+                  <label style={{ display: 'flex', gap: '6px', 'align-items': 'flex-start' }}>
+                    <input type="checkbox" checked={remind()} onChange={(e) => setRemind(e.currentTarget.checked)} />
+                    Remind me at 09:00 that day
+                  </label>
+                  <Show when={dirty()}><button class="field" style={{ color: 'var(--accent)' }} onClick={() => saveDue(due())}>Set Due Date</button></Show>
+                  <Show when={m().due}><button class="field" onClick={() => saveDue(null)}>Remove Due Date</button></Show>
+                </Show>
+              </div>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                 <span class="label">Tags</span>
                 <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '6px' }}>
@@ -69,6 +111,9 @@ export default function InfoPanel(props: {
               </div>
               <button class="field" aria-pressed={m().pinned} onClick={() => update({ pinned: !m().pinned })}
                 style={{ 'align-self': 'flex-start', color: m().pinned ? 'var(--accent)' : 'var(--text-2)' }}>{m().pinned ? 'Pinned' : 'Pin to top'}</button>
+              <Show when={!m().trashed}>
+                <button class="field" style={{ 'align-self': 'flex-start' }} onClick={() => props.onLock?.(m())}>{m().locked ? 'Remove Lock' : 'Lock Note'}</button>
+              </Show>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
                 <span class="label">Updated</span><span>{ago(m().updatedAt)}{ago(m().updatedAt).match(/^\d/) ? ' ago' : ''}</span>
                 <span class="label" style={{ 'margin-top': '6px' }}>Created</span><span>{new Date(m().createdAt).toLocaleDateString()}</span>

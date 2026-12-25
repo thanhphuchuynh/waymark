@@ -1,62 +1,127 @@
 mod commands;
 pub mod export;
+mod reminders;
 mod sync;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime};
+use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-/// Held for the app's lifetime: `waymark-mcp` opens the vault itself only when this is free.
-struct VaultLock(#[allow(dead_code)] std::fs::File);
+/// The shared runtime: vault lock, agent endpoint, autosave, sync and export scheduling.
+pub type Rt = Arc<waymark_runtime::Runtime>;
+
+/// Brings the window to the front, from wherever it was.
+fn show_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
 
 /// Writes edits still held in memory. Runs at exit: macOS Quit skips every earlier hook.
 pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(v) = app.try_state::<commands::VaultState>()
-        && let Err(e) = v.lock().unwrap_or_else(|p| p.into_inner()).flush()
-    {
-        eprintln!("waymark: could not save on exit: {e}");
+    if let Some(rt) = app.try_state::<Rt>() {
+        rt.shutdown();
     }
-    export::tick_now(app);
 }
-
-/// Saves in-memory edits about twice a second (a crash loses at most that much typing),
-/// and runs sync when it is due.
-fn background<R: Runtime>(app: AppHandle<R>) {
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            autosave(&app);
-            sync::tick(&app);
-            export::tick(&app);
-        }
-    });
-}
-
-/// Last autosave error, shown in the status bar until a save succeeds.
-#[derive(Default)]
-pub struct SaveError(Mutex<Option<String>>);
 
 /// Writes in-memory edits to disk; a failure is kept for the UI instead of being dropped.
 pub fn autosave<R: Runtime>(app: &AppHandle<R>) {
-    let (Some(v), Some(e)) = (
-        app.try_state::<commands::VaultState>(),
-        app.try_state::<SaveError>(),
-    ) else {
-        return;
-    };
-    let mut v = v.lock().unwrap_or_else(|p| p.into_inner());
-    if v.has_unsaved() {
-        *e.0.lock().unwrap_or_else(|p| p.into_inner()) = v
-            .flush()
-            .err()
-            .map(|e| format!("Couldn't save your notes: {e}"));
+    if let Some(rt) = app.try_state::<Rt>() {
+        rt.autosave();
     }
 }
 
-/// Note files that couldn't be read when the app opened the vault.
+/// Saves what is still in memory; the error to ask about if that failed. A sync round in
+/// flight is ended first, as it holds the vault lock while it talks to the server.
+fn unsaved_before_quit(rt: &waymark_runtime::Runtime) -> Option<String> {
+    rt.cancel_sync_round();
+    rt.autosave();
+    rt.save_error()
+}
+
+/// Where the webview answers `waymark://quit`, with why some typing couldn't be saved.
+#[derive(Default)]
+struct Flushed(Mutex<Option<mpsc::Sender<Option<String>>>>);
+
 #[tauri::command]
+fn quit_ready(flushed: tauri::State<Flushed>, lost: Option<String>) {
+    if let Some(tx) = flushed.0.lock().ok().and_then(|mut t| t.take()) {
+        let _ = tx.send(lost);
+    }
+}
+
+/// Has the webview send the typing only it holds, then saves; what to ask about, if anything.
+/// Blocks, so never on the main thread.
+fn flush_before_quit<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let rt = app.state::<Rt>().inner().clone();
+    rt.cancel_sync_round(); // it holds the vault lock the webview's saves need
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut t) = app.state::<Flushed>().0.lock() {
+        *t = Some(tx);
+    }
+    let _ = app.emit("waymark://quit", ());
+    let held = match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(lost) => lost.map(|e| format!("Couldn't save your last typing: {e}")),
+        Err(_) => Some("Waymark couldn't check that your last typing was saved.".into()),
+    };
+    unsaved_before_quit(&rt).or(held)
+}
+
+/// Closing the window quits, so it first asks when something couldn't be saved.
+fn close_when_saved<R: Runtime>(window: tauri::Window<R>) {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Off the main thread: saving waits for the vault lock.
+    std::thread::spawn(move || {
+        let close = |window: &tauri::Window<R>| {
+            if let Err(e) = window.destroy() {
+                eprintln!("waymark: could not close the window: {e}");
+            }
+        };
+        let Some(unsaved) = flush_before_quit(window.app_handle()) else {
+            return close(&window);
+        };
+        let ok_cancel = MessageDialogButtons::OkCancelCustom("Quit Anyway".into(), "Cancel".into());
+        window
+            .dialog()
+            .message(unsaved)
+            .title("Quit without saving everything?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(ok_cancel)
+            .parent(&window)
+            .show(move |quit| {
+                ASKING.store(false, Ordering::SeqCst);
+                if quit {
+                    close(&window);
+                }
+            });
+    });
+}
+
+/// Changes the UI didn't make (agents, other devices) tell the window to refresh.
+struct Refresh<R: Runtime>(AppHandle<R>);
+
+impl<R: Runtime> waymark_runtime::Listener for Refresh<R> {
+    fn note_changed(&self, _: &str, _: waymark_runtime::Source) {
+        let _ = self.0.emit("waymark://synced", ());
+    }
+    fn notes_changed(&self) {
+        let _ = self.0.emit("waymark://synced", ());
+    }
+    fn sync_status_changed(&self, _: &waymark_runtime::SyncStatus) {} // the UI polls sync_status
+}
+
+/// Note files that couldn't be read when the app opened the vault.
+/// Async: a sync round holds the vault lock while it talks to the server.
+#[tauri::command(async)]
 fn vault_problems(v: tauri::State<commands::VaultState>) -> Vec<String> {
     v.lock()
         .map(|v| v.unreadable().to_vec())
@@ -64,8 +129,8 @@ fn vault_problems(v: tauri::State<commands::VaultState>) -> Vec<String> {
 }
 
 #[tauri::command]
-fn save_status(e: tauri::State<SaveError>) -> Option<String> {
-    e.0.lock().ok().and_then(|g| g.clone())
+fn save_status(rt: tauri::State<Rt>) -> Option<String> {
+    rt.save_error()
 }
 
 /// Answers `wm-img://localhost/<hash>`: images stored in the vault, nothing else.
@@ -79,7 +144,8 @@ pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::R
         Some((bytes, mime)) => b
             .status(200)
             .header("content-type", mime)
-            .header("cache-control", "max-age=31536000, immutable")
+            // The webview mustn't keep a copy: what opened from a sealed file stays in memory.
+            .header("cache-control", "no-store")
             .body(bytes),
         None => b.status(404).body(vec![]),
     }
@@ -95,45 +161,38 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
     let b = b.plugin(
         tauri::plugin::Builder::<R>::new("waymark-vault")
             .setup(move |app, _| {
-                // One writer per vault: waymark-mcp holding it mid-call is waited for briefly.
-                let lock = waymark_core::agent::lock_vault_waiting(&dir, Duration::from_secs(5))?;
-                let vault: commands::VaultState =
-                    Arc::new(Mutex::new(waymark_core::Vault::open(&dir)?));
-                let (v, handle) = (vault.clone(), app.clone());
-                // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
-                if let Err(e) = waymark_core::agent::serve(&dir, move |tool, args| {
-                    let out = waymark_core::tools::call(
-                        &mut v.lock().unwrap_or_else(|p| p.into_inner()),
-                        tool,
-                        args,
-                    );
-                    if !["search_notes", "read_note", "list_notebooks", "list_tags"].contains(&tool)
-                    {
-                        let _ = handle.emit("waymark://synced", ());
-                    }
-                    out
-                }) {
-                    eprintln!("waymark: agent endpoint unavailable: {e}");
-                }
+                let rt = Arc::new(waymark_runtime::Runtime::open(
+                    &dir,
+                    waymark_runtime::Options {
+                        keychain_service: keychain.then(|| "app.waymark.desktop".to_string()),
+                        // One writer per vault: waymark-mcp holding it mid-call is waited for briefly.
+                        lock_wait: Duration::from_secs(5),
+                        ..Default::default()
+                    },
+                    Arc::new(Refresh(app.clone())),
+                )?);
+                let vault: commands::VaultState = rt.vault();
                 app.manage(vault);
-                app.manage(VaultLock(lock));
-                app.manage(sync::SyncCtl::load(&dir, keychain));
-                app.manage(export::ExportCtl::load(&dir));
-                app.manage(SaveError::default());
+                app.manage(rt);
                 Ok(())
             })
             .build(),
     );
-    let b = b.setup(move |app| {
-        background(app.handle().clone());
+    let b = b.manage(Flushed::default()).setup(move |app| {
+        app.state::<Rt>().start();
         Ok(())
     });
-    let b = b.register_uri_scheme_protocol("wm-img", |ctx, req| {
-        serve_image(ctx.app_handle(), req.uri().path())
+    // Off the main thread: reading an image waits for the vault lock, held during sync rounds.
+    let b = b.register_asynchronous_uri_scheme_protocol("wm-img", |ctx, req, responder| {
+        let app = ctx.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            responder.respond(serve_image(&app, req.uri().path()));
+        });
     });
     b.invoke_handler(tauri::generate_handler![
         commands::add_image,
         save_status,
+        quit_ready,
         vault_problems,
         export::export_markdown,
         export::export_status,
@@ -143,6 +202,11 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         commands::apply_edit,
         commands::set_title,
         commands::update_meta,
+        commands::set_reminder,
+        commands::clear_reminder,
+        commands::mark_reminder_done,
+        commands::snooze_reminder,
+        commands::set_due,
         commands::trash_note,
         commands::restore_note,
         commands::empty_trash,
@@ -155,6 +219,21 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         commands::delete_notebook,
         commands::tags,
         commands::set_tag_color,
+        commands::set_notebook_personal,
+        commands::agents_see_personal,
+        commands::set_agents_see_personal,
+        commands::lock_status,
+        commands::set_up_lock,
+        commands::unlock,
+        commands::unlock_recovery,
+        commands::change_lock_password,
+        commands::lock_now,
+        commands::touch_unlocked,
+        commands::locked_away,
+        commands::lock_note,
+        commands::remove_lock,
+        commands::lock_blockers,
+        commands::merge_lock_keys,
         sync::sync_status,
         sync::sync_inspect,
         sync::sync_setup,
@@ -164,27 +243,63 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         sync::sync_forget_device,
         sync::sync_disconnect,
         sync::change_passphrase,
+        sync::server_sign_in,
+        sync::server_devices,
+        sync::server_revoke_device,
+        sync::server_change_password,
+        sync::server_reset_password,
     ])
+}
+
+/// The default menu, with a Quit item of our own.
+#[cfg(target_os = "macos")]
+fn quit_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(first)) = menu.items()?.first() {
+        first.remove_at(first.items()?.len() - 1)?; // Quit is last
+        let quit = MenuItem::with_id(app, "quit", "Quit Waymark", true, Some("Cmd+Q"))?;
+        first.append(&quit)?;
+    }
+    Ok(menu)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let b = tauri::Builder::default();
+    // The default Quit item ends the process without asking any window, so Cmd+Q closes it.
+    #[cfg(target_os = "macos")]
+    let b = b.menu(quit_menu).on_menu_event(|app, e| {
+        if e.id() == "quit" {
+            match app.get_webview_window("main") {
+                Some(w) => drop(w.close()),
+                None => app.exit(0),
+            }
+        }
+    });
     // WAYMARK_DATA_DIR points the app at another vault folder (testing, or a second library).
-    builder(
-        tauri::Builder::default()
+    let app = builder(
+        b
             // A second launch focuses the open window instead of fighting over the vault.
             .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                show_main(app)
             }))
-            .plugin(tauri_plugin_dialog::init()),
+            .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_notification::init())
+            // Here, beside the dialog plugin it asks with. macOS Quit skips this (see on_exit).
+            .on_window_event(|window, event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    close_when_saved(window.clone());
+                }
+            }),
         std::env::var_os("WAYMARK_DATA_DIR").map(PathBuf::from),
     )
     .build(tauri::generate_context!())
-    .expect("error while building Waymark")
-    .run(|app, e| {
+    .expect("error while building Waymark");
+    // Here rather than in `builder`, so that tests never post real notifications.
+    reminders::start(app.handle().clone());
+    app.run(|app, e| {
         if let RunEvent::Exit = e {
             on_exit(app);
         }

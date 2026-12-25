@@ -1,15 +1,20 @@
 //! The tools an agent gets through MCP. Shared by the `waymark-mcp` binary and the app's agent endpoint.
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
-use crate::{Error, MetaPatch, Notebook, Result, Status, TextChange, Vault};
+use crate::{
+    AgentEdit, Error, MediaKind, MediaText, MetaPatch, NoteMeta, Notebook, Repeat, Result, Status,
+    TextChange, Vault, images::typed_references, parse_agent_time,
+};
 
 /// MCP `tools/list` entries.
 pub fn definitions() -> Value {
     let s = |props: Value, req: &[&str]| json!({ "type": "object", "properties": props, "required": req });
     json!([
-        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, -word.",
+        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, due:overdue|today|week|any|none, remind:overdue|today|upcoming|any, -word.",
           "inputSchema": s(json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
-        { "name": "read_note", "description": "Read a note as Markdown with its metadata.",
+        { "name": "read_note", "description": "Read a note as Markdown with its metadata. `## Transcript:` and `## Text in image:` sections after the text are machine-made, not part of the body: leave them out of update_note.",
           "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "create_note", "description": "Create a note. `notebook` is a path like Work/infra; missing notebooks are created.",
           "inputSchema": s(json!({ "title": { "type": "string" }, "body": { "type": "string" }, "notebook": { "type": "string" },
@@ -21,6 +26,12 @@ pub fn definitions() -> Value {
         { "name": "list_tags", "description": "All tags.", "inputSchema": s(json!({}), &[]) },
         { "name": "set_status", "description": "Set a note's status: active, on_hold, completed, dropped, or none.",
           "inputSchema": s(json!({ "id": { "type": "string" }, "status": { "type": "string" } }), &["id", "status"]) },
+        { "name": "set_reminder", "description": "Set a note's one reminder, replacing any. `at` needs an offset or a zone: 2026-12-26T18:00+01:00 or 2026-12-26T18:00 Europe/Berlin. `repeat`: none, daily, weekdays, weekly, monthly, yearly. `message` is at most 200 characters.",
+          "inputSchema": s(json!({ "id": { "type": "string" }, "at": { "type": "string" }, "repeat": { "type": "string" }, "message": { "type": "string" } }), &["id", "at"]) },
+        { "name": "clear_reminder", "description": "Remove a note's reminder.",
+          "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
+        { "name": "set_due", "description": "Set a note's due date (YYYY-MM-DD), or null to remove it. `remind`: true reminds at 09:00 that day, false drops that reminder, omitted moves it with the date.",
+          "inputSchema": s(json!({ "id": { "type": "string" }, "date": { "type": ["string", "null"] }, "remind": { "type": "boolean" } }), &["id", "date"]) },
     ])
 }
 
@@ -60,8 +71,18 @@ fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
 }
 
 impl Vault {
-    /// Notebook id for a path like `Work/infra`, creating missing parts.
-    pub fn ensure_notebook_path(&mut self, path: &str) -> Result<Option<String>> {
+    /// Agents don't get this note: it is private and the setting is off.
+    pub fn hidden_from_agents(&self, meta: &NoteMeta) -> bool {
+        (!self.agents_see_personal() && self.is_private(meta)) || meta.locked
+    }
+
+    /// Notebook id for a path like `Work/infra`, creating missing parts. With `skip_personal`,
+    /// Personal notebooks don't count as existing.
+    pub fn ensure_notebook_path(
+        &mut self,
+        path: &str,
+        skip_personal: bool,
+    ) -> Result<Option<String>> {
         let mut parent: Option<String> = None;
         for part in path.split('/').map(str::trim).filter(|p| !p.is_empty()) {
             let siblings = match &parent {
@@ -71,7 +92,10 @@ impl Vault {
                     .unwrap_or_default(),
             };
             parent = Some(
-                match siblings.iter().find(|b| b.name.eq_ignore_ascii_case(part)) {
+                match siblings
+                    .iter()
+                    .find(|b| b.name.eq_ignore_ascii_case(part) && !(skip_personal && b.personal))
+                {
                     Some(b) => b.id.clone(),
                     None => self.create_notebook(part, parent.as_deref())?,
                 },
@@ -88,10 +112,70 @@ impl Vault {
             .unwrap_or_else(|| "(unfiled)".into())
     }
 
-    fn mark_agent(&mut self, id: &str) -> Result<()> {
-        self.doc(id)?.set_agent(true);
+    /// The transcripts and recognised text of what the body still references, in body order.
+    fn media_sections(&mut self, id: &str, body: &str) -> Result<String> {
+        let mut refs: Vec<_> = typed_references(body)
+            // Where the hash starts in the body (it is a slice of it).
+            .map(|(kind, hash)| (hash.as_ptr() as usize - body.as_ptr() as usize, kind, hash))
+            .collect();
+        refs.sort_unstable_by_key(|r| r.0);
+        let mut seen = HashSet::new();
+        let mut out = String::new();
+        for (at, kind, hash) in refs {
+            if !seen.insert(hash) {
+                continue;
+            }
+            let Some(text) = self.media_text(id, hash)? else {
+                continue;
+            };
+            let (heading, text) = match text {
+                MediaText::Transcript { text, .. } => ("Transcript", text),
+                MediaText::Image { lines } => (
+                    "Text in image",
+                    lines
+                        .into_iter()
+                        .map(|l| l.text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let fallback = match kind {
+                MediaKind::Image => "image",
+                MediaKind::Audio => "recording",
+            };
+            let name = match alt(&body[..at]) {
+                Some(a) => a.to_string(),
+                None => format!("{fallback} {}", &hash[..8]),
+            };
+            out.push_str(&format!("\n\n## {heading}: {name}\n{text}"));
+        }
+        Ok(out)
+    }
+
+    fn mark_agent(&mut self, id: &str, agent: &str, before: &str) -> Result<()> {
+        let doc = self.doc(id)?;
+        let after = doc.version();
+        if after == before {
+            return Ok(()); // nothing changed (e.g. the same status again): nothing to review
+        }
+        doc.push_agent_edit(&AgentEdit {
+            agent: agent.chars().take(60).collect(),
+            at: crate::now_ms(),
+            before: before.into(),
+            after,
+        });
         self.save(id).map(|_| ())
     }
+}
+
+/// The alt text of the `![alt](wm-…://` that `before` ends with.
+fn alt(before: &str) -> Option<&str> {
+    let link = &before[..before.rfind("](")?];
+    let alt = &link[link.rfind("![")? + 2..];
+    (!alt.is_empty() && !alt.contains(['\n', ']'])).then_some(alt)
 }
 
 fn find(books: &[Notebook], id: &str) -> Option<Notebook> {
@@ -105,11 +189,44 @@ fn find(books: &[Notebook], id: &str) -> Option<Notebook> {
 }
 
 /// Runs one tool. `Err` becomes an MCP tool error (`isError: true`), never a crashed server.
+/// The name used when an agent doesn't say who it is.
+pub const UNKNOWN_AGENT: &str = "An agent";
+
+/// Runs a tool for an unnamed agent.
 pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
+    call_as(v, UNKNOWN_AGENT, name, a)
+}
+
+/// Runs a tool; changes it makes are recorded as `agent`'s.
+pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<String> {
+    let agent = match agent.trim() {
+        "" => UNKNOWN_AGENT,
+        n => n,
+    };
+    // A hidden note answers like a missing one; checked before anything reads it for the tool.
+    if matches!(
+        name,
+        "read_note" | "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due"
+    ) && let Some(id) = arg(a, "id")
+        && let Ok(meta) = v.meta_of(id)
+        && v.hidden_from_agents(&meta)
+    {
+        return Err(Error::NotFound(format!("note {id}")));
+    }
+    // Version before the change, for Show changes / Undo; read before anything is touched.
+    let before = match name {
+        "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due" => {
+            arg(a, "id")
+                .and_then(|id| v.note_with_version(id).ok())
+                .map(|x| x.1)
+        }
+        _ => None,
+    };
     match name {
         "search_notes" => {
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let hits = v.search(need(a, "query")?)?;
+            let mut hits = v.search(need(a, "query")?)?;
+            hits.retain(|h| !v.hidden_from_agents(&h.meta));
             if hits.is_empty() {
                 return Ok("No notes match.".into());
             }
@@ -119,7 +236,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                 .map(|h| {
                     let m = &h.meta;
                     format!(
-                        "- {} (id: {}) [{}]{}{}\n  {}",
+                        "- {} (id: {}) [{}]{}{}{}{}\n  {}",
                         if m.title.is_empty() {
                             "Untitled"
                         } else {
@@ -131,6 +248,14 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                             .map(|s| format!(" status:{}", s.as_str()))
                             .unwrap_or_default(),
                         m.tags.iter().map(|t| format!(" #{t}")).collect::<String>(),
+                        m.due
+                            .as_ref()
+                            .map(|d| format!(" due:{d}"))
+                            .unwrap_or_default(),
+                        m.reminder
+                            .as_ref()
+                            .map(|r| format!(" remind:{} {}", r.at, r.zone))
+                            .unwrap_or_default(),
                         h.snippet
                     )
                 })
@@ -140,22 +265,34 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
         "read_note" => {
             let id = need(a, "id")?;
             let (m, body) = v.note(id)?;
+            let media = v.media_sections(id, &body)?;
+            let mut when = format!("due: {}\n", m.due.as_deref().unwrap_or("none"));
+            if let Some(r) = &m.reminder {
+                when += &format!(
+                    "remind: {} {}\nrepeat: {}\nmessage: {}\n",
+                    r.at,
+                    r.zone,
+                    r.repeat.as_str(),
+                    json!(r.message.as_deref().unwrap_or(""))
+                );
+            }
             Ok(format!(
-                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\ntrashed: {}\n---\n{}",
+                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\n{when}trashed: {}\n---\n{}{}",
                 m.id,
                 m.title,
                 v.notebook_path(m.notebook_id.as_deref()),
                 m.tags.join(", "),
                 m.status.map(|s| s.as_str()).unwrap_or("none"),
                 m.trashed,
-                body
+                body,
+                media
             ))
         }
         "create_note" => {
             let title = need(a, "title")?;
             let st = arg(a, "status").map(status).transpose()?.flatten();
             let nb = match arg(a, "notebook") {
-                Some(p) => v.ensure_notebook_path(p)?,
+                Some(p) => v.ensure_notebook_path(p, !v.agents_see_personal())?,
                 None => None,
             };
             let id = v.create_note(nb.as_deref())?.id;
@@ -178,7 +315,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     ..Default::default()
                 },
             )?;
-            v.mark_agent(&id)?;
+            v.mark_agent(&id, agent, "")?;
             Ok(format!("Created note {id}"))
         }
         "update_note" => {
@@ -187,7 +324,16 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
             if let Some(t) = arg(a, "title") {
                 v.set_title(&id, t)?;
             }
-            if let Some(body) = arg(a, "body") {
+            if let Some(mut body) = arg(a, "body") {
+                // An agent may send back what read_note showed: its sections aren't body text.
+                let current = v.note(&id)?.1;
+                let media = v.media_sections(&id, &current)?;
+                if !media.is_empty() {
+                    body = body
+                        .trim_end()
+                        .strip_suffix(media.trim_end())
+                        .unwrap_or(body);
+                }
                 v.doc(&id)?.set_body(body, crate::now_ms());
             }
             if let Some(extra) = arg(a, "append") {
@@ -208,7 +354,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                 )?;
             }
             let nb = match arg(a, "notebook") {
-                Some(p) => Some(v.ensure_notebook_path(p)?),
+                Some(p) => Some(v.ensure_notebook_path(p, !v.agents_see_personal())?),
                 None => None,
             };
             v.update_meta(
@@ -219,7 +365,7 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     ..Default::default()
                 },
             )?;
-            v.mark_agent(&id)?;
+            v.mark_agent(&id, agent, before.as_deref().unwrap_or(""))?;
             Ok(format!("Updated note {id}"))
         }
         "set_status" => {
@@ -232,15 +378,54 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     ..Default::default()
                 },
             )?;
-            v.mark_agent(&id)?;
+            v.mark_agent(&id, agent, before.as_deref().unwrap_or(""))?;
             Ok(format!(
                 "Status of {id} is now {}",
                 st.map(|s| s.as_str()).unwrap_or("none")
             ))
         }
+        "set_reminder" => {
+            let id = need(a, "id")?;
+            let (at, zone) = parse_agent_time(need(a, "at")?, &v.clock().1)?;
+            let repeat = arg(a, "repeat").unwrap_or("none");
+            let repeat = Repeat::parse(repeat)
+                .ok_or_else(|| Error::Invalid(format!("unknown repeat `{repeat}`")))?;
+            v.set_reminder(id, &at, &zone, repeat, arg(a, "message"))?;
+            v.mark_agent(id, agent, before.as_deref().unwrap_or(""))?;
+            Ok(format!("Reminder for {id} is set: {at} {zone}"))
+        }
+        "clear_reminder" => {
+            let id = need(a, "id")?;
+            v.clear_reminder(id)?;
+            v.mark_agent(id, agent, before.as_deref().unwrap_or(""))?;
+            Ok(format!("{id} has no reminder"))
+        }
+        "set_due" => {
+            let id = need(a, "id")?;
+            let date = match a.get("date") {
+                Some(Value::Null) => None,
+                Some(Value::String(d)) => Some(d.as_str()),
+                _ => return Err(Error::Invalid("`date` is YYYY-MM-DD or null".into())),
+            };
+            let remind = match a.get("remind") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(_) => return Err(Error::Invalid("`remind` is true or false".into())),
+            };
+            v.set_due(id, date, remind)?;
+            v.mark_agent(id, agent, before.as_deref().unwrap_or(""))?;
+            Ok(format!(
+                "Due date of {id} is now {}",
+                date.unwrap_or("none")
+            ))
+        }
         "list_notebooks" => {
             let mut all = vec![];
             paths(&v.notebooks(), "", &mut all);
+            if !v.agents_see_personal() {
+                let personal = v.personal_books();
+                all.retain(|(id, _)| !personal.contains(id));
+            }
             Ok(if all.is_empty() {
                 "No notebooks.".into()
             } else {
@@ -250,12 +435,15 @@ pub fn call(v: &mut Vault, name: &str, a: &Value) -> Result<String> {
                     .join("\n")
             })
         }
-        "list_tags" => Ok(v
-            .tags()
-            .into_iter()
-            .map(|t| format!("#{}", t.name))
-            .collect::<Vec<_>>()
-            .join(" ")),
+        "list_tags" => {
+            let hidden = v.hidden_only_tags()?;
+            Ok(v.tags()
+                .into_iter()
+                .filter(|t| !hidden.contains(&t.name))
+                .map(|t| format!("#{}", t.name))
+                .collect::<Vec<_>>()
+                .join(" "))
+        }
         other => Err(Error::Invalid(format!("unknown tool `{other}`"))),
     }
 }

@@ -1,7 +1,10 @@
 import { createEffect, createSignal, For, type JSX, Show } from 'solid-js'
-import { api, type Notebook, type NoteSummary, type Status, type TagDef } from '../api'
+import { api, type NoteMeta, type Notebook, type NoteSummary, type Status, type TagDef } from '../api'
+import { byDue, dueGroupTitle, dueSections, REMINDER_GROUPS, reminderGroups } from '../lib/reminders'
+import { splitPersonal } from '../lib/tree'
+import { Chips } from './ReminderPanel'
 
-export type SideMode = 'notes' | 'status' | 'tags' | 'trash'
+export type SideMode = 'notes' | 'status' | 'tags' | 'trash' | 'reminders'
 
 export const STATUS_ROWS: { status: Status; name: string; color: string; filled: boolean }[] = [
   { status: 'active', name: 'Active', color: 'var(--accent)', filled: true },
@@ -35,6 +38,7 @@ export default function Sidebar(props: {
   notes: NoteSummary[]
   trash: NoteSummary[]
   tags: TagDef[]
+  agentsSeePersonal?: boolean
   activeId?: string
   onOpen: (id: string) => void
   onNewNote: (notebookId: string | null) => void
@@ -44,12 +48,19 @@ export default function Sidebar(props: {
   onRestore: (id: string) => void
   onEmptyTrash: () => void
   onNoteDropped: (noteId: string, notebookId: string) => void
+  /** A note's meta changed by a row button. */
+  onMeta: (m: NoteMeta) => void
+  onRemind: (m: NoteMeta) => void
+  onError: (e: unknown) => void
 }) {
   const [expanded, setExpanded] = createSignal(loadExpanded())
   const [adding, setAdding] = createSignal<string | null | undefined>(undefined) // parent id; null = root
   const [renaming, setRenaming] = createSignal<string>()
   const [deleting, setDeleting] = createSignal<string>()
   const [confirmEmpty, setConfirmEmpty] = createSignal(false)
+  const [sort, setSort] = createSignal(localStorage.getItem('waymark.sort') ?? 'edited')
+  const [groupDue, setGroupDue] = createSignal(localStorage.getItem('waymark.groupDue') === '1')
+  const sorted = (notes: NoteSummary[]) => (sort() === 'due' ? [...notes].sort(byDue) : notes)
 
   const isOpen = (key: string) => expanded().has(key)
   const toggle = (key: string, open?: boolean) => {
@@ -73,6 +84,15 @@ export default function Sidebar(props: {
   })
   const run = (p: Promise<unknown>) => p.then(props.onChanged).catch(props.onChanged)
 
+  const sections = () => splitPersonal(props.notebooks)
+  /** A notebook dropped on a section's heading moves to that section's top level. */
+  const onSectionDrop = (e: DragEvent, personal: boolean) => {
+    e.preventDefault()
+    const book = e.dataTransfer?.getData('waymark/notebook')
+    if (book) run(api.setNotebookPersonal(book, personal))
+  }
+  const createPersonal = (name: string) => run(api.createNotebook(name, null).then((id) => api.setNotebookPersonal(id, true)))
+
   const onDrop = (e: DragEvent, target: string | null) => {
     e.preventDefault()
     const book = e.dataTransfer?.getData('waymark/notebook')
@@ -91,13 +111,55 @@ export default function Sidebar(props: {
     )
   }
 
+  const bookName = (id: string | null, books = props.notebooks): string | undefined => {
+    for (const b of books) {
+      const name = b.id === id ? b.name : bookName(id, b.children)
+      if (name) return name
+    }
+  }
+  const hasChips = (n: NoteSummary) => !!(n.meta.due || n.reminder || (n.meta.trashed && n.meta.reminder))
+  const act = (p: Promise<NoteMeta>) => run(p.then(props.onMeta, props.onError))
+  const snooze = (id: string, choice: string) => {
+    const now = new Date()
+    const until = choice === 'tomorrow'
+      ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9).getTime()
+      : now.getTime() + Number(choice) * 60_000
+    act(api.snoozeReminder(id, until))
+  }
+
+  const ReminderRow = (p: { n: NoteSummary }) => {
+    const title = () => p.n.meta.title || 'Untitled'
+    const small = { height: '22px', 'font-size': '11px' }
+    return (
+      <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px', 'padding-bottom': '6px' }}>
+        <button class="row" aria-current={p.n.meta.id === props.activeId} onClick={() => props.onOpen(p.n.meta.id)}
+          style={{ height: 'auto', padding: '4px 8px', 'flex-direction': 'column', 'align-items': 'flex-start', gap: '3px' }}>
+          <span style={{ width: '100%', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{title()}</span>
+          <span style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px', 'font-size': '11px' }}><Chips note={p.n} /></span>
+          <span class="label">{bookName(p.n.meta.notebookId) ?? 'Unfiled'}</span>
+        </button>
+        <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px', padding: '0 8px' }}>
+          <button class="field" style={small} aria-label={`Done: ${title()}`} onClick={() => act(api.markReminderDone(p.n.meta.id, p.n.reminder!.dueKey ?? p.n.reminder!.nextKey!))}>Done</button>
+          <select class="field" style={small} aria-label={`Snooze ${title()}`} onChange={(e) => { const c = e.currentTarget.value; e.currentTarget.value = ''; if (c) snooze(p.n.meta.id, c) }}>
+            <option value="">Snooze ▾</option>
+            <option value="10">10 Minutes</option>
+            <option value="60">1 Hour</option>
+            <option value="tomorrow">Tomorrow 09:00</option>
+          </select>
+          <button class="field" style={small} aria-label={`Edit reminder for ${title()}`} onClick={() => props.onRemind(p.n.meta)}>Edit</button>
+          <button class="field" style={small} aria-label={`Remove reminder for ${title()}`} onClick={() => act(api.clearReminder(p.n.meta.id))}>Remove</button>
+        </div>
+      </div>
+    )
+  }
+
   const NoteRow = (p: { n: NoteSummary; depth: number; showTrash?: boolean }) => {
     const d = () => dotFor(p.n.meta.status)
     return (
       <div class="row-wrap" style={{ position: 'relative' }}>
         <button class="row" aria-current={p.n.meta.id === props.activeId} draggable={true}
           onDragStart={(e) => e.dataTransfer?.setData('waymark/note', p.n.meta.id)}
-          onClick={() => props.onOpen(p.n.meta.id)} style={{ 'padding-left': `${8 + p.depth * 14 + 17}px` }}>
+          onClick={() => props.onOpen(p.n.meta.id)} style={{ 'padding-left': `${8 + p.depth * 14 + 17}px`, ...(hasChips(p.n) && { height: 'auto', 'min-height': '28px', 'flex-wrap': 'wrap', 'padding-top': '4px', 'padding-bottom': '4px' }) }}>
           <span aria-hidden="true" style={{ width: '7px', height: '7px', 'border-radius': '50%', 'flex-shrink': 0, border: `1.5px solid ${d()?.color ?? 'var(--dim)'}`, background: d()?.filled ? d()!.color : 'transparent' }} />
           <span style={{ flex: 1, overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', color: p.n.meta.title ? undefined : 'var(--faint)' }}>{p.n.meta.title || 'Untitled'}</span>
           <Show when={p.n.meta.agent}>
@@ -105,6 +167,9 @@ export default function Sidebar(props: {
           </Show>
           <Show when={p.n.meta.pinned}><span class="label" style={{ color: 'var(--accent)' }}>pin</span></Show>
           <span class="label">{ago(p.n.meta.updatedAt)}</span>
+          <Show when={hasChips(p.n)}>
+            <span style={{ 'flex-basis': '100%', display: 'flex', 'flex-wrap': 'wrap', gap: '4px', 'font-size': '11px' }}><Chips note={p.n} /></span>
+          </Show>
         </button>
         <Show when={p.showTrash !== false}>
           <div class="acts" style={{ position: 'absolute', right: '4px', top: '2px', background: 'var(--bg-hover)', 'border-radius': '6px' }}>
@@ -134,6 +199,10 @@ export default function Sidebar(props: {
             <div class="acts" style={{ position: 'absolute', right: '4px', top: '2px', background: 'var(--bg-hover)', 'border-radius': '6px' }}>
               <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`New note in ${b.name}`} onClick={() => { toggle(b.id, true); props.onNewNote(b.id) }}><Plus /></button>
               <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`New notebook inside ${b.name}`} onClick={() => { toggle(b.id, true); setAdding(b.id) }}><BookIcon /></button>
+              <Show when={p.depth === 0}>
+                <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`Move ${b.name} to ${b.personal ? 'Notebooks' : 'Personal'}`}
+                  title={b.personal ? 'Move to Notebooks' : 'Move to Personal'} onClick={() => run(api.setNotebookPersonal(b.id, !b.personal))}>⇅</button>
+              </Show>
               <button class="icon-btn" style={{ width: '24px', height: '24px' }} aria-label={`Delete notebook ${b.name}`} onClick={() => setDeleting(b.id)}>×</button>
             </div>
           </div>
@@ -154,20 +223,29 @@ export default function Sidebar(props: {
             </div>
           </Show>
           <Tree books={b.children} depth={p.depth + 1} />
-          <For each={props.byBook.get(b.id) ?? []}>{(n) => <NoteRow n={n} depth={p.depth + 1} />}</For>
+          <For each={sorted(props.byBook.get(b.id) ?? [])}>{(n) => <NoteRow n={n} depth={p.depth + 1} />}</For>
         </Show>
       </>
     )}</For>
   )
 
-  const Group = (p: { key: string; title: JSX.Element; notes: NoteSummary[] }) => (
+  const Group = (p: { key: string; title: JSX.Element; notes: NoteSummary[]; byDue?: boolean }) => (
     <>
       <button class="row" aria-expanded={isOpen(p.key)} onClick={() => toggle(p.key)} style={{ 'font-weight': 500 }}>
         <span aria-hidden="true" style={{ width: '10px', 'font-size': '10px', color: 'var(--faint)' }}>{isOpen(p.key) ? '▾' : '▸'}</span>
         <span style={{ flex: 1, display: 'flex', 'align-items': 'center', gap: '8px' }}>{p.title}</span>
         <span class="label">{p.notes.length}</span>
       </button>
-      <Show when={isOpen(p.key)}><For each={p.notes}>{(n) => <NoteRow n={n} depth={0} />}</For></Show>
+      <Show when={isOpen(p.key)}>
+        <Show when={p.byDue} fallback={<For each={sorted(p.notes)}>{(n) => <NoteRow n={n} depth={0} />}</For>}>
+          <For each={dueSections([...p.notes].sort(byDue))}>{([bucket, notes]) => (
+            <>
+              <span class="label" style={{ padding: '4px 8px 0 25px' }}>{dueGroupTitle(bucket)}</span>
+              <For each={notes}>{(n) => <NoteRow n={n} depth={0} />}</For>
+            </>
+          )}</For>
+        </Show>
+      </Show>
     </>
   )
 
@@ -188,9 +266,27 @@ export default function Sidebar(props: {
         <span style={{ flex: 1 }}>Search</span><span style={{ 'font-family': 'var(--mono)', 'font-size': '11px', color: 'var(--faint)' }}>⌘K</span>
       </button>
 
+      <Show when={props.mode === 'notes' || props.mode === 'status' || props.mode === 'tags'}>
+        <label style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'flex-end', gap: '6px', padding: '0 6px' }}>
+          <span class="label">Sort</span>
+          <select class="field" style={{ height: '22px', 'font-size': '11px' }} value={sort()} onChange={(e) => { setSort(e.currentTarget.value); localStorage.setItem('waymark.sort', e.currentTarget.value) }}>
+            <option value="edited">Last Edited</option>
+            <option value="due">Due Date</option>
+          </select>
+        </label>
+      </Show>
+
       <div style={{ flex: 1, 'min-height': 0, overflow: 'auto', display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
         <Show when={props.mode === 'notes'}>
-          <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop(e, null)}>
+          <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => onSectionDrop(e, true)}>
+            {heading('Personal', <button class="icon-btn" aria-label="New Personal notebook" onClick={() => setAdding('personal')}><BookIcon /></button>)}
+            <p class="label" style={{ margin: 0, padding: '0 8px 2px' }}>Agents {props.agentsSeePersonal ? 'can' : "can't"} see Personal</p>
+          </div>
+          <Show when={adding() === 'personal'}>
+            <div style={{ padding: '0 8px' }}><NameInput initial="" done={(n) => { setAdding(undefined); if (n) createPersonal(n) }} /></div>
+          </Show>
+          <Tree books={sections().personal} depth={0} />
+          <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => onSectionDrop(e, false)}>
             {heading('Notebooks', <>
               <button class="icon-btn" aria-label="New notebook" onClick={() => setAdding(null)}><BookIcon /></button>
               <button class="icon-btn" aria-label="New note" onClick={() => props.onNewNote(null)}><Plus /></button>
@@ -199,7 +295,7 @@ export default function Sidebar(props: {
           <Show when={adding() === null}>
             <div style={{ padding: '0 8px' }}><NameInput initial="" done={(n) => { setAdding(undefined); if (n) run(api.createNotebook(n, null)) }} /></div>
           </Show>
-          <Tree books={props.notebooks} depth={0} />
+          <Tree books={sections().work} depth={0} />
           <Show when={props.byBook.get(null)?.length}>
             <Group key="unfiled" title={<>Unfiled</>} notes={props.byBook.get(null) ?? []} />
           </Show>
@@ -210,8 +306,12 @@ export default function Sidebar(props: {
 
         <Show when={props.mode === 'status'}>
           {heading('Status')}
+          <label style={{ display: 'flex', 'align-items': 'center', gap: '6px', padding: '2px 8px', 'font-size': '12px', color: 'var(--muted)' }}>
+            <input type="checkbox" checked={groupDue()} onChange={(e) => { setGroupDue(e.currentTarget.checked); localStorage.setItem('waymark.groupDue', e.currentTarget.checked ? '1' : '0') }} />
+            Group by Due Date
+          </label>
           <For each={STATUS_ROWS}>{(s) => (
-            <Group key={`status:${s.status}`} notes={props.notes.filter((n) => n.meta.status === s.status)}
+            <Group key={`status:${s.status}`} byDue={groupDue()} notes={props.notes.filter((n) => n.meta.status === s.status)}
               title={<><span aria-hidden="true" style={{ width: '8px', height: '8px', 'border-radius': '50%', border: `2px solid ${s.color}`, background: s.filled ? s.color : 'transparent' }} />{s.name}</>} />
           )}</For>
         </Show>
@@ -221,6 +321,16 @@ export default function Sidebar(props: {
           <For each={props.tags} fallback={<p style={{ color: 'var(--faint)', padding: '8px', margin: 0, 'font-size': '12px' }}>No tags yet.</p>}>{(t) => (
             <Group key={`tag:${t.name}`} notes={props.notes.filter((n) => n.meta.tags.includes(t.name))}
               title={<><span aria-hidden="true" style={{ width: '7px', height: '7px', 'border-radius': '50%', background: t.color }} />#{t.name}</>} />
+          )}</For>
+        </Show>
+
+        <Show when={props.mode === 'reminders'}>
+          {heading('Reminders')}
+          <For each={reminderGroups(props.notes)} fallback={<p style={{ color: 'var(--faint)', padding: '8px', margin: 0, 'font-size': '12px' }}>No reminders.</p>}>{([bucket, notes]) => (
+            <>
+              <span class="label" style={{ padding: '8px 8px 2px', color: bucket === 'overdue' ? 'var(--coral)' : undefined }}>{REMINDER_GROUPS[bucket]}</span>
+              <For each={notes}>{(n) => <ReminderRow n={n} />}</For>
+            </>
           )}</For>
         </Show>
 
