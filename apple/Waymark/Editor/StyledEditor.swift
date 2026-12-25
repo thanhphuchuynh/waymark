@@ -9,6 +9,8 @@ final class EditorController {
     weak var textView: MarkdownTextView?
     /// The image Quick Look shows (Space on an image).
     var preview: URL?
+    /// The caret is in a table.
+    var inTable = false
 
     /// Starts recording; the card will go where the caret is now.
     func record(in browser: Browser) {
@@ -26,16 +28,11 @@ final class EditorController {
               let c = make(tv.string, tv.selectedRange()) else { return }
         applyCommand(c, in: tv)
     }
-}
 
-/// A text command as a normal, undoable edit (it reaches the save queue like typing).
-@MainActor
-func applyCommand(_ c: TextCommand, in tv: NSTextView) {
-    let r = NSRange(location: Int(c.edit.from), length: Int(c.edit.to - c.edit.from))
-    if tv.shouldChangeText(in: r, replacementString: c.edit.insert) {
-        tv.textStorage?.replaceCharacters(in: r, with: c.edit.insert)
-        tv.didChangeText()
-        tv.setSelectedRange(c.selection)
+    /// A table command from the menu bar, for the text only, as above. Beeps when it isn't possible at the caret.
+    func table(_ action: TableAction) {
+        guard let tv = textView, tv.window?.firstResponder === tv else { return }
+        if !runTable(action, in: tv) { NSSound.beep() }
     }
 }
 
@@ -90,6 +87,7 @@ struct StyledEditor: NSViewRepresentable {
         tv.onLook = { [weak coordinator] in coordinator?.followLook() }
         tv.onSelect = { [weak coordinator] in coordinator?.selected(); coordinator?.restyle() }
         tv.closedCaret = { [weak coordinator] in coordinator?.closedCaret(at: $0) }
+        tv.tableMenu = { [weak coordinator] in coordinator?.tableMenu() }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }
             let openWindow = context.environment.openWindow
@@ -99,6 +97,7 @@ struct StyledEditor: NSViewRepresentable {
         }
         scroll.documentView = tv
         controller?.textView = tv
+        controller?.inTable = false
         context.coordinator.attach(tv)
         apply(tv, context.coordinator)
         context.coordinator.restyleAll()
@@ -270,6 +269,8 @@ struct StyledEditor: NSViewRepresentable {
             guard let tv else { return }
             if !taking { selectionCounts = true }
             if selectionCounts { named = blocks.select(tv.selectedRange(), in: text) }
+            let inTable = blocks.openTable != nil
+            if let controller = parent.controller, controller.inTable != inTable { controller.inTable = inTable }
         }
 
         /// The look of what is typed next, until it is styled. Never that of the text before it, which can be
@@ -297,6 +298,9 @@ struct StyledEditor: NSViewRepresentable {
             }
             applyCommand(c, in: tv)
             tv.breakUndoCoalescing()
+            // AppKit closes this group only after the next event, which would be undone with it: an empty one goes first.
+            if let nothing = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                context: nil, subtype: 0, data1: 0, data2: 0) { NSApp.postEvent(nothing, atStart: true) }
         }
 
         /// For a point of the text view.
@@ -326,11 +330,27 @@ struct StyledEditor: NSViewRepresentable {
         }
 
         func textView(_ tv: NSTextView, doCommandBy sel: Selector) -> Bool {
+            // While an input method composes, no key is ours.
+            if tv.hasMarkedText() { return false }
+            if blocks.openTable != nil, tableKey(sel, in: tv) { return true }
             let outdent = sel == #selector(NSResponder.insertBacktab(_:))
             guard outdent || sel == #selector(NSResponder.insertTab(_:)) else { return false }
             guard let c = indentList(tv.string, selection: tv.selectedRange(), outdent: outdent) else { return false }
             applyCommand(c, in: tv)
             return true
+        }
+
+        /// The Table menu for the context menu, for the cell the caret is in. Nil outside a table.
+        func tableMenu() -> NSMenuItem? {
+            guard let tv, tv.isEditable, blocks.openTable != nil else { return nil }
+            let item = NSMenuItem(title: "Table", action: nil, keyEquivalent: "")
+            item.submenu = NSHostingMenu(rootView: TableItems { [weak tv] action in
+                guard let tv else { return false }
+                return tableCommand(tv.string, selection: tv.selectedRange(), action) != nil
+            } run: { [weak tv] action in
+                if let tv { _ = runTable(action, in: tv) }
+            })
+            return item
         }
 
         func textView(_ tv: NSTextView, clickedOnLink link: Any, at index: Int) -> Bool {

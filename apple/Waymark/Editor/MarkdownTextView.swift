@@ -17,6 +17,8 @@ final class MarkdownTextView: NSTextView {
     var onSelect: (() -> Void)?
     /// Where a click on a closed table, diagram or formula puts the caret. Nil: there is none at the point.
     var closedCaret: ((NSPoint) -> Int?)?
+    /// The Table menu, while the caret is in a table.
+    var tableMenu: (() -> NSMenuItem?)?
 
     /// Shown under the text, but no part of it: Select All, Find and copy don't see it.
     /// As tall as its `intrinsicContentSize`.
@@ -168,6 +170,25 @@ final class MarkdownTextView: NSTextView {
             holdPlace(at: paragraph(at: point.y))   // what was clicked stays under the pointer
         }
         onSelect?()
+    }
+
+    /// A right-click or a Control-click on a closed block puts the caret where a click would. By itself the
+    /// text view picks a word there, of text nobody sees. A click in the selection leaves that as it is.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil), caret = closedCaret?(point)
+        let inSelection = caret.map { NSLocationInRange($0, selectedRange()) } == true
+        let menu = super.menu(for: event)
+        if let caret, !inSelection {
+            setSelectedRange(NSRange(location: caret, length: 0))
+            holdPlace(at: paragraph(at: point.y))
+            onSelect?()
+        }
+        // Not in the delegate's `textView(_:menu:for:at:)`, which comes before the caret is there.
+        if let menu, let table = tableMenu?() {
+            menu.insertItem(table, at: 0)
+            menu.insertItem(.separator(), at: 1)
+        }
+        return menu
     }
 
     override func becomeFirstResponder() -> Bool {
