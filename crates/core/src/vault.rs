@@ -177,19 +177,7 @@ impl Vault {
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
             // Finishes a Remove Lock cut short after the record was removed (here or elsewhere).
-            // The sealed file may hold edits the plain one lacks: it waits as a pending entry
-            // until a key merges it, as do the pending entries (vault or lock key).
-            if let Some(sealed) = v.store.read_locked(id)? {
-                // Its lock was removed (the record is gone): any removed generation tells so.
-                let lock_gen = v.workspace.removed_gens(id).pop();
-                v.store.add_pending_gen(
-                    id,
-                    crate::PendingKind::Sealed,
-                    &sealed,
-                    lock_gen.as_deref(),
-                )?;
-                v.store.delete_locked(id)?;
-            }
+            v.sealed_to_pending(id)?;
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;

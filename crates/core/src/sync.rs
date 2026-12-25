@@ -1192,13 +1192,7 @@ impl Vault {
     /// which is saved before they are removed. The rest wait, still sealed: an entry is never
     /// dropped unmerged.
     fn import_with_pending(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<bool> {
-        if let Some(sealed) = self.store.read_locked(id)? {
-            // The record is gone here, so its lock was removed: any removed generation says so.
-            let lock_gen = self.workspace.removed_gens(id).pop();
-            self.store
-                .add_pending_gen(id, PendingKind::Sealed, &sealed, lock_gen.as_deref())?;
-            self.store.delete_locked(id)?;
-        }
+        self.sealed_to_pending(id)?;
         // Open already (it was locked a moment ago), else the plain file, else these updates.
         let doc = match self.notes.remove(id) {
             Some(doc) => doc,
@@ -1267,11 +1261,32 @@ impl Vault {
         Ok(())
     }
 
+    /// A note's sealed file, once its record is gone, becomes a pending entry: it may hold edits
+    /// the plain note lacks, or be all there is of the note, and needs its key to be read.
+    pub(crate) fn sealed_to_pending(&self, id: &str) -> Result<()> {
+        if let Some(sealed) = self.store.read_locked(id)? {
+            // The record is gone, so its lock was removed: any removed generation says so.
+            let lock_gen = self.workspace.removed_gens(id).pop();
+            self.store
+                .add_pending_gen(id, PendingKind::Sealed, &sealed, lock_gen.as_deref())?;
+            self.store.delete_locked(id)?;
+        }
+        Ok(())
+    }
+
     /// Merges the pending entries this device may merge now (see `pending_content`) into their
     /// notes, locked or plain, which then go out. Run in each round with the vault key, and at
     /// unlock without it (sealed entries only). The rest wait: for a key, or for a change that
     /// isn't here yet. The latter aren't read again until something changed (see `Waits`).
+    /// First, sealed files whose lock was removed elsewhere join them: the removal can come after
+    /// the plain note it goes with, and then nothing else would make that note.
     pub(crate) fn fold_pending(&mut self, key: Option<&Key>) -> Result<()> {
+        for id in self.store.sealed_ids()? {
+            // With no lock ever removed, it is a stray copy of a lock cut short.
+            if !self.workspace.is_locked(&id) && !self.workspace.removed_gens(&id).is_empty() {
+                self.sealed_to_pending(&id)?;
+            }
+        }
         let ids = self.store.pending_ids()?;
         self.waits.retain(|id, _| ids.contains(id));
         for id in ids {
@@ -1295,18 +1310,21 @@ impl Vault {
                 }
             }
             if parts.is_empty() {
+                if key.is_some() && !locked && !self.store.has_note(&id) {
+                    self.waits.insert(id, now); // for its key, or a snapshot with the plain note
+                }
                 continue;
             }
             let new = matches!(self.doc(&id), Err(Error::NotFound(_)));
-            if new && locked {
-                self.notes.insert(id.clone(), NoteDoc::empty());
+            let empty = NoteDoc::empty();
+            let doc = if new { &empty } else { &*self.doc(&id)? };
+            for (_, _, u) in &parts {
+                import(doc.doc(), u)?;
             }
-            if !new || locked {
-                let doc = self.doc(&id)?;
-                for (_, _, u) in &parts {
-                    import(doc.doc(), u)?;
-                }
-            } // else the plain note hasn't come yet: the entries wait for it
+            // Together they can be all of a plain note. If not, they wait for the rest.
+            if new && (locked || empty.meta().id == id) {
+                self.notes.insert(id.clone(), empty);
+            }
             let (merged, left): (Vec<_>, Vec<_>) =
                 (parts.into_iter()).partition(|(_, _, u)| self.has(&id, u));
             if !merged.is_empty() {

@@ -244,10 +244,19 @@ impl Store {
     }
 
     pub fn note_ids(&self) -> Result<Vec<String>> {
+        self.note_files(".loro")
+    }
+
+    /// Ids with a sealed file (`write_locked`).
+    pub(crate) fn sealed_ids(&self) -> Result<Vec<String>> {
+        self.note_files(".locked")
+    }
+
+    fn note_files(&self, ext: &str) -> Result<Vec<String>> {
         let mut ids = vec![];
         for entry in fs::read_dir(self.root.join("notes"))? {
             let name = entry?.file_name();
-            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".loro")) {
+            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(ext)) {
                 ids.push(id.to_string());
             }
         }

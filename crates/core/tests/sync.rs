@@ -1968,6 +1968,8 @@ struct Three {
     key: Key,
     v: Vec<Vault>,
     id: String,
+    /// The lock key: unlocking with the password is slow.
+    lock: (String, [u8; 32]),
     /// Change files the phone had sent before anything waited.
     phone_sent: usize,
 }
@@ -1981,10 +1983,13 @@ impl Three {
             folder: FolderStore::new(dirs[3].path()),
             key: key(),
             id: String::new(),
+            lock: Default::default(),
             phone_sent: 0,
             dirs,
         };
         t.v[MAC].set_up_lock(PW, None, None).unwrap();
+        let key_id = t.v[MAC].lock_status().keys[0].key_id.clone();
+        t.lock = (key_id.clone(), t.v[MAC].lock_key_bytes(&key_id).unwrap());
         t.id = t.v[PAD].create_note(None).unwrap().id;
         t.v[PAD].set_title(&t.id, "Plans").unwrap();
         t.v[PAD].apply_edit(&t.id, &ins(0, "x")).unwrap();
@@ -1992,15 +1997,24 @@ impl Three {
         if locked {
             t.v[MAC].lock_note(&t.id).unwrap();
             t.all();
-            for v in &mut t.v {
-                v.unlock(PW).unwrap();
+            for i in [MAC, PAD, PHONE] {
+                t.unlock(i);
             }
             t.all();
         }
         t.phone_sent = t.phone_files();
         t
     }
-    /// The same three devices and folder in a copy, just opened.
+    /// The same with the body "zanzibar x", closed: to be copied.
+    fn with_text(locked: bool) -> Three {
+        let mut t = Three::new(locked);
+        t.edit(MAC, "zanzibar ");
+        t.all();
+        t.v.clear();
+        t
+    }
+    /// The same three devices and folder in a copy, just opened. With `locked`, each holds the
+    /// lock key.
     fn copy(&self, locked: bool) -> Three {
         let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         for (from, to) in self.dirs.iter().zip(&dirs) {
@@ -2010,21 +2024,25 @@ impl Three {
                 std::fs::copy(&f, to).unwrap();
             }
         }
-        let v = (0..3).map(|i| {
-            let mut v = Vault::open(dirs[i].path()).unwrap();
-            if locked {
-                v.unlock(PW).unwrap();
-            }
-            v
-        });
-        Three {
+        let v = (0..3).map(|i| Vault::open(dirs[i].path()).unwrap());
+        let mut t = Three {
             v: v.collect(),
             folder: FolderStore::new(dirs[3].path()),
             key: Key(self.key.0),
             id: self.id.clone(),
+            lock: self.lock.clone(),
             phone_sent: self.phone_sent,
             dirs,
+        };
+        for i in 0..if locked { 3 } else { 0 } {
+            t.unlock(i);
         }
+        t
+    }
+    fn unlock(&mut self, i: usize) {
+        self.v[i]
+            .unlock_with_key(&self.lock.0, self.lock.1)
+            .unwrap();
     }
     fn phone_files(&self) -> usize {
         sync_state(self.data(PHONE)).seq as usize
@@ -2076,6 +2094,35 @@ impl Three {
             reads: Mutex::default(),
             left: Mutex::new(usize::MAX),
         }
+    }
+    /// The folder with everything in it, `first`'s files read before the others'.
+    fn reading(&self, first: usize) -> Late {
+        let mut late = self.without_pad();
+        late.hidden.get_mut().unwrap().clear();
+        late.first = device_id(self.data(first));
+        late
+    }
+    /// The note is in the phone's list and search as a plain one with this text, and no sealed
+    /// copy of it is left there.
+    fn plain_on_phone(&mut self, body: &str, case: &str) {
+        let v = &self.v[PHONE];
+        let found = |l: Vec<NoteSummary>| -> Vec<_> {
+            (l.into_iter().map(|s| (s.meta.title, s.meta.locked))).collect()
+        };
+        let plans = [("Plans".to_string(), false)];
+        assert_eq!(
+            found(v.list_notes(&NoteFilter::default()).unwrap()),
+            plans,
+            "{case}: the list"
+        );
+        assert_eq!(
+            found(v.search("zanzibar").unwrap()),
+            plans,
+            "{case}: search"
+        );
+        assert_eq!(self.body(PHONE), body, "{case}");
+        let sealed = format!("notes/{}.locked", self.id);
+        assert!(!self.data(PHONE).join(sealed).exists(), "{case}");
     }
     /// Everything the iPad and the Mac did is on the phone, and it has nothing to send for it.
     fn phone_has_all(&mut self, case: &str) {
@@ -2612,4 +2659,196 @@ fn a_move_brings_what_only_the_other_device_received() {
         t.v[i].sync(&to, &t.key, "device").unwrap();
     }
     assert_eq!(t.body(PHONE), "pad x");
+}
+
+/// The Mac's Remove Lock builds on a change of the iPad, which the phone reads second: the
+/// note's text comes while its lock is still there.
+#[test]
+fn a_note_stays_when_its_removed_lock_is_read_too_early() {
+    let base = Three::with_text(true);
+    for first in [MAC, PAD] {
+        for (key_held, edit) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("first: {first}, key held: {key_held}, edited: {edit}");
+            let mut t = base.copy(true);
+            if edit {
+                t.edit(PAD, "pad ");
+            } else {
+                t.v[PAD].create_notebook("from iPad", None).unwrap();
+            }
+            t.sync(PAD);
+            t.sync(MAC);
+            let id = t.id.clone();
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.sync(MAC);
+            if !key_held {
+                t.v[PHONE].lock_now().unwrap();
+            }
+            let folder = t.reading(first);
+            t.v[PHONE].sync(&folder, &t.key, "phone").unwrap();
+            let body = if edit { "pad zanzibar x" } else { "zanzibar x" };
+            t.plain_on_phone(body, &case);
+            t.reopen(PHONE);
+            t.plain_on_phone(body, &format!("{case}, after a restart"));
+            t.all();
+            t.edit(PHONE, "phone ");
+            t.all();
+            for i in [MAC, PAD, PHONE] {
+                assert_eq!(t.body(i), format!("phone {body}"), "{case}");
+            }
+            // What came sealed waits for its key, and then has nothing new.
+            t.unlock(PHONE);
+            assert!(
+                all_files(&t.data(PHONE).join("pending")).is_empty(),
+                "{case}"
+            );
+            t.plain_on_phone(&format!("phone {body}"), &case);
+        }
+    }
+}
+
+/// The iPad, offline, types in a note and locks it, while the Mac locks and unlocks the same
+/// note after a change of the phone. Which of the two has the last word is Loro's to say, but
+/// they all say the same, and what was typed is there.
+#[test]
+fn typing_in_a_note_locked_on_two_devices_survives_one_removal() {
+    let mut plain = vec![];
+    let base = Three::with_text(false);
+    for first in [MAC, PHONE] {
+        for busy in [MAC, PAD] {
+            let case = format!("first: {first}, last word: {busy}");
+            let mut t = base.copy(true);
+            let id = t.id.clone();
+            t.v[PHONE].create_notebook("from phone", None).unwrap();
+            t.sync(PHONE);
+            t.sync(MAC);
+            for i in 0..8 {
+                let name = format!("{busy} {i}");
+                t.v[busy].create_notebook(&name, None).unwrap();
+            }
+            t.v[MAC].lock_note(&id).unwrap();
+            t.sync(MAC);
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.sync(MAC);
+            t.edit(PAD, "pad ");
+            t.v[PAD].lock_note(&id).unwrap();
+            let folder = t.reading(first);
+            t.v[PAD].sync(&folder, &t.key, "iPad").unwrap();
+            t.reopen(PAD);
+            t.unlock(PAD);
+            t.all();
+            for i in [MAC, PAD, PHONE] {
+                assert_eq!(t.body(i), "pad zanzibar x", "{case}, on {i}");
+            }
+            let locked: Vec<bool> = (t.v.iter_mut())
+                .map(|v| v.note(&id).unwrap().0.locked)
+                .collect();
+            assert!(locked.iter().all(|l| *l == locked[0]), "{case}: {locked:?}");
+            if !locked[0] {
+                t.plain_on_phone("pad zanzibar x", &case);
+            }
+            plain.push(!locked[0]);
+        }
+    }
+    assert!(plain.contains(&true), "{plain:?}");
+}
+
+/// Nothing on the phone can be read without the lock key: no file, no search, no note.
+fn locked_on_phone(t: &mut Three, case: &str) {
+    let id = t.id.clone();
+    t.v[PHONE].lock_now().unwrap();
+    assert!(t.v[PHONE].note(&id).is_err(), "{case}");
+    assert!(t.v[PHONE].search("zanzibar").unwrap().is_empty(), "{case}");
+    let all = t.v[PHONE].list_notes(&NoteFilter::default()).unwrap();
+    assert!(all.iter().all(|s| s.meta.locked), "{case}: {all:?}");
+    for f in all_files(t.data(PHONE)) {
+        assert!(!holds(&f, b"zanzibar"), "{case}: {f:?}");
+    }
+    let plain = format!("notes/{id}.loro");
+    assert!(!t.data(PHONE).join(plain).exists(), "{case}");
+}
+
+/// The removal still waits for the iPad's change, or the Mac locked the note again: it is
+/// locked, whatever came of it meanwhile.
+#[test]
+fn a_removed_lock_opens_nothing_that_is_locked() {
+    let base = Three::with_text(true);
+    for key_held in [true, false] {
+        for again in ["not yet", "in a later round", "in the same round"] {
+            let case = format!("key held: {key_held}, locked again: {again}");
+            let mut t = base.copy(true);
+            t.v[PAD].create_notebook("from iPad", None).unwrap();
+            t.sync(PAD);
+            t.sync(MAC);
+            let id = t.id.clone();
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.sync(MAC);
+            if !key_held {
+                t.v[PHONE].lock_now().unwrap();
+            }
+            let late = t.without_pad();
+            t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+            if again == "not yet" {
+                locked_on_phone(&mut t, &case);
+                t.reopen(PHONE);
+                locked_on_phone(&mut t, &case);
+                t.sync(PHONE);
+                if !key_held {
+                    t.plain_on_phone("zanzibar x", &case);
+                }
+                t.unlock(PHONE);
+                t.plain_on_phone("zanzibar x", &case);
+                continue;
+            }
+            if again == "in a later round" {
+                t.sync(PHONE);
+                t.plain_on_phone("zanzibar x", &case);
+            }
+            t.edit(MAC, "zanzibar again ");
+            t.v[MAC].lock_note(&id).unwrap();
+            t.sync(MAC);
+            t.sync(PHONE);
+            locked_on_phone(&mut t, &case);
+            t.reopen(PHONE);
+            t.sync(PHONE);
+            locked_on_phone(&mut t, &case);
+            t.unlock(PHONE);
+            assert_eq!(t.body(PHONE), "zanzibar again zanzibar x", "{case}");
+            t.sync(PHONE);
+            locked_on_phone(&mut t, &case);
+        }
+    }
+}
+
+/// An earlier build left the note as a sealed file nothing reads. The phone has typing in it
+/// that no other device got.
+#[test]
+fn a_note_an_earlier_build_hid_comes_back() {
+    let base = Three::with_text(true);
+    for how in ["round with the key", "unlock after a round", "a snapshot"] {
+        let mut t = base.copy(true);
+        let id = t.id.clone();
+        let sealed = t.data(PHONE).join(format!("notes/{id}.locked"));
+        let hidden = std::fs::read(&sealed).unwrap();
+        t.v[MAC].remove_lock(&id).unwrap();
+        t.all();
+        t.v.pop(); // closed
+        std::fs::remove_file(t.data(PHONE).join(format!("notes/{id}.loro"))).unwrap();
+        std::fs::write(&sealed, hidden).unwrap();
+        t.v.push(Vault::open(t.data(PHONE)).unwrap());
+        assert!(titles(&t.v[PHONE]).is_empty(), "{how}");
+        match how {
+            "round with the key" => t.unlock(PHONE),
+            "unlock after a round" => {
+                t.sync(PHONE);
+                t.unlock(PHONE);
+            }
+            _ => t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap(),
+        }
+        if how != "unlock after a round" {
+            t.sync(PHONE);
+        }
+        t.plain_on_phone("zanzibar x", how);
+        t.reopen(PHONE);
+        t.plain_on_phone("zanzibar x", how);
+    }
 }
