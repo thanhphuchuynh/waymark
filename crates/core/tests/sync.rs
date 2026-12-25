@@ -3353,15 +3353,9 @@ impl Books {
         Books { t, work, diary }
     }
 }
-/// Every order for three devices to sync in.
-const ORDERS: [[usize; 3]; 6] = [
-    [MAC, PAD, PHONE],
-    [MAC, PHONE, PAD],
-    [PAD, MAC, PHONE],
-    [PAD, PHONE, MAC],
-    [PHONE, MAC, PAD],
-    [PHONE, PAD, MAC],
-];
+/// Orders for three devices to sync in: each is first, second and last once. All six are slow, and
+/// the random test has others.
+const ORDERS: [[usize; 3]; 3] = [[MAC, PAD, PHONE], [PAD, PHONE, MAC], [PHONE, MAC, PAD]];
 impl Three {
     fn move_to(&mut self, i: usize, book: &str) {
         let to = MetaPatch {
@@ -3592,58 +3586,63 @@ fn a_change_beside_a_lock_needs_no_certain_device() {
 /// Both devices move the note, one of them to a Personal notebook. A plain place never wins,
 /// whoever was later, until someone who sees the note there moves it out.
 #[test]
-fn a_race_never_takes_a_note_out_of_personal() {
-    for locked in [true, false] {
-        let base = Books::new(locked);
-        // The phone reads one side, then the other. More orders are slow, and the same to the rule.
-        for order in [[MAC, PHONE, PAD], [PAD, PHONE, MAC]] {
-            for (pad, mac) in [(&base.diary, &base.work), (&base.work, &base.diary)] {
-                // The Mac moves it before its Lock or Remove Lock, after, or between both.
-                for how in ["before", "after", "between"] {
-                    for pad_first in [true, false] {
-                        let case = format!(
-                            "locked before: {locked}, {order:?}, the Mac moves it {how}, \
-                             to Personal: {}, the iPad first: {pad_first}",
-                            mac == &base.diary
-                        );
-                        let mut t = base.t.copy(true);
-                        let id = t.id.clone();
-                        if pad_first {
-                            t.move_to(PAD, pad);
-                        }
-                        if how == "before" {
-                            t.move_to(MAC, mac);
-                        }
-                        let turn = |t: &mut Three, lock: bool| match lock {
-                            true => t.v[MAC].lock_note(&id).unwrap(),
-                            false => t.v[MAC].remove_lock(&id).unwrap(),
-                        };
-                        turn(&mut t, !locked);
-                        if how != "before" {
-                            t.move_to(MAC, mac);
-                        }
-                        if how == "between" {
-                            turn(&mut t, locked);
-                        }
-                        if !pad_first {
-                            t.move_to(PAD, pad);
-                        }
-                        for i in order {
-                            t.sync(i);
-                        }
-                        let m = t.settled(&case);
-                        assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
-                        if pad_first {
-                            continue; // moved out once is enough
-                        }
-                        t.move_to(PHONE, &base.work);
-                        let m = t.settled(&case);
-                        assert_eq!(
-                            m.notebook_id.as_ref(),
-                            Some(&base.work),
-                            "{case}: moved out"
-                        );
+fn a_race_beside_remove_lock_never_takes_a_note_out_of_personal() {
+    race_to_personal(true);
+}
+#[test]
+fn a_race_beside_a_lock_never_takes_a_note_out_of_personal() {
+    race_to_personal(false);
+}
+fn race_to_personal(locked: bool) {
+    let base = Books::new(locked);
+    // The phone reads one side, then the other. More orders are slow, and the same to the rule.
+    for order in [[MAC, PHONE, PAD], [PAD, PHONE, MAC]] {
+        for (pad, mac) in [(&base.diary, &base.work), (&base.work, &base.diary)] {
+            // The Mac moves it before its Lock or Remove Lock, after, or between both.
+            for how in ["before", "after", "between"] {
+                for pad_first in [true, false] {
+                    let case = format!(
+                        "locked before: {locked}, {order:?}, the Mac moves it {how}, \
+                         to Personal: {}, the iPad first: {pad_first}",
+                        mac == &base.diary
+                    );
+                    let mut t = base.t.copy(true);
+                    let id = t.id.clone();
+                    if pad_first {
+                        t.move_to(PAD, pad);
                     }
+                    if how == "before" {
+                        t.move_to(MAC, mac);
+                    }
+                    let turn = |t: &mut Three, lock: bool| match lock {
+                        true => t.v[MAC].lock_note(&id).unwrap(),
+                        false => t.v[MAC].remove_lock(&id).unwrap(),
+                    };
+                    turn(&mut t, !locked);
+                    if how != "before" {
+                        t.move_to(MAC, mac);
+                    }
+                    if how == "between" {
+                        turn(&mut t, locked);
+                    }
+                    if !pad_first {
+                        t.move_to(PAD, pad);
+                    }
+                    for i in order {
+                        t.sync(i);
+                    }
+                    let m = t.settled(&case);
+                    assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
+                    if pad_first {
+                        continue; // moved out once is enough
+                    }
+                    t.move_to(PHONE, &base.work);
+                    let m = t.settled(&case);
+                    assert_eq!(
+                        m.notebook_id.as_ref(),
+                        Some(&base.work),
+                        "{case}: moved out"
+                    );
                 }
             }
         }
