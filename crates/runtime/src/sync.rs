@@ -606,8 +606,14 @@ impl Runtime {
     }
 
     /// Removes another device's files from the sync folder, once what is in them is safe here
-    /// and in a snapshot there. If that fails, they stay.
+    /// and in a snapshot there. If that fails, they stay. The error can also say that the device
+    /// is gone, with files that couldn't be read.
     pub fn sync_forget_device(&self, id: &str) -> Res<()> {
+        gone_unread(self.forget_device(id)?)
+    }
+
+    /// Returns how many of its files were not read.
+    fn forget_device(&self, id: &str) -> Res<usize> {
         let active = self.sync.active.lock().unwrap();
         let a = active.as_ref().ok_or("sync is not set up")?;
         let done = self
@@ -617,6 +623,16 @@ impl Runtime {
         drop(active);
         self.listener.notes_changed(); // even if it failed: it may have read something new
         done
+    }
+}
+
+/// What the person has to hear after a device was removed, if anything.
+fn gone_unread(files: usize) -> Res<()> {
+    match files {
+        0 => Ok(()),
+        n => Err(format!(
+            "The device is removed. {n} of its file(s) could not be read, so changes only in them are lost."
+        )),
     }
 }
 
@@ -962,9 +978,9 @@ impl Runtime {
     pub fn server_revoke_device(&self, id: &str) -> Res<()> {
         let s = self.signed_in()?;
         match self.sync.store(&s.url, &s.token).sign_out_device(id) {
-            Ok(()) => self.sync_forget_device(id).map_err(|e| {
+            Ok(()) => gone_unread(self.forget_device(id).map_err(|e| {
                 format!("The device is signed out. Its files stay on the server for now: {e}")
-            }),
+            })?),
             // An older server signs a device out only together with deleting its files.
             Err(StoreError::NotFound) => self.sync_forget_device(id),
             Err(e) => Err(err(e)),

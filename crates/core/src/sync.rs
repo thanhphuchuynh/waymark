@@ -153,6 +153,10 @@ pub struct SyncState {
     /// The store is another one than before: the next round reads every snapshot there.
     #[serde(default)]
     pub read_snapshots: bool,
+    /// Own numbers kept for the snapshot that is due: they have no file, and others stop there
+    /// until they find it (see `fill_gaps`).
+    #[serde(default)]
+    pub gaps: BTreeSet<u64>,
 }
 
 impl SyncState {
@@ -244,20 +248,36 @@ impl Vault {
     /// Removes another device's files from the store (it re-joins from snapshots if it ever
     /// syncs again). First they are read and a snapshot is written: what is in them stays, for
     /// devices that haven't read them and for new ones. If that fails, nothing is removed.
+    /// Returns how many of its files were not read: a damaged or half delivered one, and those
+    /// after it. They go too, as they may never get better.
     pub fn forget_device(
         &mut self,
         store: &dyn SyncStore,
         key: &Key,
         device_name: &str,
         id: &str,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
         if id == me || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(Error::Invalid("not a device you can forget".into()));
         }
-        // Its images aren't among its files: they come with a later round.
-        let _ = self.sync_round(store, key, device_name)?;
-        self.write_snapshot_now(store, key)?;
+        let mut unread = vec![];
+        loop {
+            // Its images aren't among its files: they come with a later round.
+            let _ = self.sync_round(store, key, device_name)?;
+            self.write_snapshot_now(store, key)?;
+            // Once more: a device still in use may have written something meanwhile.
+            let read = self.own_sync_state()?.read_upto.get(id).copied();
+            let mut left = store.list(&format!("devices/{id}"))?;
+            left.retain(|n| {
+                (n.trim_end_matches(".bin").parse::<u64>()).is_ok_and(|n| n > read.unwrap_or(0))
+            });
+            left.sort();
+            if left == unread {
+                break;
+            }
+            unread = left;
+        }
         // What waits here for another device's change is in no snapshot, and soon in no file:
         // it goes out from here once it lands.
         let mut state = self.own_sync_state()?;
@@ -269,7 +289,8 @@ impl Vault {
             state.exported.remove("workspace");
         }
         self.store.write_sync_state(&state)?;
-        Ok(store.remove_device(id)?)
+        store.remove_device(id)?;
+        Ok(unread.len())
     }
 }
 
@@ -391,6 +412,7 @@ impl Vault {
         self.snapshots_read.clear(); // those were another folder's
         if let Some(mut state) = self.store.read_sync_state()? {
             state.seq += 1;
+            state.gaps = BTreeSet::from([state.seq]); // older ones were the other folder's
             state.snapshot_due = true;
             state.read_snapshots = true;
             self.store.write_sync_state(&state)?;
@@ -437,12 +459,30 @@ impl Vault {
         self.flush()?;
         let mut state = self.own_sync_state()?;
         self.skip_landed_files(store, &mut state)?;
+        let due = state.snapshot_due;
         state.seq += 1;
+        state.gaps.insert(state.seq);
         state.snapshot_due = true; // cut off here, the next round writes it: a gap stops others
         self.store.write_sync_state(&state)?;
-        self.write_snapshot(store, key, &state.device_id, &state)?;
-        state.snapshot_due = false;
-        self.store.write_sync_state(&state)
+        let written = self.write_snapshot(store, key, &mut state);
+        // The caller hears of it. The rounds go on without one, unless they need it anyway.
+        if written.is_err() && !due && self.fill_gaps(store, key, &mut state).is_ok() {
+            state.snapshot_due = false;
+            self.store.write_sync_state(&state)?;
+        }
+        written
+    }
+
+    /// Writes an empty change file under each number kept for a snapshot the store didn't take
+    /// (no room for a big file), so that others read on. Nothing else ever gets that number: the
+    /// snapshot may be there after all, its reply lost, and who read it skips the number.
+    fn fill_gaps(&self, store: &dyn SyncStore, key: &Key, state: &mut SyncState) -> Result<()> {
+        while let Some(n) = state.gaps.first().copied() {
+            let rel = format!("devices/{}/{}", state.device_id, file_name(n));
+            store.write(&rel, &seal(key, rel.as_bytes(), &encode(&[])))?;
+            state.gaps.remove(&n);
+        }
+        Ok(())
     }
 
     /// One sync round against `store`: send local changes, import other devices' files,
@@ -622,9 +662,19 @@ impl Vault {
 
         // A lock asks for one at once, so the plain copy leaves the folder with the pruning.
         if state.snapshot_due || (report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY)) {
-            self.write_snapshot(store, key, &me, &state)?;
-            state.snapshot_due = false;
-            self.store.write_sync_state(&state)?;
+            let written = self.write_snapshot(store, key, &mut state);
+            // Others stop at a gap before what was sent since. Filled, it no longer makes them
+            // look for the snapshot, so that gets another number.
+            if written.is_err()
+                && state.gaps.first().is_some_and(|n| *n < state.seq)
+                && self.fill_gaps(store, key, &mut state).is_ok()
+            {
+                self.skip_landed_files(store, &mut state)?;
+                state.seq += 1;
+                state.gaps.insert(state.seq);
+                self.store.write_sync_state(&state)?;
+            }
+            written?;
         }
         self.prune(store, key, &me)?;
 
@@ -704,9 +754,9 @@ impl Vault {
         &mut self,
         store: &dyn SyncStore,
         key: &Key,
-        me: &str,
-        state: &SyncState,
+        state: &mut SyncState,
     ) -> Result<()> {
+        let me = state.device_id.as_str();
         let mut covered = state.read_upto.clone();
         for (dev, first) in &state.waiting_from {
             covered.insert(dev.clone(), first - 1); // what waits isn't in the documents below
@@ -727,10 +777,15 @@ impl Vault {
             }
         }
         // Locked notes as they are here, sealed: no key needed. Plain pending entries go as
-        // plain ones, which the snapshot's seal covers.
-        for id in &locked {
+        // plain ones, which the snapshot's seal covers. A plain note's sealed ones go too: typing
+        // sealed under a lock that is gone may be nowhere else. (Its plain ones wait for another
+        // device's change: see `waiting_from`.)
+        let mut ids = self.store.pending_ids()?;
+        ids.retain(|id| !locked.contains(id));
+        for id in locked.iter().chain(&ids) {
+            let is_locked = locked.contains(id);
             let lnote = format!("lnote:{id}");
-            if let Some(sealed) = self.store.read_locked(id)? {
+            if is_locked && let Some(sealed) = self.store.read_locked(id)? {
                 entries.push(lgen_entry(id, self.workspace.locked_gen(id)));
                 entries.push((lnote.clone(), sealed));
             }
@@ -740,6 +795,7 @@ impl Vault {
                         entries.push(lgen_entry(id, pending_gen(&path)));
                         entries.push((lnote.clone(), bytes));
                     }
+                    PendingKind::Plain if !is_locked => {}
                     PendingKind::Plain => {
                         if let Ok(u) = open(key, &pending_aad(id), &bytes) {
                             entries.push((format!("note:{id}"), u));
@@ -759,7 +815,9 @@ impl Vault {
         {
             store.remove(&format!("snapshots/{old}"))?;
         }
-        Ok(())
+        state.gaps.clear();
+        state.snapshot_due = false;
+        self.store.write_sync_state(state)
     }
 
     /// Imports every readable snapshot not read yet; raises `read_upto` to what they cover.

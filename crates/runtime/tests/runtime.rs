@@ -504,6 +504,33 @@ fn forgetting_a_device_in_a_folder_keeps_its_last_notes() {
     assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
 }
 
+/// C's last file came only in part. C goes all the same, and the person hears what that costs.
+#[test]
+fn forgetting_a_device_says_what_could_not_be_read() {
+    let dirs: [_; 3] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, c, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let (rc, _) = open(c.as_ref());
+    rc.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rc, &id, "From C");
+    rc.sync_now().unwrap();
+    let idc = rc.vault().lock().unwrap().sync_device_id().unwrap();
+    let files = std::fs::read_dir(dirs[2].path().join("devices").join(&idc)).unwrap();
+    let last = (files.flatten().map(|f| f.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "bin"))
+        .max()
+        .unwrap();
+    let bytes = std::fs::read(&last).unwrap();
+    std::fs::write(&last, &bytes[..bytes.len() / 2]).unwrap();
+    assert_eq!(
+        ra.sync_forget_device(&idc).unwrap_err(),
+        "The device is removed. 1 of its file(s) could not be read, so changes only in them are lost."
+    );
+    assert_eq!(ra.sync_devices().unwrap().len(), 1);
+    ra.sync_now().unwrap();
+    assert_eq!(ra.sync_status().error, None);
+}
+
 /// Runs `f` with `dirs` read-only.
 #[cfg(unix)]
 fn read_only<T>(dirs: &[&Path], f: impl FnOnce() -> T) -> T {

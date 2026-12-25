@@ -2109,6 +2109,8 @@ impl Three {
             ),
             reads: Mutex::default(),
             left: Mutex::new(usize::MAX),
+            full: AtomicBool::new(false),
+            on_snapshot: AtomicBool::new(false),
         }
     }
     /// The folder with everything in it, `first`'s files read before the others'.
@@ -2179,6 +2181,10 @@ struct Late {
     hidden: Mutex<Vec<String>>,
     reads: Mutex<Vec<String>>,
     left: Mutex<usize>,
+    /// Small files still fit, a snapshot doesn't: a server close to its limit.
+    full: AtomicBool,
+    /// What is `hidden` comes while a snapshot is written.
+    on_snapshot: AtomicBool,
 }
 impl Late {
     fn call(&self) -> Result<(), StoreError> {
@@ -2199,6 +2205,14 @@ impl Late {
 impl SyncStore for Late {
     fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
         self.call()?;
+        if rel.starts_with("snapshots/") {
+            if self.full.load(Relaxed) {
+                return Err(StoreError::Other("out of space".into()));
+            }
+            if self.on_snapshot.swap(false, Relaxed) {
+                self.hidden.lock().unwrap().clear();
+            }
+        }
         self.inner.write(rel, bytes)
     }
     fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
@@ -2691,7 +2705,7 @@ fn a_move_brings_what_only_the_other_device_received() {
 }
 
 /// The Mac forgets the iPad.
-fn forget_pad(t: &mut Three, folder: &dyn SyncStore) -> waymark_core::Result<()> {
+fn forget_pad(t: &mut Three, folder: &dyn SyncStore) -> waymark_core::Result<usize> {
     let pad = device_id(t.data(PAD));
     t.v[MAC].forget_device(folder, &t.key, "Mac", &pad)
 }
@@ -2789,6 +2803,153 @@ fn forgetting_a_device_that_is_cut_off_removes_nothing_too_early() {
             break;
         }
     }
+}
+
+/// The iPad typed in a locked note after the Mac removed its lock, and didn't know. The Mac has
+/// that text sealed only, beside its plain note, and its lock key isn't held.
+#[test]
+fn forgetting_a_device_keeps_what_it_typed_under_a_removed_lock() {
+    let base = Three::with_text(true);
+    for restart in [false, true] {
+        let mut t = base.copy(true);
+        let id = t.id.clone();
+        t.v[MAC].remove_lock(&id).unwrap();
+        t.sync(MAC);
+        t.edit(PAD, "pad ");
+        t.sync(PAD);
+        t.v[MAC].lock_now().unwrap();
+        let folder = FolderStore::new(t.folder.root());
+        assert_eq!(forget_pad(&mut t, &folder).unwrap(), 0);
+        if restart {
+            t.reopen(PHONE);
+            t.sync(PHONE); // its lock key comes later
+            assert_eq!(t.body(PHONE), "zanzibar x");
+            t.unlock(PHONE);
+        }
+        t.sync(PHONE);
+        t.plain_on_phone("pad zanzibar x", &format!("restart: {restart}"));
+        for i in [PHONE, MAC] {
+            t.sync(i);
+        }
+        assert_eq!(t.body(MAC), "pad zanzibar x", "restart: {restart}");
+    }
+}
+
+/// The Mac's snapshot doesn't fit, by itself or after the app was cut off at any point before.
+/// What it writes afterwards reaches the phone, and only a snapshot that is still asked for
+/// makes its rounds fail.
+#[test]
+fn a_refused_snapshot_holds_nothing_back() {
+    let base = Three::with_text(false);
+    for how in ["a snapshot", "forgetting", "a new folder"] {
+        for cut in [None, Some(0), Some(3), Some(6), Some(9), Some(12), Some(15)] {
+            let case = format!("{how}, cut off: {cut:?}");
+            let mut t = base.copy(false);
+            let mut late = t.reading(MAC);
+            late.full = AtomicBool::new(true);
+            if let Some(n) = cut {
+                *late.left.lock().unwrap() = n;
+            }
+            let refused = match how {
+                "a snapshot" => t.v[MAC].write_snapshot_now(&late, &t.key),
+                "forgetting" => forget_pad(&mut t, &late).map(drop),
+                _ => {
+                    t.v[MAC].enter_sync_folder().unwrap();
+                    t.v[MAC].sync(&late, &t.key, "Mac").map(drop)
+                }
+            };
+            assert!(refused.is_err(), "{case}");
+            *late.left.lock().unwrap() = usize::MAX;
+            t.reopen(MAC);
+            for (n, text) in ["one ", "two ", "three "].into_iter().enumerate() {
+                t.edit(MAC, text);
+                let round = t.v[MAC].sync(&late, &t.key, "Mac");
+                if cut.is_none() {
+                    // A new folder still needs its snapshot.
+                    assert_eq!(round.is_err(), how == "a new folder", "{case}: {round:?}");
+                }
+                t.sync(PHONE);
+                let body = [
+                    "one zanzibar x",
+                    "two one zanzibar x",
+                    "three two one zanzibar x",
+                ];
+                assert_eq!(t.body(PHONE), body[n], "{case}");
+            }
+            late.full = AtomicBool::new(false);
+            t.edit(MAC, "four ");
+            t.v[MAC].sync(&late, &t.key, "Mac").unwrap();
+            t.sync(PHONE);
+            assert_eq!(t.body(PHONE), "four three two one zanzibar x", "{case}");
+        }
+    }
+}
+
+/// The Mac enters a folder where the phone is, with a note the phone never got: it came from the
+/// iPad through the folder before. The Mac's snapshot doesn't fit at first.
+#[test]
+fn a_snapshot_that_fits_later_is_still_read() {
+    let mut t = Three::with_text(false).copy(false);
+    let new = t.v[PAD].create_note(None).unwrap().id;
+    t.v[PAD].set_title(&new, "Lisbon").unwrap();
+    t.sync(PAD);
+    t.sync(MAC);
+    let place = tempfile::tempdir().unwrap();
+    let mut late = t.reading(MAC);
+    late.inner = FolderStore::new(place.path());
+    late.full = AtomicBool::new(true);
+    for i in [PHONE, MAC] {
+        t.v[i].enter_sync_folder().unwrap();
+    }
+    for text in ["one ", "two "] {
+        t.edit(MAC, text);
+        assert!(t.v[MAC].sync(&late, &t.key, "Mac").is_err());
+        t.v[PHONE].sync(&late.inner, &t.key, "phone").unwrap();
+    }
+    assert_eq!(t.body(PHONE), "two one zanzibar x");
+    let files = change_files(&late.inner);
+    for _ in 0..3 {
+        assert!(t.v[MAC].sync(&late, &t.key, "Mac").is_err());
+    }
+    assert_eq!(change_files(&late.inner), files, "nothing new, no new file");
+    late.full = AtomicBool::new(false);
+    t.v[MAC].sync(&late, &t.key, "Mac").unwrap();
+    t.v[PHONE].sync(&late.inner, &t.key, "phone").unwrap();
+    assert_eq!(titles(&t.v[PHONE]), ["Lisbon", "Plans"]);
+}
+
+/// The iPad's last file is damaged, or came only in part. The device goes, and the caller hears
+/// that not all of it was read.
+#[test]
+fn forgetting_a_device_tells_what_could_not_be_read() {
+    let mut t = Three::with_text(false).copy(false);
+    t.edit(PAD, "pad ");
+    t.sync(PAD);
+    let pad = device_id(t.data(PAD));
+    let last = sync_state(t.data(PAD)).seq;
+    let file = |n: u64| t.folder.root().join(format!("devices/{pad}/{n:012}.bin"));
+    let bytes = std::fs::read(file(last)).unwrap();
+    std::fs::write(file(last), &bytes[..bytes.len() / 2]).unwrap();
+    t.edit(PAD, "more ");
+    t.sync(PAD);
+    let folder = FolderStore::new(t.folder.root());
+    assert_eq!(forget_pad(&mut t, &folder).unwrap(), 2);
+    assert_eq!(t.folder.devices().unwrap().len(), 2);
+}
+
+/// The iPad is still in use: a file of it comes while the Mac writes the snapshot.
+#[test]
+fn forgetting_a_device_reads_what_it_wrote_meanwhile() {
+    let mut t = Three::with_text(false).copy(false);
+    t.edit(PAD, "pad ");
+    t.sync(PAD);
+    let late = t.without(PAD, MAC);
+    late.on_snapshot.store(true, Relaxed);
+    assert_eq!(forget_pad(&mut t, &late).unwrap(), 0);
+    assert_eq!(t.folder.devices().unwrap().len(), 2);
+    assert_eq!(t.body(MAC), "pad zanzibar x");
+    t.sync(PHONE);
+    assert_eq!(t.body(PHONE), "pad zanzibar x");
 }
 
 /// The Mac's Remove Lock builds on a change of the iPad, which the phone reads second: the
