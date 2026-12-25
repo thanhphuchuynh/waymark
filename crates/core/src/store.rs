@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::{Error, Result};
 
@@ -15,6 +16,9 @@ pub enum PendingKind {
 /// leaves either the old snapshot or the new one, never a truncated file.
 pub struct Store {
     root: PathBuf,
+    /// When this process last wrote the workspace (ms), so the export mirror notices a lock or
+    /// a Personal notebook, which change no note's `updated_at`.
+    workspace_written: AtomicI64,
 }
 
 fn check_id(id: &str) -> Result<()> {
@@ -51,6 +55,7 @@ impl Store {
         fs::create_dir_all(root.join("notes"))?;
         Ok(Store {
             root: root.to_path_buf(),
+            workspace_written: AtomicI64::new(0),
         })
     }
 
@@ -237,7 +242,14 @@ impl Store {
     }
 
     pub fn write_workspace(&self, snapshot: &[u8]) -> Result<()> {
-        write_atomic(&self.root.join("workspace.loro"), snapshot)
+        write_atomic(&self.root.join("workspace.loro"), snapshot)?;
+        self.workspace_written
+            .store(crate::now_ms(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) fn workspace_written(&self) -> i64 {
+        self.workspace_written.load(Ordering::Relaxed)
     }
 
     pub fn read_workspace(&self) -> Result<Option<Vec<u8>>> {

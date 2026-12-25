@@ -41,6 +41,7 @@ struct SetLockPasswordSheet: View {
             .toolbar { toolbar }
         }
         .interactiveDismissDisabled()
+        .modifier(PrivacyCover(library: library))   // a sheet is above the window's cover: the new key
         .task { problem = await library.lockSetUpProblem(); checking = false }
     }
 
@@ -158,6 +159,7 @@ struct UnlockSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Unlock", action: unlock).disabled(busy || secret.isEmpty) }
             }
         }
+        .modifier(PrivacyCover(library: library))
     }
 
     private func unlock() {
@@ -215,6 +217,7 @@ struct ChangeLockPasswordSheet: View {
                 }
             }
         }
+        .modifier(PrivacyCover(library: library))
     }
 }
 

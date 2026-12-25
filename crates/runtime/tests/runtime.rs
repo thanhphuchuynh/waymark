@@ -425,3 +425,61 @@ fn a_successful_lock_clears_a_stale_save_error() {
         assert_eq!(rt.save_error(), None);
     }
 }
+
+/// A note "Diary", exported to a mirror.
+fn mirrored_note(rt: &Runtime, notebook: Option<&str>, out: &Path) -> String {
+    let v = rt.vault();
+    let id = v.lock().unwrap().create_note(notebook).unwrap().id;
+    v.lock().unwrap().set_title(&id, "Diary").unwrap();
+    v.lock().unwrap().flush().unwrap();
+    rt.export_markdown(out, true).unwrap();
+    assert!(
+        walk(out)
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Diary"))
+    );
+    id
+}
+
+#[test]
+fn mirror_drops_a_note_once_it_is_locked() {
+    let (d, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (rt, _) = open(d.path());
+    let id = mirrored_note(&rt, None, out.path());
+    rt.set_up_lock("password1", None, None).unwrap();
+    rt.vault().lock().unwrap().lock_note(&id).unwrap();
+    std::thread::sleep(Duration::from_millis(10_100)); // the mirror's settle time
+    rt.export_tick(false);
+    assert!(
+        !walk(out.path())
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Diary")),
+        "the locked note's plain .md left the mirror"
+    );
+}
+
+#[test]
+fn mirror_drops_notes_once_their_notebook_is_personal() {
+    let (d, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (rt, _) = open(d.path());
+    let nb = rt
+        .vault()
+        .lock()
+        .unwrap()
+        .create_notebook("Home", None)
+        .unwrap();
+    mirrored_note(&rt, Some(&nb), out.path());
+    rt.vault()
+        .lock()
+        .unwrap()
+        .set_notebook_personal(&nb, true)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(10_100)); // the mirror's settle time
+    rt.export_tick(false);
+    assert!(
+        !walk(out.path())
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Diary")),
+        "the Personal notebook's notes left the mirror"
+    );
+}

@@ -465,6 +465,11 @@ impl Vault {
         self.index.last_update()
     }
 
+    /// When the workspace was last saved here (ms): locks, Personal and notebook changes.
+    pub fn workspace_saved(&self) -> i64 {
+        self.store.workspace_written()
+    }
+
     pub fn has_unsaved(&self) -> bool {
         !self.dirty.is_empty() || !self.held_sealed.is_empty()
     }

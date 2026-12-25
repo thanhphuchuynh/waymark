@@ -131,6 +131,34 @@ final class LockedNoteTests: XCTestCase {
         XCTAssertFalse(cover.exists)
     }
 
+    /// The lock recovery key is in a sheet, above the window's cover: the sheet has its own.
+    func testLeavingCoversTheRecoveryKeySheet() {
+        let app = launch()
+        app.buttons["New Note"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["title"].waitForExistence(timeout: 5))
+        more(app, "Lock Note")
+        XCTAssertTrue(app.staticTexts["Set Lock Password"].waitForExistence(timeout: 15))
+        app.secureTextFields["Password"].tap()
+        app.secureTextFields["Password"].typeText("correct horse")
+        app.secureTextFields["Verify"].tap()
+        app.secureTextFields["Verify"].typeText("correct horse")
+        app.buttons["Set"].tap()
+        XCTAssertTrue(app.staticTexts["Your lock recovery key"].waitForExistence(timeout: 30))
+        let cover = app.otherElements["privacy-cover"]
+        XCTAssertFalse(cover.exists)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
+        XCTAssertTrue(cover.waitForExistence(timeout: 5))
+        // The window's cover is listed too, under the sheet: the sheet's must be there as well.
+        let covers = app.otherElements.matching(identifier: "privacy-cover")
+        let two = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in covers.count >= 2 }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 5), .completed, "the sheet has its own cover")
+        XCTAssertFalse(app.staticTexts["Your lock recovery key"].isHittable)
+        screenshot(app, "recovery key covered")
+        XCUIDevice.shared.press(.home)   // closes Notification Center
+    }
+
     /// Running in the background (its save task) or already suspended.
     private func inBackground(_ app: XCUIApplication, within seconds: TimeInterval) -> Bool {
         let gone = NSPredicate { _, _ in [.runningBackground, .runningBackgroundSuspended].contains(app.state) }

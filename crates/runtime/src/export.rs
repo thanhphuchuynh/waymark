@@ -57,10 +57,11 @@ impl ExportCtl {
     /// Re-export the mirror when edits happened and have settled, or unconditionally (`now`).
     pub fn tick(&self, v: &mut Vault, now: bool) {
         let Some(folder) = self.mirror() else { return };
-        let edited = v.last_update().unwrap_or(0);
+        // ponytail: change detection by newest note timestamp or workspace save (a lock,
+        // Personal, notebooks), so a just-locked note's plain copy goes once things settle.
+        let changed = v.last_update().unwrap_or(0).max(v.workspace_saved());
         let mut at = self.exported_at.lock().unwrap_or_else(|p| p.into_inner());
-        // ponytail: change detection by newest note timestamp; a notebook rename alone waits for the next note edit (or quit).
-        if !now && (edited <= *at || now_ms() - edited < SETTLE_MS) {
+        if !now && (changed <= *at || now_ms() - changed < SETTLE_MS) {
             return;
         }
         match v.export_markdown(&folder) {

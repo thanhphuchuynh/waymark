@@ -294,6 +294,7 @@ fn a_record_this_version_cannot_read_blocks_set_up() {
     doc.commit();
     std::fs::write(&path, doc.export(loro::ExportMode::Snapshot).unwrap()).unwrap();
     let mut v = Vault::open(dir.path()).unwrap();
+    assert!(v.lock_status().set_up, "so the apps don't offer Set Up");
     assert!(matches!(
         v.set_up_lock(PW, None, None),
         Err(Error::Invalid(m)) if m == "a lock password is already set"

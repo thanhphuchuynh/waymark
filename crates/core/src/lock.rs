@@ -75,7 +75,7 @@ impl Vault {
             }
         }
         LockStatus {
-            set_up: !keys.is_empty(),
+            set_up: !keys.is_empty() || self.workspace.has_lock_keys(),
             unlocked: self.is_unlocked(),
             keys,
         }

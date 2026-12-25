@@ -76,6 +76,7 @@ export default function EditorPane(props: {
   let disposed = false
   const vimSlot = new Compartment()
   const [text, setText] = createSignal('')
+  const [locked, setLocked] = createSignal(false)
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
   const [vimOn, setVimOn] = createSignal(localStorage.getItem('waymark.vim') === '1')
   // Set only when a note loads, so a late save never overwrites what is being typed.
@@ -164,6 +165,7 @@ export default function EditorPane(props: {
     const p = saves.pending(id)
     if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
+    setLocked(!!n.meta.locked)
     setText(body)
     props.onSaved(n.meta)
     props.onBody(body)
@@ -277,7 +279,7 @@ export default function EditorPane(props: {
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
         <Show when={mode() === 'preview'}>
-          <Preview source={text()} onWikilink={props.onWikilink} />
+          <Preview source={text()} locked={locked()} onWikilink={props.onWikilink} />
         </Show>
       </div>
     </div>
