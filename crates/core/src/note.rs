@@ -694,9 +694,9 @@ impl MetaFields {
         let theirs = |k: &str| back.get(k).cloned().unwrap_or_else(|| from.now(k));
         let mut keys: Vec<&str> = META_KEYS.into();
         keys.extend(texts);
-        keys.retain(|k| {
-            *k != "updated_at" && theirs(k) != self.late(k).unwrap_or_else(|| self.now(k))
-        });
+        // Also one that is the same here: unseen, it would look like a late change once the person
+        // sets the field back.
+        keys.retain(|k| *k != "updated_at" && self.late(k) != Some(theirs(k)));
         let mut done: Vec<_> = from.done.keys().collect();
         done.retain(|k| self.done.get(k).is_none());
         if keys.is_empty() && done.is_empty() {
