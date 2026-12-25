@@ -117,7 +117,9 @@ private func shown(_ text: String, _ selection: NSRange) -> String {
             return outer || n < 2 ? "| \(joined) |" : joined
         }
         var lines = [row(columns, cells), row(columns, ["---", ":--", ":-:", "--:", "-"])]
-        for _ in 0..<Int.random(in: 0...4, using: &random) { lines.append(row(max(1, columns + Int.random(in: -2...2, using: &random)), cells)) }
+        for _ in 0..<Int.random(in: 0...4, using: &random) { lines.append(row(max(1, columns + Int.random(in: -2...2, using: &random)), cells)
+                + ["", "", " "].randomElement(using: &random)!)
+        }
         let head = ["", "text\n\n", "# t\n"].randomElement(using: &random)!
         let tail = ["", "\n", "\n\nafter", "\n# h"].randomElement(using: &random)!
         let text = (head + lines.joined(separator: "\n") + tail).replacingOccurrences(of: "\n", with: eol)

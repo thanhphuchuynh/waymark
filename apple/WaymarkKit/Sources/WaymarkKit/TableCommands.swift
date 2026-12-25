@@ -13,7 +13,7 @@ public func tableCommand(_ text: String, selection: NSRange, _ action: TableActi
     let n = t.table.aligns.count
     var lines = t.lines
     // Lines count as in the note: 0 is the header, 1 the delimiter row, the body starts at 2.
-    let row = t.row, column = max(0, min(t.column, t.cells(row).count - 1))
+    let row = t.row, column = max(0, t.column)
     /// A short row still has every column, and a long one its extra cells.
     func width(_ i: Int) -> Int { max(n, t.cells(i).count) }
     func go(_ i: Int, _ cell: Int) -> TextCommand? {
@@ -22,10 +22,8 @@ public func tableCommand(_ text: String, selection: NSRange, _ action: TableActi
         } else if cell >= t.cells(i).count {
             let missing = n - t.cells(i).count
             var line = lines[i]
-            if !hasTrailingPipe(line) {
-                while line.last?.isWhitespace == true { line.removeLast() }
-                line += " |"
-            }
+            while line.last?.isWhitespace == true { line.removeLast() }
+            if !hasTrailingPipe(line) { line += " |" }
             lines[i] = line + String(repeating: "  |", count: missing)
         }
         return t.command(lines, caretIn: i, cell: cell)
@@ -137,12 +135,16 @@ public func lineUp(_ text: String, tableAt offset: Int, keeping selection: NSRan
         let i = t.starts.lastIndex { $0 <= p } ?? 0
         let x = p - t.starts[i], old = t.lines[i] as NSString, line = lines[i] as NSString
         if t.lines[i] == lines[i] { return starts[i] + min(x, line.length) }
-        let pipes = pipes(old), cells = t.cells(i)
+        let pipes = pipes(old), cells = t.cells(i), filled = tableCells(line, NSRange(location: 0, length: line.length))
+        let c = max(0, cellIndex(old, x, columns: aligns.count))
+        // In a missing column: the cell that lining up has just written.
+        if c >= cells.count { return starts[i] + filled[c].location }
         if hasLeadingPipe(old), x <= pipes[0] { return starts[i] }
-        if hasTrailingPipe(t.lines[i]), x > pipes[pipes.count - 1] { return starts[i] + line.length }
-        guard !cells.isEmpty else { return starts[i] }
-        let c = max(0, min(cellIndex(old, x), cells.count - 1)), cell = tableCells(line, NSRange(location: 0, length: line.length))[c]
-        return starts[i] + cell.location + max(0, min(x - cells[c].location, cell.length))
+        if hasTrailingPipe(t.lines[i]), x > pipes[pipes.count - 1] {
+            // The end of the line, but in a short row that would be another column.
+            return starts[i] + (cells.count < aligns.count ? NSMaxRange(filled[c]) : line.length)
+        }
+        return starts[i] + filled[c].location + max(0, min(x - cells[c].location, filled[c].length))
     }
     let from = moved(selection.location)
     return TextCommand(edit.range, edit.insert, NSRange(location: from, length: moved(NSMaxRange(selection)) - from))
@@ -150,7 +152,11 @@ public func lineUp(_ text: String, tableAt offset: Int, keeping selection: NSRan
 
 /// 3×2: three columns, a header and two empty rows, below the caret's line or on it when it is blank.
 private func insertTable(_ text: String, _ selection: NSRange) -> TextCommand? {
-    guard TableLines(text, at: selection.location) == nil else { return nil }
+    let inTable = noteBlocks(text).contains {
+        if case .table = $0.kind { $0.range.location <= selection.location && selection.location <= NSMaxRange($0.range) }
+        else { false }
+    }
+    guard !inTable else { return nil }
     let s = text as NSString, eol = text.utf16.contains(13) ? "\r\n" : "\n"
     var start = 0, end = 0, contentsEnd = 0
     s.getLineStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: NSMaxRange(selection), length: 0))
@@ -174,12 +180,12 @@ private struct TableLines {
     let text: NSString, range: NSRange, table: Table, eol: String
     let lines: [String], starts: [Int]
     let row: Int      // the line of `offset`
-    let column: Int   // cells before `offset` in that line; past the last column in an extra cell
+    let column: Int   // cells before `offset` in that line; past the last column in an extra cell (see cellIndex)
 
     init?(_ text: String, at offset: Int) {
         let s = text as NSString
         for block in noteBlocks(text) where block.range.location <= offset && offset <= NSMaxRange(block.range) {
-            guard case .table(let t) = block.kind else { continue }
+            guard case .table(let t) = block.kind, !holdsSeparator(s, block.range) else { continue }
             let ranges = [t.header.line, t.delimiter] + t.body.map(\.line)
             self.text = s; range = block.range; table = t
             eol = s.substring(with: NSRange(location: NSMaxRange(t.header.line),
@@ -187,7 +193,7 @@ private struct TableLines {
             lines = ranges.map(s.substring(with:))
             starts = ranges.map(\.location)
             row = ranges.lastIndex { $0.location <= offset }!
-            column = cellIndex(lines[row] as NSString, offset - ranges[row].location)
+            column = cellIndex(lines[row] as NSString, offset - ranges[row].location, columns: t.aligns.count)
             return
         }
         return nil
@@ -225,10 +231,25 @@ private struct TableLines {
         guard hasTable(after as String, at: range.location) else { return nil }
         let line = new[row] as NSString
         let cells = tableCells(line, NSRange(location: 0, length: line.length))
-        let x = cells.isEmpty ? line.length : NSMaxRange(cells[min(cell, cells.count - 1)])
+        // A short row keeps the caret in its missing column if the space for that is there.
+        let missing = cell >= cells.count && cells.count < table.aligns.count
+            && hasTrailingPipe(new[row]) && new[row].last?.isWhitespace == true
+        let x = missing || cells.isEmpty ? line.length : NSMaxRange(cells[min(cell, cells.count - 1)])
         let caret = NSRange(location: lineStarts(after, from: range.location, count: row + 1)[row] + x, length: 0)
         return TextCommand(e?.range ?? NSRange(location: caret.location, length: 0), e?.insert ?? "", caret)
     }
+}
+
+/// Whether the table at `range` shares its lines with U+2028, U+2029 or U+0085. `noteBlocks` ends a line
+/// there and GFM doesn't, so rewriting such a table would break a row in two.
+private func holdsSeparator(_ s: NSString, _ range: NSRange) -> Bool {
+    let breaks = CharacterSet(charactersIn: "\n\r")
+    let before = s.rangeOfCharacter(from: breaks, options: .backwards, range: NSRange(location: 0, length: range.location))
+    let from = before.location == NSNotFound ? 0 : NSMaxRange(before)
+    let after = s.rangeOfCharacter(from: breaks, range: NSRange(location: NSMaxRange(range), length: s.length - NSMaxRange(range)))
+    let to = after.location == NSNotFound ? s.length : after.location
+    return s.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{2028}\u{2029}\u{85}"),
+                              range: NSRange(location: from, length: to - from)).location != NSNotFound
 }
 
 /// Whether a table starts at `location`. An edit must leave it there: a header cell like ":-:", once it has
@@ -267,12 +288,15 @@ private func hasTrailingPipe(_ line: String) -> Bool {
 }
 
 /// Which cell of a line the position `x` in it is in. -1 before a leading pipe.
-private func cellIndex(_ line: NSString, _ x: Int) -> Int {
+private func cellIndex(_ line: NSString, _ x: Int, columns: Int) -> Int {
     let before = pipes(line).filter { $0 < x }.count
     let column = before - (hasLeadingPipe(line) ? 1 : 0)
-    // Past a trailing pipe is still the last cell.
+    // Past a trailing pipe is still the last cell, except a space or more past it in a short row:
+    // that is the next, missing column.
     let count = tableCells(line, NSRange(location: 0, length: line.length)).count
-    return hasTrailingPipe(line as String) ? min(column, count - 1) : column
+    guard hasTrailingPipe(line as String) else { return column }
+    let missing = count < columns && x > (pipes(line).last ?? 0) + 1
+    return missing ? column : min(column, count - 1)
 }
 
 private func written(_ cells: [String]) -> String { "| " + cells.joined(separator: " | ") + " |" }
