@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import WaymarkKit
 
 extension NSAttributedString.Key {
@@ -66,7 +67,9 @@ struct Theme {
         case .done:
             return [.foregroundColor: NSColor.secondaryLabelColor, .strikethroughStyle: NSUnderlineStyle.single.rawValue]
         case .placeholder:
-            return [:]
+            return [.font: NSFont.monospacedSystemFont(ofSize: current.pointSize * 0.9, weight: .regular),
+                    .foregroundColor: NSColor(Color(light: 0x2550b8, dark: 0xa9c6ff)),
+                    .backgroundColor: NSColor(Color(light: 0xe3ecfc, dark: 0x2f3d55))]
         case .image, .audio:
             return [.foregroundColor: NSColor.tertiaryLabelColor,
                     .font: NSFont.systemFont(ofSize: fontSize * 0.8)]

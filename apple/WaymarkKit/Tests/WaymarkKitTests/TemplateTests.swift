@@ -313,3 +313,12 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     #expect(b.visibleNotes.map(\.meta.id) == [ids[2]])
     #expect(b.searches == 2)
 }
+
+@Test func templatesCaretStaysInTheTextAndBetweenCharacters() {
+    #expect(caretLocation(nil, in: "ab") == 2)
+    #expect(caretLocation(1, in: "ab") == 1)
+    #expect(caretLocation(9, in: "ab") == 2)          // the text shrank since
+    #expect(caretLocation(2, in: "a👍🏽b") == 1)        // inside a character of four units
+    #expect(caretLocation(5, in: "a👍🏽b") == 5)
+    #expect(caretLocation(0, in: "") == 0)
+}

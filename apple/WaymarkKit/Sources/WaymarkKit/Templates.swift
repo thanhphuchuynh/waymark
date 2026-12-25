@@ -75,3 +75,10 @@ extension Library {
         }
     }
 }
+
+/// `at` in the text as it is now: in bounds, and never inside a character of several units.
+public func caretLocation(_ at: Int?, in text: String) -> Int {
+    let s = text as NSString
+    guard let at, at < s.length else { return s.length }
+    return s.rangeOfComposedCharacterSequence(at: max(0, at)).location
+}

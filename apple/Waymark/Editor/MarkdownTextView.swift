@@ -50,6 +50,21 @@ final class MarkdownTextView: NSTextView {
 
     override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: 8) }
 
+    /// Takes the keyboard once it is in a window, and shows the cursor.
+    var takesFocus = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesFocus, window != nil else { return }
+        takesFocus = false
+        // After the list has had the click, and the text its width.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window else { return }
+            window.makeFirstResponder(self)
+            scrollRangeToVisible(selectedRange())
+        }
+    }
+
     /// The text column's width, nil for the whole window.
     var lineWidth: CGFloat? { didSet { if lineWidth != oldValue { needsLayout = true } } }
 
