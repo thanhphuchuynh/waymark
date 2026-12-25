@@ -13,18 +13,31 @@ import AppKit
     tv.setSelectedRange(c.selection)
 }
 
+/// A change that isn't typing, as an undo step of its own: ⌘Z takes back neither what was typed before with it, nor what
+/// is typed next.
+@MainActor public func undoStep(in tv: NSTextView, _ change: () -> Void) {
+    tv.breakUndoCoalescing()
+    // What changed since the last event (sync, an image, a word an input method put in) left its group open.
+    if let undo = tv.undoManager, undo.groupsByEvent, undo.groupingLevel == 1 {
+        undo.endUndoGrouping()
+        undo.beginUndoGrouping()
+    }
+    change()
+    tv.breakUndoCoalescing()
+    // Between two events AppKit closes this group only after the next one, which would be undone with it: an empty one goes
+    // first. Only in a running app: without its loop a posted event ends the process, and the package's tests with it.
+    if NSApp?.isRunning == true, let nothing = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                                                  windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+        NSApp.postEvent(nothing, atStart: true)
+    }
+}
+
 /// Runs a table command at the caret, as an undo step of its own. False: there is nothing to do here.
 @MainActor public func runTable(_ action: TableAction, in tv: NSTextView) -> Bool {
     // While an input method composes, nothing moves the caret or rewrites its line.
     guard tv.isEditable, !tv.hasMarkedText(), let c = tableCommand(tv.string, selection: tv.selectedRange(), action) else { return false }
-    tv.breakUndoCoalescing()
-    // A change made since the last event (sync, an image, a word an input method put in) left its group open.
-    if c.edits, let undo = tv.undoManager, undo.groupsByEvent, undo.groupingLevel == 1 {
-        undo.endUndoGrouping()
-        undo.beginUndoGrouping()
-    }
-    applyCommand(c, in: tv)
-    tv.breakUndoCoalescing()
+    // Moving is no step: what was undone can still be redone.
+    if c.edits { undoStep(in: tv) { applyCommand(c, in: tv) } } else { applyCommand(c, in: tv) }
     tv.scrollRangeToVisible(tv.selectedRange())
     return true
 }

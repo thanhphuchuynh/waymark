@@ -28,7 +28,7 @@ import Testing
     func textDidChange(_ n: Notification) { changes += 1 }
 
     /// The end of an event: its undo group closes.
-    func turn() { RunLoop.main.run(until: .now + 0.005) }
+    func turn() { AppLoop([]) }
     func type(_ s: String) { tv.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0)); turn() }
     func press(_ key: Selector) { tv.doCommand(by: key); turn() }
 }
@@ -85,6 +85,24 @@ private let table = "| a | b |\n|---|---|\n| 1 | 2 |"
     #expect(n.tv.string == there)
     n.undo.undo(); n.turn()
     #expect(n.tv.string == "| a | b |\n|---|---|\n| 1 | 2 |" && !n.undo.canUndo)
+}
+
+/// VoiceOver's press, sync, an agent, a picture: they come between two events, not in one.
+@MainActor @Test func whatIsTypedAfterAChangeBetweenTwoEventsIsAStepOfItsOwn() {
+    let changes: [(Note) -> Void] = [
+        { n in _ = runTable(.rowBelow, in: n.tv) },
+        { n in undoStep(in: n.tv) { applyCommand(TextCommand(NSRange(), "sync\n\n", n.tv.selectedRange()), in: n.tv) } },
+    ]
+    for change in changes {
+        let n = Note("| a | b |\n|---|---|\n| 1 | 2‸ |")
+        var seen: [String] = []
+        func see() { seen.append(n.tv.string) }
+        func type(_ s: String) -> (Bool, () -> Void) { (true, { n.tv.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0)) }) }
+        AppLoop([type("x"), (true, see), (false, { change(n) }), (false, see), type("w"), type("o"), (true, see),
+                  (true, { n.undo.undo() }), (true, see), (true, { n.undo.undo() }), (true, see), (true, { n.undo.undo() }), (true, see)])
+        #expect(seen.count == 6 && Set(seen).count == 4)
+        #expect(seen[3] == seen[1] && seen[4] == seen[0] && seen[5] == "| a | b |\n|---|---|\n| 1 | 2 |" && !n.undo.canUndo)
+    }
 }
 
 /// Tab or ↩ also ends what an input method composes: it puts in its word, then hands the key on.

@@ -24,7 +24,7 @@ import Testing
 
     /// The next turn of the main loop: the undo group closes, and what changed gets its look.
     func turn() {
-        RunLoop.main.run(until: .now + 0.005)
+        AppLoop([])
         if let r = edited.take() { style(restyleRange(old: last, new: tv.string, edited: r)) }
         last = tv.string
     }

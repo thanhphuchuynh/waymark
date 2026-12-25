@@ -236,7 +236,8 @@ final class MarkdownTextView: NSTextView {
             let lead = at > 0 && s.character(at: at - 1) != 10 ? "\n" : "", lines = refs.joined(separator: "\n")
             let text = behind == nil ? lead + lines + "\n" : EditorBlocks.gap + lines
             let r = NSRange(location: at, length: 0)
-            if shouldChangeText(in: r, replacementString: text) {
+            undoStep(in: self) {
+                guard shouldChangeText(in: r, replacementString: text) else { return }
                 textStorage?.replaceCharacters(in: r, with: text)
                 didChangeText()
                 setSelectedRange(NSRange(location: at + (text as NSString).length, length: 0))

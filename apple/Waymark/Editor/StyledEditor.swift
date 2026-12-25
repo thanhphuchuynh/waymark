@@ -290,17 +290,7 @@ struct StyledEditor: NSViewRepresentable {
         private func lineUp() {
             guard let tv, tv.isEditable, !tv.hasMarkedText(), !tv.isSelecting,
                   let c = blocks.lineUpAfterLeaving(tv.string, selection: tv.selectedRange()) else { return }
-            tv.breakUndoCoalescing()
-            // What was typed to leave the table is in the event's own group, which may still be open.
-            if let undo = tv.undoManager, undo.groupsByEvent, undo.groupingLevel == 1 {
-                undo.endUndoGrouping()
-                undo.beginUndoGrouping()
-            }
-            applyCommand(c, in: tv)
-            tv.breakUndoCoalescing()
-            // AppKit closes this group only after the next event, which would be undone with it: an empty one goes first.
-            if let nothing = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-                                                context: nil, subtype: 0, data1: 0, data2: 0) { NSApp.postEvent(nothing, atStart: true) }
+            undoStep(in: tv) { applyCommand(c, in: tv) }
         }
 
         /// For a point of the text view.
@@ -378,7 +368,8 @@ struct StyledEditor: NSViewRepresentable {
             guard tv.string == r.from, browser.acceptReload(r) else { browser.declineReload(r); return }
             guard let e = singleEdit(from: r.from, to: r.text) else { return }
             let range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
-            if tv.shouldChangeText(in: range, replacementString: e.insert) {
+            undoStep(in: tv) {
+                guard tv.shouldChangeText(in: range, replacementString: e.insert) else { return }
                 tv.textStorage?.replaceCharacters(in: range, with: e.insert)
                 tv.didChangeText()  // sends the same text back: no edit
             }
