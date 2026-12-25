@@ -13,9 +13,12 @@ public final class Library {
     public private(set) var allNotes: [NoteSummary] = []
     public private(set) var sync: SyncState?
     public private(set) var syncing = false
-    /// A new account's recovery key, until the user confirms they saved it. Kept here, not in
-    /// the Settings window, so closing the window mid-sign-in doesn't lose it.
+    /// The recovery key of a new account or sync folder, until the user confirms they saved it.
+    /// Kept here, not in the Settings window, so closing the window meanwhile doesn't lose it.
     public var pendingRecoveryKey: String?
+    private var recoveryKeyComing = false
+    /// A recovery key is on its way or not yet saved. It is shown only once: quitting would lose it.
+    public var recoveryKeyAtRisk: Bool { recoveryKeyComing || pendingRecoveryKey != nil }
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
@@ -318,7 +321,18 @@ public final class Library {
         return r
     }
 
+    /// Makes `folder` a new sync vault. The first round is the runtime's, once the key is here.
+    public func setUpSync(folder: String, passphrase: String) async throws {
+        recoveryKeyComing = true
+        defer { recoveryKeyComing = false }
+        pendingRecoveryKey = try await run { try $0.syncSetup(folder: folder, passphrase: passphrase) }
+        markStarted()
+        await refresh()
+    }
+
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
+        recoveryKeyComing = setupCode != nil
+        defer { recoveryKeyComing = false }
         if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
             pendingRecoveryKey = key
         }
