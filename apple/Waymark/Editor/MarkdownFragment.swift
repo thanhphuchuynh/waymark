@@ -14,9 +14,8 @@ final class MarkdownFragment: NSTextLayoutFragment {
             if let i = v as? NSImage { found = i; stop.pointee = true }
         }
         guard let img = found else { return nil }
-        let width = textLayoutManager?.textContainer?.size.width ?? 600
-        let size = Theme.fitted(img.size, width: max(40, width - 2 * (textLayoutManager?.textContainer?.lineFragmentPadding ?? 5)))
-        return (img, CGRect(x: 5, y: last.typographicBounds.maxY + 4, width: size.width, height: size.height))
+        let size = Theme.fitted(img.size, width: max(40, lineWidth - 2 * pad))
+        return (img, CGRect(x: left, y: last.typographicBounds.maxY + 4, width: size.width, height: size.height))
     }
 
     /// Where the image is drawn (the editor puts its Live Text view there).
@@ -26,8 +25,7 @@ final class MarkdownFragment: NSTextLayoutFragment {
     /// like an image, and under the image if there is one.
     var cardFrame: CGRect? {
         guard let last = textLineFragments.last(where: { $0.characterRange.length > 0 }) else { return nil }
-        let pad = textLayoutManager?.textContainer?.lineFragmentPadding ?? 5
-        return CGRect(x: pad, y: (imageRect?.1.maxY ?? last.typographicBounds.maxY) + 4,
+        return CGRect(x: left, y: (imageRect?.1.maxY ?? last.typographicBounds.maxY) + 4,
                       width: max(40, lineWidth - 2 * pad), height: AudioCard.height)
     }
 
@@ -46,6 +44,9 @@ final class MarkdownFragment: NSTextLayoutFragment {
     }
 
     private var lineWidth: CGFloat { textLayoutManager?.textContainer?.size.width ?? 600 }
+    private var pad: CGFloat { textLayoutManager?.textContainer?.lineFragmentPadding ?? 5 }
+    /// The text's left edge, where tables and diagrams stand too, from the fragment's own.
+    private var left: CGFloat { pad - layoutFragmentFrame.minX }
 
     /// Where a line's text sits: its baseline, in fragment coordinates.
     private func baseline(_ line: NSTextLineFragment) -> CGFloat { line.typographicBounds.minY + line.glyphOrigin.y }
