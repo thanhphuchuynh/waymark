@@ -121,6 +121,34 @@ fn unknown_notebook_is_rejected() {
 }
 
 #[test]
+fn empty_trash_goes_on_after_a_note_that_cannot_be_removed() {
+    let trash = NoteFilter {
+        trashed: true,
+        ..Default::default()
+    };
+    for stuck in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let ids = [(); 3].map(|_| v.create_note(None).unwrap().id);
+        for id in &ids {
+            v.trash_note(id).unwrap();
+        }
+        let file = |id: &str| dir.path().join(format!("notes/{id}.loro"));
+        // A folder in its place can't be deleted as a file.
+        std::fs::remove_file(file(&ids[stuck])).unwrap();
+        std::fs::create_dir(file(&ids[stuck])).unwrap();
+        assert!(matches!(v.empty_trash(), Err(Error::Io(_))));
+        let left = v.list_notes(&trash).unwrap();
+        assert_eq!(left.len(), 1, "note {stuck} can't be removed");
+        assert_eq!(left[0].meta.id, ids[stuck]);
+        assert_eq!(ids.iter().filter(|id| file(id).exists()).count(), 1);
+        std::fs::remove_dir(file(&ids[stuck])).unwrap();
+        assert_eq!(v.empty_trash().unwrap(), 1);
+        assert!(v.list_notes(&trash).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn empty_trash_deletes_for_good() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();

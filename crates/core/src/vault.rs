@@ -1117,10 +1117,12 @@ impl Vault {
             self.workspace = WorkspaceDoc::from_snapshot(&before)?;
             return Err(e);
         }
+        // Every note gets its try: one that can't be removed blocks no other.
+        let mut first = Ok(());
         for s in &trash {
-            self.purge_local(&s.meta.id)?;
+            first = first.and(self.purge_local(&s.meta.id));
         }
-        Ok(trash.len())
+        first.map(|()| trash.len())
     }
 
     /// Deletes the note's files, row and record here.

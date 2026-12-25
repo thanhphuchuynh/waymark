@@ -782,6 +782,7 @@ impl Vault {
                 touched.push(k.clone());
             }
         }
+        let mut first = Ok(());
         // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
         for id in if touched.is_empty() {
             vec![]
@@ -789,9 +790,10 @@ impl Vault {
             self.workspace.purged()
         } {
             if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
-                self.purge_local(&id)?;
+                first = first.and(self.purge_local(&id)); // one that fails blocks no other
             }
         }
+        first?;
         if !touched.is_empty() {
             self.convert_plain_copies(key, state)?;
         }

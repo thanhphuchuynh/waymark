@@ -133,6 +133,31 @@ fn purged_note_is_not_resurrected() {
 }
 
 #[test]
+fn a_purge_from_elsewhere_goes_on_after_a_note_that_cannot_be_removed() {
+    for stuck in 0..3 {
+        let mut t = two();
+        let ids = [(); 3].map(|_| t.a.create_note(None).unwrap().id);
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        for id in &ids {
+            t.a.trash_note(id).unwrap();
+        }
+        t.a.empty_trash().unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        let file = |id: &str| t._d[1].path().join(format!("notes/{id}.loro"));
+        // A folder in its place can't be deleted as a file.
+        std::fs::remove_file(file(&ids[stuck])).unwrap();
+        std::fs::create_dir(file(&ids[stuck])).unwrap();
+        let round = t.b.sync(&t.folder, &t.key, "B");
+        assert!(matches!(round, Err(Error::Io(_))));
+        let left = t.b.list_notes(&NoteFilter::default()).unwrap();
+        assert_eq!(left.len(), 1, "note {stuck} can't be removed");
+        assert_eq!(left[0].meta.id, ids[stuck]);
+        assert_eq!(ids.iter().filter(|id| file(id).exists()).count(), 1);
+    }
+}
+
+#[test]
 fn tampered_change_file_is_skipped_not_fatal() {
     let mut t = two();
     let id = t.a.create_note(None).unwrap().id;
