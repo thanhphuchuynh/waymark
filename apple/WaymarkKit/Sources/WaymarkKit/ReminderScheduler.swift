@@ -305,7 +305,7 @@ public final class ReminderScheduler {
         do {
             let (limit, perNote) = (UInt32(Self.limit), UInt32(Self.perNote))
             upcoming = try await lib.run { try $0.upcomingReminders(limit: limit, perNote: perNote) }
-        } catch { lib.report(error); return }
+        } catch { lib.note(error); return }
         if dirty { return }
         // Read after the center's answers, so the pass works on the newest notes.
         let notes = live(lib)
@@ -335,7 +335,7 @@ public final class ReminderScheduler {
                 made[n.meta.id] = r
             }
             r.id = id; r.key = key; r.fireAt = fireAt
-            do { try await center.add(r) } catch { lib.report(error); failed = true }
+            do { try await center.add(r) } catch { lib.note(error); failed = true }
         }
         let stale = pending.map(\.id).filter { !keep.contains($0) }
         let current = Dictionary(notes.map { ($0.meta.id, Set([$0.reminder?.dueKey, $0.reminder?.nextKey].compactMap { $0 })) },
@@ -379,7 +379,7 @@ public final class ReminderScheduler {
         if !fresh.isEmpty {
             let title = fresh.count == 1 ? "1 reminder is overdue" : "\(fresh.count) reminders are overdue"
             let r = ReminderRequest(id: summaryId, noteId: "", key: "", fireAt: .now, title: title, subtitle: "", body: "")
-            do { try await center.add(r) } catch { lib.report(error) }
+            do { try await center.add(r) } catch { lib.note(error) }
         }
         // Only keys still due: the list stays as short as the overdue list.
         defaults.set(Array(due), forKey: "announcedReminders")

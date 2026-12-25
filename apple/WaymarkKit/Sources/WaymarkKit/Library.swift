@@ -19,6 +19,9 @@ public final class Library {
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
+    /// Why the last thing a person asked for failed, in words to show; the window that shows it
+    /// clears it. Sync and refreshing have their own lines.
+    public var actionError: String?
     public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
     /// Locked notes no held key opens: shown locked, and nothing of them is kept.
     public private(set) var lockedAway: Set<String> = []
@@ -102,7 +105,7 @@ public final class Library {
 
     /// "Today" in the core follows the device's zone.
     private func sendTimeZone() async {
-        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { report(error) }
+        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { note(error) }
     }
 
     private func timeZoneChanged() async {
@@ -247,7 +250,7 @@ public final class Library {
 
     /// Runs `body` on the vault, reports a failure, then refreshes.
     func act(_ body: @Sendable (Session) throws -> Void) async {
-        do { try await run(body) } catch { lastError = String(describing: error) }
+        do { try await run(body) } catch { report(error) }
         await refresh()
     }
 
@@ -346,7 +349,13 @@ public final class Library {
         }
     }
 
-    func report(_ error: Error) { lastError = String(describing: error) }
+    func report(_ error: Error) {
+        note(error)
+        actionError = describe(error)
+    }
+
+    /// A failure of something nobody asked for just now.
+    func note(_ error: Error) { lastError = String(describing: error) }
 
     /// Typing a lock kept from being saved is said in `saveError` until it is.
     func keepUnsavedError() {

@@ -50,6 +50,12 @@ struct GeneralPane: View {
                 }
             }
             if let shortcutError { Text(shortcutError).font(.caption).foregroundStyle(.red) }
+            Picker("Daily note template", selection: Binding(
+                get: { library.dailyTemplate },
+                set: { id in Task { await library.setDailyTemplate(id) } })) {
+                ForEach(library.dailyTemplateChoices, id: \.id) { Text($0.title).tag($0.id) }
+            }
+            Text("Used by Today's Note. It follows you to your other devices.").font(.caption).foregroundStyle(.secondary)
             LockedNotesSection()
         }
         .formStyle(.grouped)

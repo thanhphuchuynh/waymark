@@ -40,6 +40,14 @@ Paste or drop an image to add it; it's stored encrypted with your notes.
 
 ## Shortcuts
 - New note ⌘N · New tab ⌘T · New window ⇧⌘N
+- Today's Note ⇧⌘D · New note from a template ⌥⌘1 to ⌥⌘9 (in title order)
 - Show or hide the sidebar ⌃⌘S
 - Find ⌘F · Find and replace ⌥⌘F
+
+## Templates
+Make any note a template from Note › Make Template. A new note made from it fills in:
+- `{{title}}` the new note's title
+- `{{date}}` the date, as 2026-12-25
+- `{{time}}` the time, 24-hour, as 14:05
+- `{{cursor}}` where you start typing
 """

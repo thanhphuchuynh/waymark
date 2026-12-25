@@ -52,6 +52,7 @@ struct NoteDetailView: View {
             .alert("Locked Notes", isPresented: Binding(get: { browser.lockError != nil }, set: { if !$0 { browser.lockError = nil } })) {} message: {
                 Text(browser.lockError ?? "")
             }
+            .modifier(ActionAlert())
             // Done, Restore, another note or a lock clears `history`.
             .sheet(item: Binding(get: { browser.history }, set: { if $0 == nil { browser.closeHistory() } })) { model in
                 HistorySheet(model: model,
@@ -141,24 +142,38 @@ struct TitleField: View {
     let note: NoteWithVersion
     let browser: Browser
     @State private var title = ""
-    @State private var selection: TextSelection?
+    /// What an undo or redo left in the field. AppKit tells the binding nothing, and assigning
+    /// it then would throw the redo away: saved at once, the binding put right on leaving.
+    @State private var undone: String?
+    /// `focused` stays true in a window that isn't key, whose keyboard another window has.
+    @Environment(\.controlActiveState) private var window
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Untitled", text: $title, selection: $selection, axis: .vertical)
+        TextField(titlePlaceholder, text: $title, axis: .vertical)
             .font(.system(size: 26, weight: .bold))
             .textFieldStyle(.plain)
             .focused($focused)
             .onAppear {
                 title = note.meta.title
-                // A note just made from a template: typing replaces its title.
+                // A note just made from a template: typing replaces its title, which AppKit
+                // selects when the field takes focus. No stored `TextSelection`: it can crash.
                 guard browser.library.takeTitleFocus(note.meta.id) else { return }
-                DispatchQueue.main.async {
-                    focused = true
-                    selection = TextSelection(range: title.startIndex..<title.endIndex)
-                }
+                DispatchQueue.main.async { focused = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange),
+                       NotificationCenter.default.publisher(for: NSText.didChangeNotification))) { change in
+                // The same words typed again after an undo are no change to the binding.
+                guard window == .key, let shown = titleFieldText(after: change, in: NSApp.keyWindow?.firstResponder, undone: undone != nil) else { return }
+                undone = shown
+                browser.queueTitle(shown, for: note.meta.id)
+            }
+            .onChange(of: focused) { _, now in
+                if !now, let shown = undone { title = shown }
             }
             .onChange(of: title) { _, t in
+                undone = nil
                 let clean = t.replacingOccurrences(of: "\n", with: " ")
                 if clean != t { title = clean; return }
                 if focused, clean != note.meta.title { browser.queueTitle(clean, for: note.meta.id) }
@@ -238,11 +253,14 @@ struct NoteToolbar: ToolbarContent {
                 Button(note.pinned ? "Unpin" : "Pin") { Task { await browser.setPinned(!note.pinned) } }
                 MoveMenu(browser: browser)
                 Button("Version History…") { browser.showHistory() }
+                // As the list has it: `note` is out of date once another window trashed or locked it.
+                let now = browser.library.allNotes.first { $0.meta.id == note.id }?.meta ?? note
                 if isTemplate {
                     Button("Stop Using as Template") { Task { await browser.setTemplate(false) } }
+                        .disabled(now.trashed)
                 } else {
                     Button("Make Template") { Task { await browser.setTemplate(true) } }
-                        .disabled(note.locked || note.trashed)
+                        .disabled(now.locked || now.trashed)
                 }
                 Divider()
                 if note.trashed { Button("Restore") { Task { await browser.restore() } } }
@@ -304,5 +322,27 @@ struct NoteInfo: View {
     }
     private func date(_ ms: Int64) -> String {
         Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// Says why something asked for failed: in the key window, which is where it was asked.
+private struct ActionAlert: ViewModifier {
+    @Environment(\.controlActiveState) private var active
+    @State private var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: library.actionError, initial: true) { claim() }
+            .onChange(of: active) { claim() }
+            .alert("That didn’t work", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {} message: {
+                Text(message ?? "")
+            }
+    }
+
+    /// One window takes it, so it is shown once.
+    private func claim() {
+        guard active == .key, let error = library.actionError else { return }
+        library.actionError = nil
+        message = error
     }
 }

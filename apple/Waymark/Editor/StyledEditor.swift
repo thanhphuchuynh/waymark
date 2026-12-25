@@ -103,6 +103,7 @@ struct StyledEditor: NSViewRepresentable {
         if let start = browser?.library.takeCaret(noteId) {
             tv.setSelectedRange(NSRange(location: caretLocation(start.at, in: initialText), length: 0))
             tv.takesFocus = start.focus
+            tv.showsCaret = true
         }
         return scroll
     }
