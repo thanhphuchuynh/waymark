@@ -17,6 +17,8 @@ final class MarkdownTextView: NSTextView {
     var onSelect: (() -> Void)?
     /// Where a click on a closed table, diagram or formula puts the caret. Nil: there is none at the point.
     var closedCaret: ((NSPoint) -> Int?)?
+    /// Where something dropped at an offset goes if a closed block is there: behind it. Nil: there is none.
+    var dropPlace: ((Int) -> Int?)?
     /// The Table menu, while the caret is in a table.
     var tableMenu: (() -> NSMenuItem?)?
 
@@ -230,9 +232,9 @@ final class MarkdownTextView: NSTextView {
             for d in data { if let r = await storeImage(d) { refs.append(r) } }
             guard !refs.isEmpty else { NSSound.beep(); return }
             let s = string as NSString
-            let at = min(index, s.length)
-            let lead = at > 0 && s.character(at: at - 1) != 10 ? "\n" : ""
-            let text = lead + refs.joined(separator: "\n") + "\n"
+            let behind = dropPlace?(min(index, s.length)), at = behind ?? min(index, s.length)
+            let lead = at > 0 && s.character(at: at - 1) != 10 ? "\n" : "", lines = refs.joined(separator: "\n")
+            let text = behind == nil ? lead + lines + "\n" : EditorBlocks.gap + lines
             let r = NSRange(location: at, length: 0)
             if shouldChangeText(in: r, replacementString: text) {
                 textStorage?.replaceCharacters(in: r, with: text)
@@ -248,10 +250,39 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let data = pastedImages(sender.draggingPasteboard)
-        guard !data.isEmpty else { return super.performDragOperation(sender) }
-        insertImages(data, at: characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
+        let data = pastedImages(sender.draggingPasteboard), at = convert(sender.draggingLocation, from: nil)
+        guard data.isEmpty else {
+            insertImages(data, at: characterIndexForInsertion(at: at))
+            return true
+        }
+        dropsBehind = dropPlace?(super.characterIndexForInsertion(at: at)) != nil
+        defer { dropsBehind = false }
+        guard super.performDragOperation(sender) else { return false }
+        // AppKit selects all that came in. With the line breaks that is at the block's edge, and would open it.
+        let new = selectedRange()
+        if dropsBehind, new.length > 2 { setSelectedRange(NSRange(location: new.location + 2, length: new.length - 2)) }
         return true
+    }
+
+    /// Text is being dropped on a closed block.
+    private var dropsBehind = false
+
+    /// Drags ask this, also for the mark that shows where the text will go.
+    override func characterIndexForInsertion(at point: NSPoint) -> Int {
+        let i = super.characterIndexForInsertion(at: point)
+        return dropPlace?(i) ?? i
+    }
+
+    /// AppKit puts dropped text in with this, at the selection.
+    override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let r = selectedRange()
+        // As an edit of its own: AppKit keeps track of the words it has to take away at the end of a move.
+        if dropsBehind, shouldChangeText(in: r, replacementString: EditorBlocks.gap) {
+            textStorage?.replaceCharacters(in: r, with: EditorBlocks.gap)
+            didChangeText()
+            setSelectedRange(NSRange(location: r.location + 2, length: 0))
+        }
+        return super.readSelection(from: board, type: type)
     }
 
     // MARK: [[ completion

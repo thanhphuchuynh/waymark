@@ -87,6 +87,7 @@ struct StyledEditor: NSViewRepresentable {
         tv.onLook = { [weak coordinator] in coordinator?.followLook() }
         tv.onSelect = { [weak coordinator] in coordinator?.selected(); coordinator?.restyle() }
         tv.closedCaret = { [weak coordinator] in coordinator?.closedCaret(at: $0) }
+        tv.dropPlace = { [weak c = context.coordinator] in c?.blocks.dropPlace($0) }
         tv.tableMenu = { [weak coordinator] in coordinator?.tableMenu() }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }

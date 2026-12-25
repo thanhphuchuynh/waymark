@@ -1238,6 +1238,23 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
 
     // MARK: Speed
 
+    @Test func whatIsDroppedOnAClosedBlockGoesBehindIt() {
+        let note = "a\n\(table)\n\nb\n\(table)"
+        let e = Editor(note), end = (table as NSString).length + 2
+        e.select(0)
+        // Anywhere in it, and from its first to its last character: to its end. Beside it, and in an open one: there.
+        for at in [2, e.find("laptop"), e.find("|---"), end] { #expect(e.blocks.dropPlace(at) == end) }
+        for at in [0, 1, e.find("b\n")] { #expect(e.blocks.dropPlace(at) == nil) }
+        #expect(e.blocks.dropPlace(e.storage.length) == e.storage.length)
+        e.select(e.find("laptop"))
+        #expect(e.blocks.dropPlace(e.find("laptop")) == nil)
+        // A line right under a table would be a row of it.
+        e.select(0)
+        e.edit(NSRange(location: end, length: 0), EditorBlocks.gap + "one\ntwo")
+        #expect(e.text == "a\n\(table)\n\none\ntwo\n\nb\n\(table)")
+        #expect(noteBlocks(e.text).count == 2 && e.blocks.dropPlace(4) == end)
+    }
+
     @Test func anUnchangedTableIsMeasuredOnce() {
         let e = Editor("a\n\(table)\n\nb\n| p | q |\n|---|---|\n| 1 | 2 |\n\nc")
         #expect(e.blocks.measured == 2)

@@ -715,6 +715,19 @@ public struct BlockLook {
         }
         return nil
     }
+
+    /// What is dropped on a closed block at `offset` goes here, to the block's end, after a `gap`. In the source, which
+    /// nobody sees, it would break the block. Nil: it goes where it is dropped.
+    public func dropPlace(_ offset: Int) -> Int? {
+        guard let i = shown.firstIndex(where: { $0.block.range.location <= offset && offset <= NSMaxRange($0.block.range) }) else { return nil }
+        switch state(i) {
+        case .grid, .picture: return NSMaxRange(shown[i].block.range)
+        case .table, .plainTable, .source: return nil
+        }
+    }
+
+    /// Right under a table a line would be a row of it.
+    public static let gap = "\n\n"
 }
 
 private extension NoteBlock.Kind {
