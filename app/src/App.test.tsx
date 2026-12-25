@@ -25,7 +25,7 @@ let vault: ReturnType<typeof installFakeVault>
 // Room for two panes and both panels; at jsdom's own 1024 a split hides the info panel.
 beforeEach(async () => { localStorage.clear(); Object.assign(window, { innerWidth: 1400 }); vault = installFakeVault(); await loadSettings() })
 // The app unlistens through promises after it is removed; the mocks must outlive them.
-afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks() })
+afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks(); vi.restoreAllMocks() })
 
 const typeName = async (name: string) => {
   const input = await screen.findByLabelText('Notebook name')
@@ -2360,4 +2360,84 @@ test('what is dropped where it belongs still arrives', async () => {
   // Text, and a link's address, into a field: that is the web view's own doing.
   expect(dropOn(title(), ['text/plain'])).toEqual([true, true])
   expect(dropOn(title(), ['text/uri-list', 'text/plain'])).toEqual([true, true])
+})
+
+/** Holds the answers of this call back until `go()`, as a sync round that has the vault does. */
+const slow = (name: 'createNote' | 'dailyNote' | 'newFromTemplate' | 'addImage') => {
+  const real = api[name] as (...a: unknown[]) => Promise<unknown>
+  const held: (() => void)[] = []
+  vi.spyOn(api, name).mockImplementation((async (...a: unknown[]) => { await new Promise<void>((r) => held.push(r)); return real(...a) }) as never)
+  return { asked: () => waitFor(() => expect(held.length).toBeGreaterThan(0)), go: () => held.splice(0).forEach((r) => r()) }
+}
+const nobody = () => expect(document.activeElement).toBe(document.body)
+
+test.each<[string, Parameters<typeof slow>[0], () => unknown]>([
+  ['Ctrl+N', 'createNote', () => press('n', document.activeElement!)],
+  ["Today's Note", 'dailyNote', () => today({}, document.activeElement!)],
+  ['a template', 'newFromTemplate', () => palette('New Note from Template: Log')],
+  ['New note in the palette', 'createNote', () => palette('New note')],
+])('until the note from %s is there, no note has the keyboard', async (_, call, make) => {
+  threeNotes()
+  seed('t1', { title: 'Log', template: true }, 'log')
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow(call)
+  for (const from of [() => editor().contentDOM, title, () => panel().getByPlaceholderText('+ tag'), () => panel().getByLabelText('Status')]) {
+    await openAll('One')
+    from().focus()
+    await make()
+    nobody()
+    await answer.asked()
+    // Nothing else hands it to the old note meanwhile.
+    toggleInfo()
+    toggleInfo()
+    press('k')
+    esc()
+    pressKeys('Mod-,')
+    esc()
+    await pause()
+    nobody()
+    answer.go()
+    await waitFor(() => expect(tab().textContent).not.toBe('One×'))
+    await waitFor(() => expect(inPane('Left pane').contains(document.activeElement)).toBe(true))
+    expect(viewIn('Left pane').state.doc.toString()).not.toBe('text one')
+  }
+  expect(vault.notes.get('a')!.body).toBe('text one')
+})
+
+test('a note that is not made, or not wanted any more, gives the keyboard back', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  const failing = vi.spyOn(api, 'createNote').mockRejectedValueOnce('the vault is busy')
+  press('n', editor().contentDOM)
+  nobody()
+  await screen.findByText('the vault is busy')
+  await typingIn('Left pane', 'text one')
+  failing.mockRestore()
+
+  const answer = slow('createNote')
+  press('n', editor().contentDOM)
+  await answer.asked()
+  fireEvent.click(screen.getByLabelText('Tags'))
+  nobody()
+  answer.go()
+  await typingIn('Left pane', 'text one')
+  expect(tabs()).toEqual(['One'])
+})
+
+test('a second Ctrl+N makes no second note while the first is on its way', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  const answer = slow('createNote')
+  press('n')
+  press('n')
+  answer.go()
+  await typingIn('Left pane', '')
+  expect(calls('create_note')).toHaveLength(1)
+  press('n')
+  answer.go()
+  await waitFor(() => expect(tabs()).toHaveLength(2))
+  expect(calls('create_note')).toHaveLength(2)
 })

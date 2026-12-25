@@ -209,16 +209,18 @@ export default function App() {
   const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
   /** What is half typed in this side panel is kept, as when clicking elsewhere. */
   const leave = (panel: '.sidebar' | '.info-panel') => { if (document.activeElement?.closest(panel)) letGo() }
-  /** With the keyboard on nobody, the open note gets it, but not behind the palette or a dialog. A note with a `start` takes it once it has loaded. */
-  const keepKeyboard = () => {
-    if (document.activeElement === document.body && !palette() && !dialogOpen() && start?.id !== activeId()) tellPane('focus')
-  }
+  // How many notes are being made: the next one gets the keyboard, and until then no other does.
+  let making = 0
+  /** Nobody has the keyboard, and nobody is about to: not the palette or a dialog, a note being made, or one with a `start`, which takes it once it has loaded. */
+  const free = () => document.activeElement === document.body && !palette() && !dialogOpen() && !making && start?.id !== activeId()
+  /** With the keyboard on nobody, the open note gets it. */
+  const keepKeyboard = () => { if (free()) tellPane('focus') }
   // The person's place before a dialog or the palette opened: what had the keyboard.
   let place: Element | null = null
   createComputed(on([dialogOpen, palette], (open) => { if (open.includes(true)) place = document.activeElement }))
   const goBack = () => {
     // The text goes through its editor, which knows the caret.
-    if (place instanceof HTMLElement && !place.matches('.cm-content')) place.focus({ preventScroll: true })
+    if (free() && place instanceof HTMLElement && !place.matches('.cm-content')) place.focus({ preventScroll: true })
     keepKeyboard() // that place is gone, or was the text
   }
   createEffect(on(dialogOpen, (open) => { if (!open) goBack() }, { defer: true }))
@@ -331,16 +333,24 @@ export default function App() {
     else setNotes((list: NoteSummary[]) => list.map((n) => (n.meta.id === m.id ? { ...n, meta: m } : n)))
   }
 
+  /** The vault may be busy for seconds. What is typed until the note is there is lost: it must not go into the one being left. */
+  const made = <T,>(make: () => Promise<T>) => {
+    if (document.activeElement?.closest('section, .info-panel')) letGo()
+    making++
+    return make().finally(() => { making-- })
+  }
   const newNote = async (notebookId?: string | null) => {
+    if (making) return // a second press would leave an empty note behind
     const mine = ++ticket
-    const had = document.activeElement
     try {
       // The open note's notebook; with a template open, Unfiled.
       const current = metas()[activeId() ?? '']
       const nb = notebookId !== undefined ? notebookId : current && !current.template ? current.notebookId : null
-      const m = await api.createNote(nb)
+      const answer = made(() => api.createNote(nb))
+      const had = document.activeElement
+      const m = await answer
       refetchNotes()
-      if (mine !== ticket) return
+      if (mine !== ticket) return keepKeyboard()
       setMode('notes')
       // Gone on to the palette or a dialog meanwhile, the person keeps the keyboard there.
       if (document.activeElement !== had) {
@@ -350,22 +360,22 @@ export default function App() {
       letGo()
       start = { id: m.id, cursor: null, title: false } // with a cursor, so that a preview turns to the source
       open(m.id)
-    } catch (e) { fail(e) }
+    } catch (e) { fail(e); keepKeyboard() }
   }
   const openMade = async (make: () => Promise<OpenedNote>, title: boolean) => {
     const mine = ++ticket
     const where = focused()
     try {
-      const r = await make()
+      const r = await made(make)
       refetchNotes()
       // Gone to another note, list or pane meanwhile: it must not take the focus.
-      if (mine !== ticket || focused() !== where) return
+      if (mine !== ticket || focused() !== where) return keepKeyboard()
       setMode('notes')
       if (!r.created) return show(r.id)
       place = null
       start = { id: r.id, cursor: r.cursor, title }
       open(r.id, where)
-    } catch (e) { fail(e) }
+    } catch (e) { fail(e); keepKeyboard() }
   }
   // A second press while the first is on its way shares its answer, so there is one note.
   const asked = new Map<string, Promise<OpenedNote>>()
