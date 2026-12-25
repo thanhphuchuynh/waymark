@@ -65,6 +65,8 @@ struct Theme {
             return [.foregroundColor: NSColor.clear, .wmCheckbox: true]
         case .done:
             return [.foregroundColor: NSColor.secondaryLabelColor, .strikethroughStyle: NSUnderlineStyle.single.rawValue]
+        case .placeholder:
+            return [:]
         case .image, .audio:
             return [.foregroundColor: NSColor.tertiaryLabelColor,
                     .font: NSFont.systemFont(ofSize: fontSize * 0.8)]

@@ -23,6 +23,8 @@ public final class Library {
     /// Locked notes no held key opens: shown locked, and nothing of them is kept.
     public private(set) var lockedAway: Set<String> = []
     public private(set) var agentsSeePersonal = false
+    /// The template today's note is made from, as chosen, also when it can't be used.
+    public private(set) var dailyTemplate: String?
     /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
     public private(set) var useTouchID: Bool {
         didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
@@ -33,6 +35,9 @@ public final class Library {
     @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
+    /// Notes just made whose editor hasn't placed the cursor yet, or focused the title.
+    @ObservationIgnored var carets: [String: CaretStart] = [:]
+    @ObservationIgnored var titleFocus: Set<String> = []
     /// The note a new tab should show; the tab clears it.
     public var tabRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
@@ -203,11 +208,11 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate())
             }
             let wasAway = lockedAway
             let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate) = r
             // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
             // what was decrypted of them for showing and playing goes too.
             let away = lockedAway.subtracting(wasAway), back = wasAway.subtracting(lockedAway)
@@ -419,9 +424,9 @@ extension Library {
         try? await run { try $0.media(hash: hash).bytes }
     }
 
-    /// Titles of notes not in Trash, for `[[` completion.
+    /// Titles of notes, not templates or those in Trash, for `[[` completion.
     public var noteTitles: [String] {
-        allNotes.filter { !$0.meta.trashed && !$0.meta.title.isEmpty }.map(\.meta.title)
+        allNotes.filter { !$0.meta.trashed && !$0.meta.template && !$0.meta.title.isEmpty }.map(\.meta.title)
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 }
@@ -429,7 +434,7 @@ extension Library {
 extension Library {
     /// The newest untrashed notes, for the menu bar.
     public func recentNotes(_ n: Int) -> [NoteSummary] {
-        Array(allNotes.filter { !$0.meta.trashed }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
+        Array(allNotes.filter { !$0.meta.trashed && !$0.meta.template }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
     }
 }
 

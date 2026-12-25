@@ -94,10 +94,13 @@ public final class Browser {
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             // In the order of its groups.
             if selection == .reminders { return library.reminderGroups().flatMap(\.1) }
+            if selection == .templates { return library.templates }
             return sorted(library.allNotes.filter { matches($0.meta, selection, descendants: ids) }, by: sort)
         }
         // Search results keep their ranking.
-        return searchResults.filter { searchAll ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
+        // Everything found shows in All Notes, so a typed `template:yes` works.
+        let all = searchAll || selection == .allNotes
+        return searchResults.filter { all ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
     }
 
     public func select(_ item: SidebarItem) async {
@@ -131,6 +134,7 @@ public final class Browser {
         case .tag(let t): " tag:\"\(t)\""
         case .status(let s): " status:" + (s == .onHold ? "on_hold" : "\(s)")
         case .reminders: " remind:any"
+        case .templates: " template:yes"
         default: ""
         }
     }
@@ -167,17 +171,52 @@ public final class Browser {
         reloadLinks()   // not waited for: the note shows first
     }
 
-    /// A new note in the selected notebook (or unfiled), selected.
+    /// A new note in the selected notebook (or unfiled), selected. In Templates, a new template.
     public func createNote() async {
         await flush()
-        let book: String? = if case .notebook(let id) = selection { id } else { nil }
-        guard let m = try? await library.run({ try $0.createNote(notebookId: book) }) else { return }
+        let book = selectedNotebook
+        let template = selection == .templates
+        guard let m = try? await library.run({ s in
+            let m = try s.createNote(notebookId: book)
+            return template ? try s.setTemplate(id: m.id, on: true) : m
+        }) else { return }
         library.markStarted()
         await library.refresh()
         if !matches(m, selection, descendants: book.map { descendantIds(of: $0, in: library.notebooks) } ?? []) {
             selection = .allNotes
         }
         await selectNote(m.id)
+    }
+
+    // MARK: Templates
+
+    /// Selects the note, in a list that has it.
+    public func show(_ id: String) async {
+        if !visibleNotes.contains(where: { $0.meta.id == id }) {
+            (query, searchText, searchAll) = ("", "", false)
+            if !visibleNotes.contains(where: { $0.meta.id == id }),
+               let m = library.allNotes.first(where: { $0.meta.id == id })?.meta {
+                selection = m.trashed ? .trash : m.template ? .templates : .allNotes
+            }
+        }
+        await selectNote(id)
+    }
+
+    private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
+
+    public func newNote(from templateId: String) async {
+        await library.drain()   // the words just typed in the template are in the new note
+        if let id = await library.newNote(from: templateId, in: selectedNotebook) { await show(id) }
+    }
+
+    public func openTodaysNote() async {
+        if let id = await library.todaysNote(in: selectedNotebook) { await show(id) }
+    }
+
+    /// Makes the selected note a template, or stops using it as one.
+    public func setTemplate(_ on: Bool) async {
+        await update(nil) { try $0.setTemplate(id: $1, on: on) }
+        await library.refresh()
     }
 
     // MARK: Saving
@@ -573,10 +612,9 @@ public final class Browser {
     /// Opens the note a `[[wiki link]]` names (title, ignoring case). False if there's none.
     public func openNote(titled title: String) async -> Bool {
         let t = title.trimmingCharacters(in: .whitespaces)
-        guard let n = library.allNotes.first(where: { !$0.meta.trashed && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
+        guard let n = library.allNotes.first(where: { !$0.meta.trashed && !$0.meta.template && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
         else { return false }
-        if !visibleNotes.contains(where: { $0.meta.id == n.meta.id }) { selection = .allNotes; query = "" }
-        await selectNote(n.meta.id)
+        await show(n.meta.id)
         return true
     }
 

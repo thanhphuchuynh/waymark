@@ -1,0 +1,76 @@
+import Foundation
+
+/// Where the editor of a note just made puts the cursor. `at` nil: the end of the text.
+public struct CaretStart: Equatable, Sendable {
+    public let at: Int?
+    public let focus: Bool
+}
+
+extension Library {
+    /// By title, ignoring case, then id.
+    public var templates: [NoteSummary] {
+        func title(_ n: NoteSummary) -> String { n.meta.title.isEmpty ? "Untitled" : n.meta.title }
+        return allNotes.filter { $0.meta.template && !$0.meta.trashed }.sorted { a, b in
+            let order = title(a).localizedCaseInsensitiveCompare(title(b))
+            return order == .orderedSame ? a.meta.id < b.meta.id : order == .orderedAscending
+        }
+    }
+
+    /// A daily template is set, but no template has its id.
+    public var dailyTemplateMissing: Bool {
+        dailyTemplate.map { id in !templates.contains { $0.meta.id == id } } ?? false
+    }
+
+    public func setDailyTemplate(_ id: String?) async { await act { try $0.setDailyTemplate(id: id) } }
+
+    /// Opens today's note, or makes it. Nil: it failed, and that is reported.
+    public func todaysNote(in notebook: String?, now: Date = .now) async -> String? {
+        await drain()   // words still queued for the daily template are in the note
+        let (date, time) = stamp(now)
+        guard let n = await opened({ try $0.dailyNote(date: date, time: time, notebookId: notebook) }) else { return nil }
+        if n.created { carets[n.id] = CaretStart(at: n.cursor.map(Int.init), focus: true) }
+        return n.id
+    }
+
+    /// The title is focused first, so the cursor waits in the text.
+    func newNote(from templateId: String, in notebook: String?, now: Date = .now) async -> String? {
+        let (date, time) = stamp(now)
+        guard let n = await opened({
+            try $0.newFromTemplate(templateId: templateId, title: nil, notebookId: notebook, date: date, time: time)
+        }) else { return nil }
+        carets[n.id] = CaretStart(at: n.cursor.map(Int.init), focus: false)
+        titleFocus.insert(n.id)
+        return n.id
+    }
+
+    /// Once, for the editor of a note just made. Nothing for one locked since.
+    public func takeCaret(_ id: String) -> CaretStart? {
+        let c = carets.removeValue(forKey: id)
+        return lockedSince(id) ? nil : c
+    }
+
+    /// Once, for its title field.
+    public func takeTitleFocus(_ id: String) -> Bool {
+        titleFocus.remove(id) != nil && !lockedSince(id)
+    }
+
+    private func lockedSince(_ id: String) -> Bool { allNotes.contains { $0.meta.id == id && $0.meta.locked } }
+
+    /// The date and time the placeholders take, in the device's zone.
+    private func stamp(_ now: Date) -> (String, String) {
+        let t = localTime(now, in: .current).split(separator: "T")
+        return (String(t[0]), String(t[1]))
+    }
+
+    private func opened(_ body: @Sendable (Session) throws -> OpenedNote) async -> OpenedNote? {
+        do {
+            let n = try await run(body)
+            markStarted()
+            await refresh()
+            return n
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+}
