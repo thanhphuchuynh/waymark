@@ -1,7 +1,7 @@
 //! Show changes / Undo agent edit: what the agent's unreviewed edits did to a note's text.
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, NoteMeta, Reminder, Result, Vault, now_ms};
+use crate::{Error, NoteMeta, Reminder, Result, Vault};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -276,18 +276,19 @@ impl Vault {
         let created = self.agent_edits(id)?[0].before.is_empty();
         let (meta, reminder, due) = self.without_agent_meta(id)?;
         let f = self.fields(id)?;
+        let now = self.clock().0;
         // A note in Trash gets no reminder back.
         if reminder != meta.reminder && !meta.trashed {
-            f.set_reminder(reminder.as_ref(), now_ms());
+            f.set_reminder(reminder.as_ref(), now);
         }
         if due != meta.due {
-            f.set_due(due.as_deref(), now_ms());
+            f.set_due(due.as_deref(), now);
         }
         // Commits a locked note's record (a plain note's fields are committed with the body
         // below); `save` writes it either way.
         self.workspace.doc().commit();
         let doc = self.doc(id)?;
-        doc.set_body(&text, now_ms());
+        doc.set_body(&text, now);
         doc.review_agent_edits();
         if created && text.trim().is_empty() {
             return self.trash_note(id);

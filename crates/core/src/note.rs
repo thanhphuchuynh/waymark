@@ -285,7 +285,7 @@ impl NoteDoc {
     fn commit_text(&mut self, now: i64, message: Option<&str>) {
         let peers = self.doc.get_map("peers");
         let peer = self.doc.peer_id().to_string();
-        if !self.author.device.is_empty() && peers.get(&peer).is_none() {
+        if peers.get(&peer).is_none() {
             peers
                 .insert(&peer, self.author.device.as_str())
                 .expect("peer insert");
@@ -705,6 +705,35 @@ mod tests {
         n.restore_body("back", T);
         assert_eq!(last_change(&n).message(), "restore");
         assert_eq!(n.body(), "back");
+    }
+
+    /// History counts a change as dated only when its peer is in `peers`.
+    #[test]
+    fn a_computer_without_a_name_is_still_recorded() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.apply_changes(&[typed(0, "hi")], T).unwrap();
+        assert_eq!(last_change(&n).timestamp, T / 1000);
+        assert_eq!(peers(&n), [(n.doc.peer_id().to_string(), String::new())]);
+    }
+
+    #[test]
+    fn undoing_an_agent_edit_is_dated_by_the_vaults_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &[typed(0, "mine")]).unwrap();
+        let args = serde_json::json!({ "id": id, "append": "theirs" });
+        crate::tools::call_as(&mut v, "Claude Code", "update_note", &args).unwrap();
+        // Later than the edits above, so the undo's date is its own.
+        let later = crate::now_ms() + 3_600_000;
+        v.set_now_for_tests(Some(later));
+        v.undo_agent_edit(&id).unwrap();
+        assert_eq!(v.note(&id).unwrap().1, "mine");
+        let doc = v.doc(&id).unwrap().doc();
+        let newest = (doc.oplog_frontiers().iter())
+            .map(|head| doc.get_change(head).unwrap().timestamp)
+            .max();
+        assert_eq!(newest, Some(later / 1000));
     }
 
     #[test]
