@@ -6,7 +6,9 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
+import { cachedDrawing, draw } from './lib/diagrams'
 import { installFakeVault } from './test/fakeVault'
+import { FakeWorker } from './test/fakeWorker'
 
 beforeAll(() => {
   // CodeMirror measures layout; jsdom has no layout engine.
@@ -264,4 +266,21 @@ test('after a lock, Vim cannot paste what was yanked from the locked note', asyn
   const other = await newNote()
   Vim.handleKey(getCM(other)!, 'p', 'user')
   expect(other.state.doc.toString()).toBe('')
+})
+
+test('a lock clears the pictures', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await new Promise((r) => setTimeout(r, 50))
+  draw('mermaid', 'pie')
+  FakeWorker.all[0].answer()
+  draw('mermaid', 'gantt')
+  expect(cachedDrawing('mermaid', 'pie')).toBeDefined()
+  vault.away.push('some note')
+  await emit('waymark://synced')
+  await waitFor(() => expect(cachedDrawing('mermaid', 'pie')).toBeUndefined())
+  expect(FakeWorker.all[0].terminated).toBe(true)
+  vi.unstubAllGlobals()
 })

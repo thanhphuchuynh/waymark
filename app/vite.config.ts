@@ -8,6 +8,8 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [solid(), katexFonts()],
+  // The drawing worker splits Mermaid's diagram types into chunks, which takes a module worker.
+  worker: { format: 'es' },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

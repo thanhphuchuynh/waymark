@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest'
-import { renderMarkdown } from './render'
+import type { Token, Tokens } from 'marked'
+import cases from '../test/cases/blocks.json'
+import { marked, renderMarkdown } from './render'
+import { renderMath } from './renderMath'
 
 test('preview strips scripts and handlers', () => {
   const html = renderMarkdown('<script>alert(1)</script><img src=x onerror="alert(1)">\n\n# Hi')
@@ -45,4 +48,89 @@ test('web images do not load on their own (no tracking pixels); they become link
   const a = doc.querySelector('a')!
   expect(a.getAttribute('href')).toBe('https://example.com/p.png')
   expect(a.textContent).toContain('logo')
+})
+
+const page = (html: string) => new DOMParser().parseFromString(html, 'text/html').body
+const formulas = (src: string, tag: 'span' | 'div') => [...page(renderMarkdown(src)).querySelectorAll<HTMLElement>(`${tag}.math`)].map((e) => e.dataset.tex)
+
+test.each(cases)('the shared case: $name', (c) => {
+  expect(formulas(c.text, 'div')).toEqual(c.math)
+  expect(formulas(c.text, 'span')).toEqual(c.inline)
+  const diagrams: string[] = []
+  renderMarkdown(c.text, (kind, source) => { if (kind === 'mermaid') diagrams.push(source); return undefined })
+  expect(diagrams).toEqual(c.mermaid)
+  // Top-level tables only, as GFM reads them: rows padded or cut to the header's width.
+  const tables = (marked.lexer(c.text) as Token[]).filter((t): t is Tokens.Table => t.type === 'table')
+    .map((t) => [t.header, ...t.rows].map((row) => row.map((cell) => cell.text)))
+  const wanted = c.tables.map((t) => t.rows.map((row) => t.rows[0].map((_, i) => row[i] ?? '')))
+  for (const table of tables) expect(wanted).toContainEqual(table)
+  if (!/^ *([>*+-]|\d+[.)]) /m.test(c.text)) expect(tables).toHaveLength(c.tables.length)
+})
+
+test('a formula shows its source until it is drawn', () => {
+  const body = page(renderMarkdown('a $x<y$ b\n\n$$\nz\n$$'))
+  expect(body.querySelector('span.math code')!.textContent).toBe('$x<y$')
+  expect(body.querySelector('div.math pre code')!.textContent).toBe('$$\nz\n$$')
+})
+
+test('a drawn formula keeps the classes, styles and svg of KaTeX through sanitizing', () => {
+  const real = (kind: string, tex: string) => renderMath(tex, kind === 'block')
+  const sup = page(renderMarkdown('$x^2$', real)).querySelector('.math')!
+  expect(sup.getAttribute('role')).toBe('img')
+  expect(sup.getAttribute('aria-label')).toBe('x^2')
+  expect(sup.querySelector('.katex .msupsub [style*="top"]')).toBeTruthy()
+  expect(page(renderMarkdown('$\\sqrt{x}$', real)).querySelector('.math svg path')).toBeTruthy()
+})
+
+test('only a huge inline formula gets the height limit', () => {
+  const real = (kind: string, tex: string) => renderMath(tex, kind === 'block')
+  const tall = (src: string) => page(renderMarkdown(src, real)).querySelector('.math')!.classList.contains('math-tall')
+  expect(tall('$\\frac{a}{b}$')).toBe(false)
+  expect(tall('$\\raisebox{40em}{up}$')).toBe(true)
+  expect(tall('$\\rule{50em}{50em}$')).toBe(true)
+})
+
+test("a formula's HTML is sanitized like everything else", () => {
+  const html = renderMarkdown('$x$', () => ({ html: '<span>ok<img src=x onerror="alert(1)"><script>x()</script></span>' }))
+  expect(html).not.toMatch(/onerror|<script/)
+})
+
+test('a broken inline formula is its source in red and nothing else', () => {
+  const el = page(renderMarkdown('$\\frac{1}{$', () => ({ error: 'nope' }))).querySelector('.math')!
+  expect(el.classList.contains('math-error')).toBe(true)
+  expect(el.innerHTML).toBe('<code>$\\frac{1}{$</code>')
+})
+
+test('a broken block formula has the message as text under its source', () => {
+  const body = page(renderMarkdown('$$x$$', () => ({ error: '<img src=x onerror=alert(1)>' })))
+  expect(body.querySelector('.math-error pre')!.textContent).toBe('$$x$$')
+  expect(body.querySelector('.draw-error')!.textContent).toBe('<img src=x onerror=alert(1)>')
+  expect(body.querySelector('img')).toBeNull()
+})
+
+test('an empty result leaves the source', () => {
+  expect(page(renderMarkdown('$x$', () => ({ html: '' }))).querySelector('.math')!.textContent).toBe('$x$')
+})
+
+test('a ready diagram is one image with a data address, at most 2000 points high', () => {
+  const body = page(renderMarkdown('```mermaid\npie\n```', () => ({ svg: '<svg/>', width: 300, height: 4000 })))
+  const img = body.querySelector('img')!
+  expect(img.getAttribute('src')).toBe('data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E')
+  expect([img.getAttribute('width'), img.getAttribute('height')]).toEqual(['150', '2000'])
+  expect(body.querySelector('pre, svg')).toBeNull()
+})
+
+test('a failed diagram is its code and the message as text', () => {
+  const body = page(renderMarkdown('```mermaid\nnope\n```', () => ({ error: 'bad <img onerror=x>' })))
+  expect(body.querySelector('pre code')!.textContent).toBe('nope')
+  expect(body.querySelector('.draw-error')!.textContent).toBe('bad <img onerror=x>')
+  expect(body.querySelector('img')).toBeNull()
+})
+
+test('other fences, unclosed diagrams and dollars in code stay as they were', () => {
+  const none = () => { throw new Error('asked') }
+  expect(renderMarkdown('```js\n1\n```', none)).toBe('<pre><code class="language-js">1\n</code></pre>\n')
+  renderMarkdown('```mermaid\npie', none)
+  renderMarkdown('````mermaid\npie\n```', none)
+  expect(renderMarkdown('`$x$`', none)).toBe('<p><code>$x$</code></p>\n')
 })
