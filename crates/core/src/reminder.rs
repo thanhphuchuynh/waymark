@@ -277,12 +277,16 @@ pub fn upcoming(s: &ReminderState, now: i64, here: &str, n: usize) -> Vec<(i64, 
     out
 }
 
+/// A day that exists, written as `YYYY-MM-DD`.
+pub(crate) fn parse_date(date: &str) -> Option<civil::Date> {
+    date.parse()
+        .ok()
+        .filter(|d: &civil::Date| d.to_string() == date)
+}
+
 /// Where a `YYYY-MM-DD` due date falls, seen from `here`.
 pub fn due_bucket(due: &str, now: i64, here: &str) -> Option<DueBucket> {
-    let date: civil::Date = due
-        .parse()
-        .ok()
-        .filter(|d: &civil::Date| d.to_string() == due)?;
+    let date = parse_date(due)?;
     Some(
         match zoned(now, here)?.date().until(date).ok()?.get_days() {
             ..0 => DueBucket::Overdue,

@@ -1592,3 +1592,30 @@ fn an_edit_by_an_older_waymark_keeps_the_flag() {
     assert_eq!(body, "new old ");
     assert!(meta.template);
 }
+
+#[test]
+fn two_devices_open_the_same_daily_note() {
+    let mut t = two();
+    let form = t.a.create_note(None).unwrap().id;
+    t.a.set_template(&form, true).unwrap();
+    t.a.set_daily_template(Some(&form)).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.daily_template(), Some(form));
+    // Offline. A's is made first but with the later clock: the ids' order doesn't decide.
+    // Not a clock in the past: a round sends what was updated since the last one.
+    let now = now_ms();
+    t.a.set_now_for_tests(Some(now + 60_000));
+    t.b.set_now_for_tests(Some(now));
+    let a = t.a.daily_note("2026-12-26", "09:05", None).unwrap();
+    let b = t.b.daily_note("2026-12-26", "09:04", None).unwrap();
+    assert!(a.created && b.created);
+    for _ in 0..2 {
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+    }
+    for v in [&mut t.a, &mut t.b] {
+        let got = v.daily_note("2026-12-26", "10:00", None).unwrap();
+        assert_eq!((&got.id, got.created), (&a.id, false));
+    }
+}

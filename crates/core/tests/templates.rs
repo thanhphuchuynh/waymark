@@ -219,3 +219,167 @@ fn a_failed_creation_leaves_no_note() {
         assert_eq!((count(&v), files()), before, "{table}");
     }
 }
+
+fn daily(v: &mut Vault, date: &str) -> OpenedNote {
+    v.daily_note(date, TIME, None).unwrap()
+}
+
+#[test]
+fn todays_note_is_made_once() {
+    let (_d, mut v) = vault();
+    let work = v.create_notebook("Work", None).unwrap();
+    let id = template(
+        &mut v,
+        None,
+        "Day {{time}}",
+        "# {{title}} {{time}}\n{{cursor}}",
+    );
+    v.set_daily_template(Some(&id)).unwrap();
+    let first = v.daily_note(DATE, TIME, Some(&work)).unwrap();
+    assert!(first.created);
+    assert_eq!(first.cursor, Some(19));
+    let (meta, body) = v.note(&first.id).unwrap();
+    assert_eq!((meta.title.as_str(), meta.template), (DATE, false));
+    assert_eq!(body, "# 2026-12-26 09:05\n");
+    assert_eq!(meta.notebook_id, Some(work));
+    let before = count(&v);
+    let second = daily(&mut v, DATE);
+    assert_eq!(
+        second,
+        OpenedNote {
+            id: first.id,
+            cursor: None,
+            created: false
+        }
+    );
+    assert_eq!(count(&v), before);
+}
+
+#[test]
+fn the_last_created_of_several_opens() {
+    let (_d, mut v) = vault();
+    let at = |v: &mut Vault, ms: i64, title: &str| {
+        v.set_now_for_tests(Some(T + ms));
+        v.create_complete_note(&NewNote {
+            title: title.into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+    };
+    // The last created is neither the first nor the last made here: ids don't decide.
+    at(&mut v, 1, DATE);
+    let last = at(&mut v, 3, DATE);
+    at(&mut v, 2, DATE);
+    let trashed = at(&mut v, 4, DATE);
+    v.trash_note(&trashed).unwrap();
+    let form = at(&mut v, 5, DATE);
+    v.set_template(&form, true).unwrap();
+    at(&mut v, 6, "2026-12-26 notes");
+    assert_eq!(daily(&mut v, DATE).id, last);
+    // Made in the same millisecond: the larger id, on every device.
+    let tied = at(&mut v, 3, DATE);
+    assert_eq!(daily(&mut v, DATE).id, tied.max(last));
+}
+
+#[test]
+fn without_a_usable_template_it_is_blank() {
+    let (_d, mut v) = vault();
+    let blank = |v: &mut Vault, date: &str| {
+        let new = daily(v, date);
+        assert!(new.created);
+        assert_eq!(new.cursor, None);
+        let (meta, body) = v.note(&new.id).unwrap();
+        assert_eq!((meta.title.as_str(), body.as_str()), (date, ""));
+        assert_eq!(meta.notebook_id, None);
+    };
+    assert_eq!(v.daily_template(), None);
+    blank(&mut v, "2026-12-01");
+    let id = template(&mut v, None, "Day", "text");
+    v.set_daily_template(Some(&id)).unwrap();
+    v.trash_note(&id).unwrap();
+    blank(&mut v, "2026-12-02");
+    assert_eq!(v.daily_template(), Some(id.clone()));
+    v.restore_note(&id).unwrap();
+    v.set_template(&id, false).unwrap();
+    blank(&mut v, "2026-12-03");
+    assert_eq!(v.daily_template(), Some(id.clone()));
+    v.trash_note(&id).unwrap();
+    v.empty_trash().unwrap();
+    blank(&mut v, "2026-12-04");
+    assert_eq!(v.daily_template(), Some(id));
+}
+
+#[test]
+fn any_day_works_and_a_bad_one_does_not() {
+    let (_d, mut v) = vault();
+    let past = daily(&mut v, "2026-12-01");
+    assert_eq!(v.note(&past.id).unwrap().0.title, "2026-12-01");
+    // A note with the bad text for a title: still not opened.
+    v.create_complete_note(&NewNote {
+        title: "20261226".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let before = count(&v);
+    for date in [
+        "2026-13-01",
+        "2026-02-29",
+        "20261226",
+        "26-12-2026",
+        "-000001-01-01",
+        " 2026-12-26",
+        "",
+    ] {
+        let err = v.daily_note(date, TIME, None).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{date:?}");
+    }
+    assert_eq!(count(&v), before);
+}
+
+#[test]
+fn a_locked_daily_note_is_opened_not_doubled() {
+    let (_d, mut v) = vault();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    let id = daily(&mut v, DATE).id;
+    v.lock_note(&id).unwrap();
+    v.lock_now().unwrap();
+    let before = count(&v);
+    let again = daily(&mut v, DATE);
+    assert_eq!((again.id, again.created), (id, false));
+    assert_eq!(count(&v), before);
+}
+
+#[test]
+fn a_personal_daily_template_keeps_the_note_personal() {
+    let (_d, mut v) = vault();
+    let diary = v.create_notebook("Diary", None).unwrap();
+    v.set_notebook_personal(&diary, true).unwrap();
+    let id = template(&mut v, Some(&diary), "Day", "text");
+    v.set_daily_template(Some(&id)).unwrap();
+    let new = daily(&mut v, DATE);
+    assert_eq!(v.note(&new.id).unwrap().0.notebook_id, Some(diary));
+}
+
+#[test]
+fn only_a_template_can_be_the_daily_one() {
+    let (d, mut v) = vault();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    let id = template(&mut v, None, "Day", "text");
+    v.set_daily_template(Some(&id)).unwrap();
+    let plain = v.create_note(None).unwrap().id;
+    let trashed = template(&mut v, None, "Old", "text");
+    v.trash_note(&trashed).unwrap();
+    let locked = v.create_note(None).unwrap().id;
+    v.lock_note(&locked).unwrap();
+    for other in [plain.as_str(), &trashed, &locked, &new_id()] {
+        let err = v.set_daily_template(Some(other)).unwrap_err();
+        assert!(matches!(err, Error::Invalid(m) if m == "That note isn't a template"));
+    }
+    drop(v);
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.daily_template(), Some(id));
+    v.set_daily_template(None).unwrap();
+    drop(v);
+    assert_eq!(Vault::open(d.path()).unwrap().daily_template(), None);
+}

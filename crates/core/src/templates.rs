@@ -1,6 +1,9 @@
 use serde::Serialize;
 
-use crate::{Error, MediaText, NewNote, Result, Vault, images::references};
+use crate::{
+    Error, MediaText, NewNote, NoteFilter, NoteMeta, Result, Vault, images::references,
+    reminder::parse_date,
+};
 
 /// A note to open in the editor.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,16 @@ fn not_a_template() -> Error {
 }
 
 impl Vault {
+    /// The metadata of `id`, if it is a template that can be used.
+    fn live_template(&mut self, id: &str) -> Result<Option<NoteMeta>> {
+        let meta = match self.meta_of(id) {
+            Err(Error::NotFound(_)) => return Ok(None),
+            meta => meta?,
+        };
+        // A locked note's metadata never says template, so its key isn't asked for.
+        Ok((meta.template && !meta.trashed).then_some(meta))
+    }
+
     /// With no `title`, the template's own; with no notebook, Inbox, but a Personal
     /// template's note stays Personal.
     #[allow(clippy::wrong_self_convention)] // "from a template", not a conversion
@@ -60,14 +73,9 @@ impl Vault {
         date: &str,
         time: &str,
     ) -> Result<Filled> {
-        let meta = self.meta_of(template_id).map_err(|e| match e {
-            Error::NotFound(_) => not_a_template(),
-            e => e,
-        })?;
-        // A locked note's metadata never says template, so its key isn't asked for.
-        if !meta.template || meta.trashed {
-            return Err(not_a_template());
-        }
+        let meta = self
+            .live_template(template_id)?
+            .ok_or_else(not_a_template)?;
         let notebook_id = match (notebook_id, &meta.notebook_id) {
             (Some(chosen), _) => Some(chosen.to_string()),
             (None, Some(own)) if self.is_private(&meta) => match self.workspace.exists(own) {
@@ -126,6 +134,70 @@ impl Vault {
             cursor: filled.cursor,
             created: true,
         })
+    }
+
+    /// The daily template's id as it was chosen, also when that note can't be used any more.
+    pub fn daily_template(&self) -> Option<String> {
+        self.workspace.daily_template()
+    }
+
+    pub fn set_daily_template(&mut self, id: Option<&str>) -> Result<()> {
+        if let Some(id) = id
+            && self.live_template(id)?.is_none()
+        {
+            return Err(not_a_template());
+        }
+        self.workspace.set_daily_template(id);
+        self.save_workspace()
+    }
+
+    /// The note titled `date`, made from the daily template if there is none yet: blank when
+    /// none is set or it can't be used.
+    pub fn daily_note(
+        &mut self,
+        date: &str,
+        time: &str,
+        notebook_id: Option<&str>,
+    ) -> Result<OpenedNote> {
+        // The length too: jiff also reads a year before 0, written with more digits.
+        if parse_date(date).is_none() || date.len() != 10 {
+            return Err(Error::Invalid(format!("`{date}` is not a YYYY-MM-DD date")));
+        }
+        if let Some(id) = self.find_daily(date)? {
+            return Ok(OpenedNote {
+                id,
+                cursor: None,
+                created: false,
+            });
+        }
+        if let Some(id) = self.daily_template()
+            && self.live_template(&id)?.is_some()
+        {
+            return self.new_from_template(&id, Some(date), notebook_id, date, time);
+        }
+        let note = NewNote {
+            title: date.into(),
+            notebook_id: notebook_id.map(String::from),
+            ..Default::default()
+        };
+        Ok(OpenedNote {
+            id: self.create_complete_note(&note)?.id,
+            cursor: None,
+            created: true,
+        })
+    }
+
+    /// The last created note titled `date`, a locked one too: never one in Trash or a template.
+    fn find_daily(&self, date: &str) -> Result<Option<String>> {
+        // ponytail: reads every summary; add a title column if ⇧⌘D gets slow
+        Ok(self
+            .list_notes(&NoteFilter::default())?
+            .into_iter()
+            .map(|s| s.meta)
+            .filter(|m| !m.template && m.title == date)
+            // Ties go to the larger id, so every device opens the same one.
+            .max_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)))
+            .map(|m| m.id))
     }
 }
 
