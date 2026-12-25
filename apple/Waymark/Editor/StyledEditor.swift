@@ -164,7 +164,7 @@ struct StyledEditor: NSViewRepresentable {
         // The text as of the last change this heard of. A copy: `string as NSString` is the storage itself.
         private var told = NSString()
         // Waiting to restyle:
-        private var pending: NSRange?          // edited range (in the new text)
+        private let edited = EditedRange()
         private var named: [NSRange] = []      // what `blocks` said last: all lines that don't look right
         private var all = true                 // the whole note
         private var scheduled = false
@@ -186,6 +186,7 @@ struct StyledEditor: NSViewRepresentable {
             self.tv = tv
             lastText = tv.string
             told = (tv.string as NSString).copy() as! NSString
+            tv.textStorage?.delegate = edited
             if let browser = parent.browser {
                 blocks.isReadable = { [weak self, weak browser, id = parent.noteId] in
                     let readable = browser?.isReadable(id) == true
@@ -224,8 +225,6 @@ struct StyledEditor: NSViewRepresentable {
 
         func textView(_ tv: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
             undo = tv.undoManager
-            let n = NSRange(location: r.location, length: (s.map { $0 as NSString }?.length ?? 0))
-            pending = pending.map { NSUnionRange($0, n) } ?? n
             return true
         }
 
@@ -421,15 +420,15 @@ struct StyledEditor: NSViewRepresentable {
         func restyle() {
             // A note that just opened has no width yet: its first layout styles it.
             guard let tv, let storage = tv.textStorage, let container = tv.textContainer, container.size.width > 2 * container.lineFragmentPadding,
-                  !tv.hasMarkedText(), all || pending != nil || !named.isEmpty else { return }
+                  !tv.hasMarkedText(), all || !edited.isEmpty || !named.isEmpty else { return }
             let text = tv.string, whole = NSRange(location: 0, length: (text as NSString).length)
             if all {
                 blocks.look = look()
                 wasAway = false
             }
-            let edited = pending.map { restyleRange(old: lastText, new: text, edited: $0) }
+            let edited = edited.take().map { restyleRange(old: lastText, new: text, edited: $0) }
             let ranges = all ? [whole] : restyleRanges(named + (edited.map { [$0] } ?? []), length: whole.length)
-            (pending, named, all) = (nil, [], false)
+            (named, all) = ([], false)
             lastText = text
             guard !ranges.isEmpty else { return }
             // Typing in a line moves nothing above it. What Find just went to stays in sight, though the focus is in its field.
