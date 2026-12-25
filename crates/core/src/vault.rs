@@ -640,19 +640,37 @@ impl Vault {
 
     /// Creates a note with all its content in one save, and records its `source` as imported.
     pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
+        self.create_complete_note_as(n, None)
+    }
+
+    /// `create_complete_note` by `agent` (None: the user).
+    pub(crate) fn create_complete_note_as(
+        &mut self,
+        n: &NewNote,
+        agent: Option<&str>,
+    ) -> Result<NoteMeta> {
         self.check_notebook(n.notebook_id.as_deref())?;
         let (tags, new_tag) = self.clean_tags(&n.tags);
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
-        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(None));
+        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
-        let meta = self.save(&id)?;
+        // A save cut short leaves no half-made note.
+        let meta = self.save(&id).inspect_err(|_| {
+            let _ = self.purge_local(&id);
+        })?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
         }
-        if new_tag || n.source.is_some() {
-            self.save_workspace()?;
+        if (new_tag || n.source.is_some())
+            && let Err(e) = self.save_workspace()
+        {
+            // An import keeps its note: the source is marked in memory and saved later.
+            if n.source.is_none() {
+                let _ = self.purge_local(&id);
+            }
+            return Err(e);
         }
         Ok(meta)
     }
@@ -1171,7 +1189,7 @@ impl Vault {
     }
 
     /// The top-level Personal notebook named "Personal", created if missing.
-    fn personal_home(&mut self) -> Result<String> {
+    pub(crate) fn personal_home(&mut self) -> Result<String> {
         let found = self
             .notebooks()
             .into_iter()
