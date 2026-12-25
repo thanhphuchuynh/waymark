@@ -409,6 +409,27 @@ fn locking_scrubs_a_search_row_with_or_without_its_number() {
     }
 }
 
+/// A crash in the middle of a write leaves its temporary file, with the note's text.
+#[test]
+fn a_locked_note_leaves_no_unfinished_plain_write() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let tmp = dir.path().join(format!("notes/{id}.loro.tmp"));
+    std::fs::write(&tmp, "the zanzibar body").unwrap();
+    v.lock_note(&id).unwrap();
+    assert!(!tmp.exists(), "a lock");
+    // Remove Lock cut short while it wrote the plain note, which is still locked then.
+    drop(v);
+    std::fs::write(&tmp, "the zanzibar body").unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(!tmp.exists(), "the next open");
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
 #[test]
 fn a_new_index_version_scrubs_what_the_old_one_held() {
     let (dir, v, id) = locked_note();
