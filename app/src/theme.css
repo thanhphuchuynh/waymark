@@ -56,3 +56,5 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .df.d { background: #e07a5f22; color: var(--muted); }
 .df.d i { color: var(--coral); }
 .df.d span { text-decoration: line-through; }
+.template-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 22px 0; padding: 8px 12px; border-radius: 8px; background: #2a3a52; font-size: 12px; line-height: 1.5; }
+.template-banner code { font-family: var(--mono); font-size: 11px; }
