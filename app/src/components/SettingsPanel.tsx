@@ -55,8 +55,8 @@ function EditorSection() {
   const linux = navigator.platform.includes('Linux')
   return (
     <div>
-      <Row id="fontSize" label="Font size">
-        <input type="number" id="fontSize" class="field" min="11" max="20" step="1" style={{ width: '64px' }}
+      <Row id="fontSize" label="Font size" hint="From 11 to 20.">
+        <input type="number" id="fontSize" aria-describedby="fontSize-hint" class="field" min="11" max="20" step="1" style={{ width: '64px' }}
           value={settings().editor.fontSize} onChange={saveSize} onBlur={saveSize} />
       </Row>
       <Row id="lineWidth" label="Line width">
@@ -168,7 +168,7 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': 10 }}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1"
         style={{ width: '760px', 'max-width': '94vw', height: '520px', 'max-height': '90vh', display: 'flex', overflow: 'hidden', outline: 'none', 'accent-color': 'var(--accent)', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>
-        <nav aria-label="Settings sections" style={{ width: '190px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', gap: '2px', padding: '14px 10px', background: 'var(--bg-pane-2)', 'border-right': '1px solid var(--line)' }}>
+        <nav aria-label="Settings sections" style={{ width: '190px', 'flex-shrink': 0, overflow: 'auto', display: 'flex', 'flex-direction': 'column', gap: '2px', padding: '14px 10px', background: 'var(--bg-pane-2)', 'border-right': '1px solid var(--line)' }}>
           <div style={{ padding: '0 8px 10px', 'font-size': '15px', 'font-weight': 600, color: 'var(--text-strong)' }}>Settings</div>
           <For each={SECTIONS}>{([id, name, icon]) => (
             <button class="row" aria-current={section() === id ? 'page' : undefined} disabled={blocked()} onClick={() => go(id)}

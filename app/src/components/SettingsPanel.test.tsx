@@ -56,6 +56,7 @@ test('it takes the focus, lists its sections and closes three ways', async () =>
 test('editor settings apply at once', async () => {
   show('editor')
   const size = field('Font size')
+  expect(document.getElementById(size.getAttribute('aria-describedby')!)?.textContent).toBe('From 11 to 20.')
   type('Font size', '2') // on the way to 20
   expect(settings().editor.fontSize).toBe(13)
   type('Font size', '20')
@@ -174,6 +175,60 @@ test('the settings notice shows inside, until dismissed', async () => {
   expect(screen.getByRole('alert')).toBeTruthy()
   fireEvent.click(button('Dismiss'))
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('what came of a press is scrolled to: the end of a long section is out of sight', async () => {
+  // jsdom has no scrollIntoView of its own.
+  const seen: [string | null, unknown][] = []
+  Element.prototype.scrollIntoView = function (how) { seen.push([this.isConnected ? this.textContent : null, how]) }
+  try {
+    const nearest = { block: 'nearest' }
+    const setUp = vi.spyOn(api, 'setUpLock').mockRejectedValue('Use a lock password of at least 8 characters')
+    show('general')
+    await screen.findByLabelText('Password')
+    type('Password', '1234'); type('Verify', '1234')
+    await waitFor(() => expect(button('Set').disabled).toBe(false))
+    fireEvent.click(button('Set'))
+    await waitFor(() => expect(seen).toEqual([['Use a lock password of at least 8 characters', nearest]]))
+    // The same answer again, after scrolling away from it.
+    await waitFor(() => expect(button('Set').disabled).toBe(false))
+    fireEvent.click(button('Set'))
+    await waitFor(() => expect(seen).toHaveLength(2))
+    expect(setUp).toHaveBeenCalledTimes(2)
+
+    vault.sync.pickedFolder = '/notes-md'
+    fireEvent.click(nav().getByText('Export'))
+    fireEvent.click(screen.getByText('Export to folder…'))
+    await waitFor(() => expect(seen[2]).toEqual(['Exported 3 notes.', nearest]))
+
+    fireEvent.click(nav().getByText('Sync'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
+    await screen.findByLabelText('Server')
+    type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'nope')
+    fireEvent.click(button('Sign In'))
+    await waitFor(() => expect(seen[3]).toEqual(['wrong username or password', nearest]))
+  } finally { delete (Element.prototype as Partial<Element>).scrollIntoView }
+})
+
+test('a sign-in says so until it is done, also while the first sync runs', async () => {
+  const every = vi.spyOn(globalThis, 'setInterval')
+  const signIn = held<string | null>()
+  vi.spyOn(api, 'serverSignIn').mockImplementationOnce(() => signIn.promise)
+  show('sync')
+  const poll = every.mock.calls.find(([, ms]) => ms === 5000)![0] as () => void
+  fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
+  await screen.findByLabelText('Server')
+  type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
+  fireEvent.click(button('Sign In'))
+  expect(button('Signing in…').disabled).toBe(true)
+  // The runtime has the server before the call answers.
+  vault.sync.status = { ...vault.sync.status, server: 'https://notes.example.com', user: 'alice' }
+  poll()
+  await wait(20)
+  expect(button('Signing in…').disabled).toBe(true)
+  signIn.answer(null)
+  expect(await screen.findByText('Sync now')).toBeTruthy()
+  expect(screen.queryByText('Signing in…')).toBeNull()
 })
 
 /** Nothing closes the dialog or leaves the section. */

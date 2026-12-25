@@ -1,7 +1,7 @@
 import { open } from '@tauri-apps/plugin-dialog'
 import { createEffect, createResource, createSignal, For, onCleanup, Match, Show, Switch } from 'solid-js'
 import { api } from '../api'
-import ServerSync, { ago, Btn, Field } from './ServerSync'
+import ServerSync, { ago, Btn, Field, Message } from './ServerSync'
 
 type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string } | { kind: 'serverKey'; key: string }
 
@@ -16,8 +16,8 @@ const createAct = () => {
   }
   const Outcome = () => (
     <>
-      <Show when={error()}><p role="alert" style={{ margin: 0, color: 'var(--coral)' }}>{error().replace(/^Error: /, '')}</p></Show>
-      <Show when={note()}><p style={{ margin: 0, color: 'var(--teal)' }}>{note()}</p></Show>
+      <Message error text={error().replace(/^Error: /, '')} />
+      <Message text={note()} />
     </>
   )
   return { act, busy, setError, setNote, Outcome }
@@ -79,7 +79,7 @@ export function SyncSection(props: { onBlock: (on: boolean) => void }) {
           </div>
           <Show when={mode() === 'folder'} fallback={
             <Show when={status()}>{(st) => (
-              <ServerSync status={st()} busy={busy()} act={act} setNote={setNote} refetch={refetch} setSigningIn={setKeyComing}
+              <ServerSync status={st()} busy={busy()} act={act} setNote={setNote} refetch={refetch} signingIn={keyComing()} setSigningIn={setKeyComing}
                 onKey={(key) => setStep({ kind: 'serverKey', key })} />
             )}</Show>
           }>

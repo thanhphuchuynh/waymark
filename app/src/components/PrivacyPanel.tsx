@@ -2,7 +2,7 @@ import { createEffect, createResource, createSignal, onCleanup, Show } from 'sol
 import { api } from '../api'
 import { saves } from '../lib/saves'
 import { UnlockField } from './LockedNote'
-import { Btn, Field } from './ServerSync'
+import { Btn, Field, Message } from './ServerSync'
 
 const muted = { margin: 0, color: 'var(--text-2)' } as const
 
@@ -17,7 +17,7 @@ export function AgentsSwitch() {
           onChange={(e) => { const on = e.currentTarget.checked; setAgents(on); api.setAgentsSeePersonal(on).catch((x) => { setError(String(x)); refetchAgents() }) }} />
         Let agents see Personal notes
       </label>
-      <Show when={error()}><p role="alert" style={{ margin: 0, color: 'var(--coral)' }}>{error()}</p></Show>
+      <Message error text={error()} />
     </>
   )
 }
@@ -119,8 +119,8 @@ export function LockSection(props: { onBlock: (on: boolean) => void }) {
           </Show>
         )}</Show>
       </Show>
-      <Show when={error()}><p role="alert" style={{ margin: 0, color: 'var(--coral)' }}>{error()}</p></Show>
-      <Show when={note()}><p style={{ margin: 0, color: 'var(--teal)' }}>{note()}</p></Show>
+      <Message error text={error()} />
+      <Message text={note()} />
     </>
   )
 }

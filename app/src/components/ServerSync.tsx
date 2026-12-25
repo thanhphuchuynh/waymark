@@ -11,10 +11,18 @@ export const Field = (p: { label: string; value: string; onInput: (v: string) =>
 )
 export const Btn = (p: { onClick: () => void; children: JSX.Element; primary?: boolean; disabled?: boolean; danger?: boolean; label?: string }) => (
   <button class="field" disabled={p.disabled} onClick={p.onClick} aria-label={p.label}
-    style={{ 'align-self': 'flex-start', cursor: p.disabled ? 'default' : 'pointer', opacity: p.disabled ? 0.5 : 1,
+    style={{ 'align-self': 'flex-start', 'flex-shrink': 0, cursor: p.disabled ? 'default' : 'pointer', opacity: p.disabled ? 0.5 : 1,
       background: p.primary ? 'var(--accent)' : undefined, color: p.primary ? '#111418' : p.danger ? 'var(--coral)' : undefined, 'font-weight': p.primary ? 600 : 400 }}>
     {p.children}
   </button>
+)
+/** What came of a press. It stands at the end of a section, which can be out of sight: it is scrolled to when it comes. */
+export const Message = (p: { text: string; error?: boolean }) => (
+  <Show when={p.text}>
+    <p role={p.error ? 'alert' : undefined} style={{ margin: 0, color: p.error ? 'var(--coral)' : 'var(--teal)' }}
+      // Once it is on the page. jsdom can't scroll.
+      ref={(el) => queueMicrotask(() => el.scrollIntoView?.({ block: 'nearest' }))}>{p.text}</p>
+  </Show>
 )
 export const ago = (ms: number) => { const d = Math.floor((Date.now() - ms) / 864e5); return !ms ? 'never' : d < 1 ? 'today' : `${d} days ago` }
 
@@ -31,6 +39,7 @@ export default function ServerSync(props: {
   act: (f: () => Promise<void>) => Promise<void>
   setNote: (s: string) => void
   refetch: () => unknown
+  signingIn: boolean
   setSigningIn: (on: boolean) => void
   onKey: (recoveryKey: string) => void
 }) {
@@ -48,7 +57,8 @@ export default function ServerSync(props: {
   const [forgot, setForgot] = createSignal(false)
 
   const signedOut = () => isSignedOut(props.status)
-  const account = () => !!props.status.server && !signedOut()
+  // The server is set before a sign-in is done: the form stays until then, and says what is going on.
+  const account = () => !!props.status.server && !signedOut() && !props.signingIn
   /** A locked folder can't be moved: signing in would leave it behind. */
   const folderLocked = () => !!props.status.folder && props.status.locked
   const [devices, { refetch: refetchDevices }] = createResource(account, () =>
@@ -148,7 +158,7 @@ export default function ServerSync(props: {
               <p style={muted}>Unlock your sync folder first (choose Folder), so it can move to the server.</p>
             </Show>
             <Show when={!signedOut() && props.status.error}><span style={{ color: 'var(--coral)' }}>{props.status.error}</span></Show>
-            <Btn primary disabled={!canSignIn()} onClick={signIn}>{props.status.folder ? 'Sign In and Move Vault' : 'Sign In'}</Btn>
+            <Btn primary disabled={!canSignIn()} onClick={signIn}>{props.signingIn ? 'Signing in…' : props.status.folder ? 'Sign In and Move Vault' : 'Sign In'}</Btn>
             {forgotLink()}
             <Show when={signedOut()}><Btn danger disabled={props.busy} onClick={leave}>Sign Out of This Computer</Btn></Show>
           </>
