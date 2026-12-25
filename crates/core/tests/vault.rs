@@ -386,6 +386,7 @@ fn complete_note_is_one_save_with_given_fields() {
             reminder: None,
             personal_trash: false,
             locked: false,
+            template: false,
         }
     );
     assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);
@@ -1065,4 +1066,77 @@ fn moving_to_top_level_keeps_personal() {
     let kid = v.create_notebook("Kid", Some(&home)).unwrap();
     v.move_notebook(&kid, None).unwrap();
     assert!(personal(&v, &kid));
+}
+
+fn assert_cant_have(r: Result<NoteMeta>) {
+    let m = "A template can't have a reminder or a due date";
+    assert!(matches!(r, Err(Error::Invalid(e)) if e == m));
+}
+
+#[test]
+fn the_template_flag_survives_a_reopen_and_keeps_updated_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    v.set_now_for_tests(Some(1_000));
+    let id = v.create_note(None).unwrap().id;
+    v.set_now_for_tests(None);
+    let meta = v.set_template(&id, true).unwrap();
+    assert!(meta.template);
+    assert_eq!(meta.updated_at, 1_000);
+    let version = v.note_with_version(&id).unwrap().1;
+    assert_eq!(v.set_template(&id, true).unwrap(), meta);
+    assert_eq!(v.note_with_version(&id).unwrap().1, version);
+    drop(v);
+    let v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, meta);
+}
+
+#[test]
+fn a_template_shows_no_reminder_or_due_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_reminder(&id, "2099-01-04T18:00", "UTC", Repeat::Daily, None)
+        .unwrap();
+    v.set_due(&id, Some("2099-01-05"), None).unwrap();
+
+    v.set_template(&id, true).unwrap();
+    let s = v.list_notes(&NoteFilter::default()).unwrap().remove(0);
+    assert_eq!((s.meta.due, s.meta.reminder), (None, None));
+    assert_eq!((s.reminder, s.due_bucket), (None, None));
+    assert!(v.upcoming_reminders(60, 8).unwrap().is_empty());
+    assert_cant_have(v.set_reminder(&id, "2099-02-01T09:00", "UTC", Repeat::None, None));
+    assert_cant_have(v.set_due(&id, Some("2099-02-01"), None));
+    assert_cant_have(v.set_due(&id, None, None));
+    assert_cant_have(v.clear_reminder(&id));
+
+    let meta = v.set_template(&id, false).unwrap();
+    assert_eq!(meta.due.as_deref(), Some("2099-01-05"));
+    assert_eq!(meta.reminder.unwrap().at, "2099-01-04T18:00");
+    assert!(!v.upcoming_reminders(60, 8).unwrap().is_empty());
+}
+
+#[test]
+fn a_trashed_template_comes_back_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.set_template(&id, true).unwrap();
+    assert!(v.trash_note(&id).unwrap().template);
+    for on in [true, false] {
+        assert!(matches!(v.set_template(&id, on), Err(Error::Invalid(_))));
+    }
+    assert!(v.restore_note(&id).unwrap().template);
+}
+
+#[test]
+fn deleting_a_notebook_trashes_its_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let nb = v.create_notebook("Work", None).unwrap();
+    let id = v.create_note(Some(&nb)).unwrap().id;
+    v.set_template(&id, true).unwrap();
+    v.delete_notebook(&nb).unwrap();
+    let (meta, _) = v.note(&id).unwrap();
+    assert!(meta.trashed && meta.template);
 }

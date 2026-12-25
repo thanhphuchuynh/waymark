@@ -6,7 +6,7 @@ private let historyPage = 200
 
 /// One note's Version History while it is open.
 @Observable @MainActor
-public final class HistoryModel {
+public final class HistoryModel: Identifiable {
     public let noteId: String
     /// Newest first.
     public private(set) var versions: [NoteVersion] = []
@@ -17,6 +17,9 @@ public final class HistoryModel {
     public private(set) var lines: [DiffLine] = []
     public private(set) var error: String?
     public var highlight = true
+    /// The list, and then the chosen version's text, have arrived.
+    public private(set) var isListed = false
+    public private(set) var isLoaded = false
     /// How often the core was asked for the list (for tests).
     @ObservationIgnored private(set) var loads = 0
 
@@ -53,7 +56,7 @@ public final class HistoryModel {
 
     public func choose(_ v: NoteVersion) async {
         guard !dropped else { return }
-        if chosen?.version != v.version { (text, lines) = ("", []) }
+        if chosen?.version != v.version { (text, lines, isLoaded) = ("", [], false) }
         chosen = v
         await show()
     }
@@ -62,9 +65,9 @@ public final class HistoryModel {
     func stop() { dropped = true }
 
     /// `stop`, and what was loaded goes.
-    func drop() {
+    public func drop() {
         stop()
-        (versions, chosen, text, lines, hasOlder, error) = ([], nil, "", [], false, nil)
+        (versions, chosen, text, lines, hasOlder, error, isLoaded) = ([], nil, "", [], false, nil, false)
     }
 
     private func after(_ op: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
@@ -101,11 +104,11 @@ public final class HistoryModel {
                 return (list, older)
             }
             guard !dropped else { return }
-            (versions, hasOlder, error) = (list, older, nil)
+            (versions, hasOlder, error, isListed) = (list, older, nil, true)
             chosen = chosen.flatMap { stillChosen($0, in: list) } ?? list.first
             await show()
         } catch {
-            if !dropped { self.error = describe(error) }
+            if !dropped { (self.error, isListed) = (describe(error), true) }
         }
     }
 
@@ -129,7 +132,7 @@ public final class HistoryModel {
         do {
             let (t, l) = try await library.run { (try $0.versionText(id: id, version: v.version), try $0.versionChanges(id: id, version: v.version)) }
             guard !dropped, chosen?.version == v.version else { return }
-            (text, lines, error) = (t, l, nil)
+            (text, lines, error, isLoaded) = (t, l, nil, true)
         } catch {
             if !dropped { self.error = describe(error) }
         }

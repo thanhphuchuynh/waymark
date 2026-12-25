@@ -17,6 +17,7 @@ fn meta(id: &str, title: &str) -> NoteMeta {
         reminder: None,
         personal_trash: false,
         locked: false,
+        template: false,
     }
 }
 
@@ -494,4 +495,98 @@ fn fts_has_no_locked_text() {
             assert!(!bytes.windows(8).any(|w| w == b"zanzibar"), "index{ext}");
         }
     }
+}
+
+/// The titles `q` finds, sorted.
+fn found(v: &Vault, q: &str) -> Vec<String> {
+    let mut titles: Vec<String> = v
+        .search(q)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.meta.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+fn deploy_note(v: &mut Vault, title: &str) -> String {
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, title).unwrap();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "deploy".into(),
+        }],
+    )
+    .unwrap();
+    v.flush().unwrap();
+    id
+}
+
+#[test]
+fn templates_are_found_only_when_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    deploy_note(&mut v, "note");
+    let template = deploy_note(&mut v, "template");
+    let tagged = deploy_note(&mut v, "tagged");
+    let gone = deploy_note(&mut v, "gone");
+    for id in [&template, &tagged, &gone] {
+        v.set_template(id, true).unwrap();
+    }
+    v.update_meta(
+        &tagged,
+        &MetaPatch {
+            tags: Some(vec!["bug".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    v.trash_note(&gone).unwrap();
+    assert_eq!(found(&v, "deploy"), ["note"]);
+    assert_eq!(found(&v, "template:yes deploy"), ["tagged", "template"]);
+    assert_eq!(found(&v, "template:yes"), ["tagged", "template"]);
+    assert_eq!(found(&v, "template:yes tag:bug"), ["tagged"]);
+    assert_eq!(v.list_notes(&NoteFilter::default()).unwrap().len(), 3);
+}
+
+#[test]
+fn an_older_builds_row_for_a_template_is_put_right_at_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = deploy_note(&mut v, "template");
+    v.set_template(&id, true).unwrap();
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch(
+            "UPDATE notes SET template = NULL, meta_json = json_remove(meta_json, '$.template');",
+        )
+        .unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    assert!(
+        v.list_notes(&NoteFilter::default()).unwrap()[0]
+            .meta
+            .template
+    );
+    assert!(found(&v, "deploy").is_empty());
+}
+
+#[test]
+fn an_index_from_before_templates_is_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = deploy_note(&mut v, "template");
+    v.set_template(&id, true).unwrap();
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch("ALTER TABLE notes DROP COLUMN template; PRAGMA user_version = 4;")
+        .unwrap();
+    let v = Vault::open(dir.path()).unwrap();
+    assert_eq!(found(&v, "template:yes"), ["template"]);
 }

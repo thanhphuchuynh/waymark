@@ -16,7 +16,17 @@ public final class Browser {
     }
 
     public let library: Library
-    public var selection: SidebarItem = .allNotes
+    public var selection: SidebarItem = .allNotes {
+        didSet {
+            // A search belongs to the list it was made for: a new list searches again.
+            guard selection != oldValue else { return }
+            searchTask?.cancel()
+            searchResults = []
+            guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            searchAll = false
+            search()
+        }
+    }
     public private(set) var query = ""
     /// The search field's text (the list searches when it changes).
     public var searchText = ""
@@ -64,7 +74,9 @@ public final class Browser {
     @ObservationIgnored private var stale: Set<String> = []
     @ObservationIgnored private var lastTyped = Date.distantPast
     @ObservationIgnored private var queue: Task<Void, Never>?
-    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var searchTask: Task<Void, Never>?
+    /// How often the core was searched (for tests).
+    @ObservationIgnored private(set) var searches = 0
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
 
     /// The newest load of `links`, and it again while it hasn't started.
@@ -94,10 +106,13 @@ public final class Browser {
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             // In the order of its groups.
             if selection == .reminders { return library.reminderGroups().flatMap(\.1) }
+            if selection == .templates { return library.templates }
             return sorted(library.allNotes.filter { matches($0.meta, selection, descendants: ids) }, by: sort)
         }
         // Search results keep their ranking.
-        return searchResults.filter { searchAll ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
+        // Everything found shows in All Notes, so a typed `template:yes` works.
+        let all = searchAll || selection == .allNotes
+        return searchResults.filter { all ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
     }
 
     public func select(_ item: SidebarItem) async {
@@ -106,17 +121,24 @@ public final class Browser {
 
     public func setQuery(_ q: String) async {
         query = q
+        await search().value
+    }
+
+    @discardableResult
+    private func search() -> Task<Void, Never> {
+        let q = query
         searchTask?.cancel()
         let task = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             // Scope in the core too: its results are capped, so filtering afterwards could miss matches.
             let scoped = searchAll ? q : q + scope()
+            searches += 1
             let found = (try? await library.run { try $0.search(query: scoped) }) ?? []
             if !Task.isCancelled { searchResults = found }
         }
         searchTask = task
-        await task.value
+        return task
     }
 
     /// "Search all notebooks": widen the current search.
@@ -131,6 +153,7 @@ public final class Browser {
         case .tag(let t): " tag:\"\(t)\""
         case .status(let s): " status:" + (s == .onHold ? "on_hold" : "\(s)")
         case .reminders: " remind:any"
+        case .templates: " template:yes"
         default: ""
         }
     }
@@ -167,17 +190,60 @@ public final class Browser {
         reloadLinks()   // not waited for: the note shows first
     }
 
-    /// A new note in the selected notebook (or unfiled), selected.
+    /// A new note in the selected notebook (or unfiled), selected. In Templates, a new template.
     public func createNote() async {
         await flush()
-        let book: String? = if case .notebook(let id) = selection { id } else { nil }
-        guard let m = try? await library.run({ try $0.createNote(notebookId: book) }) else { return }
+        let book = selectedNotebook
+        let template = selection == .templates
+        guard let m = try? await library.run({ s in
+            let m = try s.createNote(notebookId: book)
+            return template ? try s.setTemplate(id: m.id, on: true) : m
+        }) else { return }
         library.markStarted()
         await library.refresh()
         if !matches(m, selection, descendants: book.map { descendantIds(of: $0, in: library.notebooks) } ?? []) {
             selection = .allNotes
         }
         await selectNote(m.id)
+    }
+
+    // MARK: Templates
+
+    /// Selects the note, in a list that has it.
+    public func show(_ id: String) async {
+        if !visibleNotes.contains(where: { $0.meta.id == id }) {
+            (query, searchText, searchAll) = ("", "", false)
+            if !visibleNotes.contains(where: { $0.meta.id == id }),
+               let m = library.allNotes.first(where: { $0.meta.id == id })?.meta {
+                selection = m.trashed ? .trash : m.template ? .templates : .allNotes
+            }
+        }
+        await selectNote(id)
+    }
+
+    private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
+
+    /// The new note's id; nil: it failed, and that is reported.
+    @discardableResult
+    public func newNote(from templateId: String) async -> String? {
+        await library.drain()   // the words just typed in the template are in the new note
+        guard let id = await library.newNote(from: templateId, in: selectedNotebook) else { return nil }
+        await show(id)
+        return id
+    }
+
+    /// Today's note's id; nil: it failed, and that is reported.
+    @discardableResult
+    public func openTodaysNote() async -> String? {
+        guard let id = await library.todaysNote(in: selectedNotebook) else { return nil }
+        await show(id)
+        return id
+    }
+
+    /// Makes the selected note a template, or stops using it as one.
+    public func setTemplate(_ on: Bool) async {
+        await update(nil) { try $0.setTemplate(id: $1, on: on) }
+        await library.refresh()
     }
 
     // MARK: Saving
@@ -418,6 +484,7 @@ public final class Browser {
 
     public func showHistory() {
         guard let id = selectedNoteId, openNote?.meta.id == id, !isAway(id) else { return }
+        guard history?.noteId != id else { return }   // open already: keep the chosen version
         closeHistory()
         historyAt = editedAt(id)
         let model = HistoryModel(noteId: id, library: library) { [weak self] in await self?.flush() }
@@ -577,10 +644,9 @@ public final class Browser {
     /// Opens the note a `[[wiki link]]` names (title, ignoring case). False if there's none.
     public func openNote(titled title: String) async -> Bool {
         let t = title.trimmingCharacters(in: .whitespaces)
-        guard let n = library.allNotes.first(where: { !$0.meta.trashed && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
+        guard let n = library.allNotes.first(where: { !$0.meta.trashed && !$0.meta.template && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
         else { return false }
-        if !visibleNotes.contains(where: { $0.meta.id == n.meta.id }) { selection = .allNotes; query = "" }
-        await selectNote(n.meta.id)
+        await show(n.meta.id)
         return true
     }
 

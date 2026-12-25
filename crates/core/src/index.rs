@@ -22,14 +22,15 @@ pub struct Index {
 }
 
 /// `user_version` of `SCHEMA`; an older index is dropped, and the vault rebuilds an empty one.
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notes(
   id TEXT PRIMARY KEY, meta_json TEXT NOT NULL, notebook_id TEXT, status TEXT,
   pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL, snippet TEXT NOT NULL,
   due TEXT, reminder_json TEXT,
-  fts INTEGER); -- the note's notes_fts rowid; NULL in a row an older build wrote
+  fts INTEGER, -- the note's notes_fts rowid; NULL in a row an older build wrote
+  template INTEGER); -- NULL in a row an older build wrote
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
 CREATE TABLE IF NOT EXISTS links(src TEXT NOT NULL, target TEXT NOT NULL);
@@ -71,7 +72,8 @@ ORDER BY n.updated_at DESC, n.id DESC";
 /// The live notes whose body may hold a phrase: the search folds accents and punctuation.
 const MENTIONING: &str = "
 SELECT n.id, n.meta_json, n.fts FROM notes n
-WHERE n.trashed = 0 AND n.id IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?1)
+WHERE n.trashed = 0 AND n.template IS NOT 1
+  AND n.id IN (SELECT id FROM notes_fts WHERE notes_fts MATCH ?1)
 ORDER BY n.updated_at DESC, n.id DESC";
 
 /// Deletes the note's rows; the `links_gone` trigger takes its links.
@@ -230,8 +232,8 @@ impl Index {
             params![meta.id, meta.title, body, image_text, transcript],
         )?;
         let fts = tx.last_insert_rowid();
-        // A trashed note links to nothing.
-        if !meta.trashed {
+        // A trashed note links to nothing, and a template's links are for the notes made from it.
+        if !meta.trashed && !meta.template {
             let targets: HashSet<String> = links::wiki_links(body)
                 .into_iter()
                 .map(|r| links::key(&body[r.start + 2..r.end - 2]))
@@ -245,8 +247,8 @@ impl Index {
             }
         }
         tx.execute(
-            "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json, fts)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json, fts, template)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 meta.id,
                 serde_json::to_string(meta).expect("meta json"),
@@ -264,7 +266,8 @@ impl Index {
                 reminder
                     .filter(|_| !meta.trashed)
                     .map(|r| serde_json::to_string(r).expect("reminder json")),
-                fts
+                fts,
+                meta.template
             ],
         )?;
         for t in &meta.tags {
@@ -376,7 +379,8 @@ impl Index {
         Ok(())
     }
 
-    /// Ids that need reindexing at startup: marked dirty, or with a row in neither direction.
+    /// Every row's id, and those to read again at startup: marked dirty, or written by a build
+    /// that knows no templates.
     pub fn ids(&self) -> Result<(Vec<String>, Vec<String>)> {
         let col = |sql: &str| -> Result<Vec<String>> {
             let mut st = self.conn.prepare(sql)?;
@@ -385,7 +389,10 @@ impl Index {
                 .collect::<std::result::Result<_, _>>()?;
             Ok(rows)
         };
-        Ok((col("SELECT id FROM notes")?, col("SELECT id FROM dirty")?))
+        Ok((
+            col("SELECT id FROM notes")?,
+            col("SELECT id FROM dirty UNION SELECT id FROM notes WHERE template IS NULL")?,
+        ))
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -557,6 +564,12 @@ impl Index {
         here: &str,
     ) -> Result<Vec<NoteSummary>> {
         let mut w = Where::new(false);
+        // A NULL counts as a note.
+        w.conds.push(if q.template {
+            "n.template IS 1".into()
+        } else {
+            "n.template IS NOT 1".into()
+        });
         // Plain terms match as prefixes so results appear while typing.
         let mut positive: Vec<String> = q.terms.iter().map(|t| format!("{}*", quote(t))).collect();
         positive.extend(q.phrases.iter().map(|p| quote(p)));
@@ -820,6 +833,15 @@ mod tests {
             count(&index, "SELECT count(*) FROM notes WHERE fts IS NULL"),
             0
         );
+    }
+
+    #[test]
+    fn a_row_an_older_build_wrote_is_read_again() {
+        let (_d, index) = index();
+        older_put(&index, "a", "a");
+        assert_eq!(index.ids().unwrap().1, ["a"]);
+        put(&index, "a", "a");
+        assert!(index.ids().unwrap().1.is_empty());
     }
 
     #[test]

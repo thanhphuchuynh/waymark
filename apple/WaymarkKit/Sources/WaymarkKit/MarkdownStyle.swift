@@ -14,6 +14,7 @@ public enum MDStyle: Equatable, Sendable {
     case image(hash: String)            // a whole ![](wm-img://hash) reference
     case audio(hash: String, name: String)   // a whole ![name](wm-audio://hash) reference
     case math(tex: String)              // the formula between the two $ of $x$
+    case placeholder                  // {{date}} and the like, in a template
 }
 
 public struct StyleRun: Equatable, Sendable {
@@ -27,6 +28,7 @@ private enum RX {
     static let fence = r(#"^( {0,3})(`{3,}|~{3,})[ \t]*([\w+#.-]*)"#)
     // The `$` sit at the edge of a word, so prices and shell names stay text. The same in every app.
     static let math = r(#"(?<![\\$\p{L}\p{M}\p{N}])\$(?=[^\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\p{L}\p{M}\p{N}${(]|_[\p{L}\p{N}_])"#)
+    static let placeholder = r(#"\{\{(?:title|date|time|cursor)\}\}"#)
     static let heading = r(#"^(#{1,6})[ \t]+(.*?)[ \t]*$"#)
     static let quote = r(#"^[ \t]*>[ \t]?"#)
     static let task = r(#"^([ \t]*[-*+][ \t]+)(\[[ xX]\])(?:[ \t]+(.*))?$"#)
@@ -112,6 +114,11 @@ private func mayBeFence(_ s: NSString, _ line: NSRange) -> Bool {
         return c == 96 || c == 126
     }
     return false
+}
+
+/// The four placeholders in `range`, inside code too: they are filled there as well.
+public func placeholderRuns(_ text: String, in range: NSRange) -> [StyleRun] {
+    matches(RX.placeholder, text as NSString, range).map { StyleRun(range: $0.range, style: .placeholder) }
 }
 
 /// What a click on a run opens: a link's URL, `waymark-note:<title>` for a wiki link, or

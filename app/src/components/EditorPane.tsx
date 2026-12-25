@@ -12,6 +12,7 @@ import { api, type NoteMeta } from '../api'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
 import { Mirrored, runTable, tableEditing, type TableAction } from '../lib/tables'
+import { placeholderChips } from '../lib/templates'
 import { GOTO_EVENT } from './InfoPanel'
 import Preview from './Preview'
 
@@ -55,6 +56,9 @@ const theme = EditorView.theme({
   '.cm-tooltip': { backgroundColor: 'var(--bg-raise)', border: '1px solid var(--line-strong)' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#3a4558', color: 'var(--text)' },
   '.cm-fat-cursor': { background: 'var(--accent) !important' },
+  // A template's chips. CodeMirror has its own grey style for this class, and highlighting colours the spans inside.
+  '.cm-placeholder': { display: 'inline', userSelect: 'text', verticalAlign: 'baseline', borderRadius: '4px', padding: '1px 3px', background: '#619dfc38', color: '#a9c6ff' },
+  '.cm-placeholder span': { color: 'inherit' },
 }, { dark: true })
 
 export default function EditorPane(props: {
@@ -70,11 +74,18 @@ export default function EditorPane(props: {
   onWikilink: (title: string) => void
   onSplit?: () => void
   onError?: (e: unknown) => void
+  /** Shows the banner and the placeholder chips. */
+  template: boolean
+  onNewFromThis?: () => void
+  /** For a note just made: where its cursor goes, and whether the title is typed first. */
+  takeStart?: (id: string) => { cursor: number | null; title: boolean } | undefined
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
+  let titleInput!: HTMLInputElement
   let disposed = false
   const vimSlot = new Compartment()
+  const chipSlot = new Compartment()
   const [text, setText] = createSignal('')
   const [locked, setLocked] = createSignal(false)
   const [shownId, setShownId] = createSignal('') // the note `text` belongs to
@@ -93,7 +104,7 @@ export default function EditorPane(props: {
     const hits = q ? await api.search(`title:"${q}"`) : await api.listNotes({ trashed: false })
     return {
       from: m.from + 2,
-      options: hits.filter((h) => h.meta.title).slice(0, 20).map((h) => ({ label: h.meta.title, apply: `${h.meta.title}]]` })),
+      options: hits.filter((h) => h.meta.title && !h.meta.template).slice(0, 20).map((h) => ({ label: h.meta.title, apply: `${h.meta.title}]]` })),
     }
   }
 
@@ -134,6 +145,7 @@ export default function EditorPane(props: {
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(highlight),
       theme,
+      chipSlot.of(props.template ? placeholderChips : []),
       EditorView.lineWrapping,
       autocompletion({ override: [wikiSource] }),
       EditorView.updateListener.of((u) => {
@@ -185,6 +197,12 @@ export default function EditorPane(props: {
     }
     view?.setState(makeState(body))
     attachVim()
+    const start = props.takeStart?.(id)
+    if (!start || !view) return
+    if (mode() !== 'source') pickMode('source')
+    view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
+    if (start.title) titleInput.focus()
+    else view.focus()
   }
 
   const onMirror = (e: Event) => {
@@ -232,6 +250,7 @@ export default function EditorPane(props: {
     window.addEventListener('waymark:toggle-vim', toggleVim)
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
+  createEffect(on(() => props.template, (t) => view?.dispatch({ effects: chipSlot.reconfigure(t ? placeholderChips : []) }), { defer: true }))
   onCleanup(() => {
     disposed = true
     flush()
@@ -283,9 +302,19 @@ export default function EditorPane(props: {
               style={{ width: 'auto', 'min-width': '26px', padding: '0 4px', 'font-size': '12px', 'font-weight': f.weight ?? 400, 'font-style': f.kind === 'italic' ? 'italic' : 'normal' }}>{f.glyph}</button>}</For>
         </div>
       </Show>
+      <Show when={props.template}>
+        <div role="note" class="template-banner">
+          <span style={{ flex: 1, 'min-width': '180px' }}>
+            <b>This is a template.</b> New notes made from it copy its text, tags and status, and fill in <code>{'{{date}}'}</code>, <code>{'{{time}}'}</code>, <code>{'{{title}}'}</code> and <code>{'{{cursor}}'}</code>.
+          </span>
+          <Show when={props.onNewFromThis}>
+            <button class="field" style={{ height: '24px', 'font-size': '12px' }} onClick={() => props.onNewFromThis!()}>New Note from This</button>
+          </Show>
+        </div>
+      </Show>
       <label style={{ display: 'flex', padding: '14px 22px 4px' }}>
         <span class="sr-only">Title</span>
-        <input value={titleDraft()} placeholder="Untitled" onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
+        <input ref={titleInput} value={titleDraft()} placeholder="Untitled" onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
           style={{ flex: 1, height: '34px', background: 'none', border: 0, outline: 'none', 'font-size': '20px', 'font-weight': 600, 'letter-spacing': '-0.01em', color: 'var(--text-strong)' }} />
       </label>
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>

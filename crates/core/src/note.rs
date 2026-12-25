@@ -469,6 +469,8 @@ impl MetaFields {
             LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
             _ => vec![],
         };
+        // Whatever another device set before it synced, a template never fires.
+        let template = matches!(field(&m, "template"), Some(LoroValue::Bool(true)));
         NoteMeta {
             id: id.to_string(),
             title: self.title.to_string(),
@@ -483,10 +485,13 @@ impl MetaFields {
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
             agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
             source: field(&m, "source").and_then(as_str),
-            due: field(&m, "due").and_then(as_str),
-            reminder: field(&m, "reminder").and_then(parse_json),
+            due: field(&m, "due").and_then(as_str).filter(|_| !template),
+            reminder: field(&m, "reminder")
+                .and_then(parse_json)
+                .filter(|_| !template),
             personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
             locked: false,
+            template,
         }
     }
 
@@ -555,6 +560,13 @@ impl MetaFields {
     pub(crate) fn set_personal_trash(&self, on: bool) {
         if on != self.meta("").personal_trash {
             self.meta.insert("personal_trash", on).unwrap();
+        }
+    }
+
+    /// `updated_at` stays. Only written when it changes, as `set_personal_trash`.
+    pub(crate) fn set_template(&self, on: bool) {
+        if on != self.meta("").template {
+            self.meta.insert("template", on).unwrap();
         }
     }
 

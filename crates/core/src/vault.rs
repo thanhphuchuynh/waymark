@@ -55,6 +55,10 @@ fn open_index(store: &Store) -> Result<Index> {
     }
 }
 
+fn template_has_none() -> Error {
+    Error::Invalid("A template can't have a reminder or a due date".into())
+}
+
 /// Writes the note's index row, with the text of the images and recordings its body still references.
 // ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
 pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
@@ -217,6 +221,7 @@ impl Vault {
         }
         let meta = NoteMeta {
             locked: true,
+            template: false, // a lock wins over the flag
             ..f.meta(id)
         };
         let reminder = f.reminder_state();
@@ -229,6 +234,7 @@ impl Vault {
         let f = self.workspace.locked_fields(id)?;
         Some(NoteMeta {
             locked: true,
+            template: false, // a lock wins over the flag
             ..f.meta(id)
         })
     }
@@ -523,7 +529,7 @@ impl Vault {
     pub fn backlinks(&mut self, id: &str) -> Result<Vec<Backlink>> {
         let meta = self.meta_of(id)?;
         let target = links::key(&meta.title);
-        if meta.trashed || target.is_empty() {
+        if meta.trashed || meta.template || target.is_empty() {
             return Ok(vec![]);
         }
         let found = self.index.linking_to(&target, id)?;
@@ -538,11 +544,13 @@ impl Vault {
             .collect())
     }
 
-    /// The title other notes can mention this one by; `None` when trashed or unmentionable.
+    /// The title other notes can mention this one by; `None` when trashed, a template or
+    /// unmentionable.
     fn mention_title(&mut self, id: &str) -> Result<Option<String>> {
         let meta = self.meta_of(id)?;
         let title = meta.title.trim();
-        Ok((!meta.trashed && links::mentionable(title)).then(|| title.to_string()))
+        let live = !meta.trashed && !meta.template;
+        Ok((live && links::mentionable(title)).then(|| title.to_string()))
     }
 
     /// The notes that say this one's title without linking to it, newest first. A locked
@@ -568,7 +576,7 @@ impl Vault {
     }
 
     /// Makes `src`'s first mention of `target`'s title a link, keeping its spelling. `false`
-    /// when there is no plain mention, or `src` is locked, trashed or the target itself.
+    /// when there is no plain mention, or `src` is locked, trashed, a template or the target itself.
     pub fn link_mention(&mut self, src: &str, target: &str) -> Result<bool> {
         let Some(title) = self.mention_title(target)? else {
             return Ok(false);
@@ -578,7 +586,8 @@ impl Vault {
             return Ok(false);
         }
         let (meta, body) = self.note(src)?;
-        let Some(hit) = links::mention(&body, &title).filter(|_| !meta.trashed) else {
+        let live = !meta.trashed && !meta.template;
+        let Some(hit) = links::mention(&body, &title).filter(|_| live) else {
             return Ok(false);
         };
         let from = body[..hit.start].encode_utf16().count();
@@ -631,19 +640,37 @@ impl Vault {
 
     /// Creates a note with all its content in one save, and records its `source` as imported.
     pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
+        self.create_complete_note_as(n, None)
+    }
+
+    /// `create_complete_note` by `agent` (None: the user).
+    pub(crate) fn create_complete_note_as(
+        &mut self,
+        n: &NewNote,
+        agent: Option<&str>,
+    ) -> Result<NoteMeta> {
         self.check_notebook(n.notebook_id.as_deref())?;
         let (tags, new_tag) = self.clean_tags(&n.tags);
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
-        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(None));
+        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
-        let meta = self.save(&id)?;
+        // A save cut short leaves no half-made note.
+        let meta = self.save(&id).inspect_err(|_| {
+            let _ = self.purge_local(&id);
+        })?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
         }
-        if new_tag || n.source.is_some() {
-            self.save_workspace()?;
+        if (new_tag || n.source.is_some())
+            && let Err(e) = self.save_workspace()
+        {
+            // An import keeps its note: the source is marked in memory and saved later.
+            if n.source.is_none() {
+                let _ = self.purge_local(&id);
+            }
+            return Err(e);
         }
         Ok(meta)
     }
@@ -848,13 +875,38 @@ impl Vault {
         (self.now.unwrap_or_else(now_ms), self.zone.clone())
     }
 
-    /// A note that may get a reminder or a due date: not one in Trash.
+    /// A note that may get a reminder or a due date: not one in Trash, nor a template.
     fn untrashed_fields(&mut self, id: &str) -> Result<MetaFields> {
         let f = self.fields(id)?;
-        if f.meta(id).trashed {
+        let meta = self.meta_of(id)?; // a locked record is never a template
+        if meta.trashed {
             return Err(Error::Invalid("the note is in Trash".into()));
         }
+        if meta.template {
+            return Err(template_has_none());
+        }
         Ok(f)
+    }
+
+    /// Makes the note a template, or stops using it as one. `updated_at` stays.
+    pub fn set_template(&mut self, id: &str, on: bool) -> Result<NoteMeta> {
+        let meta = self.meta_of(id)?;
+        if on && meta.locked {
+            return Err(Error::Invalid("A locked note can't be a template".into()));
+        }
+        if meta.trashed {
+            return Err(Error::Invalid("the note is in Trash".into()));
+        }
+        if meta.template == on {
+            return Ok(meta);
+        }
+        self.fields(id)?.set_template(on);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        let meta = self.save_fields(id)?;
+        // The export mirror watches the workspace's time: the note's file then leaves it.
+        self.save_workspace()?;
+        Ok(meta)
     }
 
     /// Sets the note's one reminder, replacing any.
@@ -904,6 +956,10 @@ impl Vault {
 
     pub fn clear_reminder(&mut self, id: &str) -> Result<NoteMeta> {
         let now = self.clock().0;
+        // A template's stored reminder waits: refused, as setting one is.
+        if self.meta_of(id)?.template {
+            return Err(template_has_none());
+        }
         let f = self.fields(id)?;
         if f.meta(id).reminder.is_none() {
             return self.meta_of(id);
@@ -1065,13 +1121,14 @@ impl Vault {
             self.workspace.remove_locked(id);
             self.save_workspace()?;
         }
+        // Memory first: cut short below, what is left must not be sent or saved again.
+        self.notes.remove(id);
+        self.dirty.remove(id);
         self.store.delete_note(id)?;
         self.store.delete_locked(id)?;
         self.store.remove_pending(id)?;
         self.held_sealed.remove(id);
         self.index.remove(id)?;
-        self.notes.remove(id);
-        self.dirty.remove(id);
         Ok(())
     }
 
@@ -1133,7 +1190,7 @@ impl Vault {
     }
 
     /// The top-level Personal notebook named "Personal", created if missing.
-    fn personal_home(&mut self) -> Result<String> {
+    pub(crate) fn personal_home(&mut self) -> Result<String> {
         let found = self
             .notebooks()
             .into_iter()

@@ -197,6 +197,28 @@ private func version(_ token: String, at: Int64?, device: String? = nil, agent: 
     #expect(b.history == nil)
 }
 
+@MainActor @Test func historyOfTheSameNoteIsNotOpenedAgain() async throws {
+    let (_, b, _, _) = try await historySetup()
+    let h = try await history(b)
+    b.showHistory()
+    #expect(b.history === h && h.id == ObjectIdentifier(h))
+}
+
+@MainActor @Test func historySaysWhenTheListAndTheTextHaveArrived() async throws {
+    let (lib, b, _, _) = try await historySetup()
+    await lib.refresh()   // or the typing's late refresh loads a second time
+    b.showHistory()
+    let h = try #require(b.history)
+    #expect(!h.isListed && !h.isLoaded)
+    // showHistory's own load is enough: nobody has to ask again.
+    for _ in 0..<500 where !h.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(h.isListed && h.loads == 1 && h.text == "old")
+    await h.choose(try #require(h.versions.first))
+    #expect(h.isLoaded)
+    h.drop()
+    #expect(!h.isLoaded && h.versions.isEmpty && h.text.isEmpty)
+}
+
 @Test func historyLabels() {
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = TimeZone(identifier: "UTC")!
