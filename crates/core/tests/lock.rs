@@ -1483,3 +1483,23 @@ fn a_locked_note_is_never_a_mention_or_edited_by_link() {
     assert!(!v.link_mention(&id, &target).unwrap());
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
 }
+
+#[test]
+fn a_template_is_never_locked() {
+    let (_d, mut v, locked) = locked_note();
+    let id = v.create_note(None).unwrap().id;
+    v.set_template(&id, true).unwrap();
+    let before = |v: &mut Vault| {
+        [&id, &locked].map(|i| (v.note(i).unwrap(), v.note_with_version(i).unwrap()))
+    };
+    let was = before(&mut v);
+    assert!(matches!(
+        v.lock_note(&id),
+        Err(Error::Invalid(m)) if m == "Stop using this note as a template before locking it"
+    ));
+    assert!(matches!(
+        v.set_template(&locked, true),
+        Err(Error::Invalid(m)) if m == "A locked note can't be a template"
+    ));
+    assert_eq!(before(&mut v), was);
+}

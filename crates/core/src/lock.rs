@@ -454,6 +454,11 @@ impl Vault {
         if let Some(meta) = self.locked_meta(id) {
             return Ok(meta);
         }
+        if self.meta_of(id)?.template {
+            return Err(Error::Invalid(
+                "Stop using this note as a template before locking it".into(),
+            ));
+        }
         let key_id = self
             .workspace
             .lock_keys()

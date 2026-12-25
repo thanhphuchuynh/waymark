@@ -64,6 +64,10 @@ pub struct NoteMeta {
     /// Locked: the body is sealed with a lock key, and this metadata lives in the workspace.
     #[serde(default)]
     pub locked: bool,
+    /// New notes can be made from it. A template shows no `due` or `reminder`: the stored
+    /// ones wait until it stops being one. Never set on a locked note.
+    #[serde(default)]
+    pub template: bool,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.

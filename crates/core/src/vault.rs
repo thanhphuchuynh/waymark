@@ -217,6 +217,7 @@ impl Vault {
         }
         let meta = NoteMeta {
             locked: true,
+            template: false, // a lock wins over the flag
             ..f.meta(id)
         };
         let reminder = f.reminder_state();
@@ -229,6 +230,7 @@ impl Vault {
         let f = self.workspace.locked_fields(id)?;
         Some(NoteMeta {
             locked: true,
+            template: false, // a lock wins over the flag
             ..f.meta(id)
         })
     }
@@ -848,13 +850,40 @@ impl Vault {
         (self.now.unwrap_or_else(now_ms), self.zone.clone())
     }
 
-    /// A note that may get a reminder or a due date: not one in Trash.
+    /// A note that may get a reminder or a due date: not one in Trash, nor a template.
     fn untrashed_fields(&mut self, id: &str) -> Result<MetaFields> {
         let f = self.fields(id)?;
-        if f.meta(id).trashed {
+        let meta = self.meta_of(id)?; // a locked record is never a template
+        if meta.trashed {
             return Err(Error::Invalid("the note is in Trash".into()));
         }
+        if meta.template {
+            return Err(Error::Invalid(
+                "A template can't have a reminder or a due date".into(),
+            ));
+        }
         Ok(f)
+    }
+
+    /// Makes the note a template, or stops using it as one. `updated_at` stays.
+    pub fn set_template(&mut self, id: &str, on: bool) -> Result<NoteMeta> {
+        let meta = self.meta_of(id)?;
+        if on && meta.locked {
+            return Err(Error::Invalid("A locked note can't be a template".into()));
+        }
+        if meta.trashed {
+            return Err(Error::Invalid("the note is in Trash".into()));
+        }
+        if meta.template == on {
+            return Ok(meta);
+        }
+        self.fields(id)?.set_template(on);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        let meta = self.save_fields(id)?;
+        // The export mirror watches the workspace's time: the note's file then leaves it.
+        self.save_workspace()?;
+        Ok(meta)
     }
 
     /// Sets the note's one reminder, replacing any.

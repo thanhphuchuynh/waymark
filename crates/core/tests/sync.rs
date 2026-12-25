@@ -1495,3 +1495,89 @@ fn typing_that_arrives_after_a_lock_from_elsewhere_is_kept_until_unlock() {
     t.a.sync(&t.folder, &t.key, "A").unwrap();
     assert_eq!(t.a.note(&id).unwrap().1, "plans zanzibar quagga");
 }
+
+#[test]
+fn making_a_template_reaches_the_other_device() {
+    let mut t = two();
+    let id = shared_note_at_an_old_time(&mut t);
+    t.a.set_template(&id, true).unwrap();
+    both(&mut t);
+    assert!(
+        t.b.list_notes(&NoteFilter::default()).unwrap()[0]
+            .meta
+            .template
+    );
+}
+
+/// An old `updated_at`, so only `mark_unsent` gets a later flag change sent.
+fn shared_note_at_an_old_time(t: &mut Two) -> String {
+    t.a.set_now_for_tests(Some(1_000));
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.set_now_for_tests(None);
+    both(t);
+    id
+}
+
+#[test]
+fn a_reminder_set_elsewhere_on_a_new_template_never_fires() {
+    let mut t = two();
+    let id = shared_note_at_an_old_time(&mut t);
+    t.a.set_template(&id, true).unwrap();
+    t.b.set_reminder(&id, "2099-01-04T18:00", "UTC", Repeat::Daily, None)
+        .unwrap();
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        assert!(v.note(&id).unwrap().0.template);
+        assert!(v.upcoming_reminders(60, 8).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_note_locked_here_and_made_a_template_there_is_only_locked() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    t.b.set_template(&id, true).unwrap();
+    t.a.lock_note(&id).unwrap();
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        let meta = v.note(&id).unwrap().0;
+        assert!(meta.locked && !meta.template);
+    }
+    t.a.remove_lock(&id).unwrap();
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        let meta = v.note(&id).unwrap().0;
+        assert!(!meta.locked && !meta.template);
+        assert!(
+            !v.list_notes(&NoteFilter::default()).unwrap()[0]
+                .meta
+                .template
+        );
+    }
+}
+
+#[test]
+fn an_edit_by_an_older_waymark_keeps_the_flag() {
+    let mut t = two();
+    let id = shared_note_at_an_old_time(&mut t);
+    t.a.set_template(&id, true).unwrap();
+    both(&mut t);
+    // Closes B, so its note file can be edited under it.
+    let spare = tempfile::tempdir().unwrap();
+    t.b = Vault::open(spare.path()).unwrap();
+    let store = Store::open(t._d[1].path()).unwrap();
+    let doc = loro::LoroDoc::from_snapshot(&store.read_note(&id).unwrap()).unwrap();
+    doc.get_text("body").insert(0, "old ").unwrap();
+    doc.commit();
+    store
+        .write_note(&id, &doc.export(loro::ExportMode::Snapshot).unwrap())
+        .unwrap();
+    drop(store);
+    t.b = Vault::open(t._d[1].path()).unwrap();
+    t.b.apply_edit(&id, &ins(0, "new ")).unwrap();
+    both(&mut t);
+    let (meta, body) = t.a.note(&id).unwrap();
+    assert_eq!(body, "new old ");
+    assert!(meta.template);
+}
