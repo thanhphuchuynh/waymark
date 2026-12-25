@@ -210,10 +210,16 @@ public final class Library {
             }
             let wasAway = lockedAway
             let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
+            // The lists hold every note, trashed ones too: one that leaves them was deleted.
+            let listed = Set(allNotes.map(\.meta.id))
             (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            let gone = listed.subtracting(allNotes.map(\.meta.id)), goneLocked = gone.intersection(wasLocked)
+            for w in browsers { w.browser?.notesGone(gone, locked: goneLocked) }
+            // What a window still has of a deleted locked note is locked away with the keys, as any other.
+            if !lock.unlocked { lockedAway.formUnion(browsers.flatMap { $0.browser?.heldDeletedLocked ?? [] }) }
             // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
             // what was decrypted of them for showing and playing goes too.
-            let away = lockedAway.subtracting(wasAway), back = wasAway.subtracting(lockedAway)
+            let away = lockedAway.subtracting(wasAway).union(goneLocked), back = wasAway.subtracting(lockedAway)
             if !away.isEmpty {
                 // ponytail: every image, not just theirs; the cache refills as images show.
                 imageCache.removeAllObjects()
@@ -224,7 +230,7 @@ public final class Library {
             }
             // Before anything is awaited: what a lock takes away goes at once.
             let justLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id)).subtracting(wasLocked)
-            for w in browsers { w.browser?.libraryRefreshed(justLocked: justLocked) }
+            for w in browsers { w.browser?.libraryRefreshed(justLocked: justLocked, gone: gone) }
             for w in browsers where !back.isEmpty { await w.browser?.keysBack(back) }
             keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
@@ -357,8 +363,12 @@ public final class Library {
 
     func report(_ error: Error) { lastError = String(describing: error) }
 
-    /// Typing a lock kept from being saved is said in `saveError` until it is.
+    /// Typing a lock or a deletion elsewhere kept from being saved is said in `saveError` until
+    /// it is.
     func keepUnsavedError() {
+        if browsers.contains(where: { $0.browser?.holdsUnsavedDeletedText == true }) {
+            saveError = saveError ?? "This note was deleted on another device. Copy your text to keep it."
+        }
         guard browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
         saveError = saveError ?? "Typing in a locked note isn't saved yet. Unlock to save it."
     }

@@ -80,6 +80,10 @@ public final class Browser {
     @ObservationIgnored var linksDelay = Duration.milliseconds(250)
     /// Notes whose mention is being made a link.
     @ObservationIgnored private var linking: Set<String> = []
+    /// The last history closed, while a view still has it.
+    @ObservationIgnored private weak var closedHistory: HistoryModel?
+    /// Deleted elsewhere with text of it here: whether each was locked.
+    @ObservationIgnored private var deleted: [String: Bool] = [:]
     /// The edit time of the note whose history is open, as last loaded; nil to load again.
     @ObservationIgnored private var historyAt: Int64?
 
@@ -268,7 +272,23 @@ public final class Browser {
     /// Locked, and no held key opens it.
     private func isAway(_ id: String) -> Bool { library.lockedAway.contains(id) }
 
-    var holdsUnsavedLockedText: Bool { typed.keys.contains { isAway($0) && unsaved($0) } }
+    /// The selected note, while it is locked and no held key opens it (it opens again by itself
+    /// once one does).
+    public var lockedNote: NoteMeta? {
+        guard let id = selectedNoteId, isAway(id) else { return nil }
+        // Deleted elsewhere, it is in no list, but typing in it that isn't saved is still here.
+        return library.allNotes.first { $0.meta.id == id }?.meta ?? openNote?.meta
+    }
+
+    var holdsUnsavedLockedText: Bool { typed.keys.contains { deleted[$0] == nil && isAway($0) && unsaved($0) } }
+    var holdsUnsavedDeletedText: Bool { deleted.keys.contains { unsaved($0) } }
+    /// Not only unsaved text: a letter typed and taken back leaves what was saved last.
+    var heldDeletedLocked: [String] { deleted.filter { $0.value && (typed[$0.key] ?? sent[$0.key]) != nil }.map(\.key) }
+
+    /// Notes that left the lists, `locked` the locked ones: those this window has text of.
+    func notesGone(_ ids: Set<String>, locked: Set<String>) {
+        for id in ids where sent[id] != nil || typed[id] != nil { deleted[id] = locked.contains(id) }
+    }
 
     /// Notes no held key opens: after the saves still queued, forget their text and close
     /// their image or recording. Typing that couldn't be saved stays.
@@ -424,12 +444,38 @@ public final class Browser {
     }
 
     public func closeHistory() {
+        if let history { closedHistory = history }
         history?.stop()   // its sheet still shows it while closing
         history = nil
     }
 
-    /// The note locked: what was loaded goes too.
+    /// Notes deleted for good elsewhere: after the saves still queued, nothing of them stays.
+    /// Typing that can't be saved stays in the editor, as through a lock.
+    private func dropGone(_ ids: Set<String>) {
+        enqueue {
+            for id in ids {
+                // The two lists are read one after the other: a note can fall between them.
+                do {
+                    _ = try await self.library.run { try $0.note(id: id) }
+                    self.deleted[id] = nil
+                    continue
+                } catch WaymarkError.NotFound {} catch { continue }
+                if self.selectedNoteId == id {
+                    self.links = NoteLinks()
+                    self.lockHistory()
+                }
+                guard !self.unsaved(id) else { continue }
+                (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
+                guard self.selectedNoteId == id else { continue }
+                (self.openNote, self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, nil, false, nil)
+            }
+            self.library.keepUnsavedError()
+        }
+    }
+
+    /// The note locked or is gone: what was loaded goes too.
     private func lockHistory() {
+        closedHistory?.drop()   // a sheet can still hold it
         history?.drop()
         history = nil
     }
@@ -447,11 +493,13 @@ public final class Browser {
         await library.refresh()
     }
 
-    /// The library's lists are new. `justLocked`: notes locked since the last ones.
-    func libraryRefreshed(justLocked: Set<String>) {
+    /// The library's lists are new. `justLocked`: notes locked since the last ones. `gone`:
+    /// notes that were in the last ones and are deleted now.
+    func libraryRefreshed(justLocked: Set<String>, gone: Set<String> = []) {
         // At once: a load can take seconds.
         links = withoutLocked(links)
-        guard let id = selectedNoteId else { return }
+        if !gone.isEmpty { dropGone(gone) }
+        guard let id = selectedNoteId, !gone.contains(id) else { return }
         if justLocked.contains(id) || isAway(id) { lockHistory() }
         if isAway(id) { links = NoteLinks() }
         if linksStamp != stamp(id) { reloadLinks() }
