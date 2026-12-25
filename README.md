@@ -175,7 +175,7 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 
 ## Templates and Today's Note
 
-A **template** is an ordinary note that new notes can start from. You can make and use templates on the Mac, Windows and Linux. The iPhone app has no templates screens yet: templates are left out of its lists (except Trash), and one you find by typing `template:yes` in **Search all notes** opens there as an ordinary note.
+A **template** is an ordinary note that new notes can start from. You can make and use templates on the Mac, Windows and Linux. The iPhone app has no templates screens yet: templates are left out of its lists (except Trash), and one you find by typing `template:yes` in **Search all notes** opens there as an ordinary note. A template you restore from Trash on the iPhone is in none of its lists: find it on your computer, in **Templates**.
 
 **Making one.** On the Mac choose **Note › Make Template**, or **Make Template** in a note's right-click menu or the toolbar's More menu. In the Windows and Linux app it's **Make Template** in the panel beside the note. **Stop Using as Template** turns it back into a note. You can also start an empty one: on the Mac open **Templates** in the sidebar and press ⌘N; in the Windows and Linux app press **+** next to **Templates**. A template has a banner above its title with **New Note from This**, and you edit it like any note.
 
