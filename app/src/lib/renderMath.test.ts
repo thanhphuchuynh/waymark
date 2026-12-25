@@ -76,6 +76,48 @@ describe("renderMath", () => {
     expect(error("\\frac{\u0000\u001b\u2028\u0085{")).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
   });
 
+  const TOO_LARGE = "This formula is too large to draw.";
+
+  it("doesn't read a long source that defines a macro", () => {
+    for (const define of [
+      "\\def\\a{y}",
+      "\\gdef\\a{y}",
+      "\\edef\\a{y}",
+      "\\xdef\\a{y}",
+      "\\global\\def\\a{y}",
+      "\\long\\def\\a{y}",
+      "\\let\\a=y",
+      "\\futurelet\\a yy",
+      "\\newcommand{\\a}{y}",
+      "\\renewcommand{\\frac}{y}",
+      "\\providecommand{\\a}{y}",
+    ]) {
+      expect(error(define + "x".repeat(3000)), define).toBe(TOO_LARGE);
+    }
+  });
+
+  it("doesn't read a source over 20,000 characters", () => {
+    expect(error("x" + " ".repeat(20_000))).toBe(TOO_LARGE);
+  });
+
+  it("counts what \\verb holds and the lines of a table", () => {
+    expect(error(`\\verb|${"a".repeat(10_001)}|`)).toBe(TOO_LARGE);
+    const lines = `\\def\\h{${"\\hline".repeat(101)}}\\begin{matrix}${"\\h".repeat(100)}\\end{matrix}`;
+    expect(lines.length).toBeLessThan(3000);
+    expect(error(lines)).toBe(TOO_LARGE);
+  });
+
+  it("builds an honest formula just under each length", () => {
+    const plain = "\\varepsilon+".repeat(1666) + "x";
+    expect(plain.length).toBeGreaterThan(19_900);
+    expect(plain.length).toBeLessThanOrEqual(20_000);
+    expect(html(plain)).toContain("katex");
+    const defined = "\\def\\v{\\mathbf{v}}" + "\\v+\\varepsilon+".repeat(198) + "x";
+    expect(defined.length).toBeGreaterThan(2900);
+    expect(defined.length).toBeLessThanOrEqual(3000);
+    expect(html(defined)).toContain("katex");
+  });
+
   it("keeps sizes bounded", () => {
     expect(html("\\rule{10000em}{10000em}")).not.toContain("10000em");
   });

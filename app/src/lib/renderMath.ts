@@ -3,7 +3,13 @@ import katex from "katex";
 
 const TOO_LARGE = "This formula is too large to draw.";
 
+// Every way this KaTeX version defines one (functions/def.ts and macros.ts). No word boundary:
+// refusing \definecolor too costs nothing.
+const DEFINES = /\\([gex]?def|(global)?let|futurelet|(re)?newcommand|providecommand)/;
+
 export function renderMath(tex: string, display: boolean): { html: string } | { error: string } {
+  // Reading takes time and memory too, far more once a macro can repeat a long body.
+  if (tex.length > (DEFINES.test(tex) ? 3_000 : 20_000)) return { error: TOO_LARGE };
   try {
     // New for each read, so a \gdef in one isn't known in the next.
     const options = () => ({
@@ -34,8 +40,12 @@ function tooLarge(tree: unknown): boolean {
   while (left.length) {
     const node = left.pop();
     if (typeof node !== "object" || !node) continue;
-    const { type, arraystretch } = node as { type?: unknown; arraystretch?: number };
-    if (type && ++nodes > 10_000) return true;
+    const { type, arraystretch, body } = node as { type?: unknown; arraystretch?: number; body?: string };
+    if (type) nodes++;
+    // \verb holds its text in one node, and a table's \hline lines are bare booleans.
+    if (type === "verb") nodes += body!.length;
+    if (Array.isArray(node) && typeof node[0] === "boolean") nodes += node.length;
+    if (nodes > 10_000) return true;
     if (arraystretch && arraystretch > 50) return true;
     // `loc` leads back to the source, not to more of the formula.
     for (const [key, child] of Object.entries(node)) if (key !== "loc") left.push(child);
