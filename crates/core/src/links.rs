@@ -169,17 +169,20 @@ fn in_a_name(line: &str, start: usize, end: usize) -> bool {
         return true;
     }
     // A `.`, `/` or `_` with more of the name on its other side; a sentence's dots have none.
-    let joins = |mark: Option<char>, beyond: Option<char>| {
-        let Some(beyond) = beyond else { return false };
-        match mark {
-            Some('.') => beyond.is_alphanumeric(),
-            Some('/' | '_') => beyond.is_alphanumeric() || "~./_".contains(beyond),
+    // Underscores alone are emphasis (`__bold__`, `_italics_.`): a name goes on past them.
+    fn joins(mut around: impl Iterator<Item = char>) -> bool {
+        match around.next() {
+            Some('.') => around.next().is_some_and(char::is_alphanumeric),
+            Some('/') => around
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || "~./_".contains(c)),
+            Some('_') => around
+                .find(|&c| c != '_')
+                .is_some_and(char::is_alphanumeric),
             _ => false,
         }
-    };
-    let mut before = head.chars().rev().filter(|&c| !is_mark(c));
-    let mut after = tail.chars();
-    joins(before.next(), before.next()) || joins(after.next(), after.next())
+    }
+    joins(head.chars().rev().filter(|&c| !is_mark(c))) || joins(tail.chars())
 }
 
 fn is_mark(c: char) -> bool {
@@ -221,6 +224,9 @@ fn addresses(line: &str) -> Vec<Range<usize>> {
         });
         if let Some((close, _)) = close {
             out.push(open..i + close + 1);
+        } else if line[i..].chars().nth(REACH).is_some() {
+            // Too long an address to read through: its label is left alone all the same.
+            out.push(open..i);
         }
     }
     let mut at = 0;
@@ -336,7 +342,8 @@ mod tests {
             "rust.md",
             "x.rust",
             "rust_lang",
-            "__rust__",
+            "__init_rust__",
+            "my_rust",
             "~/rust",
             "./rust",
             "Rust/Go",
@@ -346,7 +353,14 @@ mod tests {
             let body = format!("{name} and RUST");
             assert_eq!(first(&body, "Rust"), Some("RUST"), "{body}");
         }
-        for body in ["I like rust.", "rust... then", "_rust_", "a/b, rust"] {
+        for body in [
+            "I like rust.",
+            "rust... then",
+            "_rust_",
+            "_rust_.",
+            "__rust__",
+            "a/b, rust",
+        ] {
             assert_eq!(first(body, "Rust"), Some("rust"), "{body}");
         }
         for title in [".NET", "plan.md", "a/b_c", "me@x.dev"] {
@@ -362,6 +376,17 @@ mod tests {
         assert_eq!(first(&body, "Rust"), Some("Rust"));
         let body = format!("{} Rust", "[](".repeat(70_000));
         assert_eq!(first(&body, "Rust"), Some("Rust"));
+    }
+
+    #[test]
+    fn a_label_is_left_alone_when_its_address_is_too_long_to_read() {
+        let long = "x".repeat(REACH);
+        for body in [
+            format!("[Rust](https://x.dev/{long}) rust"),
+            format!("![Rust](data:{long}) rust"),
+        ] {
+            assert_eq!(mention(&body, "Rust"), Some(body.len() - 4..body.len()));
+        }
     }
 
     #[test]
