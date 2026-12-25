@@ -663,8 +663,9 @@ export default function App() {
       )}</Show>
       <Show when={palette()}>
         <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
-          ...SHORTCUTS.flatMap(({ id, label, note }) => (!id || id === 'palette' || (note && !activeId()) || ((id === 'remind' || id === 'due') && !canRemind(metas()[activeId()!])) ? [] : [
-            { label, hint: keysOf(id), run: actions[id] },
+          ...SHORTCUTS.flatMap(({ id, label, note, vim }) => (!id || id === 'palette' || (note && !activeId()) || ((id === 'remind' || id === 'due') && !canRemind(metas()[activeId()!])) ? [] : [
+            // Not a key that is Vim's in the editor.
+            { label, hint: vim && settings().editor.vim ? undefined : keysOf(id), run: actions[id] },
             ...(id === 'newNote' ? listed().templates.map((t) => ({ label: `New Note from Template: ${t.meta.title || 'Untitled'}`, run: () => newFrom(t.meta.id) })) : []),
           ])),
           { label: 'Toggle Vim', run: toggleVim },

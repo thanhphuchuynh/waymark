@@ -10,7 +10,7 @@ import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
 import { loadSettings, updateSettings } from './lib/settings'
-import { keysOf, SHORTCUTS } from './lib/shortcuts'
+import { formatKeys, keysOf, SHORTCUTS } from './lib/shortcuts'
 import { installFakeVault } from './test/fakeVault'
 import { FakeWorker } from './test/fakeWorker'
 
@@ -2140,4 +2140,62 @@ test("the web view's menu, which has Refresh, only comes where there is text to 
   getSelection()!.selectAllChildren(within(dialog).getByText('Accent colour'))
   expect(comes(within(dialog).getByText('Accent colour'))).toBe(true)
   getSelection()!.removeAllRanges()
+})
+
+test('Lock Note asks for Settings late: not over a dialog, and in place of the palette', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  let answer!: () => void
+  const status = vi.spyOn(api, 'lockStatus').mockImplementation(() => new Promise((r) => { answer = () => r({ set_up: false, unlocked: false, keys: [] }) }))
+  const lockNote = async () => {
+    status.mockClear()
+    fireEvent.click(panel().getByText('Lock Note'))
+    await waitFor(() => expect(status).toHaveBeenCalled())
+  }
+  await lockNote()
+  pressKeys('Mod-/')
+  answer()
+  await pause()
+  expect(dialogs()).toEqual(['Keyboard shortcuts'])
+  esc()
+  await lockNote()
+  press('k')
+  answer()
+  await pause()
+  expect(dialogs()).toEqual(['Settings'])
+  status.mockRestore()
+})
+
+test("with Vim on, the palette leaves out the keys that are Vim's", async () => {
+  render(() => <App />)
+  await newNote()
+  const row = async (label: string) => {
+    const list = within(await screen.findByRole('dialog', { name: 'Command palette' }))
+    return (await list.findByText(label)).closest('button')!.textContent
+  }
+  press('k')
+  for (const [label, keys] of [['New note', 'Mod-n'], ['Close tab', 'Mod-w'], ['Source / preview', 'Mod-e'], ['Settings', 'Mod-,']]) expect(await row(label)).toBe(label + formatKeys(keys))
+  await updateSettings({ editor: { vim: true } })
+  for (const label of ['New note', 'Close tab', 'Source / preview', 'Previous tab', 'Show / hide sidebar']) expect(await row(label)).toBe(label)
+  for (const [label, keys] of [['Settings', 'Mod-,'], ['Next tab', 'Mod-]']]) expect(await row(label)).toBe(label + formatKeys(keys))
+})
+
+test('a notification and Ctrl+] leave a preview a preview', async () => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two')
+  const stays = (name: string) => waitFor(() => {
+    expect(tab().textContent).toBe(`${name}×`)
+    const article = inPane('Left pane').querySelector('article')
+    expect(article).toBeTruthy()
+    expect(document.activeElement).toBe(article)
+  })
+  await emit('waymark://open-note', 'c')
+  await stays('Three')
+  pressKeys('Mod-]')
+  await stays('One')
+  await pause()
+  await stays('One')
 })
