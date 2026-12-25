@@ -2637,3 +2637,30 @@ test.each(['source', 'preview'])('Ctrl+1 and Ctrl+2 load a note again that faile
   await pause()
   expect(failing.mock.calls.length).toBe(asked)
 })
+
+test.each<[string, () => unknown, () => HTMLElement]>([
+  ['with no note open', () => {}, () => library().getByLabelText('New notebook')],
+  ['on a locked note reached by key', async () => { await openAll('One', 'Two'); pressKeys('Mod-['); pressKeys('Mod-[') }, () => screen.getByLabelText('Password')],
+  ['on a note that failed to load', async () => {
+    await openAll('One')
+    vi.spyOn(api, 'note').mockRejectedValue('disk')
+    pressKeys('Mod-n')
+    await screen.findByText('disk')
+  }, () => library().getByLabelText('New notebook')],
+])('a dialog and the palette give the keyboard back %s', async (_, go, place) => {
+  threeNotes()
+  vault.away.push('b')
+  render(() => <App />)
+  await library().findByText('Unfiled')
+  await go()
+  await pause()
+  for (const keys of ['Mod-,', 'Mod-/', 'Mod-k']) {
+    const from = place()
+    from.focus()
+    pressKeys(keys, from)
+    expect(inDialog(), keys).toBe(true)
+    esc()
+    expect(document.activeElement, keys).toBe(from)
+    await pause()
+  }
+})

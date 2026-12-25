@@ -211,10 +211,10 @@ export default function App() {
   const leave = (panel: '.sidebar' | '.info-panel') => { if (document.activeElement?.closest(panel)) letGo() }
   // How many notes are being made: the next one gets the keyboard, and until then no other does.
   let making = 0
-  /** Nobody has the keyboard, and nobody is about to: not the palette or a dialog, a note being made, or one with a `start`, which takes it once it has loaded. */
-  const free = () => document.activeElement === document.body && !palette() && !dialogOpen() && !making && start?.id !== activeId()
-  /** With the keyboard on nobody, the open note gets it. */
-  const keepKeyboard = () => { if (free()) tellPane('focus') }
+  /** Nobody has the keyboard, and it isn't kept for the palette, a dialog or a note being made. */
+  const free = () => document.activeElement === document.body && !palette() && !dialogOpen() && !making
+  /** With the keyboard on nobody, the open note gets it. One with a `start` takes it itself, once it has loaded. */
+  const keepKeyboard = () => { if (free() && start?.id !== activeId()) tellPane('focus') }
   // The person's place before a dialog or the palette opened: what had the keyboard.
   let place: Element | null = null
   createComputed(on([dialogOpen, palette], (open) => { if (open.includes(true)) place = document.activeElement }))
