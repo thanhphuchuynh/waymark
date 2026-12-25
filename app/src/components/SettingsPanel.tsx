@@ -5,7 +5,7 @@ import { type Accent, ACCENTS, dismissNotice, type LineWidth, settings, settings
 import { AgentsSwitch, LockSection } from './PrivacyPanel'
 import { Btn } from './ServerSync'
 import { ShortcutsList } from './ShortcutsPanel'
-import { ExportSection, SyncSection } from './SyncPanel'
+import { type Block, ExportSection, SyncSection } from './SyncPanel'
 
 export type Section = 'general' | 'editor' | 'keyboard' | 'sync' | 'agents' | 'export' | 'about'
 /** Each with its icon's path. */
@@ -172,8 +172,9 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
   let dialog!: HTMLDivElement
   let body!: HTMLDivElement
   const [section, setSection] = createSignal(props.start)
-  // A recovery key is on screen or on its way: it is shown only once, so nothing may take it away.
-  const [blocked, setBlocked] = createSignal(false)
+  const [blocked, setBlocked] = createSignal<Block>(false)
+  // The window's own × can't be held, but it asks. Told before the key is asked for, so that it is never too late.
+  createEffect(() => { api.recoveryKeyShown(blocked() === 'key').catch(() => {}) })
   const close = () => {
     if (blocked()) return
     // What is still being typed in a field counts, as when the field is left.
@@ -195,7 +196,7 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
         <nav aria-label="Settings sections" style={{ width: '190px', 'flex-shrink': 0, overflow: 'auto', display: 'flex', 'flex-direction': 'column', gap: '2px', padding: '14px 10px', background: 'var(--bg-pane-2)', 'border-right': '1px solid var(--line)' }}>
           <div style={{ padding: '0 8px 10px', 'font-size': '15px', 'font-weight': 600, color: 'var(--text-strong)' }}>Settings</div>
           <For each={SECTIONS}>{([id, name, icon]) => (
-            <button class="row" aria-current={section() === id ? 'page' : undefined} disabled={blocked()} onClick={() => go(id)}
+            <button class="row" aria-current={section() === id ? 'page' : undefined} disabled={!!blocked()} onClick={() => go(id)}
               style={{ 'flex-shrink': 0, background: section() === id ? 'var(--bg-sel)' : undefined, color: section() === id ? 'var(--text-strong)' : undefined, opacity: blocked() ? 0.5 : 1 }}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d={icon} /></svg>
               {name}
@@ -206,7 +207,7 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
         <div style={{ flex: 1, 'min-width': 0, display: 'flex', 'flex-direction': 'column' }}>
           <div style={{ display: 'flex', 'align-items': 'center', padding: '12px 14px 12px 20px', 'border-bottom': '1px solid var(--line)' }}>
             <h2 style={{ margin: 0, 'font-size': '15px', flex: 1 }}>{SECTIONS.find(([id]) => id === section())?.[1]}</h2>
-            <button class="icon-btn" aria-label="Close" disabled={blocked()} onClick={close} style={{ opacity: blocked() ? 0.5 : 1 }}>×</button>
+            <button class="icon-btn" aria-label="Close" disabled={!!blocked()} onClick={close} style={{ opacity: blocked() ? 0.5 : 1 }}>×</button>
           </div>
           {/* The window's own notice lies behind this dialog. */}
           <Show when={settingsNotice()}>

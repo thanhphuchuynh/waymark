@@ -3,6 +3,7 @@ import { api } from '../api'
 import { saves } from '../lib/saves'
 import { UnlockField } from './LockedNote'
 import { Btn, Field, Message } from './ServerSync'
+import type { Block } from './SyncPanel'
 
 const muted = { margin: 0, color: 'var(--text-2)' } as const
 
@@ -22,9 +23,8 @@ export function AgentsSwitch() {
   )
 }
 
-/** Settings › General › Locked Notes: the lock password.
-    `onBlock(true)`: a new recovery key is on screen or may be on its way, and leaving would lose it. */
-export function LockSection(props: { onBlock: (on: boolean) => void }) {
+/** Settings › General › Locked Notes: the lock password. */
+export function LockSection(props: { onBlock: (why: Block) => void }) {
   const [lock, { refetch }] = createResource(() => api.lockStatus())
   const [sync] = createResource(() => api.syncStatus())
   const [blockers] = createResource(() => api.lockBlockers().then(
@@ -41,7 +41,8 @@ export function LockSection(props: { onBlock: (on: boolean) => void }) {
   const [busy, setBusy] = createSignal(false)
   const forget = () => { setPassword(''); setVerify(''); setOld(''); setHint(''); setVaultKey(''); setNewKey('') }
   onCleanup(forget)
-  createEffect(() => props.onBlock(!!newKey() || busy()))
+  // Only setting the first password makes a key.
+  createEffect(() => props.onBlock(newKey() ? 'key' : busy() && (lock()?.set_up ? 'busy' : 'key')))
 
   const synced = () => !!(sync()?.folder || sync()?.server)
   const matches = () => !!password() && password() === verify()

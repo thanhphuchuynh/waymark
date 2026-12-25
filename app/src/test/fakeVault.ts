@@ -132,7 +132,8 @@ export function installFakeVault() {
         return null
       }
       case 'agents_see_personal': return false
-      case 'quit_ready': return null
+      case 'quit_ready':
+      case 'recovery_key_shown': return null
       case 'locked_away': return away
       case 'lock_status': return { set_up: false, unlocked: false, keys: [] }
       case 'lock_blockers': return []

@@ -184,6 +184,8 @@ export const api = {
   lockBlockers: () => invoke<string[]>('lock_blockers'),
   mergeLockKeys: (keep: string, gone: string) => invoke<number>('merge_lock_keys', { keep, gone }),
   quitReady: (lost: string | null) => invoke<void>('quit_ready', { lost }),
+  /** Closing the window asks first while this is on. */
+  recoveryKeyShown: (on: boolean) => invoke<void>('recovery_key_shown', { on }),
   syncStatus: () => invoke<SyncStatus>('sync_status'),
   saveStatus: () => invoke<string | null>('save_status'),
   vaultProblems: () => invoke<string[]>('vault_problems'),

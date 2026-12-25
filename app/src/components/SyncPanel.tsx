@@ -23,9 +23,11 @@ const createAct = () => {
   return { act, busy, setError, setNote, Outcome }
 }
 
-/** Settings › Sync: choose a folder, create or unlock its encrypted vault, see status.
-    `onBlock(true)`: a recovery key is on screen or on its way, and leaving would lose it. */
-export function SyncSection(props: { onBlock: (on: boolean) => void }) {
+/** Why nothing may take a section away. `'key'`: a new recovery key is on screen or on its way, and is shown only once. */
+export type Block = 'key' | 'busy' | false
+
+/** Settings › Sync: choose a folder, create or unlock its encrypted vault, see status. */
+export function SyncSection(props: { onBlock: (why: Block) => void }) {
   const [status, { refetch }] = createResource(() => api.syncStatus())
   // Keeps the status line current: a revoked device shows as signed out while the panel is open.
   const poll = setInterval(refetch, 5000)
@@ -39,9 +41,9 @@ export function SyncSection(props: { onBlock: (on: boolean) => void }) {
   const [newPass, setNewPass] = createSignal('')
   const [picked, setPicked] = createSignal<'folder' | 'server'>()
   const mode = () => picked() ?? (status()?.server ? 'server' : 'folder')
-  // A new folder vault's key, or a sign-in that may return one, is on its way.
-  const [keyComing, setKeyComing] = createSignal(false)
-  createEffect(() => props.onBlock(keyComing() || step().kind === 'recovery' || step().kind === 'serverKey'))
+  // A new folder vault, or a sign-in, is on its way.
+  const [coming, setComing] = createSignal<Block>(false)
+  createEffect(() => props.onBlock(step().kind === 'recovery' || step().kind === 'serverKey' ? 'key' : coming()))
   const [devices, { refetch: refetchDevices }] = createResource(() => status()?.folder && !status()?.locked, () => api.syncDevices().catch(() => []))
 
   const choose = () => act(async () => {
@@ -52,12 +54,12 @@ export function SyncSection(props: { onBlock: (on: boolean) => void }) {
   })
   const create = (folder: string) => act(async () => {
     if (pass() !== pass2()) throw new Error("The passphrases don't match.")
-    setKeyComing(true)
+    setComing('key')
     try {
       const key = await api.syncSetup(folder, pass())
       setPass(''); setPass2('')
       setStep({ kind: 'recovery', key })
-    } finally { setKeyComing(false) }
+    } finally { setComing(false) }
     await refetch()
   })
   const unlock = (folder: string) => act(async () => {
@@ -79,7 +81,7 @@ export function SyncSection(props: { onBlock: (on: boolean) => void }) {
           </div>
           <Show when={mode() === 'folder'} fallback={
             <Show when={status()}>{(st) => (
-              <ServerSync status={st()} busy={busy()} act={act} setNote={setNote} refetch={refetch} signingIn={keyComing()} setSigningIn={setKeyComing}
+              <ServerSync status={st()} busy={busy()} act={act} setNote={setNote} refetch={refetch} signingIn={!!coming()} setSigningIn={setComing}
                 onKey={(key) => setStep({ kind: 'serverKey', key })} />
             )}</Show>
           }>

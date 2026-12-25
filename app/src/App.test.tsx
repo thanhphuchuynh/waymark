@@ -2100,3 +2100,22 @@ test('the settings notice shows once, in Settings while that is open', async () 
   esc()
   expect(screen.getByRole('alert').textContent).toContain("Couldn't save your settings")
 })
+
+test("the web view's menu, which has Refresh, only comes where there is text to copy or paste", async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  pressKeys('Mod-,')
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+  await within(dialog).findByLabelText('Password')
+  const comes = (el: Element) => fireEvent.contextMenu(el)
+  // What is typed into, also inside the editor.
+  expect(comes(within(dialog).getByLabelText('Password'))).toBe(true)
+  expect(comes(title())).toBe(true)
+  expect(comes(editor().contentDOM.querySelector('.cm-line')!)).toBe(true)
+  // A tick box has the page's own menu.
+  for (const el of [within(dialog).getByLabelText('Teal'), within(dialog).getByText('Accent colour'), dialog.parentElement!, library().getByText('One'), document.body]) expect(comes(el)).toBe(false)
+  getSelection()!.selectAllChildren(within(dialog).getByText('Accent colour'))
+  expect(comes(within(dialog).getByText('Accent colour'))).toBe(true)
+  getSelection()!.removeAllRanges()
+})

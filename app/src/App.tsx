@@ -472,8 +472,10 @@ export default function App() {
   }
   // After Vim. A key it left alone must not reach the web view: Ctrl+P would print.
   const onKeyLate = (e: KeyboardEvent) => { if (matchShortcut(e)) e.preventDefault() }
-  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate) })
-  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate) })
+  // The web view's own menu has Refresh, which would take a recovery key off the screen. It stays where it has Copy or Paste instead.
+  const onMenu = (e: Event) => { if (!(e.target as Element).matches(':read-write') && !getSelection()?.toString()) e.preventDefault() }
+  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate); window.addEventListener('contextmenu', onMenu) })
+  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate); window.removeEventListener('contextmenu', onMenu) })
   onCleanup(saves.onSaved(onSaved))
   // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
   const offSynced = listen('waymark://synced', async () => {

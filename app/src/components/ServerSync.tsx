@@ -40,7 +40,8 @@ export default function ServerSync(props: {
   setNote: (s: string) => void
   refetch: () => unknown
   signingIn: boolean
-  setSigningIn: (on: boolean) => void
+  /** `'key'` with a setup code: only then a recovery key comes back. */
+  setSigningIn: (on: 'key' | 'busy' | false) => void
   onKey: (recoveryKey: string) => void
 }) {
   const [server, setServer] = createSignal(props.status.server ?? '')
@@ -70,7 +71,7 @@ export default function ServerSync(props: {
     if (!canSignIn()) return
     const { onKey, refetch, setSigningIn } = props
     void props.act(async () => {
-      setSigningIn(true)
+      setSigningIn(code().trim() ? 'key' : 'busy')
       try {
         const key = await api.serverSignIn(server(), user(), password(), code().trim() ? code() : null)
         setPassword(''); setCode(''); setConfirm('')
