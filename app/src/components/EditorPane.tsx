@@ -88,7 +88,7 @@ export default function EditorPane(props: {
   template: boolean
   onNewFromThis?: () => void
   /** For a note just made: where its cursor goes, and whether the title is typed first. Without a cursor it only takes the keyboard. */
-  takeStart?: (id: string) => { cursor?: number | null; title: boolean } | undefined
+  takeStart?: (id: string) => { cursor?: number | null; title: boolean; quiet?: boolean } | undefined
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
@@ -239,9 +239,11 @@ export default function EditorPane(props: {
     wantsFocus = false
     const start = props.takeStart?.(id)
     if (!start || !view) return
-    if (start.cursor === undefined) return document.activeElement === document.body ? (mode() === 'source' ? view : article)?.focus() : undefined
-    if (mode() !== 'source') pickMode('source')
+    // Behind a dialog or the palette it only puts the cursor.
+    if (start.cursor === undefined) return !start.quiet && document.activeElement === document.body ? (mode() === 'source' ? view : article)?.focus() : undefined
+    if (!start.quiet && mode() !== 'source') pickMode('source')
     view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
+    if (start.quiet) return
     if (start.title) titleInput.focus()
     else view.focus()
   }

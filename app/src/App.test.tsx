@@ -541,6 +541,28 @@ test("today's note from the daily template has the cursor in the text", async ()
   expect(editor().contentDOM.contains(document.activeElement)).toBe(true)
 })
 
+test.each([['a dialog', 'Mod-,', 'Settings'], ['the palette', 'Mod-k', 'Command palette']])('{{cursor}} keeps its place when %s is open while the note loads', async (_, keys, name) => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  vault.daily.template = 't1'
+  seed('t1', { title: 'Daily', template: true }, 'Done: {{cursor}}\nNext:')
+  render(() => <App />)
+  const button = await library().findByLabelText('New notebook')
+  button.focus()
+  today({}, button)
+  pressKeys(keys, button)
+  await waitFor(() => expect(editor()?.state.doc.toString()).toBe('Done: \nNext:'))
+  await pause()
+  expect(editor().state.selection.main.head).toBe(6)
+  // It takes nothing else: not the keyboard, and the preview stays one.
+  expect(dialogs()).toEqual([name])
+  expect(inDialog()).toBe(true)
+  expect(screen.getByLabelText('Markdown source').getAttribute('aria-pressed')).toBe('false')
+  if (keys !== 'Mod-,') return
+  // Made last, it has the keyboard after the dialog, not the button from before.
+  esc()
+  expect(document.activeElement!.closest('section')?.getAttribute('aria-label')).toBe('Left pane')
+})
+
 test('an answer that comes after the person opened another note does not take over', async () => {
   seed('other', { title: 'Other' })
   render(() => <App />)

@@ -174,7 +174,7 @@ export default function App() {
     if (start?.id !== id) return
     const s = start
     start = undefined
-    return dialogOpen() || palette() ? undefined : s // what is typed there next must not go into the note
+    return dialogOpen() || palette() ? { ...s, quiet: true } : s // what is typed there next must not go into the note
   }
   const open = (noteId: string, where: PaneId = focused()) => {
     ticket++
