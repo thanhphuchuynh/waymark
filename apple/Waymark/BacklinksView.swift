@@ -124,7 +124,7 @@ final class BacklinksFooter: ImageFocusView {
 
     init(browser: Browser, open: @escaping (String, Bool) -> Void) {
         super.init(frame: .zero)
-        referenceEnd = .max   // Esc goes back to the end of the text
+        referenceEnd = nil   // Esc and arrows go back to the text and leave its selection alone
         let host = NSHostingView(rootView: VStack(spacing: 0) { BacklinksView(browser: browser, open: open) }
             .frame(maxWidth: .infinity)
             .fixedSize(horizontal: false, vertical: true)

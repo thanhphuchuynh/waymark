@@ -197,7 +197,7 @@ private func version(_ token: String, at: Int64?, device: String? = nil, agent: 
     let h = try #require(b.history)
     #expect(!h.isListed && !h.isLoaded)
     // showHistory's own load is enough: nobody has to ask again.
-    while !h.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
+    for _ in 0..<500 where !h.isLoaded { try await Task.sleep(for: .milliseconds(10)) }
     #expect(h.isListed && h.loads == 1 && h.text == "old")
     await h.choose(try #require(h.versions.first))
     #expect(h.isLoaded)
