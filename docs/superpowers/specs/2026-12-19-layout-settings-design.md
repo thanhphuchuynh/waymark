@@ -273,6 +273,7 @@ Where these differ from the text above, these hold.
 - With Vim on, the list says of Find "not in Vim's Normal mode".
 - Unsplit keeps the right pane's tabs by adding them to the left one.
 - Ctrl+N gives the keyboard to the new note.
+- Undo with nothing left in the title or tag field stops there; it doesn't go on in the text.
 
 **Tab**
 
@@ -300,4 +301,5 @@ Where these differ from the text above, these hold.
 
 - Right-click gives the web view's menu only in a field, on selected text and on a picture in the preview; never on a link, or a picture inside one.
 - A dropped file or link never replaces the app; a link dropped on a field goes in as text.
+- A picture that is stored only after its note was left goes to the end of that note, or a message says it wasn't added.
 

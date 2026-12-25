@@ -207,9 +207,9 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 - There is no light theme yet.
 - Shortcuts can't be changed.
 - There is no spell checking on Linux.
-- Settings stay on this computer: they don't sync. The daily note template and **Let agents see Personal notes** are part of your notes, so those two do.
+- Settings stay on this computer: they don't sync. The lock password, the daily note template and **Let agents see Personal notes** are kept with your notes, so those three do.
 - Ctrl+F searches the Markdown source, not the preview.
-- A link in the preview has no right-click menu. To copy it, select its text and copy that.
+- A link in the preview has no right-click menu. To copy its text, select it and press Ctrl+C. Its address is in the source.
 - In a list numbered 100 or higher that is indented with tabs or 4 spaces, Shift+Tab can turn the next item into plain text in the preview.
 - With Vim, `:e` opens only the note with exactly that title (capitals don't matter).
 
@@ -230,6 +230,7 @@ No automated test opens a real window. Check on Windows 11 and on Linux (X11 and
 - On US, German, French and Polish keyboards, `{ } [ ] \ @` typed with AltGr appear in the editor. Ctrl+Alt+I, Ctrl+/, Ctrl+[ and Ctrl+1 work; they may be missed only where AltGr types that sign, or the system reports Ctrl+Alt as AltGr.
 - Ctrl+P, Ctrl+F, Ctrl+N, Ctrl+Shift+R and Ctrl+S, in and out of the editor, with Vim on and off: the web view opens no print, find or save window or new window of its own, and doesn't reload. F5 and Ctrl+R don't reload on Windows.
 - With Settings open, press Ctrl+Z: the note behind stays as it was.
+- In the title, press Ctrl+Z more often than there is to undo: the text stays as it was.
 - Type half a new notebook name, then press Ctrl+B (on Linux above all): the name is not lost.
 - With Vim: `"+y` and `"+p` work with another app; Esc then Tab leaves the editor and Shift+Tab comes back; Ctrl+X cuts while inserting; see how far Ctrl+F, Ctrl+D, Ctrl+E and Ctrl+Y scroll.
 - With an input method (Vietnamese Telex, Japanese), press Tab in a list and in a table. On Linux with ibus, a Tab that ends a Vietnamese word may need a second press; also try Esc then Tab.
