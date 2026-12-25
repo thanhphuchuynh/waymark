@@ -142,24 +142,34 @@ struct TitleField: View {
     let note: NoteWithVersion
     let browser: Browser
     @State private var title = ""
-    @State private var selection: TextSelection?
+    /// What an undo or redo left in the field. AppKit tells the binding nothing, and assigning
+    /// it then would throw the redo away: saved at once, the binding put right on leaving.
+    @State private var undone: String?
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Untitled", text: $title, selection: $selection, axis: .vertical)
+        TextField("Untitled", text: $title, axis: .vertical)
             .font(.system(size: 26, weight: .bold))
             .textFieldStyle(.plain)
             .focused($focused)
             .onAppear {
                 title = note.meta.title
-                // A note just made from a template: typing replaces its title.
+                // A note just made from a template: typing replaces its title, which AppKit
+                // selects when the field takes focus. No stored `TextSelection`: it can crash.
                 guard browser.library.takeTitleFocus(note.meta.id) else { return }
-                DispatchQueue.main.async {
-                    focused = true
-                    selection = TextSelection(range: title.startIndex..<title.endIndex)
-                }
+                DispatchQueue.main.async { focused = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange))) { done in
+                guard focused, let shown = titleAfterUndo(done, in: NSApp.keyWindow?.firstResponder) else { return }
+                undone = shown
+                browser.queueTitle(shown, for: note.meta.id)
+            }
+            .onChange(of: focused) { _, now in
+                if !now, let shown = undone { title = shown }
             }
             .onChange(of: title) { _, t in
+                undone = nil
                 let clean = t.replacingOccurrences(of: "\n", with: " ")
                 if clean != t { title = clean; return }
                 if focused, clean != note.meta.title { browser.queueTitle(clean, for: note.meta.id) }

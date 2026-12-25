@@ -279,8 +279,8 @@ public final class Browser {
     }
 
     /// Makes the selected note a template, or stops using it as one.
-    public func setTemplate(_ on: Bool) async {
-        await update(nil) { try $0.setTemplate(id: $1, on: on) }
+    public func setTemplate(_ on: Bool, for id: String? = nil) async {
+        await update(id) { try $0.setTemplate(id: $1, on: on) }
         await library.refresh()
     }
 
@@ -712,14 +712,17 @@ public final class Browser {
     public func setTitle(_ t: String, for id: String? = nil) async { await update(id) { try $0.setTitle(id: $1, title: t) } }
     public func setStatus(_ s: NoteStatus?) async { await update(nil) { try $0.setStatus(id: $1, status: s) }; await library.refresh() }
     public func setTags(_ t: [String]) async { await update(nil) { try $0.setTags(id: $1, tags: t) }; await library.refresh() }
-    public func setPinned(_ p: Bool) async { await update(nil) { try $0.setPinned(id: $1, pinned: p) }; await library.refresh() }
+    public func setPinned(_ p: Bool, for id: String? = nil) async { await update(id) { try $0.setPinned(id: $1, pinned: p) }; await library.refresh() }
     public func move(toNotebook book: String?) async { await update(nil) { try $0.setNotebook(id: $1, notebookId: book) }; await library.refresh() }
-    public func trash() async {
-        await update(nil) { try $0.trashNote(id: $1) }
+    /// A row's menu says which note (as `restore`, `setPinned` and `setTemplate`): going by
+    /// way of the selection would reach whatever was chosen meanwhile.
+    public func trash(_ id: String? = nil) async {
+        guard let id = id ?? selectedNoteId else { return }
+        await update(id) { try $0.trashNote(id: $1) }
         await library.refresh()
-        await selectNote(nil)
+        if selectedNoteId == id, picked == id { await selectNote(nil) }
     }
-    public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+    public func restore(_ id: String? = nil) async { await update(id) { try $0.restoreNote(id: $1) }; await library.refresh() }
 }
 
 public enum LockSheet: String, Identifiable, Sendable {

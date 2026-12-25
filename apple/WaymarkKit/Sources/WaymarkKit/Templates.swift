@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 
 /// Where the editor of a note just made puts the cursor. `at` nil: the end of the text.
 public struct CaretStart: Equatable, Sendable {
@@ -134,3 +137,12 @@ extension SidebarItem {
         self == .templates ? ("No templates", "Make any note a template from Note › Make Template") : nil
     }
 }
+
+#if os(macOS)
+/// What a title field shows after its own undo or redo, which AppKit doesn't report as
+/// typing. Nil: the undo was another view's.
+@MainActor public func titleAfterUndo(_ done: Notification, in responder: NSResponder?) -> String? {
+    guard let editor = responder as? NSTextView, editor.isFieldEditor, editor.undoManager === done.object as? UndoManager else { return nil }
+    return editor.string.replacingOccurrences(of: "\n", with: " ")
+}
+#endif

@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import Foundation
 import Testing
 @testable import WaymarkKit
@@ -472,3 +475,69 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     #expect(await b.newNote(from: "nope") == nil)
     #expect(lib.actionError != nil)
 }
+
+// A row's menu acts on its own note, also when another is chosen while the vault is busy.
+@MainActor @Test func templatesARowActionKeepsToItsNote() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await b.createNote(); let a = try #require(b.selectedNoteId)
+    await b.createNote(); let c = try #require(b.selectedNoteId)
+    await lib.refresh()
+    let acts: [@MainActor () async -> Void] = [
+        { await b.setTemplate(true, for: a) }, { await b.setPinned(true, for: a) },
+        { await b.trash(a) }, { await b.restore(a) },
+    ]
+    let done: [(NoteMeta) -> Bool] = [{ $0.template }, { $0.pinned }, { $0.trashed }, { !$0.trashed }]
+    for (act, isDone) in zip(acts, done) {
+        await b.selectNote(nil)
+        let free = DispatchSemaphore(value: 0)
+        let busy = Task { try await lib.run { _ in free.wait() } }
+        let acting = Task { @MainActor in await act() }
+        let choosing = Task { @MainActor in await b.selectNote(c) }
+        try await Task.sleep(for: .milliseconds(50))
+        free.signal()
+        await acting.value; await choosing.value; try await busy.value
+        await lib.refresh()
+        let (one, other) = (try meta(lib, a), try meta(lib, c))
+        #expect(isDone(one))
+        #expect(!other.template && !other.pinned && !other.trashed)
+        #expect(b.selectedNoteId == c)
+    }
+    // The chosen note itself, sent to the Trash, is put away.
+    await b.trash(c)
+    #expect(b.selectedNoteId == nil)
+}
+
+#if os(macOS)
+// Undo and redo in the title field: what it then shows is what's saved.
+@MainActor @Test func templatesAnUndoneTitleIsSavedAsShown() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await b.createNote(); let id = try #require(b.selectedNoteId)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 50), styleMask: [.titled], backing: .buffered, defer: true)
+    let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 50))
+    field.isFieldEditor = true
+    field.allowsUndo = true
+    window.contentView = field
+    field.insertText("Typed", replacementRange: field.selectedRange())
+    let undo = try #require(field.undoManager)
+    nonisolated(unsafe) var heard: [Notification] = []
+    let watch = [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map { name in
+        NotificationCenter.default.addObserver(forName: name, object: undo, queue: nil) { heard.append($0) }
+    }
+    defer { watch.forEach(NotificationCenter.default.removeObserver) }
+    for (step, shown) in [({ undo.undo() }, ""), ({ undo.redo() }, "Typed")] {
+        heard = []
+        step()
+        let n = try #require(heard.last)
+        let title = try #require(titleAfterUndo(n, in: field))
+        #expect(title == shown)
+        b.queueTitle(title, for: id)
+        await b.flush(); await lib.refresh()
+        #expect(try meta(lib, id).title == shown)
+    }
+    // Another view's undo, and a view that isn't a field editor: not the title's.
+    let n = try #require(heard.last)
+    #expect(titleAfterUndo(Notification(name: n.name, object: UndoManager()), in: field) == nil)
+    field.isFieldEditor = false
+    #expect(titleAfterUndo(n, in: field) == nil)
+}
+#endif

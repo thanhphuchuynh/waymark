@@ -106,7 +106,7 @@ struct NoteListView: View {
     @ViewBuilder private func menu(_ n: NoteSummary) -> some View {
         let m = n.meta
         if m.trashed {
-            Button("Restore") { Task { await browser.selectNote(m.id); await browser.restore() } }
+            Button("Restore") { Task { await browser.restore(m.id) } }
         } else {
             if browser.selection == .reminders, let v = n.reminder {
                 let act = { (a: ReminderAction) in
@@ -129,10 +129,10 @@ struct NoteListView: View {
                 Button("Due Date…") { browser.metaSheet = .due(m.id) }
                 Divider()
             }
-            Button(m.pinned ? "Unpin" : "Pin") { Task { await browser.selectNote(m.id); await browser.setPinned(!m.pinned) } }
-            Button(m.template ? "Stop Using as Template" : "Make Template") { Task { await browser.selectNote(m.id); await browser.setTemplate(!m.template) } }
+            Button(m.pinned ? "Unpin" : "Pin") { Task { await browser.setPinned(!m.pinned, for: m.id) } }
+            Button(m.template ? "Stop Using as Template" : "Make Template") { Task { await browser.setTemplate(!m.template, for: m.id) } }
                 .disabled(m.locked)
-            Button("Move to Trash") { Task { await browser.selectNote(m.id); await browser.trash() } }
+            Button("Move to Trash") { Task { await browser.trash(m.id) } }
         }
     }
 }
