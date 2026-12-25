@@ -130,6 +130,9 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
     for _ in 0..<4 { await b.createNote(); ids.append(try #require(b.selectedNoteId)) }
     await linksSettled(b)
     let asked = b.linkLoads
+    // Longer than a held key repeats, and here than a busy Mac takes from one note to the next.
+    #expect(b.linksDelay >= .milliseconds(100))
+    b.linksDelay = .seconds(3)
     for id in ids.dropFirst() + [beta] {
         await b.selectNote(id)
         try await Task.sleep(for: .milliseconds(30))   // an arrow key held down
