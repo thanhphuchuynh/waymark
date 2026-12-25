@@ -311,7 +311,16 @@ public final class Browser {
 
     func externalChange(_ id: String?) async {
         guard let open = selectedNoteId, id == nil || id == open else { return }
-        if Date.now.timeIntervalSince(lastTyped) < 0.3 { stale.insert(open); return }
+        let pause = 0.3 - Date.now.timeIntervalSince(lastTyped)
+        if pause > 0 {
+            stale.insert(open)
+            // The last keystroke may be saved already: with no save left to offer it, look again.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(pause))
+                if let self, self.stale.contains(open) { await self.externalChange(open) }
+            }
+            return
+        }
         await offerReload(open)
     }
 

@@ -69,17 +69,21 @@ func noteFile(_ dir: URL, _ id: String) throws -> String {
     let b = Browser(library: lib)
     await b.createNote()
     let id = try #require(b.selectedNoteId)
-    let slow = Task { await lib.round { _ in Thread.sleep(forTimeInterval: 3) } }
+    let saved = DispatchSemaphore(value: 0)
+    let slow = Task {
+        await lib.round { _ in
+            if saved.wait(timeout: .now() + 20) == .timedOut { Issue.record("the save waited for the slow round") }
+        }
+    }
     try await Task.sleep(for: .milliseconds(50))
     let runner = SyncRunner(library: lib)
     runner.phase(.launch)  // its round waits for the slow one
     try await Task.sleep(for: .milliseconds(50))
     b.type(text: "last words", in: id)
-    let started = Date.now
     runner.phase(.background)
     let save = try #require(runner.saving, "the save waits behind the launch phase")
     await save.value
-    #expect(Date.now.timeIntervalSince(started) < 1)
+    saved.signal()
     #expect(try noteFile(dir, id).contains("last words"))
     await slow.value
 }
