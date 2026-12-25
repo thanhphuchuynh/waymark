@@ -4097,7 +4097,7 @@ fn random_changes(base: &Books, seed: u64) {
     let id = t.id.clone();
     let mut log = vec![];
     let mut typed: Vec<String> = vec![];
-    let start = t.settled("start");
+    let start = t.listed(MAC);
     let fields = |m: &NoteMeta| {
         let text = (m.title.clone(), m.tags.clone());
         let book = m.notebook_id.clone();
