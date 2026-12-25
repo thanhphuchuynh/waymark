@@ -80,3 +80,14 @@ test('a save that works takes back the failure notice, and no other', async () =
   await updateSettings({ editor: { tabSize: 4 } })
   expect(settingsNotice()).toBe('Your file is kept as settings.json.broken.')
 })
+
+test('what failed goes with the next change, the latest value of it', async () => {
+  vault.settings.refuse = true
+  await updateSettings({ editor: { fontSize: 15 } })
+  await updateSettings({ editor: { fontSize: 16 } })
+  vault.settings.refuse = false
+  await updateSettings({ appearance: { accent: 'teal' } })
+  expect(vault.settings.value.editor.fontSize).toBe(16)
+  expect(vault.settings.value.appearance.accent).toBe('teal')
+  expect(settingsNotice()).toBe('')
+})

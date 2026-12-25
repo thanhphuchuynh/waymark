@@ -28,31 +28,47 @@ const show = (next: Settings) => {
   document.documentElement.style.setProperty('--accent', ACCENTS[next.appearance.accent])
 }
 
+// Keys whose write failed, as `section.key`. They go again with the next change, with the value shown now.
+const unsaved = new Set<string>()
+
 /** Shows the change and writes it; false when the file couldn't be written. */
 const save = (patch: SettingsPatch) => {
   const now = settings()
-  show({
+  const next = {
     ...now,
     ...(patch.editor && { editor: { ...now.editor, ...patch.editor } }),
     ...(patch.appearance && { appearance: { ...now.appearance, ...patch.appearance } }),
     ...(patch.layout && { layout: { ...now.layout, ...patch.layout } }),
-  })
+  }
+  show(next)
+  const keys = [...unsaved, ...Object.entries(patch).flatMap(([section, values]) => Object.keys(values).map((key) => `${section}.${key}`))]
+  const send: Record<string, Record<string, unknown>> = {}
+  for (const name of keys) {
+    const [section, key] = name.split('.')
+    ;(send[section] ??= {})[key] = (next as any)[section][key]
+  }
   // The answer carries no values, so a late one can't undo a newer change.
-  return api.settingsSet(patch).then(
+  return api.settingsSet(send as SettingsPatch).then(
     (notice) => {
+      keys.forEach((k) => unsaved.delete(k))
       if (notice) setNotice(notice)
-      else if (settingsNotice().startsWith(FAILED)) setNotice('')
+      else if (!unsaved.size && settingsNotice().startsWith(FAILED)) setNotice('')
       // A choice of Vim that is in the file beats the old one, also when moving that one failed.
-      if (patch.editor?.vim !== undefined) localStorage.removeItem('waymark.vim')
+      if (send.editor?.vim !== undefined) localStorage.removeItem('waymark.vim')
       return true
     },
-    (e) => { setNotice(`${FAILED}: ${e}. They last until you close Waymark.`); return false },
+    (e) => {
+      keys.forEach((k) => unsaved.add(k))
+      setNotice(`${FAILED}: ${e}. They last until you close Waymark.`)
+      return false
+    },
   )
 }
 
 export const updateSettings = (patch: SettingsPatch): Promise<void> => save(patch).then(() => {})
 
 export async function loadSettings(): Promise<void> {
+  unsaved.clear()
   try {
     const { settings: saved, notice } = await api.settingsGet()
     show(saved)
