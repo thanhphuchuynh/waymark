@@ -46,8 +46,13 @@ fn count(v: &Vault) -> usize {
 #[test]
 fn a_new_note_copies_text_tags_and_status_only() {
     let (_d, mut v) = vault();
-    let id = template(&mut v, None, "Weekly", "# {{title}}\n{{cursor}}");
-    v.set_template(&id, false).unwrap();
+    let imported = NewNote {
+        title: "Weekly".into(),
+        body: "# {{title}}\n{{cursor}}".into(),
+        source: Some("applenotes:1".into()),
+        ..Default::default()
+    };
+    let id = v.create_complete_note(&imported).unwrap().id;
     let patch = MetaPatch {
         tags: Some(vec!["work".into()]),
         status: Some(Some(Status::Active)),
@@ -126,6 +131,15 @@ fn a_personal_templates_note_stays_personal() {
 }
 
 #[test]
+fn a_work_templates_note_goes_to_inbox_unless_told() {
+    let (_d, mut v) = vault();
+    let work = v.create_notebook("Work", None).unwrap();
+    let id = template(&mut v, Some(&work), "Form", "text");
+    let new = make(&mut v, &id, None, None);
+    assert_eq!(v.note(&new.id).unwrap().0.notebook_id, None);
+}
+
+#[test]
 fn a_template_whose_notebook_is_gone_makes_personal_notes() {
     let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
     let mut a = Vault::open(dirs[0].path()).unwrap();
@@ -198,26 +212,124 @@ fn recognised_text_comes_along() {
     assert!(v.missing_media_text().unwrap().is_empty());
 }
 
+/// Makes every such write to the index fail, until the trigger is dropped.
+fn fail(data: &std::path::Path, when: &str) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(data.join("index.sqlite")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER fail BEFORE {when} BEGIN SELECT RAISE(ABORT, 'no'); END;"
+    ))
+    .unwrap();
+    db
+}
+
+fn note_files(data: &std::path::Path) -> usize {
+    std::fs::read_dir(data.join("notes")).unwrap().count()
+}
+
 #[test]
 fn a_failed_creation_leaves_no_note() {
-    // The new note's index row, then what follows it: its recognised text.
-    for table in ["notes", "unsent"] {
-        let (d, mut v) = vault();
-        let hash = "a".repeat(64);
-        let id = template(&mut v, None, "Form", &format!("![x](wm-img://{hash})"));
-        v.set_media_text(&id, &hash, &MediaText::Image { lines: vec![] })
-            .unwrap();
-        let files = || std::fs::read_dir(d.path().join("notes")).unwrap().count();
-        let before = (count(&v), files());
-        rusqlite::Connection::open(d.path().join("index.sqlite"))
-            .unwrap()
-            .execute_batch(&format!(
-                "CREATE TRIGGER fail BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'no'); END;"
-            ))
-            .unwrap();
-        assert!(v.new_from_template(&id, None, None, DATE, TIME).is_err());
-        assert_eq!((count(&v), files()), before, "{table}");
-    }
+    let (d, mut v) = vault();
+    let id = template(&mut v, None, "Form", "text");
+    let before = (count(&v), note_files(d.path()));
+    fail(d.path(), "INSERT ON notes");
+    assert!(v.new_from_template(&id, None, None, DATE, TIME).is_err());
+    assert_eq!((count(&v), note_files(d.path())), before);
+}
+
+#[test]
+fn a_note_is_kept_when_its_recognised_text_cant_be_saved() {
+    let (d, mut v) = vault();
+    let hash = "a".repeat(64);
+    let id = template(&mut v, None, "Form", &format!("![x](wm-img://{hash})"));
+    let text = MediaText::Image { lines: vec![] };
+    v.set_media_text(&id, &hash, &text).unwrap();
+    let before = count(&v);
+    let db = fail(d.path(), "INSERT ON unsent");
+    let new = make(&mut v, &id, None, None);
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    assert_eq!(count(&v), before + 1);
+    // The next flush saves the text too.
+    v.flush().unwrap();
+    drop(v);
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.media_text(&new.id, &hash).unwrap(), Some(text));
+}
+
+/// The new note is taken back, and taking it back fails halfway: it must not sync.
+#[test]
+fn a_purge_cut_short_sends_nothing() {
+    let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+    let mut a = Vault::open(dirs[0].path()).unwrap();
+    let mut b = Vault::open(dirs[1].path()).unwrap();
+    let folder = FolderStore::new(dirs[2].path());
+    let params = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let key = VaultFile::create("pw", params).1;
+    // A new tag's colour can't be saved, and then the note's row can't be removed.
+    let tmp = dirs[0].path().join("workspace.loro.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let db = fail(dirs[0].path(), "DELETE ON notes");
+    let new = NewNote {
+        tags: vec!["new".into()],
+        ..Default::default()
+    };
+    assert!(a.create_complete_note(&new).is_err());
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    std::fs::remove_dir(tmp).unwrap();
+    a.sync(&folder, &key, "A").unwrap();
+    b.sync(&folder, &key, "B").unwrap();
+    assert_eq!(count(&b), 0);
+    drop(a);
+    assert_eq!(count(&Vault::open(dirs[0].path()).unwrap()), 0);
+}
+
+#[test]
+fn a_failed_import_can_be_done_again() {
+    use waymark_core::import::*;
+    let (d, mut v) = vault();
+    let opts = ImportOptions {
+        root_name: None,
+        keep_dates: true,
+        include_trashed: false,
+        commit_message: "import:folder".into(),
+    };
+    let mut session = ImportSession::new(&mut v, opts).unwrap();
+    let item = ImportItem {
+        source: "folder:a.md".into(),
+        title: "a".into(),
+        ..Default::default()
+    };
+    let db = fail(d.path(), "INSERT ON notes");
+    let out = session.write(&mut v, item.clone()).unwrap();
+    assert!(matches!(out, WriteOutcome::Failed(_)));
+    assert_eq!((count(&v), note_files(d.path())), (0, 0));
+    assert!(!v.was_imported("folder:a.md"));
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    session.write(&mut v, item).unwrap();
+    assert_eq!((count(&v), note_files(d.path())), (1, 1));
+    assert!(v.was_imported("folder:a.md"));
+}
+
+/// Once the note is saved, an import keeps it: its source is saved with the workspace later.
+#[test]
+fn an_import_keeps_its_note_when_the_workspace_cant_be_saved() {
+    let (d, mut v) = vault();
+    let tmp = d.path().join("workspace.loro.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let new = NewNote {
+        source: Some("folder:a.md".into()),
+        ..Default::default()
+    };
+    assert!(v.create_complete_note(&new).is_err());
+    std::fs::remove_dir(tmp).unwrap();
+    v.create_notebook("Any", None).unwrap();
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(count(&v), 1);
+    assert!(v.was_imported("folder:a.md"));
 }
 
 fn daily(v: &mut Vault, date: &str) -> OpenedNote {

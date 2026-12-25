@@ -1121,13 +1121,14 @@ impl Vault {
             self.workspace.remove_locked(id);
             self.save_workspace()?;
         }
+        // Memory first: cut short below, what is left must not be sent or saved again.
+        self.notes.remove(id);
+        self.dirty.remove(id);
         self.store.delete_note(id)?;
         self.store.delete_locked(id)?;
         self.store.remove_pending(id)?;
         self.held_sealed.remove(id);
         self.index.remove(id)?;
-        self.notes.remove(id);
-        self.dirty.remove(id);
         Ok(())
     }
 

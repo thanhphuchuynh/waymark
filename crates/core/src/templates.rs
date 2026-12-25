@@ -107,13 +107,13 @@ impl Vault {
         })
     }
 
-    /// Saves it, by `agent` (None: the user): the whole note, or none.
+    /// Saves it, by `agent` (None: the user). Once the note is saved it stays: recognised text
+    /// that can't be saved with it goes at the next flush, or is recognised again.
     pub(crate) fn create_filled(&mut self, f: &Filled, agent: Option<&str>) -> Result<String> {
         let id = self.create_complete_note_as(&f.note, agent)?.id;
         for (hash, text) in &f.media {
-            if let Err(e) = self.set_media_text(&id, hash, text) {
-                let _ = self.purge_local(&id); // the first error is the one to report
-                return Err(e);
+            if self.set_media_text(&id, hash, text).is_err() {
+                self.dirty.insert(id.clone());
             }
         }
         Ok(id)
