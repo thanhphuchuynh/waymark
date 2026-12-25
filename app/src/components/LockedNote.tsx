@@ -40,7 +40,7 @@ export function UnlockField(props: { onUnlocked: () => unknown; stillLocked?: st
 /** Shown in place of the editor while no held key opens the note. */
 export default function LockedNote(props: { onUnlocked: () => unknown }) {
   return (
-    <div class="locked-note" style={{ flex: 1, display: 'flex', 'flex-direction': 'column', gap: '14px', 'align-items': 'center', 'justify-content': 'center' }}>
+    <div style={{ flex: 1, display: 'flex', 'flex-direction': 'column', gap: '14px', 'align-items': 'center', 'justify-content': 'center' }}>
       <h2 style={{ margin: 0, 'font-size': '15px' }}>This note is locked</h2>
       <UnlockField onUnlocked={props.onUnlocked} stillLocked="This note was locked with the other lock password." />
     </div>

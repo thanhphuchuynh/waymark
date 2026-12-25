@@ -209,21 +209,23 @@ export default function App() {
   const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
   /** What is half typed in this side panel is kept, as when clicking elsewhere. */
   const leave = (panel: '.sidebar' | '.info-panel') => { if (document.activeElement?.closest(panel)) letGo() }
-  /** With the keyboard on nobody, the open note gets it, but not behind the palette or a dialog. A note with a `start` takes it once it has loaded. */
-  const keepKeyboard = () => {
-    if (document.activeElement === document.body && !palette() && !dialogOpen() && start?.id !== activeId()) tellPane('focus')
-  }
+  // How many notes are being made: the next one gets the keyboard, and until then no other does.
+  let making = 0
+  /** Nobody has the keyboard, and nobody is about to: not the palette or a dialog, a note being made, or one with a `start`, which takes it once it has loaded. */
+  const free = () => document.activeElement === document.body && !palette() && !dialogOpen() && !making && start?.id !== activeId()
+  /** With the keyboard on nobody, the open note gets it. */
+  const keepKeyboard = () => { if (free()) tellPane('focus') }
   // The person's place before a dialog or the palette opened: what had the keyboard.
   let place: Element | null = null
   createComputed(on([dialogOpen, palette], (open) => { if (open.includes(true)) place = document.activeElement }))
   const goBack = () => {
     // The text goes through its editor, which knows the caret.
-    if (place instanceof HTMLElement && !place.matches('.cm-content')) place.focus({ preventScroll: true })
+    if (free() && place instanceof HTMLElement && !place.matches('.cm-content')) place.focus({ preventScroll: true })
     keepKeyboard() // that place is gone, or was the text
   }
   createEffect(on(dialogOpen, (open) => { if (!open) goBack() }, { defer: true }))
-  /** What is chosen there decides by itself where the keyboard goes. */
-  const closePalette = (chosen?: boolean) => { setPalette(false); if (!chosen) goBack() }
+  /** Gives the keyboard back first: what was chosen then does what its key does. */
+  const closePalette = (run?: () => unknown) => { setPalette(false); goBack(); run?.() }
   const focusPane = (id: PaneId) => {
     if (!pane(id)) return
     letGo()
@@ -258,7 +260,7 @@ export default function App() {
     setPanes([{ ...left, tabs: [...new Set([...left.tabs, ...right.tabs])] }])
     setFocused('p1')
     if (!stays && next) enter(next)
-    else keepKeyboard() // the palette leaves it with nobody
+    else keepKeyboard()
   }
   const stepTab = (by: 1 | -1) => {
     const p = pane(focused())
@@ -331,16 +333,24 @@ export default function App() {
     else setNotes((list: NoteSummary[]) => list.map((n) => (n.meta.id === m.id ? { ...n, meta: m } : n)))
   }
 
+  /** The vault may be busy for seconds. What is typed until the note is there is lost: it must not go into the one being left. */
+  const made = <T,>(make: () => Promise<T>) => {
+    if (document.activeElement?.closest('section, .info-panel')) letGo()
+    making++
+    return make().finally(() => { making-- })
+  }
   const newNote = async (notebookId?: string | null) => {
+    if (making) return // a second press would leave an empty note behind
     const mine = ++ticket
-    const had = document.activeElement
     try {
       // The open note's notebook; with a template open, Unfiled.
       const current = metas()[activeId() ?? '']
       const nb = notebookId !== undefined ? notebookId : current && !current.template ? current.notebookId : null
-      const m = await api.createNote(nb)
+      const answer = made(() => api.createNote(nb))
+      const had = document.activeElement
+      const m = await answer
       refetchNotes()
-      if (mine !== ticket) return
+      if (mine !== ticket) return keepKeyboard()
       setMode('notes')
       // Gone on to the palette or a dialog meanwhile, the person keeps the keyboard there.
       if (document.activeElement !== had) {
@@ -350,22 +360,22 @@ export default function App() {
       letGo()
       start = { id: m.id, cursor: null, title: false } // with a cursor, so that a preview turns to the source
       open(m.id)
-    } catch (e) { fail(e) }
+    } catch (e) { fail(e); keepKeyboard() }
   }
   const openMade = async (make: () => Promise<OpenedNote>, title: boolean) => {
     const mine = ++ticket
     const where = focused()
     try {
-      const r = await make()
+      const r = await made(make)
       refetchNotes()
       // Gone to another note, list or pane meanwhile: it must not take the focus.
-      if (mine !== ticket || focused() !== where) return
+      if (mine !== ticket || focused() !== where) return keepKeyboard()
       setMode('notes')
       if (!r.created) return show(r.id)
       place = null
       start = { id: r.id, cursor: r.cursor, title }
       open(r.id, where)
-    } catch (e) { fail(e) }
+    } catch (e) { fail(e); keepKeyboard() }
   }
   // A second press while the first is on its way shares its answer, so there is one note.
   const asked = new Map<string, Promise<OpenedNote>>()
@@ -462,10 +472,7 @@ export default function App() {
     e.preventDefault()
     // A held key acts once, but goes on through the tabs.
     if (e.repeat && hit.id !== 'prevTab' && hit.id !== 'nextTab') return
-    const run = () => {
-      if (hit.id !== 'palette') setPalette(false) // typing must not go on behind it
-      actions[hit.id]()
-    }
+    const run = () => (palette() && hit.id !== 'palette' ? closePalette(actions[hit.id]) : actions[hit.id]())
     // Vim's prompt closes a tick after it loses the keyboard, and hands it to its editor. Ours comes after that.
     const prompt = (e.target as Element).closest?.<HTMLElement>('.cm-vim-panel input')
     if (!prompt) return run()
@@ -474,13 +481,11 @@ export default function App() {
   }
   // After Vim. A key it left alone must not reach the web view: Ctrl+P would print.
   const onKeyLate = (e: KeyboardEvent) => { if (matchShortcut(e)) e.preventDefault() }
-  // The web view keeps one undo list for the whole page: with nothing left to undo in a dialog, it goes on in the note behind it.
-  // A locked note's password is typed beside another note.
+  // The web view keeps one undo list for the whole page: with nothing left to undo in a field, it goes on in another, also in the note behind a dialog.
   const onUndo = (e: InputEvent) => {
-    if (!e.inputType.startsWith('history')) return
-    const target = e.target as Element
-    const locked = document.activeElement?.closest('.locked-note')
-    if (((dialogOpen() || palette()) && !target.closest('[role="dialog"]')) || (locked && !locked.contains(target))) e.preventDefault()
+    const at = document.activeElement
+    const elsewhere = at === document.body ? dialogOpen() || palette() : !at?.contains(e.target as Element)
+    if (elsewhere && e.inputType.startsWith('history')) e.preventDefault()
   }
   // The web view opens a dropped file or link in place of the app. What takes a drop has had it by now; a field takes a link as text, but not a file.
   const onDrop = (e: DragEvent) => {
@@ -494,7 +499,7 @@ export default function App() {
     const picked = getSelection()
     // Its own text, not what lies somewhere inside it: the backdrop is around everything.
     const onPicked = !!picked?.toString() && [...target.childNodes].some((n) => n instanceof Text && picked.getRangeAt(0).intersectsNode(n))
-    if (!onPicked && (!target.matches(':read-write, .preview img') || target.closest('a'))) e.preventDefault()
+    if (target.closest('a') || (!onPicked && !target.matches(':read-write, .preview img'))) e.preventDefault()
   }
   onMount(() => {
     api.recoveryKeyShown(false).catch(() => {}) // a reload took it off the screen
@@ -678,7 +683,7 @@ export default function App() {
           <span>{words()} words</span>
           <Show when={cursor()}><span>Ln {cursor()!.line}, Col {cursor()!.col}</span></Show>
         </Show>
-        <button onClick={toggleVim} style={{ 'font-size': '11px', color: settings().editor.vim ? 'var(--accent)' : 'var(--muted)' }}>
+        <button onMouseDown={(e) => e.preventDefault()} onClick={toggleVim} style={{ 'font-size': '11px', color: settings().editor.vim ? 'var(--accent)' : 'var(--muted)' }}>
           {!settings().editor.vim ? 'Vim off' : vimMode() ? `Vim · ${vimMode()}` : 'Vim'}
         </button>
       </footer>
@@ -702,7 +707,7 @@ export default function App() {
         <ReminderPanel note={m} onClose={(saved) => { setReminding(undefined); if (saved) onSaved(saved) }} />
       )}</Show>
       <Show when={palette()}>
-        <Palette onClose={closePalette} onOpen={(id) => open(id)} commands={[
+        <Palette onClose={closePalette} onOpen={(id) => enter(id)} commands={[
           ...SHORTCUTS.flatMap(({ id, label, note, vim }) => (!id || id === 'palette' || (note && !activeId()) || ((id === 'remind' || id === 'due') && !canRemind(metas()[activeId()!])) ? [] : [
             // Not a key that is Vim's in the editor.
             { label, hint: vim && settings().editor.vim ? undefined : keysOf(id), run: actions[id] },

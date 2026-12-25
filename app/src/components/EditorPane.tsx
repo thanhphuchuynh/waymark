@@ -148,19 +148,34 @@ export default function EditorPane(props: {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   }
 
+  // Where the pictures still being stored go. The vault may be busy for seconds, so what is typed meanwhile moves them along.
+  const spots = new Set<{ at: number }>()
   /** Stores pasted/dropped image files in the vault and inserts their links at `pos`. */
   const insertImages = (v: EditorView, files: FileList | File[] | undefined, pos: number) => {
     const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
     if (!images.length || v.state.readOnly) return false
     const id = props.noteId
+    const spot = { at: pos }
+    spots.add(spot)
+    v.dispatch({ selection: { anchor: pos } })
     Promise.all(images.map(async (f) => api.addImage(id, new Uint8Array(await f.arrayBuffer()))))
       .then((hashes) => {
         const insert = hashes.map((h) => `![](wm-img://${h})\n`).join('')
-        const at = Math.min(pos, v.state.doc.length)
-        v.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } })
+        if (disposed) return addToEnd(id, insert)
+        const changes = v.state.changes({ from: spot.at, insert })
+        v.dispatch({ changes, selection: v.state.selection.map(changes, 1) }) // a caret at that very place goes after them
       })
-      .catch((e) => props.onError?.(e))
+      .catch((e) => props.onError?.(`The picture wasn't added: ${e}`))
+      .finally(() => spots.delete(spot))
     return true
+  }
+  /** For a note this pane has left. Another pane may show it by now. */
+  const addToEnd = async (id: string, text: string) => {
+    await saves.flush(id)
+    const { body, version } = await api.note(id)
+    const insert = body && !body.endsWith('\n') ? `\n${text}` : text
+    props.onSaved((await api.applyEdit(id, [{ from: body.length, to: body.length, insert }], version)).meta)
+    window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
   }
 
   const makeState = (doc: string) => EditorState.create({
@@ -182,6 +197,7 @@ export default function EditorPane(props: {
       EditorView.updateListener.of((u) => {
         if (u.selectionSet || u.docChanged) reportCursor(u.state)
         if (!u.docChanged) return
+        spots.forEach((s) => { s.at = u.changes.mapPos(s.at) })
         const body = u.state.doc.toString()
         setText(body)
         props.onBody(body)
@@ -199,7 +215,7 @@ export default function EditorPane(props: {
     ],
   })
 
-  let failed = false // to load `props.noteId`: a click tries again
+  let failed = false // to load `props.noteId`: a click tries again, and so does giving the pane the keyboard
   const load = async (id: string, reload = false) => {
     failed = false
     await saves.flush(id)
@@ -277,8 +293,9 @@ export default function EditorPane(props: {
   }
   const onPane = (e: Event) => {
     if (!props.focused) return
-    if ((e as CustomEvent<'preview' | 'focus'>).detail === 'preview') pickMode(mode() === 'source' ? 'preview' : 'source')
-    else if (mode() === 'source') focusText()
+    if ((e as CustomEvent<'preview' | 'focus'>).detail === 'preview') return pickMode(mode() === 'source' ? 'preview' : 'source')
+    if (failed) load(props.noteId)
+    if (mode() === 'source') focusText()
     else article?.focus()
   }
 
@@ -349,7 +366,7 @@ export default function EditorPane(props: {
         </Show>
       </div>
       <Show when={mode() === 'source'}>
-        <div role="toolbar" aria-label="Formatting" style={{ height: '34px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '4px', padding: '0 12px', 'border-bottom': '1px solid var(--line)', 'overflow-x': 'auto' }}>
+        <div role="toolbar" aria-label="Formatting" style={{ height: '34px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '4px', padding: '0 12px', 'border-bottom': '1px solid var(--line)', 'overflow-x': 'auto', 'scrollbar-width': 'none', 'white-space': 'nowrap' }}>
           <For each={FORMATS}>{(f) =>
             <button class="icon-btn" aria-label={f.label} title={f.label} onMouseDown={(e) => e.preventDefault()} onClick={() => applyFormat(f.kind)}
               style={{ width: 'auto', 'min-width': '26px', padding: '0 4px', 'font-size': '12px', 'font-weight': f.weight ?? 400, 'font-style': f.kind === 'italic' ? 'italic' : 'normal' }}>{f.glyph}</button>}</For>

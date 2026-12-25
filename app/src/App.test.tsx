@@ -25,7 +25,7 @@ let vault: ReturnType<typeof installFakeVault>
 // Room for two panes and both panels; at jsdom's own 1024 a split hides the info panel.
 beforeEach(async () => { localStorage.clear(); Object.assign(window, { innerWidth: 1400 }); vault = installFakeVault(); await loadSettings() })
 // The app unlistens through promises after it is removed; the mocks must outlive them.
-afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks() })
+afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks(); vi.restoreAllMocks() })
 
 const typeName = async (name: string) => {
   const input = await screen.findByLabelText('Notebook name')
@@ -2039,10 +2039,11 @@ test('typing stays out of the note behind a dialog', async () => {
   esc()
   expect(behind()).toEqual([false, false])
   expect(document.activeElement).toBe(button)
+  // From the palette too: the place is the one from before it.
   await palette('Version History…')
   await screen.findByRole('dialog', { name: 'Version History' })
   esc()
-  expect(document.activeElement).toBe(editor().contentDOM)
+  expect(document.activeElement).toBe(button)
 })
 
 test('after a dialog the keyboard goes back to where it was', async () => {
@@ -2157,7 +2158,11 @@ test("a picture in the preview has the web view's menu, a link and a locked note
   expect(fireEvent.contextMenu(alone)).toBe(true)
   // Open Link would replace the app.
   expect(fireEvent.contextMenu(linked)).toBe(false)
-  expect(fireEvent.contextMenu(within(article()).getByText('site'))).toBe(false)
+  const link = within(article()).getByText('site')
+  expect(fireEvent.contextMenu(link)).toBe(false)
+  getSelection()!.selectAllChildren(link)
+  expect(fireEvent.contextMenu(link)).toBe(false)
+  getSelection()!.removeAllRanges()
   await openAll('Two')
   await waitFor(() => expect(article().querySelectorAll('img')).toHaveLength(1))
   expect(fireEvent.contextMenu(article().querySelector('img')!)).toBe(false)
@@ -2286,17 +2291,42 @@ test.each<[string, () => unknown]>([
 
   await open()
   const dialog = await screen.findByRole('dialog', { name })
+  const had = document.activeElement as HTMLElement
+  const field = dialog.appendChild(document.createElement('input'))
   for (const type of ['historyUndo', 'historyRedo']) {
+    // The dialog's own fields keep theirs.
+    field.focus()
+    expect(history(type, field)).toBe(true)
+    for (const target of [editor().contentDOM, title()]) expect(history(type, target)).toBe(false)
+    // After a click beside its fields nobody has the keyboard.
+    field.blur()
+    nobody()
     for (const target of [editor().contentDOM, title()]) expect(history(type, target)).toBe(false)
     expect(text()).toBe('text typed')
-    // The dialog's own fields keep theirs.
-    const field = dialog.appendChild(document.createElement('input'))
-    expect(history(type, field)).toBe(true)
   }
+  had.focus()
   esc()
   expect(dialogs()).toEqual([])
   history('historyRedo', editor().contentDOM)
   expect(text()).toBe('text typed more')
+})
+
+test('undo in the title or the tag field does not go on in the text', async () => {
+  seed('a', { title: 'One' }, 'text')
+  render(() => <App />)
+  await openAll('One')
+  const text = () => editor().state.doc.toString()
+  editor().dispatch({ changes: { from: 4, insert: ' typed' }, userEvent: 'input.type' })
+  for (const field of [title(), panel().getByPlaceholderText('+ tag')]) {
+    field.focus()
+    expect(history('historyUndo', field)).toBe(true)
+    expect(history('historyUndo', editor().contentDOM)).toBe(false)
+    expect(text()).toBe('text typed')
+  }
+  // With the keyboard on nobody it is still the text's.
+  ;(document.activeElement as HTMLElement).blur()
+  history('historyUndo', editor().contentDOM)
+  expect(text()).toBe('text')
 })
 
 test("undo in a locked note's password field leaves the note beside it alone", async () => {
@@ -2360,4 +2390,250 @@ test('what is dropped where it belongs still arrives', async () => {
   // Text, and a link's address, into a field: that is the web view's own doing.
   expect(dropOn(title(), ['text/plain'])).toEqual([true, true])
   expect(dropOn(title(), ['text/uri-list', 'text/plain'])).toEqual([true, true])
+})
+
+/** Holds the answers of this call back until `go()`, as a sync round that has the vault does. */
+const slow = (name: 'createNote' | 'dailyNote' | 'newFromTemplate' | 'addImage') => {
+  const real = api[name] as (...a: unknown[]) => Promise<unknown>
+  const held: (() => void)[] = []
+  vi.spyOn(api, name).mockImplementation((async (...a: unknown[]) => { await new Promise<void>((r) => held.push(r)); return real(...a) }) as never)
+  return { asked: () => waitFor(() => expect(held.length).toBeGreaterThan(0)), go: () => held.splice(0).forEach((r) => r()) }
+}
+const nobody = () => expect(document.activeElement).toBe(document.body)
+
+test.each<[string, Parameters<typeof slow>[0], () => unknown]>([
+  ['Ctrl+N', 'createNote', () => press('n', document.activeElement!)],
+  ["Today's Note", 'dailyNote', () => today({}, document.activeElement!)],
+  ['a template', 'newFromTemplate', () => palette('New Note from Template: Log')],
+  ['New note in the palette', 'createNote', () => palette('New note')],
+])('until the note from %s is there, no note has the keyboard', async (_, call, make) => {
+  threeNotes()
+  seed('t1', { title: 'Log', template: true }, 'log')
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow(call)
+  for (const from of [() => editor().contentDOM, title, () => panel().getByPlaceholderText('+ tag'), () => panel().getByLabelText('Status')]) {
+    await openAll('One')
+    from().focus()
+    await make()
+    nobody()
+    await answer.asked()
+    // Nothing else hands it to the old note meanwhile.
+    toggleInfo()
+    toggleInfo()
+    press('k')
+    esc()
+    pressKeys('Mod-,')
+    esc()
+    await pause()
+    nobody()
+    answer.go()
+    await waitFor(() => expect(tab().textContent).not.toBe('One×'))
+    await waitFor(() => expect(inPane('Left pane').contains(document.activeElement)).toBe(true))
+    expect(viewIn('Left pane').state.doc.toString()).not.toBe('text one')
+  }
+  expect(vault.notes.get('a')!.body).toBe('text one')
+})
+
+test('a note that is not made, or not wanted any more, gives the keyboard back', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  const failing = vi.spyOn(api, 'createNote').mockRejectedValueOnce('the vault is busy')
+  press('n', editor().contentDOM)
+  nobody()
+  await screen.findByText('the vault is busy')
+  await typingIn('Left pane', 'text one')
+  failing.mockRestore()
+
+  const answer = slow('createNote')
+  press('n', editor().contentDOM)
+  await answer.asked()
+  fireEvent.click(screen.getByLabelText('Tags'))
+  nobody()
+  answer.go()
+  await typingIn('Left pane', 'text one')
+  expect(tabs()).toEqual(['One'])
+})
+
+test('a second Ctrl+N makes no second note while the first is on its way', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  const answer = slow('createNote')
+  press('n')
+  press('n')
+  answer.go()
+  await typingIn('Left pane', '')
+  expect(calls('create_note')).toHaveLength(1)
+  press('n')
+  answer.go()
+  await waitFor(() => expect(tabs()).toHaveLength(2))
+  expect(calls('create_note')).toHaveLength(2)
+})
+
+test('after a choice in the palette the note has the keyboard', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().dispatch({ selection: { anchor: 3 } })
+  // A command leaves it where it was.
+  for (const place of [editor().contentDOM, title()]) {
+    for (const command of ['Toggle Vim', 'Toggle Vim', 'Save now', 'Lock Now', 'Show Statuses', 'Show Tags', 'Show Reminders', 'Show Trash', 'Previous tab', 'Show / hide info panel', 'Show / hide info panel']) {
+      place.focus()
+      await palette(command)
+      expect(document.activeElement, command).toBe(place)
+      await pause()
+      expect(document.activeElement, command).toBe(place)
+    }
+    // Its key, pressed in the open palette, does the same.
+    for (const keys of ['Mod-s', 'Mod-]']) {
+      place.focus()
+      press('k')
+      pressKeys(keys, screen.getByLabelText('Search notes and commands'))
+      expect(openPalette()).toBeNull()
+      expect(document.activeElement, keys).toBe(place)
+    }
+  }
+  expect(editor().state.selection.main.head).toBe(3)
+
+  // A note opened there is what the person types in next, also the one that is open.
+  fireEvent.click(screen.getByLabelText('Notes'))
+  for (const [name, text] of [['Two', 'text two'], ['Two', 'text two'], ['One', 'text one']]) {
+    title().focus()
+    press('k')
+    fireEvent.input(screen.getByLabelText('Search notes and commands'), { target: { value: name } })
+    fireEvent.click(await within(openPalette()!).findByText(name))
+    await typingIn('Left pane', text)
+  }
+  // Not the field of the panel beside it, which is about another note by then.
+  panel().getByPlaceholderText('+ tag').focus()
+  await palette('Next tab')
+  await typingIn('Left pane', 'text two')
+  // What has a field of its own keeps it, and a dialog gives it back to the place from before the palette.
+  await palette('Due Date…')
+  expect(document.activeElement).toBe(panel().getByLabelText('Due date'))
+  title().focus()
+  await palette('Remind Me…')
+  expect(inDialog()).toBe(true)
+  esc()
+  expect(document.activeElement).toBe(title())
+  await palette('Split / unsplit')
+  await typingIn('Right pane', 'text two')
+})
+
+test("the status bar's Vim button leaves the keyboard in the text", async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  click(screen.getByRole('button', { name: 'Vim off' }))
+  await screen.findByText(/^Vim · NORMAL/)
+  expect(document.activeElement).toBe(editor().contentDOM)
+})
+
+const PICTURE = `![](wm-img://${'a'.repeat(64)})\n`
+const image = () => Object.assign(new File(['x'], 'x.png', { type: 'image/png' }), { arrayBuffer: async () => new ArrayBuffer(1) })
+const pasteImage = () => fireEvent(editor().contentDOM, Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { files: [image()], types: ['Files'], getData: () => '' } }))
+const typeIn = (text: string) => editor().dispatch(editor().state.replaceSelection(text))
+
+test('typing on while a picture is stored: it goes where it was put, and the caret stays with the typing', async () => {
+  seed('a', { title: 'One' }, 'first\nlast')
+  render(() => <App />)
+  await openAll('One')
+  const text = () => editor().state.doc.toString()
+  const answer = slow('addImage')
+  // Pasted over nothing and with nothing typed, the caret is after it.
+  editor().dispatch({ selection: { anchor: 6 } })
+  pasteImage()
+  await answer.asked()
+  typeIn('abc')
+  // A change before it moves it along, and not into a word.
+  editor().dispatch({ changes: { from: 0, insert: 'the ' } })
+  answer.go()
+  await waitFor(() => expect(text()).toBe(`the first\n${PICTURE}abclast`))
+  typeIn('def')
+  expect(text()).toBe(`the first\n${PICTURE}abcdeflast`)
+
+  editor().dispatch({ selection: { anchor: 0, head: 3 } })
+  pasteImage()
+  await answer.asked()
+  answer.go()
+  await waitFor(() => expect(text()).toBe(`the${PICTURE} first\n${PICTURE}abcdeflast`))
+  typeIn('X') // the words that were selected stay
+  expect(text()).toBe(`the${PICTURE}X first\n${PICTURE}abcdeflast`)
+
+  // Dropped, it goes to the place under the mouse, and the caret with it.
+  editor().dispatch({ changes: { from: 0, to: text().length, insert: 'end' }, selection: { anchor: 0 } })
+  vi.spyOn(editor(), 'posAtCoords').mockReturnValue(3)
+  dropFile(editor().contentDOM, image())
+  await answer.asked()
+  answer.go()
+  await waitFor(() => expect(text()).toBe(`end${PICTURE}`))
+  expect(editor().state.selection.main.head).toBe(text().length)
+})
+
+test('a picture still being stored when its note is left goes to the end of that note', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow('addImage')
+  editor().dispatch({ selection: { anchor: 0 } })
+  pasteImage()
+  await answer.asked()
+  typeIn('typed ')
+  await openAll('Two')
+  answer.go()
+  await waitFor(() => expect(vault.notes.get('a')!.body).toBe(`typed text one\n${PICTURE}`))
+  expect(vault.notes.get('b')!.body).toBe('text two')
+  expect(editor().state.doc.toString()).toBe('text two')
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  // Back in it before the answer: it shows there too, beside what is being typed.
+  pasteImage()
+  await answer.asked()
+  await openAll('One', 'Two')
+  typeIn('more ')
+  answer.go()
+  await waitFor(() => expect(editor().state.doc.toString()).toBe(`more text two\n${PICTURE}`))
+  await waitFor(() => expect(vault.notes.get('b')!.body).toBe(`more text two\n${PICTURE}`))
+})
+
+test('a picture that can no longer be put into its note is reported', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow('addImage')
+  pasteImage()
+  await answer.asked()
+  await openAll('Two')
+  vault.away.push('a')
+  answer.go()
+  expect((await screen.findByRole('alert')).textContent).toContain("The picture wasn't added: the note is locked")
+})
+
+test.each(['source', 'preview'])('Ctrl+1 and Ctrl+2 load a note again that failed to load, in the %s', async (mode) => {
+  localStorage.setItem('waymark.mode.p1', mode)
+  localStorage.setItem('waymark.mode.p2', mode)
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  const failing = vi.spyOn(api, 'note').mockRejectedValueOnce('disk')
+  await openAll('One')
+  await screen.findByText('disk')
+  const has = (pane: string) => waitFor(() => {
+    expect(viewIn(pane).state.doc.toString()).toBe('text one')
+    expect(document.activeElement).toBe(inPane(pane).querySelector(mode === 'source' ? '.cm-content' : 'article'))
+  })
+  pressKeys('Mod-1')
+  await has('Left pane')
+  failing.mockRejectedValueOnce('disk again')
+  splitKey()
+  await screen.findByText('disk again')
+  pressKeys('Mod-2')
+  await has('Right pane')
+  // Loaded, it isn't asked for again.
+  const asked = failing.mock.calls.length
+  pressKeys('Mod-2')
+  await pause()
+  expect(failing.mock.calls.length).toBe(asked)
 })

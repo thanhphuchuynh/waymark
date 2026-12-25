@@ -83,7 +83,7 @@ impl SettingsCtl {
         };
         let found = ctl.read().unwrap_or_else(|e| {
             *lock(&ctl.notice) = Some(format!(
-                "Waymark couldn't read settings.json, so it uses the default settings: {e}"
+                "Waymark couldn't read settings.json, so it uses the default settings: {e}."
             ));
             None
         });
