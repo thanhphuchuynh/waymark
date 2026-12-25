@@ -3,7 +3,7 @@ import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { installFakeVault } from '../test/fakeVault'
-import SyncPanel from './SyncPanel'
+import SettingsPanel from './SettingsPanel'
 
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(() => { vault = installFakeVault() })
@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); clearMocks() })
 test('setting up sync shows the recovery key once and needs confirmation before closing', async () => {
   vault.sync.pickedFolder = '/Users/me/iCloud/Waymark'
   let closed = false
-  render(() => <SyncPanel onClose={() => (closed = true)} />)
+  render(() => <SettingsPanel start="sync" onClose={() => (closed = true)} />)
   fireEvent.click(await screen.findByText('Choose folder…'))
   const pass = await screen.findByLabelText('Passphrase')
   fireEvent.input(pass, { target: { value: 'correct horse' } })
@@ -27,6 +27,12 @@ test('setting up sync shows the recovery key once and needs confirmation before 
   fireEvent.click(screen.getByLabelText(/saved my recovery key/))
   expect(done.disabled).toBe(false)
   fireEvent.click(done)
+  // Back to the status, which has the folder.
+  expect(await screen.findByText('Sync now')).toBeTruthy()
+  expect(screen.getByText('/Users/me/iCloud/Waymark')).toBeTruthy()
+  expect(screen.queryByText('ABCD-EFGH-JKMN-PQRS')).toBeNull()
+  expect(closed).toBe(false)
+  fireEvent.click(screen.getByLabelText('Close'))
   expect(closed).toBe(true)
   expect(vault.sync.status.folder).toBe('/Users/me/iCloud/Waymark')
 })
@@ -34,7 +40,7 @@ test('setting up sync shows the recovery key once and needs confirmation before 
 test('a folder that already has a vault asks to unlock it, and a wrong passphrase is shown', async () => {
   vault.sync.pickedFolder = '/shared'
   vault.sync.existing = true
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   fireEvent.click(await screen.findByText('Choose folder…'))
   fireEvent.input(await screen.findByLabelText('Passphrase or recovery key'), { target: { value: 'nope' } })
   fireEvent.click(screen.getByText('Unlock'))
@@ -47,7 +53,7 @@ test('a folder that already has a vault asks to unlock it, and a wrong passphras
 
 test('exporting to a folder can keep it mirrored, and the mirror can be stopped', async () => {
   vault.sync.pickedFolder = '/Users/me/notes-md'
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="export" onClose={() => {}} />)
   fireEvent.click(screen.getByLabelText('Keep this folder updated'))
   fireEvent.click(await screen.findByText('Export to folder…'))
   expect(await screen.findByText(/Exported 3 notes/)).toBeTruthy()
@@ -63,7 +69,7 @@ test('the sync panel lists devices and can forget another one', async () => {
     { id: 'old', name: 'Old-PC', lastSeen: Date.now() - 200 * 864e5, thisDevice: false },
   ]
   vi.spyOn(window, 'confirm').mockReturnValue(true)
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   expect(await screen.findByText(/Alices-MacBook/)).toBeTruthy()
   expect(screen.getByText(/\(this computer\)/)).toBeTruthy()
   fireEvent.click(screen.getByLabelText('Forget Old-PC'))
@@ -84,7 +90,7 @@ test('cancelling the confirmation keeps the folder device', async () => {
   vault.sync.devices = [{ id: 'old', name: 'Old-PC', lastSeen: Date.now(), thisDevice: false }]
   // The dialog plugin's confirm() is async in the real app.
   vi.spyOn(window, 'confirm').mockResolvedValue(false as never)
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   fireEvent.click(await screen.findByLabelText('Forget Old-PC'))
   await new Promise((r) => setTimeout(r, 20))
   expect(calls('sync_forget_device')).toHaveLength(0)
@@ -92,7 +98,7 @@ test('cancelling the confirmation keeps the folder device', async () => {
 
 test('signing_in_to_a_server_with_a_setup_code_shows_the_recovery_key_once', async () => {
   let closed = false
-  render(() => <SyncPanel onClose={() => (closed = true)} />)
+  render(() => <SettingsPanel start="sync" onClose={() => (closed = true)} />)
   await signInForm()
   type('Password', 'correct horse battery')
   type('Setup code', 'code-1')
@@ -107,8 +113,8 @@ test('signing_in_to_a_server_with_a_setup_code_shows_the_recovery_key_once', asy
   expect(await screen.findByText('WXYZ-2345-6789-ABCD')).toBeTruthy()
   expect(screen.getByText("Save this recovery key. Waymark can't show it again.")).toBeTruthy()
   expect(screen.getByText('Copy')).toBeTruthy()
-  expect(screen.queryByLabelText('Close')).toBeNull()
-  fireEvent.click(screen.getByRole('dialog'))
+  expect((screen.getByLabelText('Close') as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.mouseDown(screen.getByRole('dialog').parentElement!)
   expect(closed).toBe(false)
   fireEvent.click(screen.getByText('I’ve saved it'))
   expect(await screen.findByText('Synced just now · changes arrive instantly')).toBeTruthy()
@@ -117,7 +123,7 @@ test('signing_in_to_a_server_with_a_setup_code_shows_the_recovery_key_once', asy
 })
 
 test('a_short_password_is_refused_before_calling_the_server', async () => {
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   await signInForm()
   type('Password', 'short')
   type('Setup code', 'code-1')
@@ -136,7 +142,7 @@ test('server_devices_can_be_signed_out', async () => {
   ]
   // The dialog plugin's confirm() is async in the real app.
   const confirm = vi.spyOn(window, 'confirm').mockResolvedValue(false as never)
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   fireEvent.click(await screen.findByLabelText('Sign out Old-PC'))
   await new Promise((r) => setTimeout(r, 20))
   expect(calls('server_revoke_device')).toHaveLength(0)
@@ -147,7 +153,7 @@ test('server_devices_can_be_signed_out', async () => {
 
 test('a wrong password is shown, and a folder vault is offered to move', async () => {
   vault.sync.status = { ...vault.sync.status, folder: '/shared' }
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   await signInForm()
   type('Password', 'nope')
   fireEvent.click(screen.getByText('Sign In and Move Vault'))
@@ -157,7 +163,7 @@ test('a wrong password is shown, and a folder vault is offered to move', async (
 test('a revoked device is asked to sign in again, and the password is cleared after signing in', async () => {
   signedIn()
   vault.sync.status = { ...vault.sync.status, error: 'signed out of the server' }
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   expect(await screen.findByText('Signed out — sign in again')).toBeTruthy()
   type('Password', 'correct horse battery')
   fireEvent.click(screen.getByText('Sign In'))
@@ -167,7 +173,7 @@ test('a revoked device is asked to sign in again, and the password is cleared af
 
 test('the password can be changed, and reset with the recovery key', async () => {
   signedIn()
-  render(() => <SyncPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
   fireEvent.click(await screen.findByText('Change password'))
   type('Current password', 'correct horse battery')
   type('New password (at least 12 characters)', 'another long password')
