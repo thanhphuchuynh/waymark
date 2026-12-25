@@ -137,7 +137,10 @@ fn empty_trash_goes_on_after_a_note_that_cannot_be_removed() {
         // A folder in its place can't be deleted as a file.
         std::fs::remove_file(file(&ids[stuck])).unwrap();
         std::fs::create_dir(file(&ids[stuck])).unwrap();
-        assert!(matches!(v.empty_trash(), Err(Error::Io(_))));
+        match v.empty_trash() {
+            Err(Error::Invalid(m)) => assert!(m.starts_with("“Untitled” was deleted"), "{m}"),
+            other => panic!("{other:?}"),
+        }
         let left = v.list_notes(&trash).unwrap();
         assert_eq!(left.len(), 1, "note {stuck} can't be removed");
         assert_eq!(left[0].meta.id, ids[stuck]);

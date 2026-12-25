@@ -106,7 +106,7 @@ export interface NoteFilter {
 
 export interface Device { id: string; name: string; lastSeen: number; thisDevice: boolean }
 export interface SyncStatus { folder: string | null; server: string | null; user: string | null; locked: boolean; lastSync: number | null; error: string | null }
-export interface SyncReport { sent: number; received: number; skipped: number }
+export interface SyncReport { sent: number; received: number; skipped: number; stuck: string | null }
 
 /** The device's date and time, as the core takes them. */
 const now = () => {

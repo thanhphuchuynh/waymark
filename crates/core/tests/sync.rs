@@ -136,25 +136,122 @@ fn purged_note_is_not_resurrected() {
 fn a_purge_from_elsewhere_goes_on_after_a_note_that_cannot_be_removed() {
     for stuck in 0..3 {
         let mut t = two();
-        let ids = [(); 3].map(|_| t.a.create_note(None).unwrap().id);
-        t.a.sync(&t.folder, &t.key, "A").unwrap();
-        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        let ids = ["One", "Two", "Three"].map(|title| imported(&mut t.a, title));
+        both(&mut t);
         for id in &ids {
             t.a.trash_note(id).unwrap();
         }
         t.a.empty_trash().unwrap();
         t.a.sync(&t.folder, &t.key, "A").unwrap();
         let file = |id: &str| t._d[1].path().join(format!("notes/{id}.loro"));
-        // A folder in its place can't be deleted as a file.
-        std::fs::remove_file(file(&ids[stuck])).unwrap();
-        std::fs::create_dir(file(&ids[stuck])).unwrap();
-        let round = t.b.sync(&t.folder, &t.key, "B");
-        assert!(matches!(round, Err(Error::Io(_))));
-        let left = t.b.list_notes(&NoteFilter::default()).unwrap();
-        assert_eq!(left.len(), 1, "note {stuck} can't be removed");
-        assert_eq!(left[0].meta.id, ids[stuck]);
+        stick(&file(&ids[stuck]));
+        let why = t.b.sync(&t.folder, &t.key, "B").unwrap().stuck.unwrap();
+        let title = ["One", "Two", "Three"][stuck];
+        assert!(
+            why.starts_with(&format!("“{title}” was deleted for good, but")),
+            "{why}"
+        );
         assert_eq!(ids.iter().filter(|id| file(id).exists()).count(), 1);
     }
+}
+
+/// Makes the file one that can't be deleted as a file, nor read: a folder in its place.
+fn stick(path: &Path) {
+    #[cfg(unix)]
+    if path.parent().unwrap().ends_with("pending") {
+        return read_only(path, true); // a folder already: what is in it stays
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::create_dir(path).unwrap();
+}
+fn unstick(path: &Path) {
+    #[cfg(unix)]
+    if path.parent().unwrap().ends_with("pending") {
+        return read_only(path, false);
+    }
+    std::fs::remove_dir(path).unwrap();
+}
+
+/// A plain note's file, a locked note's, or changes that wait: the round still sends, receives
+/// and moves images, and says at its end what is left. So does every later one, until it can go.
+#[test]
+fn a_note_that_cannot_be_removed_stops_no_round() {
+    for kind in ["notes/ID.loro", "notes/ID.locked", "pending/ID"] {
+        let mut t = two();
+        let id = match kind {
+            "notes/ID.loro" => shared_note(&mut t),
+            "pending/ID" if cfg!(windows) => continue,
+            _ => locked_note(&mut t), // B has no key: it waits
+        };
+        if kind == "notes/ID.locked" {
+            t.b.unlock(PW).unwrap();
+            both(&mut t);
+        }
+        t.a.trash_note(&id).unwrap();
+        t.a.empty_trash().unwrap();
+        imported(&mut t.a, "Lisbon");
+        t.a.add_image(&png(1)).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        let file = data(&t, 1).join(kind.replace("ID", &id));
+        stick(&file);
+        imported(&mut t.b, "Porto");
+        t.b.add_image(&png(2)).unwrap();
+        for round in 0..2 {
+            let r = t.b.sync(&t.folder, &t.key, "B").unwrap();
+            assert_eq!((r.sent, r.skipped), (1 - round, 0), "{kind}");
+            let why = r.stuck.unwrap();
+            assert!(why.starts_with("“Plans” was deleted"), "{kind}: {why}");
+        }
+        assert!(titles(&t.b).contains(&"Lisbon".to_string()), "{kind}");
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        assert_eq!(titles(&t.a), ["Lisbon", "Porto"], "{kind}");
+        for i in 0..2 {
+            assert_eq!(all_files(&data(&t, i).join("images")).len(), 2, "{kind}");
+        }
+        t.b.write_snapshot_now(&t.folder, &t.key).unwrap();
+        unstick(&file);
+        let r = t.b.sync(&t.folder, &t.key, "B").unwrap();
+        assert_eq!(r.stuck, None, "{kind}");
+        assert_eq!(titles(&t.b), ["Lisbon", "Porto"], "{kind}");
+    }
+}
+
+/// What is left of it can still be read here. It is deleted for good all the same.
+#[cfg(unix)]
+#[test]
+fn what_is_left_of_a_deleted_note_never_goes_out() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let notes = data(&t, 1).join("notes");
+    read_only(&notes, true);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    // The next round sends everything anew, as after an update.
+    change_state(&t, 1, |s| {
+        s["last_round_ms"] = 0.into();
+        s["exported"] = serde_json::json!({});
+    });
+    let before = walk(t.folder.root());
+    let round = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b.write_snapshot_now(&t.folder, &t.key).unwrap();
+    read_only(&notes, false);
+    assert!(notes.join(format!("{id}.loro")).exists());
+    assert_eq!((round.sent, round.stuck.is_some()), (1, true));
+    let new = walk(t.folder.root());
+    let new: Vec<_> = new.iter().filter(|p| !before.contains(p)).collect();
+    assert_eq!(new.len(), 2, "a change file and a snapshot: {new:?}");
+    for path in new {
+        let keys = entry_keys(&t, path);
+        assert!(!keys.contains(&format!("note:{id}")), "{keys:?}");
+    }
+}
+#[cfg(unix)]
+fn read_only(dir: &Path, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if on { 0o555 } else { 0o755 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 #[test]

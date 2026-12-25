@@ -147,7 +147,7 @@ export function installFakeVault() {
         if (a.secret !== 'correct horse') throw 'wrong passphrase or recovery key'
         sync.status = { ...sync.status, folder: a.folder, locked: false, lastSync: Date.now() }
         return null
-      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0 }
+      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0, stuck: null }
       case 'sync_disconnect': sync.status = { server: null, user: null, folder: null, locked: false, lastSync: null, error: null }; return null
       case 'change_passphrase': if (a.old !== 'correct horse') throw 'the current passphrase is wrong'; return null
       case 'server_sign_in':

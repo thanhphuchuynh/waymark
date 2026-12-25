@@ -1,7 +1,7 @@
 //! Sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
 //! and imports everyone else's. Loro merges; files never conflict because each
 //! device writes only its own directory.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -196,6 +196,8 @@ pub struct SyncReport {
     pub received: usize,
     /// Files that could not be opened this round (still uploading, damaged, or another key).
     pub skipped: usize,
+    /// The first note deleted for good that can't be removed here yet, and why.
+    pub stuck: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -575,7 +577,7 @@ impl Vault {
     ) -> Result<(SyncReport, ImageWork)> {
         self.late_key = Some(Key(key.0));
         self.flush()?;
-        self.purge_deleted()?; // also here: the round that brought the news may have failed
+        self.purge_deleted(); // also here: the round that brought the news may have failed
         self.fold_pending(Some(key))?;
         let mut state = self.own_sync_state()?;
         if state.version < STATE_VERSION {
@@ -604,6 +606,9 @@ impl Vault {
         // Every save of something to send marks its note. The dates are for a mark lost with the
         // index file (1 s margin: clock steps).
         for id in self.index.changed_since(state.last_round_ms - 1000)? {
+            if self.workspace.is_purged(&id) {
+                continue; // it can't be removed yet
+            }
             // A locked note goes sealed with its lock key; without the key, nothing goes (its
             // metadata rides in the workspace).
             let locked = self.workspace.is_locked(&id);
@@ -754,6 +759,8 @@ impl Vault {
                 Err(_) => report.skipped += 1,
             }
         }
+        // Said last: what can't be removed here holds up nothing of the round.
+        report.stuck = self.purge_deleted();
         Ok((report, images))
     }
 
@@ -822,8 +829,10 @@ impl Vault {
         entries.push(("workspace".into(), self.workspace.snapshot()));
         let locked = self.workspace.locked_ids();
         for id in self.store.note_ids()? {
-            // A locked note's plain file (not converted yet) never goes out.
+            // A locked note's plain file (not converted yet) never goes out, nor does what is
+            // left of one deleted for good.
             if !locked.contains(&id)
+                && !self.workspace.is_purged(&id)
                 && let Ok(doc) = self.doc(&id)
             {
                 entries.push((format!("note:{id}"), doc.snapshot()));
@@ -834,7 +843,7 @@ impl Vault {
         // sealed under a lock that is gone may be nowhere else. (Its plain ones wait for another
         // device's change: see `waiting_from`.)
         let mut ids = self.store.pending_ids()?;
-        ids.retain(|id| !locked.contains(id));
+        ids.retain(|id| !locked.contains(id) && !self.workspace.is_purged(id));
         for id in locked.iter().chain(&ids) {
             let is_locked = locked.contains(id);
             let lnote = format!("lnote:{id}");
@@ -1099,7 +1108,7 @@ impl Vault {
         }
         // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
         if changed {
-            self.purge_deleted()?;
+            self.purge_deleted(); // the round's end says what can't go
             self.convert_plain_copies(key, state)?;
         }
         // The lock generation each note's next `lnote:` entries were sealed under.
@@ -1253,12 +1262,17 @@ impl Vault {
         Ok(!back.is_empty())
     }
 
-    /// Deletes here what was deleted for good, here or elsewhere.
-    fn purge_deleted(&mut self) -> Result<()> {
-        let mut first = Ok(());
+    /// Deletes here what was deleted for good, here or elsewhere. Every note gets its try; for
+    /// the first that can't be removed it says why.
+    fn purge_deleted(&mut self) -> Option<String> {
+        // Without files too: a row can be left of a note whose files went some other way.
+        let rows = self.index.ids().unwrap_or_default().0;
+        let rows: HashSet<String> = rows.into_iter().collect();
+        let mut first = None;
         for id in self.workspace.purged() {
-            if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
-                first = first.and(self.purge_local(&id)); // one that fails blocks no other
+            if rows.contains(&id) || self.store.has_note_files(&id) || self.workspace.is_locked(&id)
+            {
+                first = first.or(self.purge_for_good(&id).err());
             }
         }
         first
@@ -1582,6 +1596,9 @@ impl Vault {
     /// A note's sealed file, once its record is gone, becomes a pending entry: it may hold edits
     /// the plain note lacks, or be all there is of the note, and needs its key to be read.
     pub(crate) fn sealed_to_pending(&self, id: &str) -> Result<()> {
+        if self.workspace.is_purged(id) {
+            return Ok(()); // there is no note to go into
+        }
         if let Some(sealed) = self.store.read_locked(id)? {
             // The record is gone, so its lock was removed: any removed generation says so.
             let lock_gen = self.workspace.removed_gens(id).pop();
@@ -1605,13 +1622,10 @@ impl Vault {
                 self.sealed_to_pending(&id)?;
             }
         }
-        let ids = self.store.pending_ids()?;
+        let mut ids = self.store.pending_ids()?;
+        ids.retain(|id| !self.workspace.is_purged(id)); // `purge_deleted` removes those
         self.waits.retain(|id, _| ids.contains(id));
         for id in ids {
-            if self.workspace.is_purged(&id) {
-                self.store.remove_pending(&id)?; // nothing brings the note back
-                continue;
-            }
             let locked = self.workspace.is_locked(&id);
             if locked && self.locked_key(&id).is_err() {
                 continue; // waits for an unlock

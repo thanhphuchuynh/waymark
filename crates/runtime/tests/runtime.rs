@@ -531,6 +531,42 @@ fn forgetting_a_device_says_what_could_not_be_read() {
     assert_eq!(ra.sync_status().error, None);
 }
 
+/// The round worked, and its message names the note until its file could go.
+#[test]
+fn a_note_that_cannot_be_removed_is_named_until_it_can_be() {
+    let d = [(); 3].map(|_| tempfile::tempdir().unwrap());
+    let folder = d[2].path().to_str().unwrap();
+    let (ra, _) = open(d[0].path());
+    let (rb, rec) = open(d[1].path());
+    let v = ra.vault();
+    let id = v.lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &id, "Old plan");
+    ra.sync_setup(folder, "correct horse").unwrap();
+    rb.sync_unlock(folder, "correct horse").unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("Old plan"));
+    v.lock().unwrap().trash_note(&id).unwrap();
+    v.lock().unwrap().empty_trash().unwrap();
+    ra.sync_now().unwrap();
+    // A folder in its place can't be deleted as a file.
+    let file = d[1].path().join(format!("notes/{id}.loro"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let before = rb.sync_status().last_sync;
+    std::thread::sleep(Duration::from_millis(5));
+    for _ in 0..2 {
+        rb.sync_now().unwrap();
+        let why = rb.sync_status().error.unwrap();
+        assert!(why.starts_with("“Old plan” was deleted for good"), "{why}");
+        assert!(rb.sync_status().last_sync > before);
+    }
+    std::fs::remove_dir(&file).unwrap();
+    rec.0.lock().unwrap().clear();
+    rb.sync_now().unwrap();
+    assert_eq!(rb.sync_status().error, None);
+    let told = rec.0.lock().unwrap().clone();
+    assert!(told.contains(&"notes".to_string()), "it left the lists");
+}
+
 /// Runs `f` with `dirs` read-only.
 #[cfg(unix)]
 fn read_only<T>(dirs: &[&Path], f: impl FnOnce() -> T) -> T {

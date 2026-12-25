@@ -373,6 +373,7 @@ impl SyncCtl {
 impl Runtime {
     /// Runs one round now. Tells the listener when other devices' changes arrived.
     pub fn sync_now(&self) -> Res<SyncReport> {
+        let changed;
         let result = {
             let active = self.sync.active.lock().unwrap();
             let Some(a) = active.as_ref() else {
@@ -382,17 +383,22 @@ impl Runtime {
             *self.sync.attempted.lock().unwrap() = started;
             let result = self.round(a.store(), &a.key);
             let mut st = self.sync.status.lock().unwrap();
+            let failed = st.error.is_some();
             match &result {
                 Ok(r) => {
                     st.last_sync = Some(started);
-                    st.error = (r.skipped > 0)
+                    let unread = (r.skipped > 0)
                         .then(|| format!("{} synced file(s) could not be read yet", r.skipped));
+                    let said: Vec<_> = unread.into_iter().chain(r.stuck.clone()).collect();
+                    st.error = (!said.is_empty()).then(|| said.join(". "));
                 }
                 Err(e) => st.error = Some(e.to_string()),
             }
+            // An error that is over: a note that couldn't be removed may have left the Trash.
+            changed = failed && st.error.is_none();
             result
         };
-        if result.as_ref().is_ok_and(|r| r.received > 0) {
+        if changed || result.as_ref().is_ok_and(|r| r.received > 0) {
             self.listener.notes_changed();
         }
         self.listener.sync_status_changed(&self.sync_status());

@@ -1158,9 +1158,25 @@ impl Vault {
         // Every note gets its try: one that can't be removed blocks no other.
         let mut first = Ok(());
         for s in &trash {
-            first = first.and(self.purge_local(&s.meta.id));
+            first = first.and(self.purge_for_good(&s.meta.id));
         }
-        first.map(|()| trash.len())
+        first.map(|()| trash.len()).map_err(Error::Invalid)
+    }
+
+    /// Removes what is here of a note deleted for good. The error is for the person: it names
+    /// the note.
+    pub(crate) fn purge_for_good(&mut self, id: &str) -> std::result::Result<(), String> {
+        self.purge_local(id).map_err(|e| {
+            let title = self.index.title(id).ok().flatten().unwrap_or_default();
+            let title = if title.is_empty() { "Untitled" } else { &title };
+            let why = match e {
+                Error::Io(e) => e.to_string(),
+                e => e.to_string(),
+            };
+            format!(
+                "“{title}” was deleted for good, but can't be removed from this device yet: {why}"
+            )
+        })
     }
 
     /// Deletes the note's files, row and record here.
@@ -1169,14 +1185,14 @@ impl Vault {
         // locked note without its record would be saved plain.
         self.notes.remove(id);
         self.dirty.remove(id);
+        self.held_sealed.remove(id);
         if self.workspace.is_locked(id) {
             self.workspace.remove_locked(id, None);
             self.save_workspace()?;
         }
-        self.store.delete_note(id)?;
-        self.store.delete_locked(id)?;
-        self.store.remove_pending(id)?;
-        self.held_sealed.remove(id);
+        // Each file gets its try.
+        let (plain, sealed) = (self.store.delete_note(id), self.store.delete_locked(id));
+        self.store.remove_pending(id).and(sealed).and(plain)?;
         self.index.remove(id)?;
         self.index.sent(id)?; // not in `Index::remove`: locking uses that, and still has to send
         Ok(())

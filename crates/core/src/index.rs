@@ -334,6 +334,18 @@ impl Index {
         if due > 0 { self.scrub() } else { Ok(()) }
     }
 
+    /// The title in the note's row; `None` without a row.
+    pub(crate) fn title(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(meta_json, '$.title') FROM notes WHERE id = ?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Whether the note's row is a locked note's; `None` without a row.
     pub fn row_locked(&self, id: &str) -> Result<Option<bool>> {
         let json: Option<String> = self
