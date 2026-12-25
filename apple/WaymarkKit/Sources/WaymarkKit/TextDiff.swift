@@ -78,7 +78,7 @@ private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [Tex
         }
         if var (p, s) = commonEnds(x, y) {
             // Whole words: an "s" that both happen to end with would be missing from one of two rewrites.
-            func isBreak(_ c: UInt16) -> Bool { c == 32 || c == 9 || c == 13 }
+            func isBreak(_ c: UInt16) -> Bool { [9, 13, 32, 124].contains(c) }   // 124: |
             while p > 0, !isBreak(x[x.startIndex + p - 1]) { p -= 1 }
             while s > 0, !isBreak(x[x.endIndex - s]) { s -= 1 }
             edits.append(replacement(x, y, p, s, at: x.startIndex))
@@ -99,14 +99,21 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
     let ia = a.indices.filter { isText(a[$0]) }, ib = b.indices.filter { isText(b[$0]) }
     guard let pairs = matches(ia.map { a[$0] }, ib.map { b[$0] }, &work) else { return nil }
     var kept = pairs.map { (ia[$0.0], ib[$0.1]) }
-    // New dashes go in before the last old one, so that the space after it is an edit of its own: two
-    // devices' "---- " side by side would leave a space inside a delimiter cell, and no table.
+    // New dashes go in inside a run: the first old one stays a first one and the last a last one, so that
+    // the space on each side is an edit of its own. Two devices' " ----" side by side would leave a space
+    // inside a delimiter cell, and no table.
     for k in kept.indices {
         let x = kept[k].0
         var y = kept[k].1
-        guard a[x] == [45], x + 1 == a.count || a[x + 1] != [45] else { continue }
-        let limit = k + 1 < kept.count ? kept[k + 1].1 : b.count
-        while y + 1 < limit, b[y + 1] == [45] { y += 1 }
+        guard a[x] == [45] else { continue }
+        if x == 0 || a[x - 1] != [45] {
+            let limit = k > 0 ? kept[k - 1].1 : -1
+            while y - 1 > limit, b[y - 1] == [45] { y -= 1 }
+        }
+        if x + 1 == a.count || a[x + 1] != [45] {
+            let limit = k + 1 < kept.count ? kept[k + 1].1 : b.count
+            while y + 1 < limit, b[y + 1] == [45] { y += 1 }
+        }
         kept[k].1 = y
     }
 
@@ -162,7 +169,8 @@ private func matches(_ a: [[UInt16]], _ b: [[UInt16]], _ work: inout Int) -> [(I
     }
     // Lines that were rewritten share letters by chance. Merged letter by letter, neither text could be
     // read, so with under three quarters matched the line is one edit. A table's new pipes and dashes don't count.
-    if !x.isEmpty, middle.count * 4 < more.count * 3, more.filter({ ![[124], [45], [58]].contains($0) }).count > middle.count {
+    // What is only added or only taken out is not a rewrite: as one edit it would type the words beside it again.
+    if !x.isEmpty, !y.isEmpty, middle.count * 4 < more.count * 3, more.filter({ ![[124], [45], [58]].contains($0) }).count > middle.count {
         return nil
     }
     return (0..<p).map { ($0, $0) } + middle + (0..<s).map { (a.count - s + $0, b.count - s + $0) }

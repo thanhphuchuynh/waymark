@@ -155,6 +155,25 @@ func twoDevicesLineUpTheSameTable(_ table: String) async throws {
     }
 }
 
+/// A wide column takes new dashes, wherever it is and whatever the row starts from.
+@MainActor @Test(arguments: [
+    ("|---|---|", 1), ("|---|---|---|", 1), ("|---|---|---|", 2), ("|----|----|", 1), ("|:--|--:|", 1),
+    ("|:---|---:|", 1), ("|---:|---:|", 1), ("| --- | --- |", 1), ("|:-:|:-:|", 1),
+])
+func twoDevicesLineUpAWideColumn(_ delimiter: String, _ wide: Int) async throws {
+    let columns = delimiter.split(separator: "|").count
+    func row(_ cells: [String]) -> String { "| " + cells.joined(separator: " | ") + " |" }
+    let names = Array(["a", "b", "c"].prefix(columns))
+    var cells = names.map { $0 + "1" }
+    cells[wide] = "a much wider cell"
+    let table = [row(names), delimiter, row(cells)].joined(separator: "\n")
+    let lined = try linedUp(table)
+    for merged in try await merges(table, lined, lined) {
+        expectOneTable(merged, columns: columns, rows: 1)
+        for cell in cells { #expect(count(cell, in: merged) == 1, "\(cell): \(merged)") }
+    }
+}
+
 @MainActor @Test(arguments: ["|---|---|", "|:--|--:|"])
 func oneDeviceLinesUpWhileTheOtherAddsAColumn(_ delimiter: String) async throws {
     let table = loose.replacingOccurrences(of: "|---|---|", with: delimiter)
@@ -183,6 +202,35 @@ func twoDevicesRewriteTheSameLines(_ old: String, _ one: String, _ two: String) 
             #expect(merged.contains(text), "\(text): \(merged)")
         }
     }
+}
+
+private let priced = "| Item | Who | Price |\n| --- | --- | --- |\n| tea | Bo | 10 |\n| cake | Ana | 4 |"
+
+/// What is taken out stays out, and the words beside it aren't typed again: a change the other
+/// device makes to one of them would stand next to the old word, 10 and 12 reading as 102.
+@MainActor @Test(arguments: [false, true])
+func aColumnDeletedOnOneDeviceOrBoth(_ both: Bool) async throws {
+    let at = NSRange(location: (priced as NSString).range(of: "Who").location, length: 0)
+    let without = apply(priced, try #require(tableCommand(priced, selection: at, .deleteColumn)))
+    let other = both ? without : priced.replacingOccurrences(of: " 10 ", with: " 12 ")
+    let expected = both ? without : without.replacingOccurrences(of: " 10 ", with: " 12 ")
+    #expect(try await merges(priced, without, other) == [expected])
+}
+
+@MainActor @Test(arguments: [
+    // Both take the quote marks off.
+    ("> 10 apples\n> 4 pears", "10 apples\n4 pears", "10 apples\n4 pears", "10 apples\n4 pears"),
+    // A word goes while the next one changes.
+    ("one big dog\ntwo big cats", "one dog\ntwo cats", "one big fox\ntwo big cows", "one fox\ntwo cows"),
+    // A small change beside what goes, on the same line.
+    ("the very long old 10 apples\nthe very long old 4 pears", "The 10 apples\nThe 4 pears",
+     "the very long old 12 apples\nthe very long old 6 pears", "The 12 apples\nThe 6 pears"),
+    // No spaces around the cells.
+    ("|item|who|price|\n|-|-|-|\n|tea|Ana|10|\n|cake|Ana|4|", "|item|who|price|\n|-|-|-|\n|tea|Eve|10|\n|cake|Eve|4|",
+     "|item|who|price|\n|-|-|-|\n|tea|Ana|12|\n|cake|Ana|6|", "|item|who|price|\n|-|-|-|\n|tea|Eve|12|\n|cake|Eve|6|"),
+])
+func changesBesideEachOtherMergeCleanly(_ old: String, _ one: String, _ two: String, _ expected: String) async throws {
+    #expect(try await merges(old, one, two) == [expected])
 }
 
 @MainActor @Test func anAgentEditsACellWhileColumnsLineUp() async throws {
