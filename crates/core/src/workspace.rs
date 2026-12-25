@@ -46,6 +46,20 @@ impl WorkspaceDoc {
         &self.doc
     }
 
+    /// Other devices' changes that build on one not here yet: a snapshot leaves them out.
+    pub(crate) fn waiting(&self) -> Result<Option<Vec<u8>>> {
+        self.doc.export_pending_updates().map_err(loro_err)
+    }
+
+    /// A copy, with what is `waiting`.
+    pub(crate) fn copy(&self) -> Result<WorkspaceDoc> {
+        let copy = WorkspaceDoc::from_snapshot(&self.snapshot())?;
+        if let Some(waiting) = self.waiting()? {
+            copy.doc.import(&waiting).map_err(loro_err)?;
+        }
+        Ok(copy)
+    }
+
     /// Notes deleted forever (Empty Trash): synced, so no device brings them back.
     pub fn purge(&mut self, note_id: &str) {
         self.doc.get_map("purged").insert(note_id, true).unwrap();

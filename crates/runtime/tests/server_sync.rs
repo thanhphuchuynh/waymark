@@ -495,6 +495,97 @@ fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     assert_eq!(titles(&b).len(), SNAPSHOT_EVERY as usize + 1);
 }
 
+/// The round is cut off after the files of `first` and before those of `cut`, as the iPhone does
+/// when the app goes to the background.
+struct CutBetween<'a> {
+    inner: &'a ServerStore,
+    first: &'a str,
+    cut: &'a str,
+}
+
+impl SyncStore for CutBetween<'_> {
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(rel, bytes)
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
+        match rel.contains(self.cut) {
+            true => Err(StoreError::Other("cancelled".into())),
+            false => self.inner.read(rel),
+        }
+    }
+    fn remove(&self, rel: &str) -> Result<(), StoreError> {
+        self.inner.remove(rel)
+    }
+    fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(dir)
+    }
+    fn devices(&self) -> Result<Vec<String>, StoreError> {
+        let mut ids = self.inner.devices()?;
+        ids.sort_by_key(|id| id != self.first);
+        Ok(ids)
+    }
+    fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.inner.remove_device(id)
+    }
+}
+
+/// The Mac's change builds on the iPad's. The phone gets the Mac's, then iOS ends the app.
+#[test]
+fn a_round_cut_between_two_devices_files_loses_nothing() {
+    for (locked, new) in [(false, false), (true, false), (false, true)] {
+        let case = format!("locked: {locked}, first seen by the phone: {new}");
+        let s = Server::spawn();
+        let ((_dm, mut mac, idm), (_dp, mut pad, idp)) = (vault(), vault());
+        let (d, mut phone, idh) = vault();
+        let (sm, sp, sh) = (s.setup(&idm), s.login(&idp), s.login(&idh));
+        let k = key();
+        const PW: &str = "open sesame";
+        mac.set_up_lock(PW, None, None).unwrap();
+        let note = |v: &mut Vault| {
+            let id = v.create_note(None).unwrap().id;
+            v.set_title(&id, "Plans").unwrap();
+            v.apply_edit(&id, &ins(0, "x")).unwrap();
+            id
+        };
+        let mut id = note(&mut pad);
+        for lock in [false, locked] {
+            if lock {
+                mac.lock_note(&id).unwrap();
+            }
+            for _ in 0..2 {
+                pad.sync(&sp, &k, "iPad").unwrap();
+                mac.sync(&sm, &k, "Mac").unwrap();
+                phone.sync(&sh, &k, "iPhone").unwrap();
+            }
+        }
+        for v in [&mut pad, &mut phone] {
+            v.unlock(PW).unwrap();
+        }
+        if new {
+            id = note(&mut pad);
+        }
+        pad.apply_edit(&id, &ins(0, "pad ")).unwrap();
+        pad.create_notebook("from iPad", None).unwrap();
+        pad.sync(&sp, &k, "iPad").unwrap();
+        mac.sync(&sm, &k, "Mac").unwrap();
+        mac.apply_edit(&id, &ins(0, "mac ")).unwrap();
+        mac.create_notebook("from Mac", None).unwrap();
+        mac.sync(&sm, &k, "Mac").unwrap();
+        let cut = CutBetween {
+            inner: &sh,
+            first: &idm,
+            cut: &idp,
+        };
+        assert!(phone.sync(&cut, &k, "iPhone").is_err());
+        drop(phone);
+        let mut phone = Vault::open(d.path()).unwrap();
+        phone.unlock(PW).unwrap();
+        phone.sync(&sh, &k, "iPhone").unwrap();
+        assert_eq!(phone.note(&id).unwrap().1, "mac pad x", "{case}");
+        assert_eq!(phone.notebooks().len(), 2, "{case}");
+    }
+}
+
 #[test]
 fn plain_http_to_a_remote_host_is_refused() {
     for url in [

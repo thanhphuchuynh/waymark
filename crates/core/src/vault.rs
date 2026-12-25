@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
+use loro::VersionVector;
+
 use crate::{
     AgentEdit, Backlink, Error, Index, MENTIONS_MAX, MediaText, MetaPatch, MissingMedia, NewNote,
     NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result,
@@ -12,6 +14,7 @@ use crate::{
     links, new_id,
     note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
+    sync::landed,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -41,6 +44,20 @@ pub struct Vault {
     pub(crate) last_locked_use: i64,
     /// The sync vault key, from the last round: seals typing that reaches a note locked elsewhere.
     pub(crate) late_key: Option<Key>,
+    /// Notes with a pending change that builds on one not here yet, as they were when that was
+    /// last looked at (see `fold_pending`).
+    pub(crate) waits: HashMap<String, Waits>,
+    /// Snapshots read since the vault was opened: none has to be read twice.
+    pub(crate) snapshots_read: HashSet<String>,
+}
+
+/// While none of these change, the pending files needn't be read again.
+#[derive(PartialEq)]
+pub(crate) struct Waits {
+    /// It says which locks were removed.
+    pub(crate) workspace: VersionVector,
+    pub(crate) note: VersionVector,
+    pub(crate) files: Vec<(crate::PendingKind, std::path::PathBuf)>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -57,10 +74,14 @@ fn open_index(store: &Store) -> Result<Index> {
 
 /// The workspace as it was last saved.
 pub(crate) fn read_workspace(store: &Store) -> Result<WorkspaceDoc> {
-    match store.read_workspace()? {
-        Some(b) => WorkspaceDoc::from_snapshot(&b),
-        None => Ok(WorkspaceDoc::new()),
+    let workspace = match store.read_workspace()? {
+        Some(b) => WorkspaceDoc::from_snapshot(&b)?,
+        None => WorkspaceDoc::new(),
+    };
+    if let Some(waiting) = store.read_workspace_waiting()? {
+        let _ = workspace.doc().import(&waiting); // damaged: no reason not to open
     }
+    Ok(workspace)
 }
 
 /// Writes the note's index row, with the text of the images and recordings its body still references.
@@ -141,6 +162,8 @@ impl Vault {
             unlocked: HashMap::new(),
             last_locked_use: 0,
             late_key: None,
+            waits: HashMap::new(),
+            snapshots_read: HashSet::new(),
             held_sealed: HashMap::new(),
         };
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
@@ -318,7 +341,8 @@ impl Vault {
             .ok_or_else(|| Error::Invalid("the locked note can't be opened".into()))
     }
 
-    /// Merges the note's sealed pending entries into `doc`; returns the files merged.
+    /// Merges the note's sealed pending entries into `doc`; returns the files merged. Not among
+    /// them: one that builds on a change that isn't here yet, which no snapshot of `doc` holds.
     fn merge_sealed_pending(&self, id: &str, doc: &NoteDoc) -> Result<Vec<std::path::PathBuf>> {
         let mut merged = vec![];
         for (kind, path, bytes) in self.store.pending(id)? {
@@ -327,10 +351,11 @@ impl Vault {
                 && let Some(plain) = self.open_held(id, &bytes)
                 && doc.doc().import(&plain).is_ok()
             {
-                merged.push(path);
+                merged.push((path, plain));
             }
         }
-        Ok(merged)
+        merged.retain(|(_, plain)| landed(doc.doc(), plain));
+        Ok(merged.into_iter().map(|(path, _)| path).collect())
     }
 
     /// A locked note's document with its sealed pending entries merged. Needs its key.
@@ -346,6 +371,9 @@ impl Vault {
                 Err(Error::NotFound(_)) if !self.store.pending(id)?.is_empty() => {
                     let doc = NoteDoc::empty();
                     self.merge_sealed_pending(id, &doc)?;
+                    if doc.doc().oplog_vv().is_empty() {
+                        return Err(Error::NotFound(format!("note {id}"))); // they all wait
+                    }
                     return Ok(doc);
                 }
                 Err(e) => return Err(e),

@@ -5,6 +5,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
 use crate::store::pending_gen;
+use crate::sync::landed;
 use crate::vault::{index_note, locked_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
@@ -367,7 +368,7 @@ impl Vault {
     /// Applies `change` to a copy of the workspace, which replaces the real one only once it is
     /// saved: a failed save changes nothing.
     fn change_workspace(&mut self, change: impl FnOnce(&mut WorkspaceDoc)) -> Result<()> {
-        let mut next = WorkspaceDoc::from_snapshot(&self.workspace.snapshot())?;
+        let mut next = self.workspace.copy()?;
         change(&mut next);
         self.store.write_workspace(&next.snapshot())?;
         self.workspace = next;
@@ -497,6 +498,11 @@ impl Vault {
             self.index.scrub_if_due()?;
             self.drop_marked_media()
         });
+        // A change of this note that waits for another device's gets the lock key now. Else the
+        // next round does it.
+        if let Some(key) = self.late_key.as_ref().map(|k| Key(k.0)) {
+            let _ = self.fold_pending(Some(&key));
+        }
         Ok(self.locked_meta(id).expect("just locked"))
     }
 
@@ -538,9 +544,12 @@ impl Vault {
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
         // The sealed ones `doc` merged (a held key opens them). Plain ones (late edits) need
-        // the vault key, and any other sealed one another key: a later sync round merges them.
+        // the vault key, any other sealed one another key, and some wait for a change that isn't
+        // here yet: a later sync round merges them.
+        let doc = self.notes[id].doc();
         self.store.remove_pending_where(id, |kind, bytes| {
-            kind == PendingKind::Sealed && self.open_held(id, bytes).is_some()
+            kind == PendingKind::Sealed
+                && self.open_held(id, bytes).is_some_and(|u| landed(doc, &u))
         })?;
         let listed = self.listed_media(); // by the other locked notes now
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
@@ -590,6 +599,7 @@ impl Vault {
 
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
+        self.waits.clear(); // the new key may open more
         self.hold_retired();
         if self.reseal_retired() {
             let _ = self.want_snapshot(); // else the next full one carries them
