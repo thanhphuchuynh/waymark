@@ -1,6 +1,6 @@
 // Every keyboard shortcut, once. The key handler, the palette and each label that names a key read this table.
 
-export type ShortcutId = 'palette' | 'newNote' | 'today' | 'closeTab' | 'save' | 'remind' | 'due' | 'split' | 'prevTab' | 'nextTab' | 'focusPane1' | 'focusPane2' | 'togglePreview'
+export type ShortcutId = 'palette' | 'newNote' | 'today' | 'closeTab' | 'save' | 'remind' | 'due' | 'split' | 'toggleSidebar' | 'toggleInfo' | 'prevTab' | 'nextTab' | 'focusPane1' | 'focusPane2' | 'togglePreview'
 export type Shortcut = {
   /** Left out for the editor's own keys: they are only shown. */
   id?: ShortcutId
@@ -24,6 +24,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'remind', keys: ['Mod-Shift-r'], label: 'Remind Me…', group: 'Notes', note: true },
   { id: 'due', keys: ['Mod-Shift-Alt-d'], label: 'Due Date…', group: 'Notes', note: true },
   { id: 'split', keys: ['Mod-\\'], label: 'Split / unsplit', group: 'Panes and layout' },
+  { id: 'toggleSidebar', keys: ['Mod-b'], label: 'Show / hide sidebar', group: 'Panes and layout', vim: ['Mod-b'] },
+  { id: 'toggleInfo', keys: ['Mod-Alt-i'], label: 'Show / hide info panel', group: 'Panes and layout' },
   { id: 'prevTab', keys: ['Mod-['], label: 'Previous tab', group: 'Panes and layout', vim: ['Mod-['] },
   { id: 'nextTab', keys: ['Mod-]'], label: 'Next tab', group: 'Panes and layout' },
   { id: 'focusPane1', keys: ['Mod-1'], label: 'Focus left pane', group: 'Panes and layout' },

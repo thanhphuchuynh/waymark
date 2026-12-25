@@ -21,7 +21,8 @@ beforeAll(() => {
   Range.prototype.getBoundingClientRect = rect
 })
 let vault: ReturnType<typeof installFakeVault>
-beforeEach(async () => { localStorage.clear(); vault = installFakeVault(); await loadSettings() })
+// Room for two panes and both panels; at jsdom's own 1024 a split hides the info panel.
+beforeEach(async () => { localStorage.clear(); Object.assign(window, { innerWidth: 1400 }); vault = installFakeVault(); await loadSettings() })
 // The app unlistens through promises after it is removed; the mocks must outlive them.
 afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks() })
 
@@ -1218,6 +1219,361 @@ test('the palette has no Remind Me or Due Date for a template or a note in the T
   expect(shown()).toEqual(['Remind Me…', 'Due Date…', 'Close tab'])
 })
 
+const border = (name: string) => screen.getByRole('separator', { name })
+/** Drags a border and lets go, unless told to hold on. */
+const drag = (name: string, by: number, hold = false) => {
+  const el = border(name)
+  fireEvent.pointerDown(el, { pointerId: 1, clientX: 500, buttons: 1 })
+  for (const clientX of [500 + by / 2, 500 + by]) fireEvent.pointerMove(el, { pointerId: 1, clientX, buttons: 1 })
+  if (!hold) fireEvent.pointerUp(el, { pointerId: 1 })
+}
+const arrow = (name: string, key: string) => { fireEvent.keyDown(border(name), { key }); fireEvent.keyUp(border(name), { key }) }
+const css = (name: string) => inPane('Left pane').parentElement!.style.getPropertyValue(name)
+const savedLayouts = () => calls('settings_set').map((c) => c.args.patch.layout)
+const resizeTo = (innerWidth: number) => { Object.assign(window, { innerWidth }); fireEvent(window, new Event('resize')) }
+const toggleSidebar = (target?: Element) => press('b', target)
+const toggleInfo = (target?: Element) => press('i', target, { altKey: true })
+/** Which side panels are on screen. */
+const panels = () => [screen.queryByRole('navigation', { name: 'Library' }) && 'Library', screen.queryByRole('complementary') && 'Note details'].filter(Boolean)
+
+test("the sidebar's border", () => {
+  render(() => <App />)
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['260px', '232px'])
+  drag('Resize sidebar', 100, true)
+  expect(css('--sidebar-w')).toBe('360px')
+  expect(savedLayouts()).toEqual([])
+  fireEvent.pointerUp(border('Resize sidebar'), { pointerId: 1 })
+  expect(css('--sidebar-w')).toBe('360px')
+  expect(savedLayouts()).toEqual([{ sidebarWidth: 360 }])
+  arrow('Resize sidebar', 'ArrowLeft')
+  expect(css('--sidebar-w')).toBe('344px')
+  expect(border('Resize sidebar').getAttribute('aria-valuetext')).toBe('344 px')
+  fireEvent.dblClick(border('Resize sidebar'))
+  expect(css('--sidebar-w')).toBe('260px')
+  expect(savedLayouts()).toEqual([{ sidebarWidth: 360 }, { sidebarWidth: 344 }, { sidebarWidth: 260 }])
+})
+
+test("the info panel's border", () => {
+  render(() => <App />)
+  drag('Resize info panel', -100)
+  expect(css('--info-w')).toBe('332px')
+  arrow('Resize info panel', 'ArrowRight')
+  expect(css('--info-w')).toBe('316px')
+  fireEvent.dblClick(border('Resize info panel'))
+  expect(css('--info-w')).toBe('232px')
+  expect(savedLayouts()).toEqual([{ infoWidth: 332 }, { infoWidth: 316 }, { infoWidth: 232 }])
+})
+
+test('the border between the panes', () => {
+  render(() => <App />)
+  const share = () => {
+    const [left, right] = ['Left pane', 'Right pane'].map((p) => Number(inPane(p).style.flexGrow))
+    expect(left + right).toBeCloseTo(1)
+    return left
+  }
+  expect(inPane('Left pane').style.flexGrow).toBe('1')
+  expect(screen.queryByRole('separator', { name: 'Resize panes' })).toBeNull()
+  splitKey()
+  expect(share()).toBe(0.5)
+  drag('Resize panes', 101) // of 864 px
+  const split = 533 / 864
+  expect(share()).toBeCloseTo(split)
+  expect(savedLayouts()).toEqual([{ split }])
+  expect(border('Resize panes').getAttribute('aria-valuenow')).toBe('533')
+  expect(border('Resize panes').getAttribute('aria-valuetext')).toBe('62 / 38')
+  // Still a share after the sidebar's border moved, and a whole number to read out.
+  drag('Resize sidebar', 51)
+  expect(share()).toBeCloseTo(1 - 320 / 813)
+  expect(border('Resize panes').getAttribute('aria-valuenow')).toBe('493')
+  fireEvent.keyDown(border('Resize panes'), { key: 'Enter' })
+  expect(share()).toBe(0.5)
+  expect(border('Resize panes').getAttribute('aria-valuenow')).toBe('407')
+  expect(savedLayouts()).toEqual([{ split }, { sidebarWidth: 311 }, { split: 0.5 }])
+  resizeTo(600) // a tiling desktop may go under our least size
+  expect(share()).toBe(0.5)
+  expect(screen.queryByRole('separator')).toBeNull()
+})
+
+test('the border being dragged follows the pointer, and the other panel gives way', () => {
+  Object.assign(window, { innerWidth: 1100 })
+  render(() => <App />)
+  splitKey()
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['236px', '180px'])
+  drag('Resize info panel', -30, true)
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['206px', '210px'])
+  fireEvent.pointerUp(border('Resize info panel'), { pointerId: 1 })
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['206px', '210px'])
+  fireEvent.click(screen.getByLabelText('Tags')) // on screen already, so nothing moves
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['206px', '210px'])
+  drag('Resize sidebar', 20)
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['226px', '190px'])
+  // A reset shows its panel at that width again.
+  fireEvent.dblClick(border('Resize info panel'))
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['184px', '232px'])
+  fireEvent.dblClick(border('Resize sidebar'))
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['236px', '180px'])
+  // What the small window did to the other one isn't saved.
+  expect(savedLayouts()).toEqual([{ infoWidth: 210 }, { sidebarWidth: 226 }, { infoWidth: 232 }, { sidebarWidth: 260 }])
+})
+
+test('hiding keeps the width', async () => {
+  render(() => <App />)
+  drag('Resize sidebar', 100)
+  drag('Resize info panel', -50)
+  toggleSidebar()
+  expect(panels()).toEqual(['Note details'])
+  expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).toBeNull()
+  toggleInfo()
+  expect(panels()).toEqual([])
+  expect(vault.settings.value.layout).toMatchObject({ sidebarHidden: true, infoHidden: true })
+  toggleSidebar()
+  await palette('Show / hide info panel')
+  expect(panels()).toEqual(['Library', 'Note details'])
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['360px', '282px'])
+  expect(vault.settings.value.layout).toMatchObject({ sidebarWidth: 360, infoWidth: 282, sidebarHidden: false, infoHidden: false })
+})
+
+test('a panel hidden while its border is dragged keeps that width', () => {
+  render(() => <App />)
+  drag('Resize sidebar', 100, true)
+  toggleSidebar()
+  expect(panels()).toEqual(['Note details'])
+  expect(vault.settings.value.layout).toMatchObject({ sidebarWidth: 360, sidebarHidden: true })
+  toggleSidebar()
+  expect(css('--sidebar-w')).toBe('360px')
+  // Nothing of the drag is left over.
+  fireEvent.dblClick(border('Resize sidebar'))
+  expect(css('--sidebar-w')).toBe('260px')
+})
+
+test('a narrow window', () => {
+  Object.assign(window, { innerWidth: 900 })
+  render(() => <App />)
+  expect(panels()).toEqual(['Library', 'Note details'])
+  splitKey()
+  expect(panels()).toEqual(['Library'])
+  toggleInfo()
+  expect(panels()).toEqual(['Note details'])
+  toggleSidebar()
+  expect(panels()).toEqual(['Library'])
+  toggleInfo()
+  // The rail asks for the sidebar too.
+  fireEvent.click(screen.getByLabelText('Tags'))
+  expect(panels()).toEqual(['Library'])
+  resizeTo(1400)
+  expect(panels()).toEqual(['Library', 'Note details'])
+  expect([css('--sidebar-w'), css('--info-w')]).toEqual(['260px', '232px'])
+  expect(savedLayouts()).toEqual([])
+
+  toggleInfo()
+  resizeTo(900)
+  splitKey()
+  resizeTo(1400)
+  expect(panels()).toEqual(['Library']) // hidden by hand
+})
+
+test('what needs a hidden panel shows it', async () => {
+  seed('a', { title: 'One' })
+  render(() => <App />)
+  await openAll('One')
+  toggleSidebar()
+  toggleInfo()
+  expect(panels()).toEqual([])
+  fireEvent.click(screen.getByLabelText('Tags'))
+  expect(panels()).toEqual(['Library'])
+  expect(screen.getByLabelText('Tags').getAttribute('aria-pressed')).toBe('true')
+  press('D', window, { shiftKey: true, altKey: true })
+  expect(panels()).toEqual(['Library', 'Note details'])
+  expect(document.activeElement).toBe(panel().getByLabelText('Due date'))
+  toggleSidebar()
+  await palette('Show Trash')
+  expect(panels()).toEqual(['Library', 'Note details'])
+  // One that is on screen stays as it is, and nothing is written.
+  const before = savedLayouts().length
+  fireEvent.click(screen.getByLabelText('Notes'))
+  press('D', window, { shiftKey: true, altKey: true })
+  expect(savedLayouts()).toHaveLength(before)
+
+  press('w')
+  toggleInfo()
+  press('D', window, { shiftKey: true, altKey: true }) // no note that could have one
+  expect(panels()).toEqual(['Library'])
+})
+
+test('a note that opens leaves a hidden sidebar hidden', async () => {
+  seed('a', { title: 'One' })
+  render(() => <App />)
+  await screen.findByText(/New note \(/)
+  toggleSidebar()
+  press('n')
+  await waitFor(() => expect(tabs()).toHaveLength(1))
+  today()
+  await waitFor(() => expect(tabs()).toHaveLength(2))
+  await emit('waymark://open-note', 'a')
+  await waitFor(() => expect(tabs()).toHaveLength(3))
+  expect(panels()).toEqual(['Note details'])
+})
+
+test('hiding a panel that has the focus gives it to the editor', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  const text = () => inPane(screen.queryByRole('region', { name: 'Right pane' }) ? 'Right pane' : 'Left pane').querySelector('.cm-content')
+  const inLibrary = () => { const b = library().getByLabelText('New notebook'); b.focus(); return b }
+  // The other panel's key leaves it alone.
+  const button = inLibrary()
+  toggleInfo(button)
+  expect(document.activeElement).toBe(button)
+  toggleSidebar(button)
+  expect(document.activeElement).toBe(text())
+  toggleSidebar()
+  toggleInfo()
+  expect(document.activeElement).toBe(text())
+
+  // What is half typed there is kept.
+  const field = () => panel().getByPlaceholderText('+ tag')
+  field().focus()
+  fireEvent.input(field(), { target: { value: 'mine' } })
+  toggleInfo(field())
+  expect(document.activeElement).toBe(text())
+  await waitFor(() => expect(vault.notes.get('a')!.meta.tags).toEqual(['mine']))
+  toggleInfo()
+
+  // A panel that goes for want of room, by the other one's key and by the window.
+  splitKey()
+  await typingIn('Right pane', 'text one')
+  inLibrary()
+  resizeTo(900)
+  expect(panels()).toEqual(['Note details']) // the one asked for last
+  expect(document.activeElement).toBe(text())
+  panel().getByLabelText('Status').focus()
+  toggleSidebar(panel().getByLabelText('Status'))
+  expect(panels()).toEqual(['Library'])
+  expect(document.activeElement).toBe(text())
+  // A note still loading takes it when it is there, not before: a letter would be an edit to an empty text.
+  splitKey()
+  splitKey()
+  toggleInfo()
+  expect(document.activeElement).toBe(document.body)
+  await typingIn('Right pane', 'text one')
+  toggleSidebar()
+  // And with a handle that had it.
+  border('Resize sidebar').focus()
+  toggleSidebar(border('Resize sidebar'))
+  expect(document.activeElement).toBe(text())
+})
+
+test('a window made narrow behind a dialog leaves the note without the keyboard', async () => {
+  seed('a', { title: 'One' })
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await pause()
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  await screen.findByRole('dialog', { name: 'Sync' })
+  ;(document.activeElement as HTMLElement).blur()
+  resizeTo(900)
+  expect(panels()).toEqual(['Library'])
+  expect(document.activeElement).toBe(document.body)
+})
+
+test('a window made narrow behind the palette leaves the note without the keyboard', async () => {
+  seed('a', { title: 'One' })
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await pause()
+  press('k')
+  screen.getByLabelText('Search notes and commands').blur()
+  resizeTo(900)
+  expect(panels()).toEqual(['Library'])
+  expect(document.activeElement).toBe(document.body)
+})
+
+test('hiding, showing and resizing leave the editors as they are', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await openAll('Two')
+  viewIn('Right pane').focus()
+  const views = () => [viewIn('Left pane'), viewIn('Right pane')]
+  const before = views()
+  before[1].dispatch({ changes: { from: 0, insert: 'more ' }, selection: { anchor: 3 }, userEvent: 'input.type' })
+  toggleSidebar(before[1].contentDOM)
+  toggleInfo(before[1].contentDOM)
+  drag('Resize panes', 80)
+  resizeTo(900)
+  toggleInfo(before[1].contentDOM)
+  toggleSidebar(before[1].contentDOM)
+  resizeTo(1400)
+  views().forEach((v, i) => expect(v).toBe(before[i]))
+  expect(document.activeElement).toBe(before[1].contentDOM)
+  expect(before[1].state.selection.main.head).toBe(3)
+  expect(before[1].state.doc.toString()).toBe('more text two')
+  press('z', before[1].contentDOM)
+  expect(before[1].state.doc.toString()).toBe('text two')
+})
+
+test('with Vim on, Ctrl+B in the editor is page up', async () => {
+  await updateSettings({ editor: { vim: true } })
+  render(() => <App />)
+  const view = await newNote()
+  toggleSidebar(view.contentDOM)
+  expect(panels()).toEqual(['Library', 'Note details'])
+  toggleSidebar(title())
+  expect(panels()).toEqual(['Note details'])
+  toggleInfo(view.contentDOM)
+  expect(panels()).toEqual([])
+})
+
+test('a half-typed tag stays with its note when a new one opens', async () => {
+  seed('a', { title: 'One' })
+  seed('b', { title: 'Two' })
+  render(() => <App />)
+  const type = async (note: string, tag: string) => {
+    await pause() // the list is drawn again after each change
+    await openAll(note)
+    const field = panel().getByPlaceholderText('+ tag')
+    field.focus()
+    fireEvent.input(field, { target: { value: tag } })
+    return field
+  }
+  press('n', await type('One', 'first'))
+  await waitFor(() => expect(vault.notes.get('a')!.meta.tags).toEqual(['first']))
+  today({}, await type('Two', 'second'))
+  await waitFor(() => expect(vault.notes.get('b')!.meta.tags).toEqual(['second']))
+  await emit('waymark://open-note', (await type('One', 'third')) && 'b')
+  await waitFor(() => expect(vault.notes.get('a')!.meta.tags).toEqual(['first', 'third']))
+  expect([...vault.notes.values()].filter((n) => n.meta.tags.length)).toHaveLength(2)
+
+  // Today's note again, from inside it: the caret stays.
+  today()
+  await pause()
+  editor().focus()
+  today({}, editor().contentDOM)
+  await pause()
+  expect(document.activeElement).toBe(editor().contentDOM)
+})
+
+test("Split / unsplit from the palette leaves the keyboard in the left pane's note", async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await openAll('Two')
+  press('1', window, { code: 'Digit1' })
+  await palette('Split / unsplit')
+  await typingIn('Left pane', 'text one')
+  // With the key, a caret elsewhere in that pane stays where it is.
+  splitKey()
+  await typingIn('Right pane', 'text one')
+  press('1', window, { code: 'Digit1' })
+  inPane('Left pane').querySelector<HTMLInputElement>('input')!.focus()
+  splitKey()
+  expect(document.activeElement).toBe(title())
+})
+
 /** The same, typed into Vim's prompt. */
 const typed = (view: EditorView, command: string) => {
   press(':', view.contentDOM, { code: 'Semicolon', shiftKey: true, ctrlKey: false })
@@ -1395,4 +1751,190 @@ test('a slow :wq leaves the keyboard in the pane clicked meanwhile', async () =>
   await typingIn('Right pane', 'text three')
   press('w') // the app's focus stayed on the right too
   expect([tabs(), tabs('Right pane')]).toEqual([['One'], ['Two']])
+})
+
+test('hiding a panel in a narrow window brings no other one in', () => {
+  Object.assign(window, { innerWidth: 900 })
+  render(() => <App />)
+  splitKey()
+  toggleSidebar()
+  expect(panels()).toEqual([])
+  toggleSidebar()
+  expect(panels()).toEqual(['Library'])
+  toggleSidebar()
+  toggleInfo() // asked for
+  expect(panels()).toEqual(['Note details'])
+  expect(savedLayouts()).toEqual([{ sidebarHidden: true }, { sidebarHidden: false }, { sidebarHidden: true }])
+
+  // The other way round, until the window gets another width.
+  toggleSidebar()
+  toggleInfo()
+  toggleInfo()
+  expect(panels()).toEqual([])
+  resizeTo(900) // only taller
+  expect(panels()).toEqual([])
+  resizeTo(910)
+  expect(panels()).toEqual(['Library'])
+  // Or until there is one pane.
+  toggleInfo()
+  toggleInfo()
+  expect(panels()).toEqual([])
+  splitKey()
+  expect(panels()).toEqual(['Library'])
+  expect(vault.settings.value.layout).toMatchObject({ sidebarHidden: false, infoHidden: true })
+})
+
+test('Ctrl+N gives the new note the keyboard', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  press('n', editor().contentDOM)
+  await typingIn('Left pane', '')
+  await openAll('Two')
+  const button = library().getByLabelText('New notebook')
+  button.focus()
+  press('n', button)
+  await typingIn('Left pane', '')
+
+  // Not when the person has gone on meanwhile.
+  await openAll('One')
+  editor().focus()
+  press('n', editor().contentDOM)
+  press('k')
+  await pause()
+  expect(tab().textContent).toBe('Untitled×')
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+  press('k')
+  press('n')
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  await screen.findByRole('dialog', { name: 'Sync' })
+  await pause()
+  expect(calls('create_note')).toHaveLength(4)
+  expect(document.activeElement).toBe(document.body)
+})
+
+test('a note from a notification gets the keyboard only if nothing else has it', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  await emit('waymark://open-note', 'b')
+  await typingIn('Left pane', 'text two') // its old place is gone
+  // The note that is open already.
+  ;(document.activeElement as HTMLElement).blur()
+  await emit('waymark://open-note', 'b')
+  await typingIn('Left pane', 'text two')
+  const button = library().getByLabelText('New notebook')
+  button.focus()
+  await emit('waymark://open-note', 'c')
+  await pause()
+  expect(tab().textContent).toBe('Three×')
+  expect(document.activeElement).toBe(button)
+  button.blur()
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  await screen.findByRole('dialog', { name: 'Sync' })
+  await emit('waymark://open-note', 'a')
+  await pause()
+  expect(tab().textContent).toBe('One×')
+  expect(document.activeElement).toBe(document.body)
+})
+
+test('a half-typed tag stays with its note when the other pane is pressed', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await openAll('Two')
+  const field = panel().getByPlaceholderText('+ tag')
+  field.focus()
+  fireEvent.input(field, { target: { value: 'mine' } })
+  const other = inPane('Left pane').querySelector<HTMLInputElement>('input')!
+  fireEvent.mouseDown(other) // the browser moves the focus after this
+  other.focus()
+  await waitFor(() => expect(calls('update_meta').map((c) => [c.args.id, c.args.patch.tags])).toEqual([['b', ['mine']]]))
+})
+
+test('a half-typed notebook name is kept when the sidebar goes, and an empty one is not', async () => {
+  render(() => <App />)
+  const type = async (value: string) => {
+    fireEvent.click(await library().findByLabelText('New notebook'))
+    const input = await screen.findByLabelText('Notebook name')
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    fireEvent.input(input, { target: { value } })
+    toggleSidebar(input)
+    expect(panels()).toEqual(['Note details'])
+    toggleSidebar()
+  }
+  await type('Pro')
+  await library().findByText('Pro')
+  await type(' ')
+  await pause()
+  expect(calls('create_notebook').map((c) => c.args.name)).toEqual(['Pro'])
+})
+
+test('the rail marks no list while the sidebar is hidden', () => {
+  render(() => <App />)
+  const pressed = () => ['Notes', 'Statuses', 'Reminders', 'Tags', 'Trash'].filter((l) => screen.getByLabelText(l).getAttribute('aria-pressed') === 'true')
+  for (const list of ['Notes', 'Statuses', 'Reminders', 'Tags', 'Trash']) {
+    fireEvent.click(screen.getByLabelText(list))
+    expect(pressed()).toEqual([list])
+    toggleSidebar()
+    expect(pressed()).toEqual([])
+  }
+})
+
+test('Ctrl+N in a pane that shows the preview is ready to type in', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  const right = () => inPane('Right pane').querySelector('article')
+  await waitFor(() => expect(document.activeElement).toBe(right()))
+  // Gone on to the palette meanwhile: the note only shows, as that pane shows notes.
+  press('n', right()!)
+  press('k')
+  await pause()
+  expect(tabs('Right pane')).toEqual(['One', 'Untitled'])
+  expect(right()).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+  press('k')
+
+  press('n')
+  await waitFor(() => expect(tabs('Right pane')).toHaveLength(3))
+  await typingIn('Right pane', '')
+  expect(right()).toBeNull()
+})
+
+test("today's note that exists already gets the keyboard, if nothing else has it", async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  today()
+  await typingIn('Left pane', '')
+  await openAll('One')
+  editor().focus()
+  today({}, editor().contentDOM)
+  await typingIn('Left pane', '')
+  expect(calls('daily_note')).toHaveLength(2)
+  expect(tabs()).toHaveLength(2)
+
+  await openAll('One')
+  const button = library().getByLabelText('New notebook')
+  button.focus()
+  today({}, button)
+  await waitFor(() => expect(tab().textContent).not.toBe('One×'))
+  await pause()
+  expect(document.activeElement).toBe(button)
+})
+
+test('a note from a template leaves the keyboard in a palette opened meanwhile', async () => {
+  seed('t1', { title: 'Log', template: true }, 'one')
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await palette('New Note from Template: Log')
+  press('k')
+  await waitFor(() => expect(editor().state.doc.toString()).toBe('one'))
+  await pause()
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
 })
