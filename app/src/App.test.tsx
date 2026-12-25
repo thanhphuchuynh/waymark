@@ -810,7 +810,7 @@ test('the pane events act on the focused pane only', async () => {
   expect(article(left)).toBeNull()
   ;(document.activeElement as HTMLElement).blur()
   send('focus')
-  expect(right.contains(document.activeElement)).toBe(true)
+  await waitFor(() => expect(right.contains(document.activeElement)).toBe(true)) // once its note is loaded
   expect(document.activeElement?.classList.contains('cm-content')).toBe(true)
 
   fireEvent.mouseDown(left)
@@ -937,7 +937,7 @@ test("Ctrl+1 and Ctrl+2 move the focus; Ctrl+E flips that pane's view", async ()
   press('\\', window, { code: 'Backslash' })
   await waitFor(() => expect(right().querySelector('article')).toBeTruthy())
   digit('1')
-  expect(document.activeElement).toBe(left().querySelector('.cm-content'))
+  await waitFor(() => expect(document.activeElement).toBe(left().querySelector('.cm-content'))) // once its note is loaded
   digit('2')
   expect(document.activeElement).toBe(right().querySelector('article'))
 
