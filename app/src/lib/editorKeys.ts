@@ -13,8 +13,8 @@ Vim.map('<Tab>', '<C-i>', 'normal')
 
 type Tree = ReturnType<typeof syntaxTree>
 type Node = ReturnType<Tree['resolve']>
-/** A list item from its marker to the end of its block, what stands before the marker, the marker, and the space behind it (null when the line ends there). */
-type Item = { from: number; to: number; lead: string; mark: string; gap: string | null }
+/** Where a list item's marker is, what stands before it, the marker, and the space behind it (null when the line ends there). */
+type Item = { from: number; lead: string; mark: string; gap: string | null }
 
 /** Columns as Markdown counts them: a tab ends at a multiple of 4, whatever the editor shows. */
 const columns = (s: string) => countColumn(s, 4)
@@ -32,7 +32,7 @@ function read(doc: Text, item: Node): Item {
   const from = start(item), line = doc.lineAt(from), before = line.text.slice(0, from - line.from)
   const [, mark, gap, rest] = /^([-*+]|\d+[.)])([ \t]*)(.*)/.exec(line.text.slice(before.length))!
   // In `- - b` the second item has no indent of its own.
-  return { from, to: item.to, lead: /\S/.test(before) ? ' '.repeat(columns(before)) : before, mark, gap: rest ? gap : null }
+  return { from, lead: /\S/.test(before) ? ' '.repeat(columns(before)) : before, mark, gap: rest ? gap : null }
 }
 
 /** The column an item's text starts at, and all it holds: one after the marker when there is no text, or more than 4 spaces. */
@@ -45,6 +45,15 @@ function textColumn({ lead, mark, gap }: Item): number {
 function itemBefore(item: Node): Node | null {
   const list = item.parent!.prevSibling
   return item.prevSibling ?? (list && /List$/.test(list.name) ? list.lastChild : null)
+}
+function itemAfter(item: Node): Node | null {
+  const list = item.parent!.nextSibling
+  return item.nextSibling ?? (list && /List$/.test(list.name) ? list.firstChild : null)
+}
+/** The last item under this one, if nothing comes after it there. */
+function lastItem(item: Node): Node | null {
+  const list = item.lastChild
+  return list && /List$/.test(list.name) ? list.lastChild : null
 }
 
 /** The marker of an item that comes right after `before` in a list: null for the first one there. */
@@ -93,22 +102,32 @@ function moveItems(view: EditorView, out: boolean): boolean {
   if (!lines.length) return false
   const tree = parsed(state, lines[lines.length - 1])
   const nodes: Node[] = []
+  let end = 0, margin = 0
   for (const line of lines) {
-    if (nodes.length && line.from < nodes[nodes.length - 1].to) continue // comes along
-    const mark = tree.resolve(line.from + leadOf(line).length, 1)
-    if (mark.name !== 'ListMark') return false
-    nodes.push(mark.parent!)
+    if (line.from < end) continue // comes along
+    const mark = tree.resolve(line.from + leadOf(line).length, 1), node = mark.parent!
+    if (mark.name !== 'ListMark') {
+      if (line.from < margin) continue
+      return false
+    }
+    // An item at the margin can't go further out, but the selected ones in it can.
+    if (out && !leadOf(line) && !up(node.parent, /^ListItem$/)) margin = node.to
+    else {
+      nodes.push(node)
+      end = node.to
+    }
   }
+  const chosen = new Set(nodes.map(start))
 
   const unit = state.facet(indentUnit)
   const pad = (n: number) => (unit === '\t' ? '\t'.repeat(n >> 2) + ' '.repeat(n & 3) : ' '.repeat(n))
   // The items as they are after the move, by where they stood; moving out, the last one that came after each item.
   const moved = new Map<number, Item>()
   /** Where an item goes: its new indent, and the item it then comes right after. null when it can't go anywhere. */
-  const target = (node: Node, item: Item): { lead: string; before: Item | null } | null => {
+  const target = (node: Node): { lead: string; before: Item | null } | null => {
     if (out) {
       const outer = up(node.parent, /^ListItem$/)
-      if (!outer) return item.lead ? { lead: '', before: null } : null
+      if (!outer) return { lead: '', before: null }
       return { lead: read(doc, outer).lead, before: moved.get(start(outer)) ?? read(doc, outer) }
     }
     const above = itemBefore(node)
@@ -116,8 +135,7 @@ function moveItems(view: EditorView, out: boolean): boolean {
     const beside = moved.get(start(above))
     if (beside) return { lead: beside.lead, before: beside }
     // Where the item above already holds a list at its end, the new one goes on with it.
-    const list = above.lastChild
-    let last = list && /List$/.test(list.name) ? list.lastChild : null
+    let last = lastItem(above)
     while (last && moved.has(start(last))) last = itemBefore(last)
     if (last) return { lead: read(doc, last).lead, before: read(doc, last) }
     const over = read(doc, above), text = textColumn(over)
@@ -127,22 +145,18 @@ function moveItems(view: EditorView, out: boolean): boolean {
   }
 
   const changes: { from: number; to: number; insert: string }[] = []
-  for (const node of nodes) {
-    const item = read(doc, node), to = target(node, item)
-    if (!to) continue
-    const now = { ...item, lead: to.lead, mark: markAfter(to.before && to.before.mark, item.mark, out) }
-    const outer = up(node.parent, /^ListItem$/)
-    if (!out) moved.set(item.from, now)
-    else if (outer) moved.set(start(outer), now)
+  /** Gives an item its new indent and marker, and moves all it holds by as much as its text moves. */
+  const put = (node: Node, item: Item, now: Item) => {
+    if (now.lead === item.lead && now.mark === item.mark) return
     const step = textColumn(now) - textColumn(item)
     const first = doc.lineAt(item.from)
     changes.push(indented(first, now.lead))
     if (now.mark !== item.mark) changes.push({ from: item.from, to: item.from + item.mark.length, insert: now.mark })
-    for (let n = first.number + 1; n <= doc.lineAt(item.to).number; n++) {
+    for (let n = first.number + 1; n <= doc.lineAt(node.to).number; n++) {
       const line = doc.line(n), lead = leadOf(line)
       if (lead === line.text) continue
-      // What is in front of a line in a code block belongs to the code, from this column on: a tab there stays a tab.
       let column = columns(lead)
+      // What is in front of a line in a code block belongs to the code, from this column on: a tab there stays a tab.
       const code = up(tree.resolve(line.from + lead.length, 1), /^(FencedCode|CodeBlock)$/)
       if (code && (code.name === 'CodeBlock' || code.from < line.from)) {
         column = Math.min(column, textColumn(read(doc, up(code, /^ListItem$/)!)) + (code.name === 'CodeBlock' ? 4 : 0))
@@ -151,6 +165,38 @@ function moveItems(view: EditorView, out: boolean): boolean {
       while (columns(lead.slice(0, cut)) < column) cut++
       changes.push(indented(line, pad(Math.max(0, columns(lead.slice(0, cut)) + step)) + lead.slice(cut)))
     }
+  }
+  /**
+   * The numbered items after one that moved out can end up under it. They are a new list there, and right under
+   * a line of text only a 1 starts one: they count from 1, or on from the last item that is there already.
+   */
+  const recount = (node: Node, item: Item, now: Item) => {
+    let next = itemAfter(node), before: string | null = null
+    if (!next) return
+    const column = columns(read(doc, next).lead)
+    for (let last = lastItem(node); last; last = lastItem(last)) {
+      const it = read(doc, last)
+      before = it.mark
+      if (textColumn(it) + textColumn(now) - textColumn(item) > column) break
+      before = null // further in still
+    }
+    for (; next && !chosen.has(start(next)); next = next.nextSibling) {
+      const old = read(doc, next)
+      if (columns(old.lead) < textColumn(now)) return // beside it
+      before = markAfter(before, old.mark, false)
+      put(next, old, { ...old, mark: before })
+    }
+  }
+
+  for (const node of nodes) {
+    const item = read(doc, node), to = target(node)
+    if (!to) continue
+    const now = { ...item, lead: to.lead, mark: markAfter(to.before && to.before.mark, item.mark, out) }
+    const outer = up(node.parent, /^ListItem$/)
+    if (!out) moved.set(item.from, now)
+    else if (outer) moved.set(start(outer), now)
+    put(node, item, now)
+    if (out) recount(node, item, now)
   }
   if (changes.length) apply(view, changes, out)
   return true

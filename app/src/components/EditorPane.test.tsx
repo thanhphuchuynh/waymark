@@ -3,7 +3,7 @@ import { undo } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { clearMocks } from '@tauri-apps/api/mocks'
-import { cleanup, render, screen, waitFor } from '@solidjs/testing-library'
+import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library'
 import { createSignal, For } from 'solid-js'
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../api'
@@ -214,6 +214,19 @@ describe('until the note is loaded', () => {
     await wait()
     expect(other.state.doc.toString()).toBe('text one more')
     expect(vault.notes.get('one')!.body).toBe('text one more')
+  })
+
+  test('a click loads a note again that failed to load', async () => {
+    seed('one', 'text one')
+    vi.spyOn(api, 'note').mockRejectedValueOnce(new Error('disk'))
+    const { view } = show('one')
+    await wait()
+    await typeInto(view, 'XYZ')
+    expect(view.state.doc.toString()).toBe('')
+    fireEvent.mouseDown(view.scrollDOM)
+    await thenAllIsWell(view, 'text one')
+    fireEvent.mouseDown(view.scrollDOM)
+    expect(api.note).toHaveBeenCalledTimes(2)
   })
 
   test('the title waits too, and the keyboard comes with the note', async () => {

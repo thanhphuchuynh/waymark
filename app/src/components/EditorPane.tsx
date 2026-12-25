@@ -196,12 +196,17 @@ export default function EditorPane(props: {
     ],
   })
 
+  let failed = false // to load `props.noteId`: a click tries again
   const load = async (id: string, reload = false) => {
+    failed = false
     await saves.flush(id)
     let n
     // Locked meanwhile: the app swaps this pane for the placeholder.
     // A reload's failure stays quiet: it must not replace why the typing wasn't saved.
-    try { n = await api.note(id) } catch (e) { return reload || disposed ? undefined : props.onError?.(e) }
+    try { n = await api.note(id) } catch (e) {
+      if (id === props.noteId) failed = !ready()
+      return reload || disposed ? undefined : props.onError?.(e)
+    }
     if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
     let body = n.body
@@ -315,7 +320,7 @@ export default function EditorPane(props: {
   }
 
   return (
-    <div onMouseDown={props.onFocus} style={{ flex: 1, 'min-height': 0, display: 'flex', 'flex-direction': 'column' }}>
+    <div onMouseDown={() => { props.onFocus(); if (failed) load(props.noteId) }} style={{ flex: 1, 'min-height': 0, display: 'flex', 'flex-direction': 'column' }}>
       <div style={{ height: '36px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '10px', padding: '0 12px 0 16px', 'border-bottom': '1px solid var(--line)' }}>
         <span style={{ flex: 1, 'font-family': 'var(--mono)', 'font-size': '12px', color: 'var(--muted)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{props.path}</span>
         <div role="group" aria-label="View" style={{ display: 'flex', padding: '2px', gap: '2px', 'border-radius': '7px', background: 'var(--bg)', border: '1px solid var(--line)' }}>

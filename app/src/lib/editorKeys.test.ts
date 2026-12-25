@@ -8,6 +8,7 @@ import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import { editorLook, tabKeys } from './editorKeys'
+import { renderMarkdown } from './render'
 import { DEFAULTS, type EditorSettings } from './settings'
 import { tableEditing } from './tables'
 
@@ -47,6 +48,19 @@ const tab = (v: EditorView, mods?: KeyboardEventInit) => press(v, 'Tab', 9, mods
 const back = (v: EditorView) => tab(v, { shiftKey: true })
 const esc = (v: EditorView) => press(v, 'Escape', 27)
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** The list items as the app's preview shows them, each by the first word of its text. */
+const preview = (text: string) => {
+  const root = document.createElement('div')
+  root.innerHTML = renderMarkdown(text)
+  const word = (li: Element) => /\w+/.exec(li.textContent!)![0]
+  return [...root.querySelectorAll('li')].map((li) => {
+    const list = li.parentElement!
+    const number = list instanceof HTMLOListElement ? list.start + [...list.children].indexOf(li) : null
+    const items: string[] = []
+    for (let e: Element | null = li; e; e = e.parentElement!.closest('li')) items.unshift(word(e))
+    return { word: word(li), number, first: !li.previousElementSibling, items }
+  })
+}
 
 describe('list items', () => {
   test.each<[string, string, Partial<EditorSettings>?]>([
@@ -156,10 +170,35 @@ describe('list items', () => {
     ['back', '- a\n  1. x\n  2. b‸', '- a\n  1. x\n2. b'],
     ['back', '1) a\n   1. x\n   2. b‸', '1) a\n   1. x\n1. b'],
     ['back', '  5. a‸\n  6. b', '5. a\n  6. b'],
+    // Shift+Tab: the numbered items that end up under it are a new list there
+    ['back', '1. a\n   1. b‸\n   2. c\n   3. d', '1. a\n2. b\n   1. c\n   2. d'],
+    ['back', '1. a\n   ‸1. b\n   2. c‸\n   3. d', '1. a\n2. b\n3. c\n   1. d'],
+    ['back', '1. a\n   1. b‸\n\n   2. c', '1. a\n2. b\n\n   1. c'],
+    ['back', '1. a\n   1. b‸\n      1. p\n      2. q\n   2. c\n   3. d', '1. a\n2. b\n   1. p\n   2. q\n   3. c\n   4. d'],
+    ['back', '1. a\n   1. b‸\n      - q\n   2. c', '1. a\n2. b\n   - q\n   1. c'],
+    ['back', '1. a\n   1. b‸\n      1) q\n   2. c', '1. a\n2. b\n   1) q\n   1. c'],
+    ['back', '1. a\n\n   9. b‸\n   10. c\n       - x\n\n       para\n   11. d', '1. a\n\n2. b\n   1. c\n      - x\n\n      para\n   2. d'],
+    ['back', '1. a\n   1. b‸\n\n      9. q\n   2. c\n      - x', '1. a\n2. b\n\n   9. q\n   10. c\n       - x'],
+    ['back', '1. a\n   - b‸\n   2. c\n   3. d', '1. a\n- b\n   1. c\n   2. d'],
+    ['back', '   1. a‸\n   2. b', '1. a\n   1. b'],
+    ['back', '- a\n  1. b‸\n  2. c', '- a\n1. b\n  2. c'], // beside it, not under it
+    ['back', '1. a\n   1. b‸\n   - c\n   - d', '1. a\n2. b\n   - c\n   - d'],
   ])('numbers, %s: %j', (key, before, after) => {
     const v = editor(before)
     ;(key === 'tab' ? tab : back)(v)
     expect(doc(v)).toBe(after)
+    expect(preview(after).map((i) => i.word)).toEqual(preview(before.split('‸').join('')).map((i) => i.word))
+  })
+
+  test('with the whole list selected, Shift+Tab brings back what Tab did', () => {
+    const flat = '1. a\n   wrapped\n\n   para\n2. b\n   - x\n3. c'
+    const v = editor(`‸${flat}‸`)
+    tab(v)
+    expect(doc(v)).toBe('1. a\n   wrapped\n\n   para\n   1. b\n      - x\n   2. c')
+    back(v)
+    expect(doc(v)).toBe(flat)
+    back(v)
+    expect(doc(v)).toBe('1. a\n   wrapped\n\n   para\n2. b\n- x\n3. c')
   })
 
   test('with a line outside the list among them, every line gets the plain indent', () => {
@@ -247,7 +286,15 @@ describe('list items', () => {
         // Shift+Tab leaves what comes after the item where it stands, so it can end up under it.
         const last = key === tab ? want.length : before.map(mine).lastIndexOf(true) + 1
         const same = JSON.stringify(after.slice(0, last)) === JSON.stringify(want.slice(0, last))
-        if (!same || bare(doc(v)) !== bare(text)) wrong.push(`${key === tab ? 'Tab' : 'Shift+Tab'} on ${word}, ${JSON.stringify(look)}\n${text}\n=>\n${doc(v)}`)
+        // The preview reads some numbers differently: there too every item stays one,
+        // and what now follows under the moved item counts from 1, or on from the item's own last one.
+        const was = preview(text), seen = preview(doc(v))
+        const under = (l: typeof seen) => l.filter((i) => i.items[i.items.length - 2] === word)
+        const own = under(was).map((i) => i.word)
+        const written = (w: string) => +(new RegExp(`(\\d+)[.)] ${w}(?!\\d)`).exec(doc(v))?.[1] ?? 0)
+        const listed = seen.map((i) => i.word).join() === was.map((i) => i.word).join() && (key === tab || under(seen).every((i) =>
+          i.number === null || own.includes(i.word) || (i.number === written(i.word) && (!i.first || i.number === 1))))
+        if (!same || !listed || bare(doc(v)) !== bare(text)) wrong.push(`${key === tab ? 'Tab' : 'Shift+Tab'} on ${word}, ${JSON.stringify(look)}\n${text}\n=>\n${doc(v)}`)
         if (doc(v) !== text) key === tab ? nested++ : out++
         v.destroy()
       }
