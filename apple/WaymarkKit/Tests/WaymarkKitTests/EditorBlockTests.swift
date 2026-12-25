@@ -39,6 +39,7 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
     let renderer: Renderer, blocks: EditorBlocks
     let asked = Asked()
     var agentLines: Set<Int> = []
+    private(set) var selection: NSRange?
     /// As while an input method composes: what `onChange` says is left aside.
     var composing = false
     private(set) var restyled: [NSRange] = []
@@ -65,20 +66,22 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
         }
     }
 
-    init(_ text: String, width: CGFloat = 590, phone: Bool = false, caret: NSRange? = nil,
+    /// `with`: another editor's renderer, with its pictures.
+    init(_ text: String, width: CGFloat = 590, phone: Bool = false, dark: Bool = false, caret: NSRange? = nil, with given: Renderer? = nil,
          draw: @escaping @MainActor (Renderer.Key) async -> Renderer.Outcome = { _ in picture() }) {
         let asked = asked
-        renderer = Renderer { key in
+        renderer = given ?? Renderer { key in
             await MainActor.run { asked.keys.append(key) }
             return await draw(key)
         }
         var change: ([NSRange]) -> Void = { _ in }
-        blocks = EditorBlocks(renderer: renderer, look: Self.look(width: width, phone: phone)) { change($0) }
+        blocks = EditorBlocks(renderer: renderer, look: Self.look(width: width, phone: phone, dark: dark)) { change($0) }
         content.addTextLayoutManager(layout)
         layout.textContainer = NSTextContainer(size: CGSize(width: width + 10, height: 0))
         storage.setAttributedString(NSAttributedString(string: text))
         change = { [weak self] in if let self, !composing { restyle($0) } }
         _ = blocks.textChanged(text, byUser: false)
+        selection = caret
         _ = blocks.select(caret, in: text)
         restyleAll()
     }
@@ -114,7 +117,8 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
 
     /// Moves the selection as a click or an arrow key does; the lines that were restyled for it.
     @discardableResult func select(_ location: Int?, _ length: Int = 0) -> [NSRange] {
-        let ranges = blocks.select(location.map { NSRange(location: $0, length: length) }, in: text)
+        selection = location.map { NSRange(location: $0, length: length) }
+        let ranges = blocks.select(selection, in: text)
         restyle(ranges)
         return ranges
     }
@@ -125,10 +129,24 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
         storage.replaceCharacters(in: range, with: insert)
         let edited = NSRange(location: range.location, length: insert.utf16.count)
         let new = text
-        let moved = blocks.select(NSRange(location: caret ?? NSMaxRange(edited), length: 0), in: new)
+        selection = NSRange(location: caret ?? NSMaxRange(edited), length: 0)
+        let moved = blocks.select(selection, in: new)
         let ranges = moved + blocks.textChanged(new, byUser: byUser)
         restyle([restyleRange(old: old, new: new, edited: edited)] + ranges)
         return ranges
+    }
+
+    /// Replace All: one change of the text with many edits.
+    func replaceAll(_ word: String, with other: String) {
+        let old = text as NSString
+        var places: [Int] = [], from = 0
+        while case let r = old.range(of: word, range: NSRange(location: from, length: old.length - from)), r.location != NSNotFound {
+            places.append(r.location)
+            from = NSMaxRange(r)
+        }
+        for at in places.reversed() { storage.replaceCharacters(in: NSRange(location: at, length: word.utf16.count), with: other) }
+        let ranges = blocks.textChanged(text, byUser: true), grown = other.utf16.count - word.utf16.count
+        restyle(ranges + places.enumerated().map { i, at in (text as NSString).paragraphRange(for: NSRange(location: at + i * grown, length: other.utf16.count)) })
     }
 
     func type(_ insert: String, at location: Int) { edit(NSRange(location: location, length: 0), insert) }
@@ -138,8 +156,38 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
              byUser: byUser, caret: command.selection.location)
     }
 
+    /// What the apps have behind the text.
+    static func ground(dark: Bool, phone: Bool) -> CGColor {
+        let grey: CGFloat = dark ? (phone ? 0 : 30 / 255) : 1
+        return CGColor(srgbRed: grey, green: grey, blue: grey, alpha: 1)
+    }
+
     func find(_ s: String) -> Int { (text as NSString).range(of: s).location }
     func end(_ s: String) -> Int { NSMaxRange((text as NSString).range(of: s)) }
+
+    /// What each line draws. The picture under an open diagram isn't in it: that may be the one from before a change.
+    var looks: [[String]] {
+        var out: [[String]] = []
+        (text as NSString).enumerateSubstrings(in: all, options: [.byLines, .substringNotRequired]) { [storage] _, _, line, _ in
+            var looks: [String] = []
+            storage.enumerateAttribute(.wmBlock, in: line) { value, r, _ in
+                guard let mark = value as? BlockMark else { return }
+                if case .picture? = mark.below { return }
+                let height = (storage.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as! NSParagraphStyle).minimumLineHeight
+                var look = switch mark.part {
+                case .row(let layout, let n): "row \(n) \(layout.texts[n]) \(height)"
+                case .fence(let p), .equation(let p): "picture \(p.size) \(height)"
+                case .formula(let key, let p, let failed): "$\(key.source)$ \(p?.size as Any) \(failed)"
+                default: "\(mark.part) \(height)"
+                }
+                if case .hint? = mark.below { look += " hint" }
+                if case .message(let words, _)? = mark.below { look += " " + words.string }
+                looks.append("\(r.location - line.location)+\(r.length) " + look)
+            }
+            out.append(looks)
+        }
+        return out
+    }
 
     // MARK: What the layout made of it
 
@@ -159,12 +207,16 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
 
     /// All fragments drawn into a bitmap, the text and then what the blocks add; each fragment on a
     /// clear layer of its own, as the text views do it.
-    func drawn(scale: CGFloat = 1, background: NSColor = .white) -> NSBitmapImageRep {
+    func drawn(scale: CGFloat = 1, selected: CGColor? = nil) -> NSBitmapImageRep {
         let size = CGSize(width: layout.textContainer!.size.width, height: ceil(height) + 20)
         let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.setFillColor(background.cgColor)
+        context.setFillColor(Self.ground(dark: blocks.look.dark, phone: blocks.look.scrollsWideTables))
         context.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+        if let selected {   // everything is
+            context.setFillColor(selected)
+            context.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+        }
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: 0, y: -size.height)
         for f in fragments {
@@ -321,9 +373,44 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(e.select(e.end("$a$") + 1) == [first])
         #expect(e.isClosed(4))
         #expect(e.select(e.find("$b")) == [first])
-        #expect(e.select(e.find("$c") + 1) == [first, second])
+        #expect(e.select(e.find("$c") + 1) == [e.all])   // side by side: one range
         #expect(e.select(nil) == [second])
         #expect(e.asked.keys.count == 3)
+    }
+
+    /// However the caret leaves a formula, its picture comes back.
+    @Test func aFormulaClosesWhenTheCaretHasLeft() async {
+        // ↩ before it moves it to another line.
+        var e = Editor("a: $x$ b\n\nend")
+        #expect(await soon { e.isClosed(3) })
+        e.select(3)
+        #expect(!e.isClosed(3))
+        e.type("\n", at: 3)
+        e.select(e.storage.length)
+        #expect(e.isClosed(4))
+        // ⌘Z further up moves it, and the caret.
+        e = Editor("one\n\nso $x$ is")
+        #expect(await soon { e.isClosed(e.find("$x")) })
+        e.select(e.find("x$"))
+        e.edit(NSRange(location: 3, length: 0), " two three four", byUser: false)
+        #expect(e.isClosed(e.find("$x")))
+    }
+
+    /// The picture comes while the caret is still in the formula.
+    @Test func aFormulaClosesWithAPictureThatCameWhileItWasOpen() async {
+        var gate: CheckedContinuation<Void, Never>?
+        let e = Editor("so $x$ is") { _ in
+            await withCheckedContinuation { gate = $0 }
+            return picture()
+        }
+        #expect(await soon { gate != nil })
+        e.select(4)
+        gate?.resume()
+        #expect(await soon { e.renderer.drawn == 1 })
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(!e.isClosed(3))
+        e.select(e.storage.length)
+        #expect(e.isClosed(3))
     }
 
     @Test func movingTheCaretRestylesOnlyWhatChanged() {
@@ -345,6 +432,13 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(e.blocks.textChanged(e.text, byUser: true) == [])
     }
 
+    /// A fence at the top ends every table: a range for each, not one for each row.
+    @Test func linesThatTouchAreOneRange() {
+        let e = Editor(String(repeating: "\n\(table)\n\nb\n", count: 20))
+        e.storage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "```")
+        #expect(e.blocks.textChanged(e.text, byUser: true).count == 20)
+    }
+
     @Test func aBlockThatEndsGivesItsLinesBack() async {
         for (text, cut) in [("a\n\(diagram)\n\nb", "```\n\nb"), ("a\n$$\nx\ny\n$$\n\nb", "$$\n\nb"), ("a\n\(table)\n\nb", "|---|--:|")] {
             let e = Editor(text)
@@ -355,6 +449,93 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
             let whole = NSRange(location: 0, length: e.storage.length)
             e.storage.enumerateAttribute(.wmBlock, in: whole) { value, _, _ in #expect(value == nil) }
             e.storage.enumerateAttribute(.foregroundColor, in: whole) { value, _, _ in #expect(value as? NSColor != .clear) }
+        }
+    }
+
+    /// ⌥↩ and a paste at the end of a table, ↩ after a formula that can't be drawn: the line break that
+    /// moves to the new line had the block's look.
+    @Test func aBlankLineUnderABlockIsNotTheBlock() async {
+        for insert in ["\n", "\n\n", "\n| tablet | 9 ms |\n", "x\n"] {
+            let e = Editor("a\n\(table)\n\nb"), at = e.end("95 ms |")
+            e.select(at)
+            e.type(insert, at: at)
+            #expect(e.looks == Editor(e.text, caret: NSRange(location: at + insert.utf16.count, length: 0)).looks, "\(insert)")
+            e.select(0)
+            #expect(e.looks == Editor(e.text).looks, "\(insert)")
+        }
+        let e = Editor("$$\nx\n$$\nafter") { _ in .failed("No.") }
+        #expect(await soon { e.looks[2].joined().contains("No.") })
+        e.select(e.end("x\n$$"))
+        e.type("\n", at: e.end("x\n$$"))
+        #expect(e.looks[2].joined().contains("No.") && e.looks[3].isEmpty && e.looks[4].isEmpty)
+    }
+
+    /// A letter before the first `$$` of two: the block is what is between them now, and the lines of the
+    /// old ones have their own look back.
+    @Test func linesBetweenTwoFormulaBlocksChangePlaces() async {
+        let e = Editor("$$\nx\n$$\nfoo\n$$\ny\n$$\n", caret: NSRange(location: 0, length: 0)) { _ in .failed("No.") }
+        #expect(await soon { e.looks[2].joined().contains("No.") && e.looks[6].joined().contains("No.") })
+        e.type("d", at: 0)
+        #expect(noteBlocks(e.text).count == 1)
+        func isMono(_ s: String) -> Bool { (e.storage.attribute(.font, at: e.find(s), effectiveRange: nil) as! NSFont).isFixedPitch }
+        #expect(!isMono("x") && isMono("foo") && !isMono("y"))
+        #expect(e.looks.map(\.isEmpty) == [true, true, false, false, false, true, true])
+    }
+
+    /// Any changes at any place leave every line as in a note that was just opened.
+    @Test func afterAnyChangesTheNoteLooksLikeANewOne() async {
+        struct Random: RandomNumberGenerator {   // the same every time
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state &+= 0x9e3779b97f4a7c15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+                z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+                return z ^ (z >> 31)
+            }
+        }
+        let start = "one $x$ a\n\(table)\n\n$$\nx\n$$\nfoo $x$ and $y$\n\(diagram)\nb\n\n$$\nbad\n$$\n\(table)\n\nend $bad$\n"
+        let first = Editor(start) { key in key.source == "bad" ? .failed("No.") : picture() }
+        #expect(await soon { first.renderer.drawn == 4 && first.renderer.failed == 2 })
+        let pastes = ["\n", "\n\n", "x", "|", "$", "$$", "$x$", "$$\nx\n$$", "\n\(table)\n", table, "\(diagram)\n", "```\n", "a\n", "| laptop | 40 ms |\n", "\r\n"]
+        for seed in 0..<40 {
+            var random = Random(state: UInt64(seed)), did: [String] = []
+            let e = Editor(start, with: first.renderer)
+            for _ in 0..<12 {
+                let s = e.text as NSString, before = e.text
+                // At the edge of a line as often as anywhere.
+                var at = Int.random(in: 0...s.length, using: &random)
+                if Bool.random(using: &random) { at = max(0, NSMaxRange(s.lineRange(for: NSRange(location: at, length: 0))) - (Bool.random(using: &random) ? 1 : 0)) }
+                switch Int.random(in: 0..<8, using: &random) {
+                case 0: did.append("select \(at)"); e.select(at)
+                case 1:
+                    did.append("delete \(at)")
+                    e.edit(NSRange(location: at, length: Int.random(in: 0...min(40, s.length - at), using: &random)), "")
+                case 2: did.append("replace all"); e.replaceAll("a", with: "bb"); e.replaceAll("bb", with: "a")
+                case 3:
+                    did.append("undo \(at)")
+                    e.edit(NSRange(location: at, length: 0), "\n\n| p |\n|---|\n\n")
+                    guard let back = singleEdit(from: e.text, to: before) else { continue }
+                    e.edit(NSRange(location: Int(back.from), length: Int(back.to - back.from)), back.insert, byUser: false)
+                default:
+                    let insert = pastes.randomElement(using: &random)!
+                    did.append("\(insert.debugDescription) at \(at)")
+                    e.edit(NSRange(location: at, length: 0), insert)
+                }
+                #expect(e.blocks.select(e.selection, in: e.text).isEmpty, "\(seed) \(did)")
+                let new = Editor(e.text, caret: e.selection, with: first.renderer)
+                // A formula that a change on the line above made is the editor's to style: it may be missing, but never wrong.
+                // A block's old message stays until the new picture.
+                func isFormula(_ look: String) -> Bool { look.contains("$") }
+                func looks(_ e: Editor) -> [[String]] { e.looks.map { $0.map { $0.replacingOccurrences(of: " No.", with: "") } } }
+                let wrong = zip(looks(e), looks(new)).enumerated().first { _, looks in
+                    looks.0.filter { !isFormula($0) } != looks.1.filter { !isFormula($0) } || !looks.0.allSatisfy(looks.1.contains)
+                }
+                if let wrong {
+                    Issue.record("\(seed) \(did): line \(wrong.offset) is \(wrong.element.0), new \(wrong.element.1)")
+                    return
+                }
+            }
         }
     }
 
@@ -517,6 +698,24 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         try? await Task.sleep(for: .milliseconds(200))
         #expect(e.asked.keys.count <= 1 && e.restyled.count == restyled)
         #expect(e.blocks.openTable == nil && e.blocks.holdsNothing)
+        // What the text view still tells while it goes brings nothing back.
+        #expect(e.blocks.select(nil, in: e.text) == [] && e.blocks.select(NSRange(location: 0, length: 0), in: e.text) == [])
+        #expect(e.blocks.textChanged(e.text, byUser: true) == [])
+        e.blocks.style(e.storage, in: e.all)
+        #expect(e.blocks.openTable == nil && e.blocks.holdsNothing)
+    }
+
+    /// The renderer's page doesn't load: that is no message about the picture, and the next change asks again.
+    @Test func aPageThatDidntLoadIsNotThePicturesFault() async {
+        let renderer = Renderer()
+        renderer.timeout = .milliseconds(1)
+        let e = Editor("\(diagram)\n\nso $x$ is\n\nend", with: renderer)
+        #expect(await soon { renderer.failed == 2 })
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(e.color(e.find("$x")) != .systemRed && e.looks.allSatisfy { !$0.joined().contains("too long") })
+        renderer.timeout = .seconds(60)
+        e.select(e.storage.length)
+        #expect(await soon { e.isClosed(0) && e.isClosed(e.find("$x")) })
     }
 
     /// While an input method composes, the text view can't be restyled: the lines are named again after it.
@@ -529,6 +728,19 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         e.composing = false
         e.type("đ", at: e.storage.length)
         #expect(e.isClosed(0) && e.isClosed(e.find("$x")))
+    }
+
+    /// The same formula on two lines, and the input method is at work on one of them.
+    @Test func bothLinesOfAFormulaGetThePictureThatCameWhileComposing() async {
+        let e = Editor("so $x$ is\n\nand $x$ too")
+        e.composing = true
+        #expect(await soon { e.renderer.drawn == 1 })
+        try? await Task.sleep(for: .milliseconds(20))
+        e.restyle([NSRange(location: 0, length: 10)])   // what is composed is styled, and nothing else
+        #expect(e.isClosed(3) && !e.isClosed(e.find("$x$ too")))
+        e.composing = false
+        e.select(e.storage.length)
+        #expect(e.isClosed(e.find("$x$ too")))
     }
 
     // MARK: Lining up
@@ -744,10 +956,6 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
     @Test func aBlockIsDrawnUnderItsText() async {
         let e = Editor("a\n\(table)\nb\n\n\(diagram)\n\nso $x$ is\n")
         #expect(await soon { e.isClosed(e.find("$x")) })
-        func color(_ image: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) -> String {
-            let c = image.colorAt(x: Int(x), y: Int(y))!   // as the bytes are: already sRGB
-            return String(format: "%02x%02x%02x", Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
-        }
         var image = e.drawn()
         let header = e.fragment(at: 2).layoutFragmentFrame
         #expect(color(image, 300, header.minY + 5) == "ecebe7")
@@ -760,6 +968,54 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(color(image, 500, first.midY + 5) == "f4f3f0" && color(image, 500, row.midY + 5) == "dde8fb")
         let dark = (Int(row.minX)..<100).filter { x in (Int(row.minY)..<Int(row.maxY)).contains { image.colorAt(x: x, y: $0)!.brightnessComponent < 0.5 } }
         #expect(dark.count > 20)
+    }
+
+    /// The mockup's colours, on what the Mac and the iPhone have behind the text.
+    @Test func theColoursAreTheMockupsOnTheEditorsGround() {
+        for (dark, phone) in [(false, false), (true, false), (false, true), (true, true)] {
+            let e = Editor("a\n\(table)\n\nb", phone: phone, dark: dark)
+            let header = e.fragment(at: 2).layoutFragmentFrame
+            #expect(near(color(e.drawn(), 200, header.minY + 5), dark ? "303034" : "ecebe7"), "\(dark) \(phone)")
+            e.select(e.find("laptop"))
+            let image = e.drawn(), box = e.fragment(at: 2).layoutFragmentFrame, row = e.fragment(at: e.find("| laptop")).layoutFragmentFrame
+            #expect(near(color(image, 500, box.midY + 5), dark ? "2b2b2f" : "f4f3f0"), "\(dark) \(phone)")
+            #expect(near(color(image, 500, row.midY + 5), dark ? "3a4a66" : "dde8fb"), "\(dark) \(phone)")
+            // No seam between two lines of the box.
+            for y in stride(from: box.midY + 5, to: row.minY + 3, by: 1) { #expect(near(color(image, 500, y), dark ? "2b2b2f" : "f4f3f0"), "\(y)") }
+        }
+        // On a view that has a background, as the iPhone's for wide tables.
+        let layout = Editor("\(table)\n\nx").blocks.layout(at: 0)!
+        let context = CGContext(data: nil, width: 600, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 600, height: 200))
+        context.translateBy(x: 0, y: 200)
+        context.scaleBy(x: 1, y: -1)
+        layout.draw(at: .zero, in: context, dark: false)
+        #expect(near(color(NSBitmapImageRep(cgImage: context.makeImage()!), 200, 5), "ecebe7"))
+    }
+
+    /// NSTextView has the selection in a view under all lines, so also under the box and the caret's row.
+    @Test func aSelectionShowsInAnOpenTable() {
+        for dark in [false, true] {
+            let e = Editor("a\n\(table)\n\nb", dark: dark)
+            e.select(e.find("laptop"))
+            NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                for selected in [NSColor.selectedTextBackgroundColor, .unemphasizedSelectedTextBackgroundColor].map({ $0.usingColorSpace(.sRGB)! }) {
+                    let image = e.drawn(), with = e.drawn(selected: selected.cgColor)
+                    for word in ["| Name", "| laptop"] {
+                        let line = e.fragment(at: e.find(word)).layoutFragmentFrame
+                        /// How far apart two colours are, all channels together.
+                        func apart(_ a: NSColor, _ b: NSColor) -> CGFloat {
+                            abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
+                        }
+                        let ground = NSColor(cgColor: Editor.ground(dark: dark, phone: false))!.usingColorSpace(.sRGB)!
+                        let shown = apart(image.colorAt(x: 500, y: Int(line.midY) + 5)!, with.colorAt(x: 500, y: Int(line.midY) + 5)!)
+                        #expect(shown > 0.6 * apart(ground, selected), "\(dark) \(word)")
+                    }
+                }
+            }
+        }
     }
 
     /// In a real text view, which is in no window: opening and closing leave the selection where it is, and
@@ -844,6 +1100,17 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
             #expect(changed.min()! < .seconds(1))   // the target is 50 ms; the limit is this high so a busy Mac doesn't fail it
         }
     }
+}
+
+private func color(_ image: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) -> String {
+    let c = image.colorAt(x: Int(x), y: Int(y))!   // as the bytes are: already sRGB
+    return String(format: "%02x%02x%02x", Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+}
+
+/// Within a rounding of each other: two fills with alpha are rounded twice.
+private func near(_ a: String, _ b: String, by limit: Int = 1) -> Bool {
+    let (a, b) = (Int(a, radix: 16)!, Int(b, radix: 16)!)
+    return [16, 8, 0].allSatisfy { abs((a >> $0 & 255) - (b >> $0 & 255)) <= limit }
 }
 
 /// How many pixels under `y` are red.

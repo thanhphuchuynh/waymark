@@ -11,7 +11,7 @@ public final class TableLayout {
     public let size: CGSize, rowHeights: [CGFloat]
     let columns: [CGFloat]
     private let cells: [[NSAttributedString]]
-    private let tops: [CGFloat]
+    private let tops: [CGFloat], phone: Bool
     private static let padding = CGSize(width: 12, height: 7)
     /// The narrowest a column gets: its padding and one wide character.
     private static func narrowest(_ look: BlockLook) -> CGFloat { 2 * padding.width + ceil(look.body.pointSize) }
@@ -25,6 +25,7 @@ public final class TableLayout {
     }
 
     @MainActor init(_ table: Table, in text: NSString, look: BlockLook) {
+        phone = look.scrollsWideTables
         let rows = [table.header] + table.body, count = rows.reduce(0) { max($0, $1.cells.count) }
         // As in the mockup: a little smaller than the text.
         let body = look.body.withSize(look.body.pointSize * 14 / 15)
@@ -116,9 +117,9 @@ public final class TableLayout {
         let frame = CGPath(roundedRect: CGRect(x: point.x, y: point.y - tops[row], width: size.width, height: size.height).insetBy(dx: 0.5, dy: 0.5),
                            cornerWidth: BlockMark.radius, cornerHeight: BlockMark.radius, transform: nil)
         if row == 0 {
-            context.setFillColor(BlockColor.header.color(dark))
+            context.setFillColor(BlockColor.header.fill(dark, phone: phone))
             context.addPath(frame)
-            context.fillUnder()
+            context.fillPath()
         }
         drawing(in: context) {
             var x = point.x

@@ -35,8 +35,8 @@ public struct BlockLook {
 /// pictures they need. One per editor; it only ever sets attributes.
 ///
 /// `textChanged` and `select` name whole lines, in the text they were given. The editor restyles them
-/// as it does an edited paragraph, with `style` last. A line stays named until it was styled, so nothing
-/// is lost when the editor can't restyle just then.
+/// as it does an edited paragraph, with `style` last. What a line draws is only in its marks: as long as
+/// they aren't right it is named again, so nothing is lost when the editor can't restyle just then.
 @MainActor public final class EditorBlocks {
     public var look: BlockLook {
         didSet { if look.width != oldValue.width || look.body != oldValue.body { layouts = [:] } }
@@ -69,8 +69,6 @@ public struct BlockLook {
     private var selection: NSRange?
     /// Where the lines were styled. Its marks are the truth about what each line draws now.
     private weak var storage: NSTextStorage?
-    /// Lines that were in a block and aren't any more.
-    private var left: [NSRange] = []
     /// The text a line-up leads to: that change isn't the person's.
     private var linedUp: NSString?
 
@@ -83,12 +81,9 @@ public struct BlockLook {
     /// What to ask the renderer for, in order. One at a time: a closed note leaves nothing in line.
     private var line: [Renderer.Key] = []
     private var asking: Renderer.Key?
-    /// Formulas whose picture came but wasn't shown yet.
-    private var arrived: Set<Renderer.Key> = []
-    /// Open formulas, `$` included, as they were styled.
-    private var openFormulas: [NSRange] = []
     /// Runs while an open diagram is being typed in.
     private var timer: Task<Void, Never>?
+    private var closed = false
 
     /// `onChange`: pictures came, and these lines are to be restyled. An editor that can't do that now
     /// (an input method is composing) leaves it: the next `textChanged` or `select` names them again.
@@ -98,12 +93,13 @@ public struct BlockLook {
 
     deinit { timer?.cancel() }
 
-    /// The editor goes: no picture is asked for any more, and nothing of the note stays here.
+    /// The editor goes: no picture is asked for any more, and nothing of the note stays here or comes back.
     public func close() {
+        closed = true
         timer?.cancel()
         (timer, storage, selection, linedUp, asking) = (nil, nil, nil, nil, nil)
-        (text, shown, fences, left, openFormulas) = ("", [], [], [], [])
-        (layouts, pictures, line, arrived) = ([:], [:], [], [])
+        (text, shown, fences) = ("", [], [])
+        (layouts, pictures, line) = ([:], [:], [])
     }
 
     var holdsNothing: Bool { text.length == 0 && shown.isEmpty && layouts.isEmpty && pictures.isEmpty && line.isEmpty && asking == nil && timer == nil }
@@ -120,36 +116,32 @@ public struct BlockLook {
             shown[i].previous = nil
             if shown[i].before == shown[i].source { shown[i].before = nil }
         }
-        askForBlocks()
         return outdated()
     }
 
     /// Nil: nothing is open.
     public func select(_ selection: NSRange?, in text: String) -> [NSRange] {
         read(text as NSString)
-        self.selection = selection
-        askForBlocks()
+        self.selection = closed ? nil : selection
         return outdated()
     }
 
     /// Finds the blocks of a new text, and carries over what is known about the old ones.
     private func read(_ new: NSString) {
         // By code units: two spellings of "é" are equal as Strings.
-        guard !text.isEqual(new) else { return }
+        guard !closed, !text.isEqual(new) else { return }
         let delta = new.length - text.length, old = shown, oldText = text
-        text = new
+        text = new.copy() as! NSString   // what is given can be the text storage itself, which goes on changing
         let blocks: [NoteBlock]
-        (blocks, fences) = scanBlocks(new as String)
-        openFormulas.removeAll { NSMaxRange($0) > new.length }
+        (blocks, fences) = scanBlocks(text as String)
         let places = Dictionary(uniqueKeysWithValues: old.indices.map { (old[$0].block.range.location, $0) })
-        var same: Set<Int> = [], drawAgain = false
+        var drawAgain = false
         shown = blocks.map { block in
-            let source = new.substring(with: block.range)
+            let source = text.substring(with: block.range)
             // The same block before the change: it started here, or as much further back as the text grew.
             let were = [block.range.location, block.range.location - delta].compactMap { places[$0] }.filter { old[$0].block.kind.isLike(block.kind) }
             var now = Shown(block: block, source: source, closes: closes(block.range))
             if let i = were.first(where: { old[$0].source == source }) {
-                same.insert(i)
                 (now.previous, now.before, now.last) = (old[i].previous, old[i].before, old[i].last)
             } else if key(block) != nil {
                 drawAgain = true
@@ -165,23 +157,6 @@ public struct BlockLook {
         if drawAgain { wait() }
         let sources = Set(shown.map(\.source))
         layouts = layouts.filter { sources.contains($0.key) }
-        left = left.map { NSRange(location: $0.location + min(0, delta), length: $0.length + abs(delta)) }
-        for i in old.indices where !same.contains(i) {
-            let r = old[i].block.range
-            left += leftovers(NSRange(location: r.location + min(0, delta), length: r.length + abs(delta)))
-        }
-    }
-
-    /// Lines that still draw for a block they aren't in.
-    private func leftovers(_ near: NSRange) -> [NSRange] {
-        guard let storage, storage.length == text.length else { return [] }
-        var out: [NSRange] = []
-        let near = text.lineRange(for: clamped(near))
-        storage.enumerateAttribute(.wmBlock, in: near) { value, r, _ in
-            guard let mark = value as? BlockMark, !mark.isFormula, !shown.contains(where: { NSIntersectionRange($0.block.range, r).length > 0 }) else { return }
-            out.append(text.lineRange(for: r))
-        }
-        return out
     }
 
     private func clamped(_ r: NSRange) -> NSRange {
@@ -247,67 +222,86 @@ public struct BlockLook {
     private func outdated() -> [NSRange] {
         guard let storage else { return [] }   // never styled: the first time is the whole note
         guard storage.length == text.length else { return [NSRange(location: 0, length: text.length)] }
-        var out = left.map { text.lineRange(for: clamped($0)) }
-        func mark(_ at: Int) -> BlockMark.Part? {
-            at < storage.length ? (storage.attribute(.wmBlock, at: at, effectiveRange: nil) as? BlockMark)?.part : nil
-        }
+        let idle = asking == nil && line.isEmpty
+        var out: [NSRange] = [], from = 0
         for i in shown.indices {
-            let s = shown[i], at = s.block.range.location, all = text.lineRange(for: s.block.range)
-            switch (state(i), mark(at)) {
-            case (.grid, .row(let layout, 0)) where layout === layouts[s.source]: break
-            case (.plainTable, .plain): break
-            case (.table, .tableLine):
-                guard case .table(let table) = s.block.kind else { break }
-                let lines = lines(table), current = currentLine(lines)
-                for (n, line) in lines.enumerated() {
-                    if case .tableLine(let first, let last, let tinted)? = mark(line.location),
-                       (first, last, tinted) == (n == 0, n == lines.count - 1, n == current) { continue }
-                    out.append(text.lineRange(for: line))
-                }
-            case (.picture(let wanted), .fence(let p)) where p.drawing.page === wanted.page: break
-            case (.picture(let wanted), .equation(let p)) where p.drawing.page === wanted.page: break
-            case (.source(let below), let first):
-                // A formula's source has a look of its own, a diagram's is the editor's.
-                switch (s.block.kind, first) {
-                case (.math, .plain), (.mermaid, nil): break
-                default: out.append(all); continue
-                }
-                let last = text.lineRange(for: NSRange(location: NSMaxRange(s.block.range), length: 0))
-                switch (below, (storage.attribute(.wmBlock, at: min(last.location, storage.length - 1), effectiveRange: nil) as? BlockMark)?.below) {
-                case (nil, nil): break
-                case (.failed(let wanted)?, .message(let text, _)?) where wanted == text.string: break
-                case (.drawing(let wanted)?, .picture(let p)?) where p.drawing.page === wanted.page: break
-                default: out.append(all)
-                }
-            default: out.append(all)
-            }
+            let lines = text.lineRange(for: shown[i].block.range)
+            out += outdated(from: from, to: lines.location, storage, idle) + outdated(i, lines, storage)
+            // One that was left before its new picture was drawn looks as before: it isn't styled again, so this asks.
+            ask(for: shown[i])
+            from = NSMaxRange(lines)
         }
-        out += outdatedFormulas(storage)
-        // In order, each line once.
-        return out.sorted { ($0.location, -$0.length) < ($1.location, -$1.length) }.reduce(into: []) { ranges, r in
-            if r.length > 0, ranges.last.map({ NSMaxRange($0) < NSMaxRange(r) }) ?? true { ranges.append(r) }
+        out += outdated(from: from, to: text.length, storage, idle)
+        // In order, and those that touch are one.
+        return out.sorted { $0.location < $1.location }.reduce(into: []) { ranges, r in
+            if let last = ranges.last, r.location <= NSMaxRange(last) { ranges[ranges.count - 1] = NSUnionRange(last, r) } else { ranges.append(r) }
         }
     }
 
-    private func outdatedFormulas(_ storage: NSTextStorage) -> [NSRange] {
-        var out = openFormulas.filter { !isOpen($0) }
-        // One that the selection has come to: its picture is still there.
-        for end in selection.map({ [$0.location, NSMaxRange($0)] }) ?? [] {
-            for at in [end - 1, end] where at >= 0 && at < storage.length {
-                var r = NSRange()
-                if let mark = storage.attribute(.wmBlock, at: at, effectiveRange: &r) as? BlockMark, case .formula(_, .some) = mark.part { out.append(r) }
+    /// The marks in `r`, nil where there is none.
+    private func marked(_ storage: NSTextStorage, in r: NSRange) -> [(mark: BlockMark?, range: NSRange)] {
+        var out: [(BlockMark?, NSRange)] = []
+        storage.enumerateAttribute(.wmBlock, in: r) { value, r, _ in out.append((value as? BlockMark, r)) }
+        return out
+    }
+
+    /// Of block `i`, on the lines `all`: the rows that changed if it is an open table, else everything or nothing.
+    private func outdated(_ i: Int, _ all: NSRange, _ storage: NSTextStorage) -> [NSRange] {
+        let s = shown[i], isMath = if case .math = s.block.kind { true } else { false }
+        let marks = marked(storage, in: all)
+        let right: Bool
+        switch state(i) {
+        case .grid:
+            // The header, the delimiter row, the other rows.
+            guard let layout = layouts[s.source], marks.count == layout.rowHeights.count + 1 else { return [all] }
+            right = marks.enumerated().allSatisfy { n, m in
+                guard case .row(let shown, let row)? = m.mark?.part else { return n == 1 && m.mark?.isHidden == true }
+                return shown === layout && n != 1 && row == max(0, n - 1)
+            }
+        case .table:
+            guard case .table(let table) = s.block.kind else { return [] }
+            let lines = lines(table), current = currentLine(lines)
+            return lines.enumerated().compactMap { n, line in
+                if case .tableLine(let first, let last, let tinted)? = (storage.attribute(.wmBlock, at: line.location, effectiveRange: nil) as? BlockMark)?.part,
+                   (first, last, tinted) == (n == 0, n == lines.count - 1, n == current) { return nil }
+                return text.lineRange(for: line)
+            }
+        case .plainTable: right = marks.allSatisfy { $0.mark?.isPlain == true }
+        case .picture(let wanted):
+            switch marks[0].mark?.part {
+            case .fence(let p), .equation(let p): guard p.drawing.page === wanted.page else { return [all] }
+            default: return [all]
+            }
+            right = marks.dropFirst().allSatisfy { $0.mark?.isHidden == true }
+        case .source(let below):
+            // A formula's source has a look of its own, a diagram's is the editor's. Only the last line has something under it.
+            let last = text.lineRange(for: NSRange(location: NSMaxRange(s.block.range), length: 0)).location
+            right = marks.allSatisfy { mark, r in
+                guard let below, NSMaxRange(r) == NSMaxRange(all) else { return isMath ? mark?.isPlain == true && mark?.below == nil : mark == nil }
+                return r.location == last && mark?.isPlain == true && mark?.below?.shows(below) == true
             }
         }
-        if !arrived.isEmpty {
-            var waiting: Set<Renderer.Key> = []
-            storage.enumerateAttribute(.wmBlock, in: NSRange(location: 0, length: storage.length)) { value, r, _ in
-                guard let mark = value as? BlockMark, case .formula(let key, _) = mark.part, arrived.contains(key), !isOpen(r) else { return }
-                waiting.insert(key)
-                out.append(r)
+        return right ? [] : [all]
+    }
+
+    /// Of the lines between two blocks: formulas that opened, closed or got their picture, and lines that
+    /// were in a block. `idle`: nothing is in line, so a formula without a picture isn't either.
+    private func outdated(from: Int, to: Int, _ storage: NSTextStorage, _ idle: Bool) -> [NSRange] {
+        guard from < to else { return [] }
+        return marked(storage, in: NSRange(location: from, length: to - from)).compactMap { mark, r in
+            guard let mark else { return nil }
+            // Half of a formula isn't one.
+            if case .formula(let key, let picture, let failed) = mark.part, r.length == key.source.utf16.count + 2 {
+                let open = isOpen(r)
+                if idle, !open { ask(key) }
+                switch known(key) {
+                case .failed: if failed { return nil }
+                case .drawing(let wanted) where !open: if picture?.drawing.page === wanted.page { return nil }
+                default: if picture == nil, !failed { return nil }
+                }
             }
-            arrived = waiting
+            return text.paragraphRange(for: r)
         }
-        return out.map { text.paragraphRange(for: clamped($0)) }
     }
 
     // MARK: Lining up
@@ -353,12 +347,6 @@ public struct BlockLook {
         work()
     }
 
-    /// A block that was left before its new picture was drawn looks as before: no line is restyled for it.
-    private func askForBlocks() {
-        guard storage != nil else { return }   // the first time, `style` asks for everything from the top
-        for s in shown { ask(for: s) }
-    }
-
     private func ask(for s: Shown) {
         // While an open one is typed in, the timer asks.
         if let key = key(s.block), timer == nil || !isOpen(s.block.range) { ask(key) }
@@ -383,8 +371,9 @@ public struct BlockLook {
             line.insert(key, at: 0)
             return work()
         }
+        // The page the pictures are drawn on didn't load. That says nothing about this one: the next change asks again.
+        if case .failed = outcome, renderer.cached(key) == nil { return work() }
         pictures[key] = outcome
-        if key.kind == .inline { arrived.insert(key) }
         work()
         let ranges = outdated()
         if !ranges.isEmpty { onChange(ranges) }
@@ -410,11 +399,10 @@ public struct BlockLook {
 
     /// Sets what the blocks and formulas in `range` draw, after every other run.
     public func style(_ storage: NSTextStorage, in range: NSRange) {
+        guard !closed else { return }
         self.storage = storage
-        if !text.isEqual(storage.mutableString) { read(storage.mutableString.copy() as! NSString) }
+        read(storage.mutableString)
         let range = text.lineRange(for: clamped(range))
-        left.removeAll { range.location <= $0.location && NSMaxRange($0) <= NSMaxRange(range) }
-        openFormulas.removeAll { NSIntersectionRange($0, range).length > 0 }
         var from = range.location
         for i in shown.indices {
             let lines = text.lineRange(for: shown[i].block.range)
@@ -431,7 +419,7 @@ public struct BlockLook {
     private func forgetPictures(_ storage: NSTextStorage) {
         var used = Set(shown.compactMap { key($0.block) })
         storage.enumerateAttribute(.wmBlock, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
-            if let mark = value as? BlockMark, case .formula(let key, _) = mark.part { used.insert(key) }
+            if let mark = value as? BlockMark, case .formula(let key, _, _) = mark.part { used.insert(key) }
         }
         pictures = pictures.filter { key, _ in
             used.contains(key) || { used.contains($0) && pictures[$0] == nil }(Renderer.Key(kind: key.kind, source: key.source, dark: !key.dark))
@@ -624,18 +612,18 @@ public struct BlockLook {
             // With its two `$`.
             let r = NSRange(location: line.location + run.range.location - 1, length: run.range.length + 2)
             let key = Renderer.Key(kind: .inline, source: tex, dark: look.dark), open = isOpen(r)
-            arrived.remove(key)
-            if open { openFormulas.append(r) } else { ask(key) }
+            if !open { ask(key) }
             let known = known(key)
-            if case .failed = known { storage.addAttribute(.foregroundColor, value: PlatformColor.systemRed, range: r) }
+            let failed = if case .failed = known { true } else { false }
+            if failed { storage.addAttribute(.foregroundColor, value: PlatformColor.systemRed, range: r) }
             guard !open, case .drawing(let drawing) = known else {
-                storage.addAttribute(.wmBlock, value: BlockMark(.formula(key, nil), look), range: r)
+                storage.addAttribute(.wmBlock, value: BlockMark(.formula(key, nil, failed: failed), look), range: r)
                 continue
             }
             let font = storage.attribute(.font, at: r.location, effectiveRange: nil) as? PlatformFont ?? look.body
             let picture = Picture(drawing, look, scale: font.pointSize / 16)
             var hidden: [NSAttributedString.Key: Any] = [.font: Self.tiny, .foregroundColor: PlatformColor.clear, .paragraphStyle: style,
-                                                         .wmBlock: BlockMark(.formula(key, picture), look, carets: [1])]
+                                                         .wmBlock: BlockMark(.formula(key, picture, failed: false), look, carets: [1])]
             hidden[.agent] = storage.attribute(.agent, at: r.location, effectiveRange: nil)
             storage.setAttributes(hidden, range: r)
             // The first `$` keeps its font, and with it the line its height, and is as wide as the picture.

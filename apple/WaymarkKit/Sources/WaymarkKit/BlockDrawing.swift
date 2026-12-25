@@ -22,7 +22,7 @@ final class BlockMark {
         case tableLine(first: Bool, last: Bool, current: Bool)  // a line of an open table
         case fence(Picture)                                     // a closed diagram, all of it on its first line
         case equation(Picture)                                  // a closed `$$` block
-        case formula(Renderer.Key, Picture?)                    // `$…$`; no picture: it shows its source
+        case formula(Renderer.Key, Picture?, failed: Bool)      // `$…$`; no picture: it shows its source
     }
     /// Under the last line of an open block.
     enum Below {
@@ -31,6 +31,13 @@ final class BlockMark {
             switch self {
             case .hint(_, let height), .message(_, let height): height
             case .picture(let picture): picture.size.height
+            }
+        }
+        func shows(_ outcome: Renderer.Outcome) -> Bool {
+            switch (self, outcome) {
+            case (.message(let words, _), .failed(let message)): words.string == message
+            case (.picture(let picture), .drawing(let drawing)): picture.drawing.page === drawing.page
+            default: false
             }
         }
     }
@@ -46,6 +53,8 @@ final class BlockMark {
     }
 
     var isFormula: Bool { if case .formula = part { true } else { false } }
+    var isHidden: Bool { if case .hidden = part { true } else { false } }
+    var isPlain: Bool { if case .plain = part { true } else { false } }
 
     static let fenceHeight: CGFloat = 28, inset: CGFloat = 14, gap: CGFloat = 8, radius: CGFloat = 8
 
@@ -98,15 +107,15 @@ struct Picture {
         switch mark.part {
         case .hidden, .plain: return nil
         case .row(let layout, let row): return CGRect(x: left, y: top, width: min(layout.size.width, mark.width), height: layout.rowHeights[row])
-        case .tableLine(_, let last, _):
-            // The box is centred on the text, and reaches a little under the next line's: no seam shows between them.
+        case .tableLine:
+            // The box is centred on the text.
             let font = paragraph.attribute(.font, at: 0, effectiveRange: nil) as? PlatformFont, base = baseline(all[0])
             let above = base - (font?.ascender ?? 0) - top, under = all[0].typographicBounds.maxY - base + (font?.descender ?? 0)
-            return CGRect(x: left, y: top + max(0, (above - under) / 2).rounded(), width: mark.width, height: bottom - top + (last ? 0 : 1))
+            return CGRect(x: left, y: top + max(0, (above - under) / 2).rounded(), width: mark.width, height: bottom - top)
         case .fence(let picture):
             return CGRect(x: left, y: top, width: mark.width, height: BlockMark.fenceHeight + picture.size.height + 2 * BlockMark.inset)
         case .equation(let picture): return CGRect(x: left, y: top, width: mark.width, height: picture.size.height + 20)
-        case .formula(_, let picture):
+        case .formula(_, let picture, _):
             guard let picture, let line = all.first(where: { NSLocationInRange(r.location, $0.characterRange) }) else { return nil }
             return CGRect(x: line.typographicBounds.minX + line.locationForCharacter(at: r.location).x, y: baseline(line) - picture.baseline,
                           width: picture.size.width, height: picture.size.height)
@@ -157,30 +166,44 @@ struct Picture {
         switch mark.part {
         case .hidden, .plain: break
         case .row(let layout, let row): layout.draw(row, at: r.origin, in: context, dark: mark.dark, width: r.width)
-        case .tableLine(let first, let last, let current): drawBox(r, first, last, current, mark.dark, context)
+        case .tableLine(let first, let last, let current): drawBox(r, first, last, current, mark.dark, phone: mark.phone, context)
         case .fence(let picture): drawFence(r, picture, mark, context)
-        case .equation(let picture), .formula(_, let picture?): picture.draw(in: r.centred(picture.size), context)
-        case .formula(_, nil): break
+        case .equation(let picture), .formula(_, let picture?, _): picture.draw(in: r.centred(picture.size), context)
+        case .formula(_, nil, _): break
         }
     }
 }
 
 /// One line of the box behind an open table.
-private func drawBox(_ r: CGRect, _ first: Bool, _ last: Bool, _ current: Bool, _ dark: Bool, _ context: CGContext) {
+private func drawBox(_ r: CGRect, _ first: Bool, _ last: Bool, _ current: Bool, _ dark: Bool, phone: Bool, _ context: CGContext) {
     // Rounded where the table ends; elsewhere the corners lie outside the line.
     let over = BlockMark.radius * 2
     let box = CGRect(x: r.minX, y: r.minY - (first ? 0 : over), width: r.width, height: r.height + (first ? 0 : over) + (last ? 0 : over))
     context.saveGState()
     context.clip(to: r)
-    context.setFillColor((current ? BlockColor.currentRow : .sourceBox).color(dark))
+    // Under the line's own text: it is drawn already, on a clear layer of its own.
+    context.setBlendMode(.destinationOver)
+    context.setFillColor((current ? BlockColor.currentRow : .sourceBox).fill(dark, phone: phone))
     context.addPath(CGPath(roundedRect: box, cornerWidth: BlockMark.radius, cornerHeight: BlockMark.radius, transform: nil))
-    context.fillUnder()
+    context.fillPath()
     context.restoreGState()
 }
 
 /// A closed diagram: "mermaid" and "Show source" over the picture. On the Mac both are in a frame.
 @MainActor private func drawFence(_ r: CGRect, _ picture: Picture, _ mark: BlockMark, _ context: CGContext) {
     let height = BlockMark.fenceHeight
+    if !mark.phone {
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: r, cornerWidth: BlockMark.radius, cornerHeight: BlockMark.radius, transform: nil))
+        context.clip()
+        context.setFillColor(BlockColor.header.fill(mark.dark, phone: false))
+        context.fill(CGRect(x: r.minX, y: r.minY, width: r.width, height: height))
+        context.restoreGState()
+        context.setStrokeColor(BlockColor.line.color(mark.dark))
+        context.setLineWidth(1)
+        context.addPath(CGPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerWidth: BlockMark.radius, cornerHeight: BlockMark.radius, transform: nil))
+        context.strokePath()
+    }
     let font = mark.phone ? PlatformFont.systemFont(ofSize: 13) : .monospacedSystemFont(ofSize: 11, weight: .regular)
     func words(_ s: String, _ color: PlatformColor) -> NSAttributedString { NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color]) }
     let name = words("mermaid" + (mark.phone ? " · " : ""), .paleLabel), show = words("Show source", .linkText)
@@ -190,18 +213,6 @@ private func drawBox(_ r: CGRect, _ first: Bool, _ last: Bool, _ current: Bool, 
         show.draw(at: CGPoint(x: mark.phone ? r.minX + name.size().width : r.maxX - 14 - show.size().width, y: y))
     }
     picture.draw(in: CGRect(x: r.minX, y: r.minY + height, width: r.width, height: r.height - height).centred(picture.size), context)
-    guard !mark.phone else { return }
-    let frame = CGPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerWidth: BlockMark.radius, cornerHeight: BlockMark.radius, transform: nil)
-    context.saveGState()
-    context.setStrokeColor(BlockColor.line.color(mark.dark))
-    context.setLineWidth(1)
-    context.addPath(frame)
-    context.strokePath()
-    context.clip(to: CGRect(x: r.minX, y: r.minY, width: r.width, height: height))
-    context.setFillColor(BlockColor.header.color(mark.dark))
-    context.addPath(frame)
-    context.fillUnder()
-    context.restoreGState()
 }
 
 private extension CGRect {
@@ -211,25 +222,27 @@ private extension CGRect {
 /// The colours of the blocks, light and dark, from the mockup.
 enum BlockColor {
     case header, line, currentRow, sourceBox
-    func color(_ dark: Bool) -> CGColor {
-        let rgb: Int = switch self {
+
+    private func rgb(_ dark: Bool) -> [CGFloat] {
+        let rgb = switch self {
         case .header: dark ? 0x303034 : 0xecebe7
         case .line: dark ? 0x38383c : 0xe2e1dd
         case .currentRow: dark ? 0x3a4a66 : 0xdde8fb
         case .sourceBox: dark ? 0x2b2b2f : 0xf4f3f0
         }
-        return CGColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 0xff) / 255, blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
+        return [16, 8, 0].map { CGFloat(rgb >> $0 & 0xff) / 255 }
     }
-}
 
-extension CGContext {
-    /// Fills the path under what is drawn already. A block is drawn after its line's own text, tint and
-    /// marks; each line has a clear layer of its own.
-    func fillUnder() {
-        saveGState()
-        setBlendMode(.destinationOver)
-        fillPath()
-        restoreGState()
+    func color(_ dark: Bool) -> CGColor {
+        CGColor(colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, components: rgb(dark) + [1])!
+    }
+
+    /// The same colour for an area, where what is under it still shows: the selection is under all lines.
+    /// As thin as gives the colour on what the editors have behind the text, the system's background.
+    func fill(_ dark: Bool, phone: Bool) -> CGColor {
+        let ground: CGFloat = dark ? (phone ? 0 : 30 / 255) : 1, rgb = rgb(dark)
+        let alpha = rgb.map { $0 > ground ? ($0 - ground) / (1 - ground) : (ground - $0) / max(ground, 0.001) }.max()!
+        return CGColor(colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, components: rgb.map { ground + ($0 - ground) / alpha } + [alpha])!
     }
 }
 
