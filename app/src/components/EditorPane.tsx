@@ -118,10 +118,12 @@ export default function EditorPane(props: {
     }
   }
 
+  let vimMode: string | null = null
+  const reportVim = (mode: string | null) => { vimMode = mode; props.onVimMode(mode) }
   const attachVim = () => {
-    if (!view || !vimOn()) return props.onVimMode(null)
-    props.onVimMode('NORMAL')
-    getCM(view)?.on('vim-mode-change', (e: { mode: string }) => props.onVimMode(e.mode.toUpperCase()))
+    if (!view || !vimOn()) return reportVim(null)
+    reportVim('NORMAL')
+    getCM(view)?.on('vim-mode-change', (e: { mode: string }) => reportVim(e.mode.toUpperCase()))
   }
 
   const reportCursor = (s: EditorState) => {
@@ -172,7 +174,8 @@ export default function EditorPane(props: {
       }),
       EditorView.domEventHandlers({
         blur: () => { flush() },
-        focus: () => { props.onFocus() },
+        // The window showed the other pane's until now.
+        focus: (_, v) => { props.onFocus(); props.onVimMode(vimMode); reportCursor(v.state) },
         paste: (e, v) => insertImages(v, e.clipboardData?.files, v.state.selection.main.head),
         drop: (e, v) => insertImages(v, e.dataTransfer?.files, v.posAtCoords({ x: e.clientX, y: e.clientY }) ?? v.state.selection.main.head),
       }),
