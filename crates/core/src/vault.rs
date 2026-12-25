@@ -1075,8 +1075,14 @@ impl Vault {
     }
 
     /// Restores from Trash; a note whose notebook is gone comes back with no notebook, or in
-    /// the Personal notebook if it was Personal.
+    /// the Personal notebook if it was Personal. One deleted for good whose file couldn't be
+    /// removed stays: the next sync that clears it would take what was written in it since.
     pub fn restore_note(&mut self, id: &str) -> Result<NoteMeta> {
+        if self.workspace.is_purged(id) {
+            return Err(Error::Invalid(
+                "This note was deleted for good on all devices".into(),
+            ));
+        }
         let meta = self.meta_of(id)?;
         let orphan = matches!(&meta.notebook_id, Some(nb) if !self.workspace.exists(nb));
         let home = match orphan && meta.personal_trash {
