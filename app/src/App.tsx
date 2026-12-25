@@ -480,10 +480,29 @@ export default function App() {
     const locked = document.activeElement?.closest('.locked-note')
     if (((dialogOpen() || palette()) && !target.closest('[role="dialog"]')) || (locked && !locked.contains(target))) e.preventDefault()
   }
+  // The web view opens a dropped file or link in place of the app. What takes a drop has had it by now; a field takes a link as text, but not a file.
+  const onDrop = (e: DragEvent) => {
+    const types = e.dataTransfer?.types ?? []
+    if (types.includes('Files') || (types.includes('text/uri-list') && !(e.target as Element).matches(':read-write'))) e.preventDefault()
+  }
   // The web view's own menu has Refresh, which would take a recovery key off the screen. It stays where it has Copy or Paste instead.
   const onMenu = (e: Event) => { if (!(e.target as Element).matches(':read-write') && !getSelection()?.toString()) e.preventDefault() }
-  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate); window.addEventListener('beforeinput', onUndo, true); window.addEventListener('contextmenu', onMenu) })
-  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate); window.removeEventListener('beforeinput', onUndo, true); window.removeEventListener('contextmenu', onMenu) })
+  onMount(() => {
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onKeyLate)
+    window.addEventListener('beforeinput', onUndo, true)
+    window.addEventListener('dragover', onDrop)
+    window.addEventListener('drop', onDrop)
+    window.addEventListener('contextmenu', onMenu)
+  })
+  onCleanup(() => {
+    window.removeEventListener('keydown', onKey, true)
+    window.removeEventListener('keydown', onKeyLate)
+    window.removeEventListener('beforeinput', onUndo, true)
+    window.removeEventListener('dragover', onDrop)
+    window.removeEventListener('drop', onDrop)
+    window.removeEventListener('contextmenu', onMenu)
+  })
   onCleanup(saves.onSaved(onSaved))
   // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
   const offSynced = listen('waymark://synced', async () => {

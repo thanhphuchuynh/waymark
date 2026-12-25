@@ -2253,3 +2253,48 @@ test("undo in a locked note's password field leaves the note beside it alone", a
   history('historyUndo', editor().contentDOM)
   expect(editor().state.doc.toString()).toBe('text one')
 })
+
+/** Drags this over an element and drops it there: whether the web view does what it does with it by itself, for each step. */
+const dropOn = (el: Element, types: string[], data: Record<string, string> = {}, files: File[] = []) => {
+  const dataTransfer = { types, files, getData: (type: string) => data[type] ?? '' }
+  return [fireEvent.dragOver(el, { dataTransfer }), fireEvent.drop(el, { dataTransfer })]
+}
+const dropFile = (el: Element, file = new File(['x'], 'x.pdf', { type: 'application/pdf' })) => dropOn(el, ['Files'], {}, [file])
+
+test('a file or a link dropped on the window opens nothing in its place', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  const inWindow = () => [title(), library().getByText('One'), panel().getByText('Version History…'), document.querySelector('footer')!, document.body]
+  const refused = (el: Element) => {
+    expect(dropFile(el)).toEqual([false, false])
+    // Some file managers send only the file's address.
+    if (el !== title()) expect(dropOn(el, ['text/uri-list', 'text/plain'])).toEqual([false, false])
+  }
+  inWindow().forEach(refused)
+  for (const [keys, name] of [['Mod-,', 'Settings'], ['Mod-/', 'Keyboard shortcuts'], ['Mod-Shift-r', 'Remind Me'], ['Mod-k', 'Command palette']]) {
+    pressKeys(keys)
+    const dialog = screen.getByRole('dialog', { name })
+    refused(dialog)
+    refused(dialog.parentElement!) // the backdrop
+    esc()
+  }
+  await pause()
+})
+
+test('what is dropped where it belongs still arrives', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  fireEvent.click(library().getByLabelText('New notebook'))
+  await typeName('Work')
+  // A picture into the text.
+  dropFile(editor().contentDOM, Object.assign(new File(['x'], 'x.png', { type: 'image/png' }), { arrayBuffer: async () => new ArrayBuffer(1) }))
+  await waitFor(() => expect(editor().state.doc.toString()).toContain(`![](wm-img://${'a'.repeat(64)})`))
+  // A note on a notebook.
+  dropOn(await library().findByText('Work'), ['waymark/note'], { 'waymark/note': 'a' })
+  await waitFor(() => expect(calls('update_meta').map((c) => c.args)).toEqual([{ id: 'a', patch: { notebookId: expect.any(String) } }]))
+  // Text, and a link's address, into a field: that is the web view's own doing.
+  expect(dropOn(title(), ['text/plain'])).toEqual([true, true])
+  expect(dropOn(title(), ['text/uri-list', 'text/plain'])).toEqual([true, true])
+})
