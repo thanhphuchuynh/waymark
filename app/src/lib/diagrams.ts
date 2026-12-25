@@ -1,10 +1,13 @@
 // Diagrams and formulas, drawn in a worker: a short source in a note can take minutes or all
 // memory, and a worker can be thrown away. One at a time, so the time limit covers one picture.
+import workerUrl from './mermaidWorker.ts?worker&url'
+
 export type Kind = 'mermaid' | 'inline' | 'block'
 export type Drawing = { svg: string; width: number; height: number } | { html: string } | { error: string }
 
 export const LIMIT_MS = 5000
 const TOO_SLOW = 'This took too long to draw.'
+const FAILED = 'This could not be drawn.'
 
 // In memory only, and cleared when a note locks.
 const diagrams = { max: 200, map: new Map<string, Drawing>() }
@@ -38,22 +41,39 @@ export function draw(kind: Kind, source: string): Promise<Drawing | undefined> {
 function next() {
   const job = queue[0]
   if (!job || timer !== undefined) return
-  timer = setTimeout(() => { stop(); finish({ error: TOO_SLOW }) }, LIMIT_MS)
-  worker ??= new Worker(new URL('./mermaidWorker.ts', import.meta.url), { type: 'module' })
-  worker.onmessage = (e) => finish(e.data)
-  // Out of memory, or it didn't load.
-  worker.onerror = () => { stop(); finish({ error: 'This could not be drawn.' }) }
-  worker.postMessage({ kind: job.kind, source: job.source })
+  // Neither a slow moment nor a worker that failed is cached: opening the note again tries again.
+  const fail = (error: string) => { stop(); finish({ error }, false) }
+  timer = setTimeout(() => fail(TOO_SLOW), LIMIT_MS)
+  try {
+    const current = (worker ??= start())
+    // A late word from a stopped worker is not about this job.
+    current.onmessage = (e) => { if (current === worker) finish(e.data) }
+    // Out of memory, or it didn't load.
+    current.onerror = () => { if (current === worker) fail(FAILED) }
+    current.postMessage({ kind: job.kind, source: job.source })
+  } catch {
+    // Later, not from inside draw(): its caller is in the middle of showing the note.
+    queueMicrotask(() => { if (queue[0] === job) fail(FAILED) })
+  }
 }
 
-function finish(drawing: Drawing) {
+// A worker takes its content security policy from its own response, and Tauri sends one with HTML
+// only. A worker started from a blob takes the page's, so the blob only imports the real file.
+let script: string | undefined
+function start() {
+  const file = JSON.stringify(new URL(workerUrl, import.meta.url).href)
+  script ??= URL.createObjectURL(new Blob([`import ${file}`], { type: 'text/javascript' }))
+  return new Worker(script, { type: 'module' })
+}
+
+function finish(drawing: Drawing, keep = true) {
   clearTimeout(timer)
   timer = undefined
   const job = queue.shift()
   if (!job) return
   const { max, map } = cacheOf(job.kind)
   const key = drawingKey(job.kind, job.source)
-  map.set(key, drawing)
+  if (keep) map.set(key, drawing)
   if (map.size > max) map.delete(map.keys().next().value!)
   pending.delete(key)
   job.done(drawing)
