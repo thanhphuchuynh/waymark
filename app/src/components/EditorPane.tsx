@@ -7,10 +7,11 @@ import { EditorView } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
 import { api, type NoteMeta } from '../api'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
+import { settings } from '../lib/settings'
 import { Mirrored, runTable, tableEditing, type TableAction } from '../lib/tables'
 import { placeholderChips } from '../lib/templates'
 import { GOTO_EVENT } from './InfoPanel'
@@ -22,6 +23,8 @@ export type Cursor = { line: number; col: number }
 const MIRROR_EVENT = 'waymark:mirror'
 /** Ask every pane showing a note to reload it from the Vault (after a failed save). */
 export const RELOAD_EVENT = 'waymark:reload'
+/** For the focused pane: `'preview'` flips source and preview, `'focus'` puts the keyboard in it. */
+export const PANE_EVENT = 'waymark:pane'
 
 const FORMATS: { kind: FormatKind; glyph: string; label: string; weight?: number }[] = [
   { kind: 'h1', glyph: 'H1', label: 'Heading 1', weight: 600 }, { kind: 'h2', glyph: 'H2', label: 'Heading 2', weight: 600 },
@@ -83,6 +86,7 @@ export default function EditorPane(props: {
   let host!: HTMLDivElement
   let view: EditorView | undefined
   let titleInput!: HTMLInputElement
+  let article: HTMLElement | undefined
   let disposed = false
   const vimSlot = new Compartment()
   const chipSlot = new Compartment()
@@ -90,7 +94,7 @@ export default function EditorPane(props: {
   const [locked, setLocked] = createSignal(false)
   const [shownId, setShownId] = createSignal('') // the note `text` belongs to
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
-  const [vimOn, setVimOn] = createSignal(localStorage.getItem('waymark.vim') === '1')
+  const vimOn = createMemo(() => settings().editor.vim)
   // Set only when a note loads, so a late save never overwrites what is being typed.
   const [titleDraft, setTitleDraft] = createSignal('')
 
@@ -232,12 +236,11 @@ export default function EditorPane(props: {
     runTable(view, (e as CustomEvent<TableAction>).detail)
     view.focus()
   }
-  const toggleVim = () => {
-    const next = !vimOn()
-    setVimOn(next)
-    localStorage.setItem('waymark.vim', next ? '1' : '0')
-    view?.dispatch({ effects: vimSlot.reconfigure(next ? vim() : []) })
-    attachVim()
+  const onPane = (e: Event) => {
+    if (!props.focused) return
+    if ((e as CustomEvent<'preview' | 'focus'>).detail === 'preview') pickMode(mode() === 'source' ? 'preview' : 'source')
+    else if (mode() === 'source') view?.focus()
+    else article?.focus()
   }
 
   onMount(() => {
@@ -247,9 +250,10 @@ export default function EditorPane(props: {
     window.addEventListener('waymark:title', onTitleMirror)
     window.addEventListener(GOTO_EVENT, onGoto)
     window.addEventListener('waymark:table', onTable)
-    window.addEventListener('waymark:toggle-vim', toggleVim)
+    window.addEventListener(PANE_EVENT, onPane)
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
+  createEffect(on(vimOn, (v) => { view?.dispatch({ effects: vimSlot.reconfigure(v ? vim() : []) }); attachVim() }, { defer: true }))
   createEffect(on(() => props.template, (t) => view?.dispatch({ effects: chipSlot.reconfigure(t ? placeholderChips : []) }), { defer: true }))
   onCleanup(() => {
     disposed = true
@@ -259,7 +263,7 @@ export default function EditorPane(props: {
     window.removeEventListener('waymark:title', onTitleMirror)
     window.removeEventListener(GOTO_EVENT, onGoto)
     window.removeEventListener('waymark:table', onTable)
-    window.removeEventListener('waymark:toggle-vim', toggleVim)
+    window.removeEventListener(PANE_EVENT, onPane)
     view?.destroy()
   })
 
@@ -320,7 +324,7 @@ export default function EditorPane(props: {
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
         <Show when={mode() === 'preview'}>
-          <Preview source={text()} noteId={shownId()} locked={locked()} onWikilink={props.onWikilink} />
+          <Preview ref={(el) => (article = el)} source={text()} noteId={shownId()} locked={locked()} onWikilink={props.onWikilink} />
         </Show>
       </div>
     </div>

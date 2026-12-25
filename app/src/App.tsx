@@ -14,6 +14,7 @@ import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
+import { settings, settingsNotice, updateSettings } from './lib/settings'
 import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
 import { clearDrawings } from './lib/diagrams'
@@ -83,6 +84,8 @@ export default function App() {
   const byBook = createMemo(() => groupByNotebook(listed().notes, notebooks()))
   const books = createMemo(() => flattenBooks(notebooks()))
   const fail = (e: unknown) => setError(String(e))
+  createEffect(() => { const notice = settingsNotice(); if (notice) setError(notice) })
+  const toggleVim = () => updateSettings({ editor: { vim: !settings().editor.vim } })
   const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags(); bump() }
 
   const refreshLock = () => api.lockedAway().then((ids) => {
@@ -408,8 +411,8 @@ export default function App() {
           <span>{words()} words</span>
           <Show when={cursor()}><span>Ln {cursor()!.line}, Col {cursor()!.col}</span></Show>
         </Show>
-        <button onClick={() => window.dispatchEvent(new Event('waymark:toggle-vim'))} style={{ 'font-size': '11px', color: vimMode() ? 'var(--accent)' : 'var(--muted)' }}>
-          {vimMode() ? `Vim · ${vimMode()}` : 'Vim off'}
+        <button onClick={toggleVim} style={{ 'font-size': '11px', color: settings().editor.vim ? 'var(--accent)' : 'var(--muted)' }}>
+          {!settings().editor.vim ? 'Vim off' : vimMode() ? `Vim · ${vimMode()}` : 'Vim'}
         </button>
       </footer>
 
@@ -437,7 +440,7 @@ export default function App() {
           ...listed().templates.map((t) => ({ label: `New Note from Template: ${t.meta.title || 'Untitled'}`, run: () => newFrom(t.meta.id) })),
           { label: "Today's Note", run: openToday },
           { label: 'Split pane', run: split },
-          { label: 'Toggle Vim', run: () => window.dispatchEvent(new Event('waymark:toggle-vim')) },
+          { label: 'Toggle Vim', run: toggleVim },
           { label: 'Show Statuses', run: () => goTo('status') },
           { label: 'Show Reminders', run: () => goTo('reminders') },
           { label: 'Show Tags', run: () => goTo('tags') },

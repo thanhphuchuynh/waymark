@@ -2,6 +2,7 @@
 // Mirrors the behaviors the UI relies on; the real Vault is covered by Rust tests.
 import { mockIPC } from '@tauri-apps/api/mocks'
 import type { NoteFilter, NoteMeta, Notebook, TextChange } from '../api'
+import { DEFAULTS, type SettingsPatch } from '../lib/settings'
 
 type Book = { id: string; name: string; parent: string | null }
 
@@ -14,6 +15,9 @@ export function installFakeVault() {
   const older = new Map<string, string>()
   const locks = { refuse: false }
   const daily = { template: null as string | null }
+  // `notice` is answered once, by whichever settings call comes next.
+  const settings = { value: structuredClone(DEFAULTS), notice: null as string | null, refuse: false }
+  const takeNotice = () => { const n = settings.notice; settings.notice = null; return n }
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
@@ -44,6 +48,17 @@ export function installFakeVault() {
     seq++
     sync.calls.push({ cmd, args: a })
     switch (cmd) {
+      case 'settings_get': return { settings: structuredClone(settings.value), notice: takeNotice() }
+      case 'settings_set': {
+        if (settings.refuse) throw 'disk full'
+        const p = a.patch as SettingsPatch
+        Object.assign(settings.value.editor, p.editor)
+        Object.assign(settings.value.appearance, p.appearance)
+        Object.assign(settings.value.layout, p.layout)
+        return takeNotice()
+      }
+      case 'agent_status': return { running: true }
+      case 'plugin:app|version': return '0.1.0'
       case 'create_note': return notes.get(add('', a.notebookId))!.meta
       case 'set_template': {
         const n = get(a.id)
@@ -151,5 +166,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks, older, daily }
+  return { notes, books, sync, away, locks, older, daily, settings }
 }

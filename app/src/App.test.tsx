@@ -4,10 +4,12 @@ import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { PANE_EVENT } from './components/EditorPane'
 import type { NoteMeta } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
+import { loadSettings, updateSettings } from './lib/settings'
 import { installFakeVault } from './test/fakeVault'
 import { FakeWorker } from './test/fakeWorker'
 
@@ -18,7 +20,7 @@ beforeAll(() => {
   Range.prototype.getBoundingClientRect = rect
 })
 let vault: ReturnType<typeof installFakeVault>
-beforeEach(() => { localStorage.clear(); vault = installFakeVault() })
+beforeEach(async () => { localStorage.clear(); vault = installFakeVault(); await loadSettings() })
 // The app unlistens through promises after it is removed; the mocks must outlive them.
 afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks() })
 
@@ -253,7 +255,7 @@ test('refused typing leaves a message that the reload does not replace', async (
 })
 
 test('after a lock, Vim cannot paste what was yanked from the locked note', async () => {
-  localStorage.setItem('waymark.vim', '1')
+  await updateSettings({ editor: { vim: true } })
   render(() => <App />)
   const view = await newNote()
   const id = [...vault.notes.keys()][0]
@@ -507,7 +509,7 @@ test('without {{cursor}} the cursor goes to the end, also in a pane that shows t
 })
 
 test("Ctrl+Shift+D opens today's note once, also with Vim on, and not with Alt", async () => {
-  localStorage.setItem('waymark.vim', '1')
+  await updateSettings({ editor: { vim: true } })
   render(() => <App />)
   const view = await newNote()
   today({ altKey: true })
@@ -758,4 +760,60 @@ test('a note opened from the Trash loses its tab when another device deletes it 
   vault.notes.delete('a')
   await emit('waymark://synced')
   await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old two×']))
+})
+
+const editors = () => screen.getAllByRole('region').map((r) => r.querySelector<HTMLElement>('.cm-editor')).filter((e) => !!e).map((e) => EditorView.findFromDOM(e)!)
+
+test('Vim is switched for both panes with one press, and saved', async () => {
+  render(() => <App />)
+  await newNote()
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  await waitFor(() => expect(editors()).toHaveLength(2))
+  fireEvent.click(screen.getByRole('button', { name: 'Vim off' }))
+  expect(editors().map((v) => !!getCM(v)?.state.vim)).toEqual([true, true])
+  expect(vault.settings.value.editor.vim).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: /^Vim/ }))
+  expect(editors().map((v) => !!getCM(v)?.state.vim)).toEqual([false, false])
+  expect(screen.getByRole('button', { name: 'Vim off' })).toBeTruthy()
+})
+
+test('the settings notice shows in the banner', async () => {
+  vault.settings.notice = "Waymark couldn't read settings.json."
+  await loadSettings()
+  render(() => <App />)
+  expect((await screen.findByRole('alert')).textContent).toContain("couldn't read settings.json")
+  fireEvent.click(screen.getByText('Dismiss'))
+  vault.settings.refuse = true
+  fireEvent.click(screen.getByRole('button', { name: 'Vim off' }))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain("Couldn't save your settings: disk full"))
+  // The same failure again is told again.
+  fireEvent.click(screen.getByText('Dismiss'))
+  fireEvent.click(screen.getByRole('button', { name: /^Vim/ }))
+  await screen.findByRole('alert')
+})
+
+test('the pane events act on the focused pane only', async () => {
+  render(() => <App />)
+  await newNote()
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  const left = screen.getByRole('region', { name: 'Left pane' })
+  const right = await screen.findByRole('region', { name: 'Right pane' })
+  const article = (pane: HTMLElement) => pane.querySelector('article')
+  const send = (detail: 'preview' | 'focus') => window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail }))
+  await waitFor(() => expect(article(right)).toBeTruthy())
+
+  send('focus')
+  expect(document.activeElement).toBe(article(right))
+  send('preview')
+  expect(article(right)).toBeNull()
+  expect(article(left)).toBeNull()
+  ;(document.activeElement as HTMLElement).blur()
+  send('focus')
+  expect(right.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement?.classList.contains('cm-content')).toBe(true)
+
+  fireEvent.mouseDown(left)
+  send('preview')
+  expect(article(left)).toBeTruthy()
+  expect(article(right)).toBeNull()
 })

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { localTime } from './lib/reminders'
+import type { Settings, SettingsPatch } from './lib/settings'
 
 export type Status = 'active' | 'on_hold' | 'completed' | 'dropped'
 
@@ -115,6 +116,11 @@ const now = () => {
 }
 
 export const api = {
+  /** `notice` is given once, when a broken settings.json was set aside. */
+  settingsGet: () => invoke<{ settings: Settings; notice: string | null }>('settings_get'),
+  /** Writes only these keys; answers with the notice if a broken file was set aside first. */
+  settingsSet: (patch: SettingsPatch) => invoke<string | null>('settings_set', { patch }),
+  agentStatus: () => invoke<{ running: boolean }>('agent_status'),
   createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
   note: (id: string) => invoke<NoteWithBody>('note', { id }),
   applyEdit: (id: string, changes: TextChange[], base?: string) =>
