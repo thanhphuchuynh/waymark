@@ -9,6 +9,8 @@ export function installFakeVault() {
   const notes = new Map<string, { meta: NoteMeta; body: string }>()
   const books: Book[] = []
   const tags: Record<string, string> = {}
+  const away: string[] = []
+  const locks = { refuse: false }
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
@@ -28,11 +30,14 @@ export function installFakeVault() {
         notes.set(id, { body: '', meta: { id, title: '', notebookId: a.notebookId, tags: [], status: null, pinned: false, trashed: false, createdAt: now(), updatedAt: now() } })
         return notes.get(id)!.meta
       }
-      case 'note': return { meta: get(a.id).meta, body: get(a.id).body, version: String(seq) }
+      case 'note':
+        if (away.includes(a.id)) throw 'the note is locked'
+        return { meta: get(a.id).meta, body: get(a.id).body, version: String(seq) }
       case 'apply_edit': {
         const n = get(a.id)
+        if (locks.refuse) throw 'the note is locked'
         for (const c of [...(a.changes as TextChange[])].reverse()) n.body = n.body.slice(0, c.from) + c.insert + n.body.slice(c.to)
-        return { meta: touch(a.id), version: String(seq) }
+        return { meta: touch(a.id), version: String(seq), held: away.includes(a.id) }
       }
       case 'set_title': get(a.id).meta = { ...get(a.id).meta, title: a.title }; return touch(a.id)
       case 'update_meta': {
@@ -72,6 +77,9 @@ export function installFakeVault() {
         for (let i = books.length - 1; i >= 0; i--) if (gone.includes(books[i].id)) books.splice(i, 1)
         return null
       }
+      case 'agents_see_personal': return false
+      case 'quit_ready': return null
+      case 'locked_away': return away
       case 'tags': return Object.entries(tags).map(([name, color]) => ({ name, color }))
       case 'set_tag_color': tags[a.name] = a.color; return null
       case 'add_image': return 'a'.repeat(64)
@@ -104,5 +112,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync }
+  return { notes, books, sync, away, locks }
 }

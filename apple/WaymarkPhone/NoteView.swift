@@ -12,8 +12,12 @@ struct NoteView: View {
 
     var body: some View {
         @Bindable var browser = browser
+        let library = browser.library
         Group {
-            if let note = browser.openNote, note.meta.id == id {
+            // Before the open note: typing a lock kept from being saved keeps it open, unshown.
+            if library.lockedAway.contains(id) {
+                LockedNoteView(note: library.allNotes.first { $0.meta.id == id }?.meta, browser: browser)
+            } else if let note = browser.openNote, note.meta.id == id {
                 VStack(alignment: .leading, spacing: 0) {
                     TitleField(note: note, browser: browser)
                     MetaChips(browser: browser, id: id)
@@ -25,16 +29,17 @@ struct NoteView: View {
                 .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
                 .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
                                             set: { browser.showingChanges = $0 })) {
-                    if let r = browser.agentReview { AgentReviewView(review: r, browser: browser) }
+                    if let r = browser.agentReview { AgentReviewView(review: r, browser: browser).modifier(PrivacyCover(library: library)) }
                 }
                 .fullScreenCover(isPresented: Binding(get: { if case .image = browser.panel { true } else { false } },
                                                       set: { if !$0 { browser.panel = nil } })) {
-                    if case .image(let hash) = browser.panel { ImageViewer(browser: browser, noteId: id, hash: hash) }
+                    if case .image(let hash) = browser.panel { ImageViewer(browser: browser, noteId: id, hash: hash).modifier(PrivacyCover(library: library)) }
                 }
                 .sheet(isPresented: Binding(get: { if case .recording = browser.panel { true } else { false } },
                                             set: { if !$0 { browser.panel = nil } })) {
                     if case .recording(let hash) = browser.panel {
                         PlaybackSheet(browser: browser, editor: editor, noteId: id, hash: hash, player: browser.library.audio)
+                            .modifier(PrivacyCover(library: library))   // a modal is above the window's cover
                     }
                 }
                 // A removed reference takes its recording off screen.
@@ -46,7 +51,21 @@ struct NoteView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: id) { if browser.selectedNoteId != id { await browser.selectNote(id) } }
+        .sheet(item: Binding(get: { browser.lockSheet },
+                             set: { if $0 == nil { Task { await browser.lockSheetDone(false) } } })) { sheet in
+            switch sheet {
+            case .setUp: SetLockPasswordSheet(library: library) { ok in Task { await browser.lockSheetDone(ok) } }
+            case .unlock: UnlockSheet(library: library) { ok in Task { await browser.lockSheetDone(ok) } }
+            }
+        }
+        .alert("Locked Notes", isPresented: Binding(get: { browser.lockError != nil }, set: { if !$0 { browser.lockError = nil } })) {} message: {
+            Text(browser.lockError ?? "")
+        }
+        .task(id: id) {
+            if browser.selectedNoteId != id { await browser.selectNote(id) }
+            // Face ID at once when a locked note is opened (not when it locks under you).
+            if library.lockedAway.contains(id), library.useTouchID { _ = await library.unlockWithBiometrics() }
+        }
     }
 }
 
@@ -158,6 +177,13 @@ private struct NoteToolbar: ToolbarContent {
                     }
                 }
                 Button("Note Info", systemImage: "info.circle") { infoOpen = true }
+                Divider()
+                if note.locked {
+                    Button("Lock Now", systemImage: "lock.fill") { Task { await browser.library.lockNow() } }
+                    Button("Remove Lock", systemImage: "lock.open") { Task { await browser.removeLockFromSelectedNote() } }
+                } else if !note.trashed {
+                    Button("Lock Note", systemImage: "lock") { Task { await browser.lockSelectedNote() } }
+                }
                 Divider()
                 if note.trashed {
                     Button("Restore", systemImage: "arrow.uturn.backward") { Task { await browser.restore() } }

@@ -46,6 +46,8 @@ public struct CardPosition: Equatable, Sendable {
     }
 }
 
+public let lockedRecordMessage = "Remove the lock to record, or record in another note and move it in."
+
 /// The one recording under way, whichever note or window is showing.
 @Observable @MainActor
 public final class RecordingModel {
@@ -107,11 +109,33 @@ public final class RecordingModel {
         if resume { recorder.restartInput() } else { await interrupt(Self.stoppedByCall) }
     }
 
+    /// A recording is written to disk as it goes: never into a locked note.
+    public static func canRecord(in meta: NoteMeta) -> Bool { !meta.locked }
+
+    private func refuseLocked() -> Bool {
+        let meta = library.allNotes.first { $0.meta.id == noteId }?.meta
+        guard library.locking.contains(noteId) || meta.map(Self.canRecord) == false else { return false }
+        (state, error) = (.idle, lockedRecordMessage)
+        return true
+    }
+
+    /// Before note `id` is locked: stops and saves its recording, or closes its offer. Throws if
+    /// it couldn't be saved, so the note stays as it is.
+    func finish(in id: String) async throws {
+        guard noteId == id else { return }
+        while state == .starting { try await Task.sleep(for: .milliseconds(50)) }
+        cancel()
+        let before = error
+        await stop()
+        if let error, error != before { throw WaymarkError.Invalid(message: error) }
+    }
+
     /// Record was pressed with the caret at `offset` of `text`, note `noteId`'s text.
     public func start(noteId: String, at offset: Int, in text: String) async {
         guard state == .idle else { return }
         state = .starting
         (self.noteId, position, error, interrupted, transcribeFileAfterStop) = (noteId, CardPosition(offset: offset, text: text), nil, nil, false)
+        if refuseLocked() { return }
         if !library.transcriber.permitted { _ = await requestPermission() }
         if library.transcriber.permitted, await library.transcriber.available(language: language) == .needsDownload {
             state = .offerDownload
@@ -135,6 +159,7 @@ public final class RecordingModel {
     /// "Record without transcript" (or with one, if a language picked meanwhile can).
     public func record() async {
         guard state != .idle, state != .recording, state != .saving else { return }
+        if refuseLocked() { return }   // locked while the download was offered
         state = .starting
         library.audio.stop()   // playing takes the iPhone's audio session from the microphone
         guard await microphoneAllowed() else {
@@ -166,19 +191,39 @@ public final class RecordingModel {
     }
 
     private func save() async {
-        defer { state = .idle }
+        defer { (state, position) = (.idle, CardPosition(offset: 0, text: "")) }   // no note text left behind
+        defer { recorder.inUse = nil }
         // A language changed mid-way: the live text is in the old one, so transcribe the file instead.
-        guard let result = try? await recorder.stop(keepTranscript: language == liveLanguage && !transcribeFileAfterStop) else {
-            error = "The recording couldn't be saved. Waymark will try to recover it next time it opens."
+        let result: RecordingResult
+        do {
+            result = try await recorder.stop(keepTranscript: language == liveLanguage && !transcribeFileAfterStop, keepFiles: true)
+        } catch RecorderError.noteLocked {
+            return await addToLockedNote()
+        } catch {
+            self.error = "The recording couldn't be saved. Waymark will try to recover it next time it opens."
             return
         }
         do {
             await library.drain()   // typing still queued
             let id = try await library.insertRecording(result, into: noteId, at: position)
+            recorder.removeFiles()
             await library.mediaText.enqueue(noteId: id, hash: result.hash, kind: .audio)   // skips one that has its text
         } catch {
+            let noteId = noteId
+            if (try? await library.run({ try $0.isLocked(noteId) })) == true { return await addToLockedNote() }
             self.error = "The recording couldn't be added to a note."
         }
+    }
+
+    /// The note locked while recording (by sync): sealed into it now if its key is held, else
+    /// at the next unlock. Never into another note.
+    private func addToLockedNote() async {
+        let (name, dataDir) = (recorder.inUse, library.dataDir)
+        recorder.inUse = nil
+        await library.recoverLockedRecordings()
+        guard let name, let dataDir,
+              FileManager.default.fileExists(atPath: Recorder.folder(dataDir).appending(path: "\(name).note").path) else { return }
+        error = "This note is locked. The recording is added to it when you unlock."
     }
 
     /// Note `id` was typed into.
@@ -220,6 +265,8 @@ extension Library {
             }
             id = noteId
         } catch {
+            // A locked note's recording never goes into a new plain note.
+            if try await run({ try $0.isLocked(noteId) }) { throw error }
             id = try await run { s in
                 let id = try s.createNote(notebookId: nil).id
                 _ = try s.applyEdit(id: id, edits: [TextEdit(from: 0, to: 0, insert: reference + "\n")], baseVersion: nil)

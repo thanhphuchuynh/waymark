@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use jiff::ToSpan;
-use rusqlite::{Connection, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
 use crate::query::Query;
 use crate::reminder::date_in;
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, image_text, transcript, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
@@ -124,6 +125,8 @@ impl Index {
         let conn = Connection::open(path)?;
         // A cache: WAL without fsync per write keeps per-keystroke updates cheap.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        // Deleted rows are zeroed, so a note's text is gone from the file once it is locked.
+        conn.execute_batch("PRAGMA secure_delete=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < VERSION {
             // `unsent` stays: it can't be rebuilt from the notes.
@@ -159,6 +162,7 @@ impl Index {
         image_text: &str,
         transcript: &str,
         reminder: Option<&ReminderState>,
+        snippet_override: Option<&str>,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for table in ["notes", "note_tags", "notes_fts"] {
@@ -175,7 +179,7 @@ impl Index {
                 meta.pinned,
                 meta.trashed,
                 meta.updated_at,
-                snippet(body),
+                snippet_override.map_or_else(|| snippet(body), str::to_string),
                 // A date from another device that isn't one counts as no date.
                 meta.due
                     .as_deref()
@@ -198,6 +202,50 @@ impl Index {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Removes deleted text from the file itself: merges the search segments (old ones still
+    /// hold deleted rows' words) and empties the write-ahead log. For after a note is locked.
+    /// Clears the `mark_scrub` mark only once it has worked: a reader of an older snapshot
+    /// (another process) keeps the log from being emptied.
+    pub fn scrub(&self) -> Result<()> {
+        self.conn
+            .execute_batch("INSERT INTO notes_fts(notes_fts) VALUES('optimize');")?;
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy != 0 {
+            return Err(crate::Error::Invalid(
+                "the index is in use; it is cleaned later".into(),
+            ));
+        }
+        self.conn.execute("DELETE FROM scrub_due", [])?;
+        Ok(())
+    }
+
+    /// Durable until `scrub` succeeds: set before a row that held a note's text is overwritten.
+    pub fn mark_scrub(&self) -> Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO scrub_due(x) VALUES (1)", [])?;
+        Ok(())
+    }
+
+    pub fn scrub_if_due(&self) -> Result<()> {
+        let due: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM scrub_due", [], |r| r.get(0))?;
+        if due > 0 { self.scrub() } else { Ok(()) }
+    }
+
+    /// Whether the note's row is a locked note's; `None` without a row.
+    pub fn row_locked(&self, id: &str) -> Result<Option<bool>> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT meta_json FROM notes WHERE id = ?", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(json.map(|j| serde_json::from_str::<NoteMeta>(&j).is_ok_and(|m| m.locked)))
     }
 
     /// Every note's body (live and trashed): used to find which images are still referenced.

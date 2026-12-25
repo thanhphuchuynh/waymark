@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use waymark_core::{Error, Vault};
+use waymark_core::{Error, NoteMeta, Vault, now_ms};
 
 pub use server_store::{
     DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore,
@@ -156,8 +156,8 @@ impl Runtime {
         self.vault.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Every 500 ms: save in-memory edits (a crash loses at most that much typing), run sync
-    /// when due (with `auto_sync`), refresh the export mirror when edits settled. Runs until the process ends.
+    /// Every 500 ms: save in-memory edits (a crash loses at most that much typing), lock
+    /// idle locked notes, run sync when due (with `auto_sync`), refresh the export mirror when edits settled. Runs until the process ends.
     pub fn start(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
@@ -168,6 +168,7 @@ impl Runtime {
                 std::thread::sleep(Duration::from_millis(500));
                 let Some(rt) = rt.upgrade() else { return };
                 rt.autosave();
+                rt.lock_tick();
                 if rt.auto_sync {
                     rt.sync_tick();
                 }
@@ -177,13 +178,16 @@ impl Runtime {
     }
 
     /// Writes edits still held in memory and refreshes the export mirror. Call on quit.
+    /// A failure is left in `save_error`: the app can still ask before it exits.
     /// Server requests stop first: a round stuck on the network ends at its current
     /// request's stall timeout instead of retrying while the vault lock is held.
     pub fn shutdown(&self) {
         self.sync.cancel();
-        if let Err(e) = self.lock_vault().flush() {
+        let saved = self.lock_vault().flush();
+        if let Err(e) = &saved {
             eprintln!("waymark: could not save on exit: {e}");
         }
+        self.set_save_error(saved.err());
         self.export_tick(true);
     }
 
@@ -191,11 +195,75 @@ impl Runtime {
     pub fn autosave(&self) {
         let mut v = self.lock_vault();
         if v.has_unsaved() {
-            *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = v
-                .flush()
-                .err()
-                .map(|e| format!("Couldn't save your notes: {e}"));
+            self.set_save_error(v.flush().err());
         }
+    }
+
+    fn set_save_error(&self, error: Option<Error>) {
+        *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) =
+            error.map(|e| format!("Couldn't save your notes: {e}"));
+    }
+
+    /// After a save that worked: an older failure is over, unless something is still held.
+    fn clear_save_error(&self, v: &Vault) {
+        if !v.has_unsaved() {
+            self.set_save_error(None);
+        }
+    }
+
+    /// Locks locked notes left unused for `LOCK_IDLE_MS`.
+    pub fn lock_tick(&self) {
+        {
+            let mut v = self.lock_vault();
+            match v.lock_if_idle(now_ms()) {
+                Ok(false) => return,
+                Ok(true) => self.clear_save_error(&v),
+                // It locked all the same: only saving failed.
+                Err(e) => self.set_save_error(Some(e)),
+            }
+        }
+        self.listener.notes_changed();
+    }
+
+    /// Locks locked notes now. They lock even when this returns a failure to save.
+    pub fn lock_now(&self) -> Result<(), Error> {
+        let saved = {
+            let mut v = self.lock_vault();
+            let saved = v.lock_now();
+            if saved.is_ok() {
+                self.clear_save_error(&v);
+            }
+            saved
+        };
+        self.listener.notes_changed();
+        saved
+    }
+
+    /// `Vault::lock_note`, refused while a syncing device is too old to know locked notes.
+    pub fn lock_note(&self, id: &str) -> Result<NoteMeta, Error> {
+        let old = self.lock_blockers().map_err(Error::Invalid)?;
+        if !old.is_empty() {
+            return Err(Error::Invalid(format!(
+                "Update Waymark on {} before locking notes",
+                old.join(", ")
+            )));
+        }
+        self.lock_vault().lock_note(id)
+    }
+
+    /// `Vault::set_up_lock`. `vault_recovery` is the sync vault's recovery key, so that it opens
+    /// locked notes too: checked first. Without it, returns a new one to show once.
+    pub fn set_up_lock(
+        &self,
+        password: &str,
+        hint: Option<&str>,
+        vault_recovery: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        if let Some(rk) = vault_recovery {
+            self.sync.check_recovery_key(rk).map_err(Error::Invalid)?;
+        }
+        self.lock_vault()
+            .set_up_lock(password, hint, vault_recovery)
     }
 
     /// Last autosave error, until a save succeeds.

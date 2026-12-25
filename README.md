@@ -12,10 +12,11 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
 - **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
+- **Personal and locked notes:** a [Personal](#personal) section that agents and export skip, and [locked notes](#locked-notes) encrypted with their own password.
 - **Images:** paste or drop screenshots. They're stored locally and synced encrypted.
 - **Sync:** choose a folder that another app already syncs between your computers. Waymark writes only encrypted files there (XChaCha20-Poly1305, key from your passphrase via Argon2id). Edits from different computers merge automatically (CRDTs, via [Loro](https://loro.dev)). If you lose both your passphrase and your recovery key, your synced notes can't be decrypted, by anyone.
-- **Agents:** the `waymark-mcp` server gives agents ten tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags. Notes an agent changed get an amber dot.
-- **Export:** every note as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
+- **Agents:** the `waymark-mcp` server gives agents ten tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags. They never see locked notes, and see [Personal](#personal) ones only if you allow it. Notes an agent changed get an amber dot.
+- **Export:** every note outside Personal that isn't locked, as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
 
 ## Install
 
@@ -113,7 +114,7 @@ A **reminder** tells you when to come back to a note. A **due date** says which 
 - The Windows and Linux app only notifies while it is running. Clicking its notification opens the note; Done and Snooze are in the list. It repeats the overdue summary at every start, and doesn't tell you if your system has notifications turned off.
 - On the Mac and iPhone the next 8 occurrences of each reminder, and the 60 soonest in all, are scheduled with the system; later ones are scheduled the next time Waymark runs.
 - Notification delivery from the unsigned Mac app while Waymark is closed hasn't been checked yet (see below). There is no fallback if macOS refuses it.
-- Locked notes and Personal aren't built yet, so reminders have no special handling for them.
+- A locked note's reminder message isn't encrypted, but its notification shows only the title and "Locked note".
 
 ### Check reminders by hand
 
@@ -122,6 +123,54 @@ The automated tests never post a real notification.
 - **Mac:** allow notifications, set a reminder a few minutes ahead, quit Waymark and wait: the banner appears. Try **Open**, **Done**, **Snooze 10 Minutes**, **Snooze 1 Hour** and **Tomorrow 09:00** from it.
 - **iPhone:** set a reminder, swipe Waymark away, then press **Done** (and, with another reminder, a Snooze) on the banner. Reopen Waymark: the change is there.
 - **Windows and Linux:** with Waymark running, click a reminder notification: the app comes forward with that note. On Windows this works only while the toast is on screen; on Linux it depends on your notification server.
+
+## Personal
+
+The sidebar has a **Personal** section with its own notebooks, for everyday notes you want kept away from work. A notebook is Personal with everything inside it, and so are its notes. Make one with **New Notebook** in that section, or, on a computer, drag a notebook or note in or out (the Windows and Linux app also has a **Move to Personal** button on a notebook). Inbox stays a work space. All Notes and search in the app include Personal notes.
+
+- **Agents** don't see Personal: they can't list, search, read, change or delete those notes, or create one there, and tags used only there aren't listed. A note whose notebook is missing is treated as Personal. The sidebar says "Agents can't see Personal". To change that, turn on **Let agents see Personal notes** (Mac: **Settings › Agents**; Windows and Linux: **Privacy**). It's off by default and syncs to your other devices, and locked notes stay hidden either way.
+- **Export**, one-off or a mirrored folder, always skips Personal, whatever the setting says. A mirrored folder drops a note you've just moved into Personal about 10 seconds later, or when you quit.
+- A notebook you move from Personal to the top level of the sidebar stays Personal. A trashed Personal note whose notebook is gone is restored into a notebook called "Personal".
+
+Personal notes are **not encrypted** on your disk, and they appear in Spotlight. Lock a note for that.
+
+## Locked notes
+
+**Lock Note** encrypts a note's text, history, images, recordings and transcripts with a lock key that only your lock password or lock recovery key opens. **Remove Lock** stores it plain again.
+
+**Update Waymark on every device before you lock anything.** An older version doesn't know about locked notes and would keep the plain one. Waymark refuses to lock while a device in your sync is out of date ("Update Waymark on <names> before locking notes"), or while it can't read the device list (the sync folder or server is out of reach). A device that isn't on the list (it has never synced) can't be checked.
+
+**Password, hint and recovery key.** The first lock asks for a lock password of at least 8 characters and an optional hint. With sync set up, you can enter your recovery key so it also opens locked notes; "I don't have it", or no sync, gives you a new lock recovery key, shown only once: save it somewhere safe. **Waymark can't open locked notes without the lock password or the recovery key.** Change the password in **Settings** (Mac: **General**; Windows and Linux: **Privacy**); the recovery key stays the same, and the hint is cleared.
+
+**Touch ID and Face ID.** Turn on **Use Touch ID** (Mac) or **Use Face ID** (iPhone) to unlock without typing. The lock password always works. The Windows and Linux app has the password only.
+
+**When notes lock again.** One unlock opens all locked notes on that device. They lock after 5 minutes without using a locked note (playing its recording counts as using it), when you choose **Lock Now** (⌃⌘L on the Mac), and when you quit. A slow sync can delay the 5-minute lock. The Mac also locks when it sleeps, its display sleeps or its screen locks. The iPhone locks when you leave the app. The Windows and Linux app does **not** lock on sleep or screen lock.
+
+**What stays visible.** The title, notebook, tags, status, pin, Trash state, dates, due date and reminder (including its message) are not encrypted, so a locked note can still be listed, moved and reminded about. Search matches its title only, its snippet says "Locked", and its notification says "Locked note". Agents, export and Spotlight skip it. On the Mac and iPhone you can't open its images in Quick Look or Preview, share it or drag its images out. In the Windows and Linux app you can't drag a locked note's images out or use the image menu to save or copy them.
+
+**Sync and other devices.** Locked notes sync encrypted with the lock key, and other devices ask for the same lock password. A device that still has a plain copy of a note locked elsewhere merges it into the locked note once it is unlocked; until then it keeps and syncs that copy encrypted with your sync key, not your lock password. Changes that arrive while a device is locked wait, and are merged when you unlock.
+
+**Two lock passwords.** If two devices set up locking before they had synced, Settings says "Two lock passwords are in use". Unlock both and choose **Merge**: notes under the newer password move to the older one. **The newer password stops working, and so does its lock recovery key.** Keep the older one's.
+
+### Known limits of locked notes
+
+- **Copies made before locking stay as they were.** They stay in the sync files of devices that haven't synced since, and images already uploaded stay encrypted with your sync key, not your lock password. Waymark also can't reach Time Machine or other backups, files you exported or shared earlier, or text you copied elsewhere. A mirrored export folder drops the note about 10 seconds after you lock it, or at quit. A note locked on another device keeps its Spotlight entry on a Mac until Waymark runs and syncs there. An image or recording that an unlocked note also uses stays plain.
+- **Other devices keep the plain note until you unlock there.** A device that already had the note holds its images and recordings **unencrypted** until you unlock on that device (and the locked copies have arrived), or until the 30-day cleanup removes them; the cleanup waits while a locked file hasn't arrived. The note's text is kept, and sent in sync files, encrypted with your sync key only, not your lock password, until that device unlocks.
+- **A recording in progress when a note is locked from another device** stays unencrypted in `recordings-in-progress/` in the data folder until you unlock.
+- **Typing that arrives after a note was locked from another device** is kept until you unlock, encrypted with your sync key only, not your lock password. If it can't be kept, Waymark says so.
+- **Touch ID and Face ID protect the saved copy of the key only inside Waymark.** The Keychain item isn't bound to your fingerprint or face (the check is Waymark's own); beyond that, only the Keychain's per-app access protects it.
+- **No recording into a locked note** ("Remove the lock to record, or record in another note and move it in."), and recordings in locked notes are never transcribed. Choosing **Lock Note** while recording stops and saves the recording first.
+- Text you copy from a locked note's editor goes to the clipboard as usual, including Universal Clipboard.
+- The Windows and Linux app unlocks with the password or recovery key only, and doesn't lock on sleep or screen lock.
+
+### Check by hand
+
+The automated tests don't click through the apps, and Touch ID and Face ID weren't tested by the build (they need a real finger or face).
+
+- **Mac:** drag a note and a notebook into and out of Personal; use **New Notebook** in the Personal section and the **Settings › Agents** switch; go through the set-password and unlock sheets; unlock with Touch ID; check that Quick Look and Share are not offered for a locked note; press **Lock Now**; with a note unlocked, check that sleep, display sleep and screen lock each lock it.
+- **iPhone:** make a notebook in Personal; set a lock password; lock, unlock with Face ID and remove a lock; with a locked note open, open the app switcher and check it is covered; leave the app and check the note has locked (and that "Not everything was saved" appears only if something couldn't be saved).
+- **Windows and Linux (Tauri app):** drag a notebook into and out of Personal and use **Move to Personal**; in **Privacy**, try the agents switch, set a lock password and **Lock Now**; lock, unlock and remove a lock on a note; type something, then close the window (the close button or Alt+F4; Waymark defines no Ctrl+Q): it should ask only if something couldn't be saved. If you run it on a Mac, check Cmd+Q does the same.
+- **Two devices:** lock a note on one, sync, and check the other shows it locked and opens it with the same password; set a lock password on two devices before they sync, then **Merge**.
 
 ## Use it from Claude Code (or any MCP client)
 

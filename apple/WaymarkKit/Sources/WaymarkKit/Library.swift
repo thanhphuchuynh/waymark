@@ -19,6 +19,18 @@ public final class Library {
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
+    public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
+    /// Locked notes no held key opens: shown locked, and nothing of them is kept.
+    public private(set) var lockedAway: Set<String> = []
+    public private(set) var agentsSeePersonal = false
+    /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
+    public private(set) var useTouchID: Bool {
+        didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
+    }
+    @ObservationIgnored public let biometrics: any BiometricGate
+    @ObservationIgnored private let givenKeychain: (any LockKeychain)?
+    /// Set by `open`: the system's, or in memory with the Keychain off.
+    @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
@@ -36,6 +48,10 @@ public final class Library {
     @ObservationIgnored private var store: VaultStore?
     @ObservationIgnored private var location: (URL, Bool, SessionOptions?)?
     @ObservationIgnored private var browsers: [WeakBrowser] = []
+    /// Notes being locked: no recording starts in them.
+    @ObservationIgnored var locking: Set<String> = []
+    /// The Touch ID prompt showing: other asks wait for its answer instead of a second prompt.
+    @ObservationIgnored var biometricUnlock: Task<Bool, Never>?
     @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?
     @ObservationIgnored private var reopening = false
     /// Refreshes when the next reminder fires or the day changes, so the lists move along.
@@ -46,6 +62,8 @@ public final class Library {
     @ObservationIgnored public private(set) lazy var audio: AudioPlayer = {
         let player = AudioPlayer { [weak self] in await self?.recording($0) }
         player.allowed = { [weak self] in self?.recorder.state == .idle }   // not over a recording
+        player.locked = { [weak self] in self?.inLockedNote($0) == true }
+        player.stillUsed = { [weak self] in try? await self?.run { $0.touchUnlocked() } }
         return player
     }()
     /// Speech to text for recordings. Set before the first use of `mediaText` or `recorder`.
@@ -57,9 +75,14 @@ public final class Library {
     /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
     @ObservationIgnored public private(set) lazy var mediaText = MediaTextQueue(library: self, transcriber: transcriber)
 
-    /// `notifications`: the system center unless given (tests and UI tests pass a fake).
-    public init(defaults: UserDefaults = .standard, notifications: (any NotificationCenterClient)? = nil) {
+    /// `notifications`, `biometrics`, `lockKeychain`: the system's unless given (tests and UI
+    /// tests pass fakes).
+    public init(defaults: UserDefaults = .standard, notifications: (any NotificationCenterClient)? = nil,
+                biometrics: any BiometricGate = SystemBiometricGate(), lockKeychain: (any LockKeychain)? = nil) {
         self.defaults = defaults
+        self.biometrics = biometrics
+        givenKeychain = lockKeychain
+        useTouchID = defaults.bool(forKey: "lockTouchID")
         relay = Relay()
         listener = relay
         reminders = ReminderScheduler(center: notifications ?? SystemNotificationCenter(), defaults: defaults)
@@ -84,17 +107,36 @@ public final class Library {
 
     public func open(dataDir: URL, keychain: Bool, options: SessionOptions? = nil) async {
         location = (dataDir, keychain, options)
+        lockKeychain = givenKeychain ?? (keychain ? SystemLockKeychain() : MemoryLockKeychain())
         phase = .opening
         do {
             try await load(dataDir, keychain, options)
             // Only here, not on `reopen`: a recording may be under way by then.
-            if let store, await store.recoverRecordings() > 0 { await refresh() }
+            await recoverRecordings()
             let empty = allNotes.isEmpty && notebooks.isEmpty
             phase = empty && !defaults.bool(forKey: "didStart") ? .firstLaunch : .ready
         } catch WaymarkError.VaultInUse {
             phase = .vaultInUse
         } catch {
             phase = .failed(String(describing: error))
+        }
+    }
+
+    /// Launch: recordings left in progress become notes (see `VaultStore.recoverRecordings`).
+    func recoverRecordings() async {
+        if let store, await store.recoverRecordings() > 0 { await refresh() }
+    }
+
+    /// Unlocked: recordings that waited for a locked note's key go into it.
+    func recoverLockedRecordings() async {
+        await drain()
+        guard let store else { return }
+        let added = await store.attachLockedRecordings(except: recorder.recorder.inUse)
+        guard !added.isEmpty else { return }
+        await refresh()
+        for (id, hash) in added {
+            await noteReplaced(id)
+            await mediaText.enqueue(noteId: id, hash: hash, kind: .audio)
         }
     }
 
@@ -159,9 +201,23 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError())
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
             }
-            (notebooks, tags, allNotes, sync, unreadable, saveError) = r
+            let wasAway = lockedAway
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
+            // what was decrypted of them for showing and playing goes too.
+            let away = lockedAway.subtracting(wasAway), back = wasAway.subtracting(lockedAway)
+            if !away.isEmpty {
+                // ponytail: every image, not just theirs; the cache refills as images show.
+                imageCache.removeAllObjects()
+                let open = openNotes.filter { away.contains($0.meta.id) }
+                audio.stop { hash in open.contains { $0.body.contains(hash) } }
+                if !lock.unlocked { audio.stopIfLocked() }
+                for w in browsers { w.browser?.dropLockedText() }
+            }
+            for w in browsers where !back.isEmpty { await w.browser?.keysBack(back) }
+            keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
             if phase == .firstLaunch, !allNotes.isEmpty || !notebooks.isEmpty { markStarted() }
             onRefresh?()
@@ -184,8 +240,12 @@ public final class Library {
         await refresh()
     }
 
-    public func createNotebook(name: String, parent: String?) async {
-        await act { _ = try $0.createNotebook(name: name, parent: parent) }
+    /// `personal`: in the Personal section (top level only: a child takes its parent's).
+    public func createNotebook(name: String, parent: String?, personal: Bool = false) async {
+        await act {
+            let id = try $0.createNotebook(name: name, parent: parent)
+            if personal { try $0.setNotebookPersonal(id: id, personal: true) }
+        }
     }
     public func renameNotebook(id: String, name: String) async { await act { try $0.renameNotebook(id: id, name: name) } }
     public func moveNotebook(id: String, parent: String?) async { await act { try $0.moveNotebook(id: id, newParent: parent) } }
@@ -276,6 +336,22 @@ public final class Library {
     }
 
     func report(_ error: Error) { lastError = String(describing: error) }
+
+    /// Typing a lock kept from being saved is said in `saveError` until it is.
+    func keepUnsavedError() {
+        guard browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
+        saveError = saveError ?? "Typing in a locked note isn't saved yet. Unlock to save it."
+    }
+
+    /// On saves the unlocked keys (the others at the next unlock); off deletes every copy.
+    public func setTouchID(_ on: Bool) async {
+        useTouchID = on
+        // ponytail: a key merged away on another device stays in the Keychain; it opens nothing new.
+        if on { await saveKeys() } else { for k in lock.keys { lockKeychain.delete(id: k.keyId) } }
+    }
+
+    /// What the windows have open.
+    var openNotes: [NoteWithVersion] { browsers.compactMap { $0.browser?.openNote } }
 
     /// Waits until every window's queued typing and title changes are saved (for quitting).
     public func drain() async {

@@ -79,7 +79,9 @@ fn tick(notes: &[NoteSummary], seen: &mut HashSet<String>, launch: bool, out: &i
             "" => "Untitled",
             t => t,
         };
+        // A locked note says nothing on the lock screen, its reminder's message included.
         let body = match n.meta.reminder.and_then(|r| r.message) {
+            _ if n.meta.locked => "Locked note".into(),
             Some(message) => message,
             None => n.snippet.chars().take(80).collect(),
         };
@@ -318,5 +320,26 @@ mod tests {
         // The launch summary is about no one note.
         assert_eq!(clicked(serde_json::json!({ "id": 7, "extra": {} })), None);
         assert_eq!(clicked(serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn locked_reminder_body_says_locked_note() {
+        let (_dir, mut v, ids) = vault(&["2027-05-10T12:01"]);
+        v.set_title(&ids[0], "Bank").unwrap();
+        let message = Some("the code is 4711");
+        v.set_reminder(&ids[0], "2027-05-10T12:01", "UTC", Repeat::None, message)
+            .unwrap();
+        v.set_up_lock("password1", None, None).unwrap();
+        v.lock_note(&ids[0]).unwrap();
+        v.lock_now().unwrap();
+        let (mut seen, out) = (HashSet::new(), Fake::default());
+        tick(&live(&v), &mut seen, true, &out);
+        v.set_now_for_tests(Some(NOON + 2 * MINUTE));
+        tick(&live(&v), &mut seen, false, &out);
+        let id = Some(ids[0].clone());
+        assert_eq!(
+            *out.0.borrow(),
+            [("Bank".to_string(), "Locked note".to_string(), id)]
+        );
     }
 }

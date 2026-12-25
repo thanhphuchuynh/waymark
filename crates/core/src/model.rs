@@ -57,6 +57,13 @@ pub struct NoteMeta {
     pub due: Option<String>,
     #[serde(default)]
     pub reminder: Option<Reminder>,
+    /// Was Personal when it went to the Trash: stays private there, and returns to Personal
+    /// if its notebook is gone by the time it is restored.
+    #[serde(default)]
+    pub personal_trash: bool,
+    /// Locked: the body is sealed with a lock key, and this metadata lives in the workspace.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.
@@ -163,6 +170,9 @@ pub struct Notebook {
     pub id: String,
     pub name: String,
     pub children: Vec<Notebook>,
+    /// In the Personal space: set on this notebook or inherited from one above it.
+    #[serde(default)]
+    pub personal: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

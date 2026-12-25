@@ -48,6 +48,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await library.reminders.summarizeMissed()
             }
         }
+        // Locked notes lock as the Mac sleeps or its screen locks.
+        let lockNow: @Sendable (Notification) -> Void = { _ in
+            Task { @MainActor in if library.lock.unlocked { await library.lockNow() } }
+        }
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: lockNow)
+        }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil,
+                                                            queue: .main, using: lockNow)
         _ = HotKey.shared.register(KeyCombo.load(.standard)) { QuickCaptureWindow.toggle() }
         SpotlightService.start()
     }
@@ -97,21 +106,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         }
-        var replied = false
-        let finish = {
+        var replied = false, asking = false
+        let finish = { (quit: Bool) in
             guard !replied else { return }
             replied = true
-            PreviewFile.clear()
-            library.shutdown()
-            sender.reply(toApplicationShouldTerminate: true)
+            if quit {
+                PreviewFile.clear()
+                library.shutdown()
+            }
+            sender.reply(toApplicationShouldTerminate: quit)
+        }
+        let ask = { (unsaved: String) in
+            guard !replied, !asking else { return }
+            asking = true
+            let alert = NSAlert()
+            alert.messageText = "Quit without saving everything?"
+            alert.informativeText = unsaved
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit Anyway")
+            finish(alert.runModal() == .alertSecondButtonReturn)
         }
         Task { @MainActor in
             await library.recorder.stop()   // or waits for a stop under way
-            await library.drain()
-            finish()
+            if let unsaved = await library.unsavedBeforeQuit() { ask(unsaved) } else if !asking { finish(true) }
         }
-        // A stuck sync folder mustn't keep Waymark from quitting.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish() }
+        // A stuck sync folder mustn't keep Waymark from quitting, but what is known unsaved is asked.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if let unsaved = library.saveError { ask(unsaved) } else if !asking { finish(true) }
+        }
         return .terminateLater
     }
 }

@@ -86,7 +86,7 @@ final class NavigationTests: XCTestCase {
     }
 
     func testEmptyNotebookShowsEmptyState() {
-        app.buttons["New Notebook"].tap()
+        app.navigationBars.buttons["New Notebook"].tap()   // the toolbar's, not Personal's
         let name = app.alerts.textFields.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.typeText("Work")

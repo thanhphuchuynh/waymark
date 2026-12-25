@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { emit } from '@tauri-apps/api/event'
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { EditorView } from '@codemirror/view'
+import { getCM, Vim } from '@replit/codemirror-vim'
 import { installFakeVault } from './test/fakeVault'
 
 beforeAll(() => {
@@ -195,4 +198,69 @@ test('notes that could not be read are reported when the app opens', async () =>
   vault.sync.unreadable = ['0198-bad']
   render(() => <App />)
   expect(await screen.findByText(/1 note couldn't be read/)).toBeTruthy()
+})
+
+test('a note no held key opens shows the placeholder and its text is gone', async () => {
+  render(() => <App />)
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  const id = [...vault.notes.keys()][0]
+  vault.away.push(id)
+  await emit('waymark://synced')
+  await screen.findByText('This note is locked')
+  expect(screen.queryByPlaceholderText('Untitled')).toBeNull()
+})
+
+test('closing sends the held typing, then reports back', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await emit('waymark://quit')
+  await waitFor(() => expect(vault.sync.calls.find((c) => c.cmd === 'quit_ready')?.args).toEqual({ lost: null }))
+})
+
+const newNote = async () => {
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await screen.findByPlaceholderText('Untitled')
+  await waitFor(() => expect(document.querySelector('.cm-editor')).toBeTruthy())
+  await new Promise((r) => setTimeout(r, 20)) // loaded
+  return EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+}
+
+test('typing held for a locked note is not dropped, and the user is told', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  vault.away.push(id) // locked elsewhere, the app not yet told
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  await screen.findByText('Your last typing is kept and will be added when you unlock this note.')
+  expect(vault.notes.get(id)!.body).toBe('secret')
+})
+
+test('refused typing leaves a message that the reload does not replace', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  vault.away.push(id)
+  vault.locks.refuse = true
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  await screen.findByText(/recent typing was not kept/)
+  await new Promise((r) => setTimeout(r, 50)) // the reload fails too
+  expect(screen.getByRole('alert').textContent).toContain('recent typing was not kept')
+})
+
+test('after a lock, Vim cannot paste what was yanked from the locked note', async () => {
+  localStorage.setItem('waymark.vim', '1')
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  expect(Vim.getRegisterController().getRegister('"').toString()).toContain('secret')
+  vault.away.push(id)
+  await emit('waymark://synced')
+  await screen.findByText('This note is locked')
+  const other = await newNote()
+  Vim.handleKey(getCM(other)!, 'p', 'user')
+  expect(other.state.doc.toString()).toBe('')
 })

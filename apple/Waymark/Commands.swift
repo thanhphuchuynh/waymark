@@ -25,6 +25,8 @@ struct WaymarkCommands: Commands {
         }
         CommandMenu("Note") {
             let note = browser?.openNote?.meta
+            // Also while a locked note shows its placeholder (nothing open).
+            let selected = browser?.selectedNoteId.flatMap { id in library.allNotes.first { $0.meta.id == id }?.meta }
             Menu("Status") {
                 Button("None") { Task { await browser?.setStatus(nil) } }
                 ForEach(NoteStatus.allCases) { s in Button(s.label) { Task { await browser?.setStatus(s) } } }
@@ -44,10 +46,18 @@ struct WaymarkCommands: Commands {
             } else {
                 Button("Record") { if let browser, let editor { editor.record(in: browser) } }
                     .keyboardShortcut("r", modifiers: [.command, .option])
-                    .disabled(note == nil || note?.trashed == true || editor == nil || library.recorder.state != .idle)
+                    .disabled(note == nil || note?.trashed == true || editor == nil || library.recorder.state != .idle
+                              || note.map(RecordingModel.canRecord) == false)
             }
             Button("Show Changes") { browser?.showingChanges = true }
                 .disabled(browser?.agentReview == nil)
+            Divider()
+            Button("Lock Note") { Task { await browser?.lockSelectedNote() } }
+                .disabled(selected == nil || selected?.locked == true)
+            Button("Remove Lock") { Task { await browser?.removeLockFromSelectedNote() } }
+                .disabled(selected?.locked != true)
+            Button("Lock Now") { Task { await library.lockNow() } }
+                .keyboardShortcut("l", modifiers: [.command, .control]).disabled(!library.lock.unlocked)
             Divider()
             // No ⌘⌫ here: in the editor it deletes to the start of the line. The note list handles it.
             Button("Move to Trash") { Task { await browser?.trash() } }

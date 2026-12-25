@@ -4,14 +4,15 @@ public enum SidebarItem: Hashable, Sendable {
     case allNotes, inbox, agents, reminders, notebook(String), status(NoteStatus), tag(String), trash
 }
 
+public func findNotebook(_ id: String, in books: [Notebook]) -> Notebook? {
+    for b in books { if b.id == id { return b }; if let f = findNotebook(id, in: b.children) { return f } }
+    return nil
+}
+
 /// `id` and every notebook nested under it.
 public func descendantIds(of id: String, in books: [Notebook]) -> Set<String> {
-    func find(_ list: [Notebook]) -> Notebook? {
-        for b in list { if b.id == id { return b }; if let f = find(b.children) { return f } }
-        return nil
-    }
     func all(_ b: Notebook) -> [String] { [b.id] + b.children.flatMap(all) }
-    return Set(find(books).map(all) ?? [id])
+    return Set(findNotebook(id, in: books).map(all) ?? [id])
 }
 
 public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>) -> Bool {
@@ -50,4 +51,18 @@ public func sorted(_ notes: [NoteSummary], by sort: NoteSort) -> [NoteSummary] {
 public func noteCount(in id: String, books: [Notebook], notes: [NoteSummary]) -> Int {
     let ids = descendantIds(of: id, in: books)
     return notes.filter { matches($0.meta, .notebook(id), descendants: ids) }.count
+}
+
+/// The Personal section: each personal notebook that isn't inside another one.
+public func personalNotebooks(_ books: [Notebook]) -> [Notebook] {
+    books.flatMap { $0.personal ? [$0] : personalNotebooks($0.children) }
+}
+
+/// The Notebooks section: the tree without the Personal ones.
+public func workNotebooks(_ books: [Notebook]) -> [Notebook] {
+    books.filter { !$0.personal }.map { b in
+        var b = b
+        b.children = workNotebooks(b.children)
+        return b
+    }
 }

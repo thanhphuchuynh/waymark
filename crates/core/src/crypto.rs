@@ -1,4 +1,5 @@
-//! Master key, its two wrappings in `vault.json`, and file sealing (XChaCha20-Poly1305).
+//! Master key, its two wrappings in `vault.json`, lock keys for locked notes, and file sealing
+//! (XChaCha20-Poly1305).
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -7,9 +8,12 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{Error, Result};
 
+/// Zeroed when dropped.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Key(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -113,6 +117,8 @@ pub struct VaultFile {
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const WRAP_AAD: &[u8] = b"waymark master key";
+pub(crate) const LOCK_AAD: &[u8] = b"waymark lock key";
+const LOCK_CHECK: &[u8] = b"waymark lock check";
 
 fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
@@ -122,11 +128,11 @@ fn random<const N: usize>() -> [u8; N] {
 
 fn derive(pass: &str, salt: &[u8], k: KdfParams) -> Key {
     let params = Params::new(k.m_kib, k.t, k.p, Some(32)).expect("valid argon2 params");
-    let mut out = [0u8; 32];
+    let mut out = Key([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(pass.as_bytes(), salt, &mut out)
+        .hash_password_into(pass.as_bytes(), salt, &mut out.0)
         .expect("argon2");
-    Key(out)
+    out
 }
 
 /// 160-bit recovery key as Crockford base32 in groups of 4 (e.g. `7K2M-…`).
@@ -301,9 +307,12 @@ impl VaultFile {
     }
 
     fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Result<Key> {
-        let m = open(k, WRAP_AAD, wrapped)
-            .map_err(|_| Error::Locked("wrong passphrase or recovery key".into()))?;
+        let m = Zeroizing::new(
+            open(k, WRAP_AAD, wrapped)
+                .map_err(|_| Error::Locked("wrong passphrase or recovery key".into()))?,
+        );
         Ok(Key(m
+            .as_slice()
             .try_into()
             .map_err(|_| Error::Locked("bad master key".into()))?))
     }
@@ -331,6 +340,99 @@ impl VaultFile {
     pub fn rewrap(&mut self, master: &Key, new_pass: &str) {
         self.salt = random::<16>().to_vec();
         self.by_passphrase = seal(&derive(new_pass, &self.salt, self.kdf), WRAP_AAD, &master.0);
+    }
+}
+
+pub fn new_key() -> Key {
+    Key(random())
+}
+
+/// A fresh recovery key, in the format the user is shown.
+pub fn new_recovery_key() -> String {
+    recovery_encode(&random())
+}
+
+fn hmac(key: &Key, data: &[u8]) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key.0).expect("any key length");
+    mac.update(data);
+    mac
+}
+
+/// HMAC-SHA256 as 64 lowercase hex characters.
+pub fn keyed_hash(key: &Key, data: &[u8]) -> String {
+    let tag = hmac(key, data).finalize().into_bytes();
+    tag.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A lock key wrapped by the lock password and by the recovery key.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LockWrap {
+    pub kdf: KdfParams,
+    #[serde(with = "hex")]
+    pub salt: Vec<u8>,
+    #[serde(with = "hex")]
+    pub by_password: Vec<u8>,
+    #[serde(with = "hex")]
+    pub by_recovery: Vec<u8>,
+    /// HMAC(lock, "waymark lock check"): tells whether a key is this wrap's key.
+    #[serde(with = "hex")]
+    pub check: Vec<u8>,
+}
+
+impl LockWrap {
+    pub fn new(lock: &Key, password: &str, recovery: &str) -> Result<LockWrap> {
+        let bytes = recovery_decode(recovery)
+            .ok_or_else(|| Error::Invalid("that is not a recovery key".into()))?;
+        let mut wrap = LockWrap {
+            kdf: KdfParams::default(),
+            salt: vec![],
+            by_password: vec![],
+            by_recovery: seal(&recovery_key(&bytes), LOCK_AAD, &lock.0),
+            check: hmac(lock, LOCK_CHECK).finalize().into_bytes().to_vec(),
+        };
+        wrap.rewrap_password(lock, password)?;
+        Ok(wrap)
+    }
+
+    /// Refuses a key other than this wrap's own (e.g. a side swapped in from another wrap).
+    fn unwrap_with(&self, k: &Key, wrapped: &[u8]) -> Option<Key> {
+        let plain = Zeroizing::new(open(k, LOCK_AAD, wrapped).ok()?);
+        let lock = Key(plain.as_slice().try_into().ok()?);
+        self.opens_with(&lock).then_some(lock)
+    }
+
+    pub fn open_password(&self, password: &str) -> Result<Key> {
+        // The wrap arrives through sync: never let its settings panic or exhaust memory.
+        sane(self.kdf, &self.salt)
+            .ok()
+            .and_then(|()| {
+                let password = Zeroizing::new(password.nfc().collect::<String>());
+                self.unwrap_with(&derive(&password, &self.salt, self.kdf), &self.by_password)
+            })
+            .ok_or_else(|| Error::Invalid("Wrong lock password".into()))
+    }
+
+    pub fn open_recovery(&self, recovery: &str) -> Result<Key> {
+        recovery_decode(recovery)
+            .and_then(|bytes| self.unwrap_with(&recovery_key(&bytes), &self.by_recovery))
+            .ok_or_else(|| Error::Invalid("Wrong recovery key".into()))
+    }
+
+    pub fn opens_with(&self, lock: &Key) -> bool {
+        hmac(lock, LOCK_CHECK).verify_slice(&self.check).is_ok()
+    }
+
+    /// New lock password: new salt, same lock key. Refuses a `lock` that isn't this wrap's key.
+    pub fn rewrap_password(&mut self, lock: &Key, new_password: &str) -> Result<()> {
+        if !self.opens_with(lock) {
+            return Err(Error::Invalid("that is not this lock's key".into()));
+        }
+        let password = Zeroizing::new(new_password.nfc().collect::<String>());
+        self.kdf = KdfParams::default();
+        self.salt = random::<16>().to_vec();
+        let wrap_key = derive(&password, &self.salt, self.kdf);
+        self.by_password = seal(&wrap_key, LOCK_AAD, &lock.0);
+        Ok(())
     }
 }
 

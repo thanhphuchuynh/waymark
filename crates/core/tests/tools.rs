@@ -556,3 +556,326 @@ fn search_lines_show_due_and_reminder() {
         "{out}"
     );
 }
+
+/// A Personal notebook "Home" holding one note, and that note's id.
+fn personal(v: &mut Vault) -> (String, String) {
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let id = v.create_note(Some(&home)).unwrap().id;
+    v.set_title(&id, "diary").unwrap();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "secret".into(),
+        }],
+    )
+    .unwrap();
+    (home, id)
+}
+
+/// Every tool that takes a note id refuses `id` as unknown and leaves the note alone.
+fn assert_invisible(v: &mut Vault, id: &str) {
+    let before = v.note_with_version(id).unwrap();
+    for (tool, args) in [
+        ("read_note", json!({ "id": id })),
+        (
+            "update_note",
+            json!({ "id": id, "title": "x", "body": "x" }),
+        ),
+        ("set_status", json!({ "id": id, "status": "active" })),
+        (
+            "set_reminder",
+            json!({ "id": id, "at": "2026-12-26T18:00Z" }),
+        ),
+        ("clear_reminder", json!({ "id": id })),
+        ("set_due", json!({ "id": id, "date": "2026-12-26" })),
+    ] {
+        let e = call(v, tool, args).unwrap_err();
+        assert!(
+            matches!(&e, Error::NotFound(w) if *w == format!("note {id}")),
+            "{tool}: {e}"
+        );
+    }
+    let found = call(v, "search_notes", json!({ "query": "secret" })).unwrap();
+    assert_eq!(found, "No notes match.");
+    let after = v.note_with_version(id).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn personal_notes_are_invisible_to_agents() {
+    let (_d, mut v) = vault();
+    let (home, id) = personal(&mut v);
+    assert_invisible(&mut v, &id);
+    // Inherited by sub-notebooks.
+    let sub = v.create_notebook("sub", Some(&home)).unwrap();
+    let nested = v.create_note(Some(&sub)).unwrap().id;
+    v.apply_edit(
+        &nested,
+        &[TextChange {
+            from: 0,
+            to: 0,
+            insert: "secret".into(),
+        }],
+    )
+    .unwrap();
+    assert_invisible(&mut v, &nested);
+    // Hidden hits don't use up the limit.
+    let work = create(&mut v, "work", "secret");
+    let found = call(
+        &mut v,
+        "search_notes",
+        json!({ "query": "secret", "limit": 1 }),
+    )
+    .unwrap();
+    assert!(found.contains(&work) && !found.contains("diary"), "{found}");
+}
+
+#[test]
+fn a_note_in_an_unknown_notebook_is_hidden_from_agents() {
+    let (d, mut v) = vault();
+    let nb = v.create_notebook("Work", None).unwrap();
+    let id = create(&mut v, "stray", "secret");
+    v.update_meta(
+        &id,
+        &MetaPatch {
+            notebook_id: Some(Some(nb)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // As a sync can leave it: the note is here, its notebook isn't.
+    drop(v);
+    std::fs::remove_file(d.path().join("workspace.loro")).unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_invisible(&mut v, &id);
+    v.set_agents_see_personal(true).unwrap();
+    assert!(call(&mut v, "read_note", json!({ "id": id })).is_ok());
+}
+
+#[test]
+fn create_cannot_target_personal_notebook() {
+    let (_d, mut v) = vault();
+    let (home, diary) = personal(&mut v);
+    let args = json!({ "title": "t", "notebook": "Home" });
+    let out = call(&mut v, "create_note", args.clone()).unwrap();
+    let id = out.trim_start_matches("Created note ");
+    let nb = v.note(id).unwrap().0.notebook_id.unwrap();
+    assert_ne!(nb, home);
+    let books = v.notebooks();
+    assert!(
+        books
+            .iter()
+            .any(|b| b.id == nb && b.name == "Home" && !b.personal),
+        "{books:?}"
+    );
+    // A second create reuses the work notebook; so does a move by update_note.
+    call(&mut v, "create_note", args).unwrap();
+    call(
+        &mut v,
+        "update_note",
+        json!({ "id": id, "notebook": "home" }),
+    )
+    .unwrap();
+    assert_eq!(v.notebooks().len(), 2);
+    assert_eq!(v.note(id).unwrap().0.notebook_id, Some(nb));
+    assert_eq!(v.note(&diary).unwrap().0.notebook_id, Some(home));
+}
+
+#[test]
+fn list_notebooks_hides_personal() {
+    let (_d, mut v) = vault();
+    let (home, _) = personal(&mut v);
+    v.create_notebook("sub", Some(&home)).unwrap();
+    let none = call(&mut v, "list_notebooks", json!({})).unwrap();
+    assert_eq!(none, "No notebooks.");
+    v.create_notebook("Work", None).unwrap();
+    let some = call(&mut v, "list_notebooks", json!({})).unwrap();
+    assert_eq!(some, "Work");
+}
+
+#[test]
+fn setting_on_shows_personal() {
+    let (_d, mut v) = vault();
+    let (home, id) = personal(&mut v);
+    v.set_agents_see_personal(true).unwrap();
+    let found = call(&mut v, "search_notes", json!({ "query": "secret" })).unwrap();
+    assert!(found.contains(&id), "{found}");
+    assert!(call(&mut v, "read_note", json!({ "id": id })).is_ok());
+    call(
+        &mut v,
+        "set_status",
+        json!({ "id": id, "status": "active" }),
+    )
+    .unwrap();
+    let books = call(&mut v, "list_notebooks", json!({})).unwrap();
+    assert_eq!(books, "Home");
+    let out = call(
+        &mut v,
+        "create_note",
+        json!({ "title": "t", "notebook": "Home" }),
+    )
+    .unwrap();
+    let new = out.trim_start_matches("Created note ");
+    assert_eq!(v.note(new).unwrap().0.notebook_id, Some(home));
+}
+
+/// The root notebooks named "Personal" that carry the flag.
+fn personal_roots(v: &Vault) -> Vec<Notebook> {
+    v.notebooks()
+        .into_iter()
+        .filter(|b| b.name == "Personal" && b.personal)
+        .collect()
+}
+
+#[test]
+fn a_personal_note_restored_without_its_notebook_lands_in_personal() {
+    let (d, mut v) = vault();
+    // A work notebook of the same name is not the Personal one.
+    let work = v.create_notebook("Personal", None).unwrap();
+    let (home, id) = personal(&mut v);
+    // In the Trash before its notebook is deleted, not by it.
+    let (other_home, earlier) = personal(&mut v);
+    v.trash_note(&earlier).unwrap();
+    v.delete_notebook(&home).unwrap();
+    v.delete_notebook(&other_home).unwrap();
+    assert_invisible(&mut v, &id);
+    assert_invisible(&mut v, &earlier);
+
+    let nb = v.restore_note(&id).unwrap().notebook_id.unwrap();
+    assert_ne!(nb, work);
+    assert_eq!(personal_roots(&v).len(), 1);
+    assert_eq!(personal_roots(&v)[0].id, nb);
+    // The second one reuses it.
+    assert_eq!(v.restore_note(&earlier).unwrap().notebook_id, Some(nb));
+    assert_eq!(personal_roots(&v).len(), 1);
+    assert_invisible(&mut v, &id);
+    assert_invisible(&mut v, &earlier);
+    let out = tempfile::tempdir().unwrap();
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 0);
+    drop(v);
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_invisible(&mut v, &id);
+}
+
+#[test]
+fn a_note_trashed_while_work_is_marked_when_its_notebook_is_deleted_as_personal() {
+    let (_d, mut v) = vault();
+    let nb = v.create_notebook("Home", None).unwrap();
+    let id = v.create_note(Some(&nb)).unwrap().id;
+    v.trash_note(&id).unwrap();
+    v.set_notebook_personal(&nb, true).unwrap();
+    v.delete_notebook(&nb).unwrap();
+    let restored = v.restore_note(&id).unwrap().notebook_id.unwrap();
+    assert_eq!(personal_roots(&v)[0].id, restored);
+}
+
+#[test]
+fn a_trashed_personal_note_stays_hidden_after_its_notebook_turns_work() {
+    let (_d, mut v) = vault();
+    let (home, id) = personal(&mut v);
+    v.trash_note(&id).unwrap();
+    v.set_notebook_personal(&home, false).unwrap();
+    assert_invisible(&mut v, &id);
+    // Restored into a notebook the user made work: visible again, and the mark is gone.
+    assert_eq!(v.restore_note(&id).unwrap().notebook_id, Some(home));
+    assert!(call(&mut v, "read_note", json!({ "id": id })).is_ok());
+}
+
+#[test]
+fn list_tags_hides_tags_used_only_on_personal_notes() {
+    let (_d, mut v) = vault();
+    let (_, diary) = personal(&mut v);
+    let work = create(&mut v, "work", "");
+    let tag = |v: &mut Vault, id: &str, tags: &[&str]| {
+        v.update_meta(
+            id,
+            &MetaPatch {
+                tags: Some(tags.iter().map(|t| t.to_string()).collect()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    tag(&mut v, &diary, &["therapy", "shared"]);
+    tag(&mut v, &work, &["shared", "ops"]);
+    let listed = |v: &mut Vault| {
+        let out = call(v, "list_tags", json!({})).unwrap();
+        let mut t: Vec<_> = out.split_whitespace().map(String::from).collect();
+        t.sort();
+        t
+    };
+    assert_eq!(listed(&mut v), ["#ops", "#shared"]);
+    v.trash_note(&diary).unwrap();
+    assert_eq!(listed(&mut v), ["#ops", "#shared"]);
+    v.set_agents_see_personal(true).unwrap();
+    assert_eq!(listed(&mut v), ["#ops", "#shared", "#therapy"]);
+}
+
+#[test]
+fn list_tags_hides_tags_of_a_note_in_an_unknown_notebook() {
+    let (d, mut v) = vault();
+    let nb = v.create_notebook("Work", None).unwrap();
+    let id = v.create_note(Some(&nb)).unwrap().id;
+    v.update_meta(
+        &id,
+        &MetaPatch {
+            tags: Some(vec!["stray".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(v);
+    // The workspace is lost, then learns the tag again without the notebook.
+    std::fs::remove_file(d.path().join("workspace.loro")).unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let other = v.create_note(None).unwrap().id;
+    for tags in [vec!["stray".to_string()], vec![]] {
+        v.update_meta(
+            &other,
+            &MetaPatch {
+                tags: Some(tags),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(call(&mut v, "list_tags", json!({})).unwrap(), "");
+}
+
+#[test]
+fn locked_hidden_even_with_personal_on() {
+    let (_d, mut v) = vault();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    v.set_agents_see_personal(true).unwrap();
+    let id = create(&mut v, "diary", "secret");
+    let hush = MetaPatch {
+        tags: Some(vec!["hush".into()]),
+        ..Default::default()
+    };
+    v.update_meta(&id, &hush).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_invisible(&mut v, &id);
+    let found = call(&mut v, "search_notes", json!({ "query": "diary" })).unwrap();
+    assert_eq!(found, "No notes match.");
+    assert!(
+        !call(&mut v, "list_tags", json!({}))
+            .unwrap()
+            .contains("hush")
+    );
+    // Without the key: still unknown, and its metadata stays as it was.
+    v.lock_now().unwrap();
+    for (tool, args) in [
+        ("read_note", json!({ "id": id })),
+        ("update_note", json!({ "id": id, "title": "x" })),
+        ("set_status", json!({ "id": id, "status": "active" })),
+    ] {
+        let e = call(&mut v, tool, args).unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{tool}: {e}");
+    }
+    let listed = v.list_notes(&NoteFilter::default()).unwrap();
+    assert_eq!(listed[0].meta.title, "diary");
+    assert_eq!(listed[0].meta.status, None);
+}

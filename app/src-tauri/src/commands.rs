@@ -3,15 +3,26 @@ use std::sync::Mutex;
 
 use tauri::State;
 use waymark_core::{
-    MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, Repeat, TagDef, TextChange, Vault,
+    Error, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, Repeat, TagDef,
+    TextChange, Vault,
 };
+
+use crate::Rt;
 
 pub type VaultState = std::sync::Arc<Mutex<Vault>>;
 type Res<T> = Result<T, String>;
 
 fn with<T>(v: &State<VaultState>, f: impl FnOnce(&mut Vault) -> waymark_core::Result<T>) -> Res<T> {
     let mut vault = v.lock().map_err(|_| "vault lock poisoned".to_string())?;
-    f(&mut vault).map_err(|e| e.to_string())
+    f(&mut vault).map_err(plain)
+}
+
+/// What the UI shows: a rule the user ran into, without the error's kind in front.
+fn plain(e: Error) -> String {
+    match e {
+        Error::Invalid(m) | Error::NoteLocked(m) => m,
+        e => e.to_string(),
+    }
 }
 
 /// This app has no Keep / Undo review yet: the user's own change to a note accepts the
@@ -36,6 +47,8 @@ pub struct NoteWithBody {
 pub struct Edited {
     meta: NoteMeta,
     version: String,
+    /// The note was locked meanwhile: the edit is kept, and joins it at the next unlock.
+    held: bool,
 }
 
 #[tauri::command(async)]
@@ -65,25 +78,41 @@ pub fn apply_edit(
 ) -> Res<Edited> {
     with(&v, |v| {
         let (meta, mut version) = v.apply_edit_at(&id, &changes, base.as_deref())?;
-        if !meta.agent {
-            return Ok(Edited { meta, version });
+        let held = meta.locked && v.locked_away().contains(&id);
+        if held || !meta.agent {
+            return Ok(Edited {
+                meta,
+                version,
+                held,
+            });
         }
         let current = version == v.note_with_version(&id)?.1;
         let meta = v.keep_agent_edits(&id)?;
         if current {
             version = v.note_with_version(&id)?.1; // the mark is meta, not text: the editor's text is still current
         }
-        Ok(Edited { meta, version })
+        Ok(Edited {
+            meta,
+            version,
+            held,
+        })
     })
 }
 
-/// Stores a pasted or dropped image, sent as the raw request body. Returns its hash.
+/// Stores a pasted or dropped image, sent as the raw request body with the note it goes into
+/// in the `note-id` header. Returns its hash.
 #[tauri::command(async)]
 pub fn add_image(v: State<VaultState>, request: tauri::ipc::Request<'_>) -> Res<String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("send the image as raw bytes".into());
     };
-    with(&v, |v| v.add_image(bytes))
+    // Required: without the note, a locked note's image would be written plain.
+    let id = request
+        .headers()
+        .get("note-id")
+        .and_then(|h| h.to_str().ok());
+    let id = id.ok_or("name the note the image goes into")?;
+    with(&v, |v| v.add_image_for(id, bytes))
 }
 
 #[tauri::command(async)]
@@ -209,4 +238,202 @@ pub fn tags(v: State<VaultState>) -> Res<Vec<TagDef>> {
 #[tauri::command(async)]
 pub fn set_tag_color(v: State<VaultState>, name: String, color: String) -> Res<()> {
     with(&v, |v| v.set_tag_color(&name, &color))
+}
+
+#[tauri::command(async)]
+pub fn set_notebook_personal(v: State<VaultState>, id: String, personal: bool) -> Res<()> {
+    with(&v, |v| v.set_notebook_personal(&id, personal))
+}
+
+#[tauri::command(async)]
+pub fn agents_see_personal(v: State<VaultState>) -> Res<bool> {
+    with(&v, |v| Ok(v.agents_see_personal()))
+}
+
+#[tauri::command(async)]
+pub fn set_agents_see_personal(v: State<VaultState>, on: bool) -> Res<()> {
+    with(&v, |v| v.set_agents_see_personal(on))
+}
+
+// Locked notes. Passwords and keys pass straight through: no copy is kept, none is logged.
+// All async: key derivation is slow, and the blocker check may use the network.
+
+#[tauri::command(async)]
+pub fn lock_status(v: State<VaultState>) -> Res<LockStatus> {
+    with(&v, |v| Ok(v.lock_status()))
+}
+
+/// `vault_recovery_key` is the sync vault's, so that it opens locked notes too. Without it,
+/// returns a new recovery key to show once.
+#[tauri::command(async)]
+pub fn set_up_lock(
+    rt: State<Rt>,
+    password: String,
+    hint: Option<String>,
+    vault_recovery_key: Option<String>,
+) -> Res<Option<String>> {
+    rt.set_up_lock(&password, hint.as_deref(), vault_recovery_key.as_deref())
+        .map_err(plain)
+}
+
+#[tauri::command(async)]
+pub fn unlock(v: State<VaultState>, password: String) -> Res<()> {
+    with(&v, |v| v.unlock(&password))
+}
+
+#[tauri::command(async)]
+pub fn unlock_recovery(v: State<VaultState>, key: String) -> Res<()> {
+    with(&v, |v| v.unlock_recovery(&key))
+}
+
+#[tauri::command(async)]
+pub fn change_lock_password(v: State<VaultState>, old: String, new: String) -> Res<()> {
+    with(&v, |v| v.change_lock_password(&old, &new))
+}
+
+/// Locked notes lock even when this returns a failure to save.
+#[tauri::command(async)]
+pub fn lock_now(rt: State<Rt>) -> Res<()> {
+    rt.lock_now().map_err(plain)
+}
+
+/// A locked note was used (playback, reading): the idle time starts again.
+#[tauri::command(async)]
+pub fn touch_unlocked(v: State<VaultState>) -> Res<()> {
+    with(&v, |v| {
+        v.touch_unlocked();
+        Ok(())
+    })
+}
+
+/// Locked notes no held key opens: shown as locked, their content dropped.
+#[tauri::command(async)]
+pub fn locked_away(v: State<VaultState>) -> Res<Vec<String>> {
+    with(&v, |v| Ok(v.locked_away()))
+}
+
+/// Through the runtime: refused while a syncing device is too old, or can't be checked.
+#[tauri::command(async)]
+pub fn lock_note(rt: State<Rt>, id: String) -> Res<NoteMeta> {
+    rt.lock_note(&id).map_err(plain)
+}
+
+#[tauri::command(async)]
+pub fn remove_lock(v: State<VaultState>, id: String) -> Res<NoteMeta> {
+    with(&v, |v| v.remove_lock(&id))
+}
+
+/// Names of other syncing devices too old for locked notes.
+#[tauri::command(async)]
+pub fn lock_blockers(rt: State<Rt>) -> Res<Vec<String>> {
+    rt.lock_blockers()
+}
+
+/// `keep` must be the older key (`lock_status().keys[0]`). Returns how many notes moved.
+#[tauri::command(async)]
+pub fn merge_lock_keys(v: State<VaultState>, keep: String, gone: String) -> Res<u32> {
+    with(&v, |v| v.merge_lock_keys(&keep, &gone))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::Manager;
+
+    #[test]
+    fn lock_commands_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        // With a data dir the builder keeps the OS keychain off.
+        let app = crate::builder(tauri::test::mock_builder(), Some(dir.path().into()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let v = || app.state::<VaultState>();
+        let rt = || app.state::<Rt>();
+
+        let nb = create_notebook(v(), "Diary".into(), None).unwrap();
+        set_notebook_personal(v(), nb.clone(), true).unwrap();
+        assert!(notebooks(v()).unwrap()[0].personal);
+        assert!(!agents_see_personal(v()).unwrap());
+        set_agents_see_personal(v(), true).unwrap();
+        assert!(agents_see_personal(v()).unwrap());
+
+        let id = create_note(v(), Some(nb)).unwrap().id;
+        assert!(!lock_status(v()).unwrap().set_up);
+        let short = set_up_lock(rt(), "short".into(), None, None);
+        assert_eq!(
+            short.unwrap_err(),
+            "Use a lock password of at least 8 characters"
+        );
+        let recovery = set_up_lock(rt(), "password1".into(), Some("pet".into()), None)
+            .unwrap()
+            .expect("a new recovery key");
+        assert!(lock_blockers(rt()).unwrap().is_empty());
+        assert!(lock_note(rt(), id.clone()).unwrap().locked);
+        assert!(locked_away(v()).unwrap().is_empty());
+        touch_unlocked(v()).unwrap();
+
+        lock_now(rt()).unwrap();
+        assert_eq!(locked_away(v()).unwrap(), std::slice::from_ref(&id));
+        assert!(note(v(), id.clone()).is_err());
+        let wrong = unlock(v(), "password2".into());
+        assert_eq!(wrong.unwrap_err(), "Wrong lock password");
+        unlock(v(), "password1".into()).unwrap();
+        change_lock_password(v(), "password1".into(), "password3".into()).unwrap();
+        lock_now(rt()).unwrap();
+        unlock_recovery(v(), recovery).unwrap();
+        lock_now(rt()).unwrap();
+        unlock(v(), "password3".into()).unwrap();
+
+        let key = lock_status(v()).unwrap().keys[0].key_id.clone();
+        assert!(merge_lock_keys(v(), key.clone(), key).is_err());
+        assert!(!remove_lock(v(), id.clone()).unwrap().locked);
+        lock_now(rt()).unwrap();
+        assert!(note(v(), id).is_ok());
+    }
+
+    #[test]
+    fn quitting_waits_for_the_webview_to_send_what_it_holds() {
+        use tauri::Listener;
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::builder(tauri::test::mock_builder(), Some(dir.path().into()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let answer = |lost: Option<&'static str>| {
+            let handle = app.handle().clone();
+            app.once("waymark://quit", move |_| {
+                crate::quit_ready(handle.state(), lost.map(String::from))
+            });
+            crate::flush_before_quit(app.handle())
+        };
+        assert_eq!(answer(None), None);
+        assert_eq!(
+            answer(Some("locked")).unwrap(),
+            "Couldn't save your last typing: locked"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quitting_reports_what_could_not_be_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::builder(tauri::test::mock_builder(), Some(dir.path().into()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let rt = app.state::<Rt>();
+        let id = create_note(app.state(), None).unwrap().id;
+        assert_eq!(crate::unsaved_before_quit(&rt), None);
+        let notes = dir.path().join("notes");
+        let mode = |m| std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let change = TextChange {
+            from: 0,
+            to: 0,
+            insert: "typed".into(),
+        };
+        apply_edit(app.state(), id, vec![change], None).unwrap();
+        let unsaved = crate::unsaved_before_quit(&rt);
+        mode(0o700).unwrap();
+        assert!(unsaved.unwrap().starts_with("Couldn't save your notes"));
+    }
 }

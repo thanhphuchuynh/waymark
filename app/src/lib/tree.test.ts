@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { NoteMeta, NoteSummary, Notebook } from '../api'
-import { groupByNotebook, outline } from './tree'
+import { groupByNotebook, outline, splitPersonal } from './tree'
 
 const note = (id: string, notebookId: string | null, updatedAt: number, pinned = false): NoteSummary => ({
   snippet: '',
@@ -25,4 +25,13 @@ test('outline lists headings but ignores code fences', () => {
     { level: 2, text: 'B', line: 3 },
     { level: 3, text: 'C', line: 7 },
   ])
+})
+
+test('splitPersonal keeps children with their top level', () => {
+  const child: Notebook = { id: 'c', name: 'Child', children: [] }
+  const books: Notebook[] = [{ id: 'w', name: 'Work', children: [] }, { id: 'p', name: 'Diary', personal: true, children: [child] }]
+  const s = splitPersonal(books)
+  expect(s.work.map((b) => b.id)).toEqual(['w'])
+  expect(s.personal).toEqual([books[1]])
+  expect(s.personal[0].children).toEqual([child])
 })

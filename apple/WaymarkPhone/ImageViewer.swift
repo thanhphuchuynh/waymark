@@ -14,6 +14,8 @@ struct ImageViewer: View {
         _model = State(initialValue: ImageViewerModel(library: browser.library, noteId: noteId, hash: hash))
     }
 
+    private var locked: Bool { !browser.openNotePreviewAllowed }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -26,7 +28,8 @@ struct ImageViewer: View {
                     Section {
                         if let lines = model.lines, !lines.isEmpty {
                             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                Text(line.text).textSelection(.enabled)
+                                // A locked note's: no selection, whose menu has Share. Copy Text stays.
+                                if locked { Text(line.text) } else { Text(line.text).textSelection(.enabled) }
                             }
                         } else {
                             Text(loaded ? "No text found" : "Reading text…").foregroundStyle(.secondary)
@@ -35,7 +38,7 @@ struct ImageViewer: View {
                         Text("Text in this image").textCase(nil)
                     }
                 }
-                Button { UIPasteboard.general.string = model.copyText } label: {
+                Button { copyToPasteboard(model.copyText, locked: locked) } label: {
                     Text("Copy Text").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)

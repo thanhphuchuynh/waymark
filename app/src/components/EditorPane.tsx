@@ -73,8 +73,10 @@ export default function EditorPane(props: {
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
+  let disposed = false
   const vimSlot = new Compartment()
   const [text, setText] = createSignal('')
+  const [locked, setLocked] = createSignal(false)
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
   const [vimOn, setVimOn] = createSignal(localStorage.getItem('waymark.vim') === '1')
   // Set only when a note loads, so a late save never overwrites what is being typed.
@@ -110,7 +112,8 @@ export default function EditorPane(props: {
   const insertImages = (v: EditorView, files: FileList | File[] | undefined, pos: number) => {
     const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
     if (!images.length) return false
-    Promise.all(images.map(async (f) => api.addImage(new Uint8Array(await f.arrayBuffer()))))
+    const id = props.noteId
+    Promise.all(images.map(async (f) => api.addImage(id, new Uint8Array(await f.arrayBuffer()))))
       .then((hashes) => {
         const insert = hashes.map((h) => `![](wm-img://${h})\n`).join('')
         const at = Math.min(pos, v.state.doc.length)
@@ -151,14 +154,18 @@ export default function EditorPane(props: {
 
   const load = async (id: string, reload = false) => {
     await saves.flush(id)
-    const n = await api.note(id)
-    if (id !== props.noteId) return
+    let n
+    // Locked meanwhile: the app swaps this pane for the placeholder.
+    // A reload's failure stays quiet: it must not replace why the typing wasn't saved.
+    try { n = await api.note(id) } catch (e) { return reload || disposed ? undefined : props.onError?.(e) }
+    if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
     let body = n.body
     saves.setVersion(id, n.version)
     const p = saves.pending(id)
     if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
+    setLocked(!!n.meta.locked)
     setText(body)
     props.onSaved(n.meta)
     props.onBody(body)
@@ -215,6 +222,7 @@ export default function EditorPane(props: {
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
   onCleanup(() => {
+    disposed = true
     flush()
     window.removeEventListener(MIRROR_EVENT, onMirror)
     window.removeEventListener(RELOAD_EVENT, onReload)
@@ -271,7 +279,7 @@ export default function EditorPane(props: {
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
         <Show when={mode() === 'preview'}>
-          <Preview source={text()} onWikilink={props.onWikilink} />
+          <Preview source={text()} locked={locked()} onWikilink={props.onWikilink} />
         </Show>
       </div>
     </div>

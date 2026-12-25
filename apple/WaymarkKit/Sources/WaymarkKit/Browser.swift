@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import Observation
+import UniformTypeIdentifiers
 
 /// One window's view of the library: what's selected, searched and open.
 @Observable @MainActor
@@ -39,6 +41,11 @@ public final class Browser {
     public var showingImport = false
     /// The reminder or due date panel, for the note it names.
     public var metaSheet: MetaSheet?
+    /// The lock's set-up or password sheet, which Lock Note, Remove Lock or a locked note asked for.
+    public var lockSheet: LockSheet?
+    /// Why Lock Note or Remove Lock failed.
+    public var lockError: String?
+    @ObservationIgnored private var afterLockSheet: (@MainActor () async throws -> Void)?
     private var searchResults: [NoteSummary] = []
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -186,9 +193,15 @@ public final class Browser {
     public func flush() async { await queue?.value }
 
     private func send(id: String, text: String) async {
-        guard let e = singleEdit(from: sent[id] ?? "", to: text) else { return }
-        let base = versions[id]
+        var from = sent[id], base = versions[id]
         do {
+            // Not read here, or dropped by a lock: the edit is against what the note holds now.
+            if from == nil {
+                let n = try await library.run { try $0.note(id: id) }
+                (from, base) = (n.body, n.version)
+            }
+            guard let e = singleEdit(from: from ?? "", to: text) else { sent[id] = text; return }
+            let base = base
             let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
             versions[id] = v
             sent[id] = text
@@ -204,6 +217,7 @@ public final class Browser {
             // Not saved: the editor still has the text, and the next save sends it again.
             library.report(error)
             stale.insert(id)
+            library.keepUnsavedError()
             return
         }
         if stale.contains(id) { Task { await self.offerReload(id) } }
@@ -215,6 +229,82 @@ public final class Browser {
             try? await Task.sleep(for: .milliseconds(400))
             if !Task.isCancelled { await library.refresh() }
         }
+    }
+
+    // MARK: Locking
+
+    private func isLocked(_ id: String) -> Bool { library.allNotes.contains { $0.meta.id == id && $0.meta.locked } }
+    private func unsaved(_ id: String) -> Bool { typed[id] != nil && typed[id] != sent[id] }
+
+    /// Locked, and no held key opens it.
+    private func isAway(_ id: String) -> Bool { library.lockedAway.contains(id) }
+
+    var holdsUnsavedLockedText: Bool { typed.keys.contains { isAway($0) && unsaved($0) } }
+
+    /// Notes no held key opens: after the saves still queued, forget their text and close
+    /// their image or recording. Typing that couldn't be saved stays.
+    func dropLockedText() {
+        enqueue {
+            for id in Set(self.sent.keys).union(self.typed.keys) where self.isAway(id) && !self.unsaved(id) {
+                (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
+            }
+            if let id = self.selectedNoteId, self.isAway(id) {
+                (self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, false, nil)
+                if !self.unsaved(id) { self.openNote = nil }
+            }
+            self.library.keepUnsavedError()
+        }
+    }
+
+    /// Quick Look, Open in Preview, drag-out and Share write or hand over plain copies: only
+    /// for an open note that isn't locked.
+    public var openNotePreviewAllowed: Bool {
+        guard let note = openNote else { return false }
+        return previewAllowed(note.meta) && !isLocked(note.meta.id)
+    }
+
+    /// Note › Lock Note. The first time it sets the lock up, and with the keys away it asks for
+    /// the password (`lockSheet`); the note locks once that sheet is done.
+    public func lockSelectedNote() async {
+        guard let id = selectedNoteId else { return }
+        let lock = library.lock
+        await withKeys(lock.setUp && lock.unlocked, setUp: true) { try await self.library.lockNote(id) }
+    }
+
+    /// Note › Remove Lock: asks for the password first if the keys are away.
+    public func removeLockFromSelectedNote() async {
+        guard let id = selectedNoteId else { return }
+        await withKeys(library.lock.setUp && !isAway(id), setUp: false) { try await self.library.removeLock(id) }
+    }
+
+    /// The set-up or password sheet closed; `done`: it worked. Runs what was waiting for it.
+    public func lockSheetDone(_ done: Bool) async {
+        let action = afterLockSheet
+        (lockSheet, afterLockSheet) = (nil, nil)
+        if done, let action { await lockAction(action) }
+    }
+
+    /// `ready`: the keys it needs are held. Else the set-up (`setUp`, the first time) or password sheet first.
+    private func withKeys(_ ready: Bool, setUp: Bool, _ action: @escaping @MainActor () async throws -> Void) async {
+        if ready { await lockAction(action); return }
+        guard library.lock.setUp || setUp else { return }
+        afterLockSheet = action
+        lockSheet = library.lock.setUp ? .unlock : .setUp
+    }
+
+    private func lockAction(_ action: @MainActor () async throws -> Void) async {
+        lockError = nil
+        do { try await action() } catch { lockError = describe(error) }
+    }
+
+    /// Keys for notes `ids` are back: typing a lock held up is saved, and the selected one opens again.
+    func keysBack(_ ids: Set<String>) async {
+        enqueue {
+            for (id, text) in self.typed where ids.contains(id) && self.unsaved(id) {
+                await self.send(id: id, text: text)
+            }
+        }
+        if let id = selectedNoteId, ids.contains(id), openNote == nil { await selectNote(id) }
     }
 
     // MARK: Changes from elsewhere (agents, sync, other windows)
@@ -293,8 +383,19 @@ public final class Browser {
 
     /// Stores an image (encrypted, like notes) and returns the Markdown that shows it.
     public func addImage(_ data: Data) async throws -> String {
+        // Before it is stored: a refused file would stay behind, in a locked note sealed into it.
+        let type = CGImageSourceCreateWithData(data as CFData, nil).flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+        guard let type, [UTType.png, .jpeg, .gif, .webP].contains(type) else {
+            throw WaymarkError.Invalid(message: "only PNG, JPEG, GIF and WebP images can be added")
+        }
         let note = selectedNoteId
-        let hash = try await library.run { try $0.addImage(bytes: data) }
+        let hash: String
+        if let note {
+            // For the note: a locked one's file may only be written sealed.
+            hash = try await library.run { try $0.addMediaFor(noteId: note, bytes: data).hash }
+        } else {
+            hash = try await library.run { try $0.addImage(bytes: data) }
+        }
         library.imageCache.setObject(data as NSData, forKey: hash as NSString)
         if let note { await library.mediaText.enqueue(noteId: note, hash: hash, kind: .image) }
         return "![](wm-img://\(hash))"
@@ -345,6 +446,11 @@ public final class Browser {
         await selectNote(nil)
     }
     public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+}
+
+public enum LockSheet: String, Identifiable, Sendable {
+    case setUp, unlock
+    public var id: String { rawValue }
 }
 
 public enum MetaSheet: Hashable, Identifiable, Sendable {

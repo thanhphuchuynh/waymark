@@ -290,3 +290,68 @@ fn gc_keeps_referenced_audio() {
     );
     assert!(v.media(&kept).is_ok() && v.media(&orphan).is_err());
 }
+
+fn locked_vault() -> (tempfile::TempDir, Vault) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    (dir, v)
+}
+
+#[test]
+fn locked_media_kept_while_listed_and_collected_after_grace() {
+    let (dir, mut v) = locked_vault();
+    let id = v.create_note(None).unwrap().id;
+    v.lock_note(&id).unwrap();
+    let hash = v.add_media_for(&id, &png(1)).unwrap().0;
+    v.apply_edit(&id, &ins(&format!("![](wm-img://{hash})")))
+        .unwrap();
+    v.flush().unwrap();
+    let media = dir.path().join("media");
+    let now = now_ms();
+    // Listed: kept however old, with no key needed.
+    v.lock_now().unwrap();
+    assert!(v.collect_locked_media(now + 31 * DAY).unwrap().is_empty());
+    assert_eq!(names(&media).len(), 1);
+    v.unlock("open sesame").unwrap();
+    let len = v.note(&id).unwrap().1.encode_utf16().count();
+    v.apply_edit(
+        &id,
+        &[TextChange {
+            from: 0,
+            to: len,
+            insert: String::new(),
+        }],
+    )
+    .unwrap();
+    v.flush().unwrap();
+    // The grace period counts from when it was last seen listed.
+    assert!(v.collect_locked_media(now + 32 * DAY).unwrap().is_empty());
+    let gone = v.collect_locked_media(now + 62 * DAY).unwrap();
+    assert_eq!(gone.len(), 1);
+    assert!(names(&media).is_empty());
+}
+
+#[test]
+fn a_locked_notes_still_plain_image_is_not_collected() {
+    let (dir, mut v) = locked_vault();
+    let hash = v.add_image(&png(2)).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins(&format!("![](wm-img://{hash})")))
+        .unwrap();
+    v.flush().unwrap();
+    let note = dir.path().join(format!("notes/{id}.loro"));
+    let plain = std::fs::read(&note).unwrap();
+    v.lock_note(&id).unwrap();
+    v.add_image(&png(2)).unwrap(); // the plain file is here, as on a device that didn't lock
+    // As on such a device before the sealed note arrives: only the plain note.
+    std::fs::write(&note, plain).unwrap();
+    std::fs::remove_file(dir.path().join(format!("notes/{id}.locked"))).unwrap();
+    std::fs::remove_dir_all(dir.path().join("media")).unwrap();
+    v.lock_now().unwrap();
+    assert!(v.collect_images(now_ms() + 31 * DAY).unwrap().is_empty());
+    // And with the plain note gone too, while a listed file's sealed copy isn't here.
+    std::fs::remove_file(&note).unwrap();
+    assert!(v.collect_images(now_ms() + 62 * DAY).unwrap().is_empty());
+    assert!(v.image(&hash).is_ok());
+}

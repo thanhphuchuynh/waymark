@@ -121,6 +121,7 @@ struct NoteRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 if note.meta.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
+                if note.meta.locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Locked") }
                 Text(note.meta.title.isEmpty ? "Untitled" : note.meta.title).font(.headline).lineLimit(1)
             }
             if let found = note.foundIn {

@@ -211,6 +211,7 @@ fn edit_written_but_not_indexed_is_reindexed() {
         "",
         "",
         None,
+        None,
     )
     .unwrap();
     ix.mark_dirty(&meta.id).unwrap();
@@ -383,6 +384,8 @@ fn complete_note_is_one_save_with_given_fields() {
             source: Some("applenotes:A1".into()),
             due: None,
             reminder: None,
+            personal_trash: false,
+            locked: false,
         }
     );
     assert_eq!(v.list_notes(&NoteFilter::default()).unwrap()[0].meta, m);
@@ -961,4 +964,105 @@ fn upcoming_reminders_soonest_first_with_caps() {
         .collect();
     assert_eq!(keys, [all[2].2.clone(), all[3].2.clone(), keys[2].clone()]);
     assert!(keys[2].ends_with("/2027-01-07T18:00"));
+}
+
+fn book<'a>(books: &'a [Notebook], id: &str) -> Option<&'a Notebook> {
+    books
+        .iter()
+        .find_map(|b| (b.id == id).then_some(b).or_else(|| book(&b.children, id)))
+}
+
+fn personal(v: &Vault, id: &str) -> bool {
+    book(&v.notebooks(), id).expect("notebook").personal
+}
+
+#[test]
+fn personal_flag_is_inherited() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    let work = v.create_notebook("Work", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let kid = v.create_notebook("Kid", Some(&home)).unwrap();
+    assert!(personal(&v, &home));
+    assert!(personal(&v, &kid));
+    assert!(!personal(&v, &work));
+    v.set_notebook_personal(&home, false).unwrap();
+    assert!(!personal(&v, &home));
+    assert!(!personal(&v, &kid));
+}
+
+#[test]
+fn set_personal_moves_to_top_level() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let work = v.create_notebook("Work", None).unwrap();
+    let diary = v.create_notebook("Diary", Some(&work)).unwrap();
+    v.set_notebook_personal(&diary, true).unwrap();
+    assert!(v.notebooks().iter().any(|b| b.id == diary && b.personal));
+    assert!(book(&v.notebooks(), &work).unwrap().children.is_empty());
+    // already top-level: setting again is fine
+    v.set_notebook_personal(&diary, true).unwrap();
+    assert!(personal(&v, &diary));
+}
+
+#[test]
+fn moving_under_work_parent_clears_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let work = v.create_notebook("Work", None).unwrap();
+    let diary = v.create_notebook("Diary", None).unwrap();
+    v.set_notebook_personal(&diary, true).unwrap();
+    v.move_notebook(&diary, Some(&work)).unwrap();
+    assert!(!personal(&v, &diary));
+    v.move_notebook(&diary, None).unwrap();
+    assert!(!personal(&v, &diary), "the old flag does not come back");
+}
+
+#[test]
+fn same_name_merge_keeps_sections_apart() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let work = v.create_notebook("Home", None).unwrap();
+    let mine = v.create_notebook("home", None).unwrap();
+    v.set_notebook_personal(&mine, true).unwrap();
+    assert_eq!(v.merge_same_name_notebooks().unwrap(), 0);
+    assert!(!personal(&v, &work));
+    assert!(personal(&v, &mine));
+    // two Personal ones still merge, even with a work one sorted between them
+    let again = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&again, true).unwrap();
+    assert_eq!(v.merge_same_name_notebooks().unwrap(), 1);
+    assert_eq!(v.notebooks().len(), 2);
+}
+
+#[test]
+fn agents_setting_defaults_off_and_round_trips() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        let mut v = Vault::open(d.path()).unwrap();
+        assert!(!v.agents_see_personal());
+        v.set_agents_see_personal(true).unwrap();
+    }
+    let mut v = Vault::open(d.path()).unwrap();
+    assert!(v.agents_see_personal());
+    v.set_agents_see_personal(false).unwrap();
+    assert!(!v.agents_see_personal());
+}
+
+#[test]
+fn moving_to_top_level_keeps_personal() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = WorkspaceDoc::new();
+    let home = w.create_notebook("Home", None).unwrap();
+    w.set_personal(&home, true).unwrap();
+    let kid = w.create_notebook("Kid", Some(&home)).unwrap();
+    w.move_notebook(&kid, None).unwrap();
+    assert!(w.is_personal(&kid));
+    let mut v = Vault::open(d.path()).unwrap();
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let kid = v.create_notebook("Kid", Some(&home)).unwrap();
+    v.move_notebook(&kid, None).unwrap();
+    assert!(personal(&v, &kid));
 }

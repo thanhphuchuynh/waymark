@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use waymark_core::import::{self, apple_notes};
 use waymark_core::{MetaPatch, Status, TextChange, Vault};
 use waymark_runtime::{OpenError, Options, Runtime, Source};
+use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!("waymark_core_ffi");
 
@@ -31,6 +32,9 @@ pub enum WaymarkError {
     /// macOS (or file permissions) refused a read: Full Disk Access is needed.
     #[error("{message}")]
     PermissionDenied { message: String },
+    /// A locked note, or a lock action, while its lock key isn't held.
+    #[error("{message}")]
+    NoteLocked { message: String },
 }
 
 impl From<waymark_core::Error> for WaymarkError {
@@ -40,6 +44,7 @@ impl From<waymark_core::Error> for WaymarkError {
             E::NotFound(m) => WaymarkError::NotFound { message: m },
             E::Invalid(m) => WaymarkError::Invalid { message: m },
             E::Locked(_) => WaymarkError::VaultInUse,
+            E::NoteLocked(m) => WaymarkError::NoteLocked { message: m },
             E::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 WaymarkError::PermissionDenied {
                     message: e.to_string(),
@@ -286,6 +291,9 @@ pub struct NoteMeta {
     pub due: Option<String>,
     #[uniffi(default = None)]
     pub reminder: Option<Reminder>,
+    /// The body is sealed with a lock key: readable only while unlocked.
+    #[uniffi(default = false)]
+    pub locked: bool,
 }
 
 impl From<waymark_core::NoteMeta> for NoteMeta {
@@ -304,6 +312,7 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
             source: m.source,
             due: m.due,
             reminder: m.reminder.map(Into::into),
+            locked: m.locked,
         }
     }
 }
@@ -470,6 +479,9 @@ pub struct Notebook {
     pub id: String,
     pub name: String,
     pub children: Vec<Notebook>,
+    /// In the Personal space: set on this notebook or inherited from one above it.
+    #[uniffi(default = false)]
+    pub personal: bool,
 }
 
 impl From<waymark_core::Notebook> for Notebook {
@@ -478,6 +490,7 @@ impl From<waymark_core::Notebook> for Notebook {
             id: b.id,
             name: b.name,
             children: b.children.into_iter().map(Into::into).collect(),
+            personal: b.personal,
         }
     }
 }
@@ -582,6 +595,9 @@ pub struct DeviceInfo {
     pub name: String,
     pub last_seen: i64,
     pub this_device: bool,
+    /// The app version of its last round; `None` for one too old to say (or unreadable).
+    #[uniffi(default = None)]
+    pub version: Option<String>,
 }
 
 impl From<waymark_core::DeviceInfo> for DeviceInfo {
@@ -591,8 +607,26 @@ impl From<waymark_core::DeviceInfo> for DeviceInfo {
             name: d.name,
             last_seen: d.last_seen,
             this_device: d.this_device,
+            version: d.version,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LockStatus {
+    pub set_up: bool,
+    pub unlocked: bool,
+    /// Oldest first; a merged-away key still in use comes last.
+    pub keys: Vec<LockKeyInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LockKeyInfo {
+    pub key_id: String,
+    pub hint: Option<String>,
+    pub unlocked: bool,
+    /// Notes locked with this key.
+    pub notes: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -876,6 +910,116 @@ impl Session {
         Ok(self.v().set_due(&id, due.as_deref(), remind)?.into())
     }
 
+    // Personal notebooks
+    pub fn set_notebook_personal(&self, id: String, personal: bool) -> Res<()> {
+        Ok(self.v().set_notebook_personal(&id, personal)?)
+    }
+
+    pub fn agents_see_personal(&self) -> bool {
+        self.v().agents_see_personal()
+    }
+
+    pub fn set_agents_see_personal(&self, on: bool) -> Res<()> {
+        Ok(self.v().set_agents_see_personal(on)?)
+    }
+
+    // Locked notes. Passwords and keys pass straight through: no copy is kept, none is logged.
+    /// Locked notes no held key opens (shown as locked; their content is dropped).
+    pub fn locked_away(&self) -> Vec<String> {
+        self.v().locked_away()
+    }
+
+    pub fn lock_status(&self) -> LockStatus {
+        let s = self.v().lock_status();
+        LockStatus {
+            set_up: s.set_up,
+            unlocked: s.unlocked,
+            keys: s
+                .keys
+                .into_iter()
+                .map(|k| LockKeyInfo {
+                    key_id: k.key_id,
+                    hint: k.hint,
+                    unlocked: k.unlocked,
+                    notes: k.notes,
+                })
+                .collect(),
+        }
+    }
+
+    /// `vault_recovery_key` is the sync vault's, so that it opens locked notes too. Without it,
+    /// returns a new recovery key to show once. May use the network: not on the main thread.
+    pub fn set_up_lock(
+        &self,
+        password: String,
+        hint: Option<String>,
+        vault_recovery_key: Option<String>,
+    ) -> Res<Option<String>> {
+        Ok(self
+            .rt
+            .set_up_lock(&password, hint.as_deref(), vault_recovery_key.as_deref())?)
+    }
+
+    pub fn unlock(&self, password: String) -> Res<()> {
+        Ok(self.v().unlock(&password)?)
+    }
+
+    pub fn unlock_recovery(&self, key: String) -> Res<()> {
+        Ok(self.v().unlock_recovery(&key)?)
+    }
+
+    /// Unlocks one key from its 32 bytes (the Touch ID / Face ID copy).
+    pub fn unlock_with_key(&self, key_id: String, key: Vec<u8>) -> Res<()> {
+        let key = Zeroizing::new(key);
+        let key = key
+            .as_slice()
+            .try_into()
+            .map_err(|_| WaymarkError::Invalid {
+                message: "that is not this lock's key".into(),
+            })?;
+        Ok(self.v().unlock_with_key(&key_id, key)?)
+    }
+
+    /// An unlocked key's bytes, for the Touch ID / Face ID copy.
+    pub fn lock_key_bytes(&self, key_id: String) -> Option<Vec<u8>> {
+        self.v().lock_key_bytes(&key_id).map(Vec::from)
+    }
+
+    pub fn change_lock_password(&self, old: String, new: String) -> Res<()> {
+        Ok(self.v().change_lock_password(&old, &new)?)
+    }
+
+    /// Locks locked notes now. They lock even when this throws a failure to save.
+    pub fn lock_now(&self) -> Res<()> {
+        Ok(self.rt.lock_now()?)
+    }
+
+    /// A locked note was used (playback, reading): the idle time starts again.
+    pub fn touch_unlocked(&self) {
+        self.v().touch_unlocked();
+    }
+
+    /// Refused while a syncing device is too old, or can't be checked. May use the network:
+    /// not on the main thread.
+    pub fn lock_note(&self, id: String) -> Res<NoteMeta> {
+        Ok(self.rt.lock_note(&id)?.into())
+    }
+
+    pub fn remove_lock(&self, id: String) -> Res<NoteMeta> {
+        Ok(self.v().remove_lock(&id)?.into())
+    }
+
+    /// Names of other syncing devices too old for locked notes; throws the reason if they
+    /// can't be checked. May use the network: not on the main thread.
+    pub fn lock_blockers(&self) -> Res<Vec<String>> {
+        self.rt.lock_blockers().map_err(sync_err)
+    }
+
+    /// `keep` must be the older key (`lock_status().keys[0]`). Returns how many notes moved.
+    pub fn merge_lock_keys(&self, keep: String, gone: String) -> Res<u32> {
+        Ok(self.v().merge_lock_keys(&keep, &gone)?)
+    }
+
     // Notebooks and tags
     pub fn notebooks(&self) -> Vec<Notebook> {
         self.v().notebooks().into_iter().map(Into::into).collect()
@@ -927,6 +1071,17 @@ impl Session {
         })
     }
 
+    /// `add_media` into a note: use this whenever the note is known, since a locked note's
+    /// file may only be written sealed.
+    pub fn add_media_for(&self, note_id: String, bytes: Vec<u8>) -> Res<MediaRef> {
+        let (hash, kind) = self.v().add_media_for(&note_id, &bytes)?;
+        Ok(MediaRef {
+            hash,
+            kind: kind.into(),
+        })
+    }
+
+    /// Never write what this returns for a locked note to disk.
     pub fn media(&self, hash: String) -> Res<ImageData> {
         let (bytes, mime) = self.v().media(&hash)?;
         Ok(ImageData {

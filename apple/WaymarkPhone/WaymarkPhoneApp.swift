@@ -5,6 +5,7 @@ import WaymarkKit
 struct WaymarkPhoneApp: App {
     private let driver = SyncDriver()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var unsaved: String?
     private var library: Library { driver.library }
 
     init() {
@@ -30,9 +31,15 @@ struct WaymarkPhoneApp: App {
                 case .ready: LibraryView(library: library)
                 }
             }
+            .modifier(PrivacyCover(library: library))
             .task {
                 await driver.phase(.launch).value
                 await library.reminders.summarizeMissed()   // looks at the center again, then sums up what was missed
+            }
+            .alert("Not everything was saved", isPresented: Binding(get: { unsaved != nil }, set: { if !$0 { unsaved = nil } })) {
+                Button("OK") { driver.unsavedWhenLeft = nil }
+            } message: {
+                Text(unsaved ?? "")
             }
             #if DEBUG
             .overlay(alignment: .bottomLeading) { FakeRequestsLabel(library: library) }
@@ -41,6 +48,7 @@ struct WaymarkPhoneApp: App {
         .onChange(of: scenePhase) { _, p in
             switch p {
             case .active:
+                unsaved = driver.unsavedWhenLeft
                 let foreground = driver.phase(.foreground)
                 Task {
                     await foreground.value

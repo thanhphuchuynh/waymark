@@ -8,13 +8,27 @@ import WaymarkKit
 final class SyncDriver {
     static let refreshTask = "app.waymark.ios.sync"
 
-    /// A DEBUG build given `-fakeNotifications` schedules into memory, never the real center.
+    /// A DEBUG build given `-fakeNotifications` schedules into memory, never the real center;
+    /// `-fakeBiometrics YES|NO` answers Face ID so, with the keys in memory, never a prompt.
     let library: Library = {
         #if DEBUG
-        if CommandLine.arguments.contains("-fakeNotifications") { return Library(notifications: FakeNotificationCenter(auth: .allowed)) }
-        #endif
+        let args = CommandLine.arguments
+        let notifications = args.contains("-fakeNotifications") ? FakeNotificationCenter(auth: .allowed) : nil
+        if let i = args.firstIndex(of: "-fakeBiometrics"), i + 1 < args.count {
+            return Library(notifications: notifications, biometrics: FakeBiometricGate(available: true, result: args[i + 1] == "YES"),
+                           lockKeychain: MemoryLockKeychain())
+        }
+        return Library(notifications: notifications)
+        #else
         return Library()
+        #endif
     }()
+    /// What couldn't be saved as the app left the screen, said when it's back. iOS can't be
+    /// kept from quitting, so it's kept here until the user has seen it.
+    var unsavedWhenLeft: String? {
+        get { UserDefaults.standard.string(forKey: "unsavedWhenLeft") }
+        set { UserDefaults.standard.set(newValue, forKey: "unsavedWhenLeft") }
+    }
     private var runner: SyncRunner!
     private var opening: Task<Void, Never>?
     /// The vault opened while the phone was locked: its sync key couldn't be read.
@@ -67,7 +81,16 @@ final class SyncDriver {
             }
         }
         let task = runner.phase(p)
-        if p == .background { Task { await task.value; endBackground() } }
+        if p == .background {
+            Task {
+                if library.phase == .ready {
+                    if library.lock.setUp { await library.lockNow() }
+                    if let e = await library.unsavedBeforeQuit() { unsavedWhenLeft = e }
+                }
+                await task.value
+                endBackground()
+            }
+        }
         return task
     }
 

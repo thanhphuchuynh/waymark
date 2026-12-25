@@ -24,36 +24,65 @@ public actor VaultStore {
     }
 
     /// Turns each recording left in progress (the app quit or crashed while recording, or the
-    /// add failed) into a new Inbox note, "Recovered recording <date>", holding its card.
-    /// Call once at launch, before anything records. Returns how many notes it made.
-    public func recoverRecordings() -> Int {
+    /// add failed) into a new Inbox note, "Recovered recording <date>", holding its card. One
+    /// whose note is locked goes into that note instead, and waits while its key isn't held.
+    /// Call at launch, before anything records. Returns how many notes it made.
+    public func recoverRecordings() -> Int { recover(lockedOnly: false, except: nil).made }
+
+    /// After an unlock: the recordings waiting for a locked note, except the one under way.
+    func attachLockedRecordings(except inUse: String?) -> [(noteId: String, hash: String)] {
+        recover(lockedOnly: true, except: inUse).attached
+    }
+
+    private func recover(lockedOnly: Bool, except inUse: String?) -> (made: Int, attached: [(noteId: String, hash: String)]) {
         let fm = FileManager.default
         let dir = Recorder.folder(dataDir)
         let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.creationDateKey])) ?? []
         var made = 0
-        for base in Set(files.map { $0.deletingPathExtension() }) {
+        var attached: [(noteId: String, hash: String)] = []
+        for base in Set(files.map { $0.deletingPathExtension() }) where base.lastPathComponent != inUse {
             let m4a = base.appendingPathExtension("m4a"), backup = base.appendingPathExtension("caf")
+            let sidecar = base.appendingPathExtension("note")
             let scratch = fm.temporaryDirectory.appending(path: "recovered-\(UUID().uuidString).m4a")
             defer { try? fm.removeItem(at: scratch) }
-            let parts = [m4a, backup]
             let started = [m4a, backup].compactMap { try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate }.min() ?? .now
             do {
-                guard let bytes = try recoveredAudio(m4a: m4a, backup: backup, scratch: scratch) else {
-                    parts.forEach { try? fm.removeItem(at: $0) }   // opened, not a second of sound: nothing to keep
+                // A sidecar that won't read throws: better kept than added as plain.
+                let noteId = fm.fileExists(atPath: sidecar.path) ? try String(contentsOf: sidecar, encoding: .utf8) : nil
+                let locked = try noteId.map(session.isLocked) ?? false
+                if lockedOnly && !locked { continue }
+                // Without its key this throws: the files wait, and nothing is read or written.
+                if locked, let noteId { _ = try session.note(id: noteId) }
+                guard fm.fileExists(atPath: m4a.path) || fm.fileExists(atPath: backup.path),
+                      let bytes = try recoveredAudio(m4a: m4a, backup: backup, scratch: scratch) else {
+                    Recorder.remove(base)   // no sound, or only the sidecar: nothing to keep
                     continue
                 }
-                let title = "Recovered recording " + started.formatted(date: .abbreviated, time: .shortened)
-                let hash = try session.addMedia(bytes: bytes).hash
-                let id = try session.createNote(notebookId: nil).id
-                _ = try session.setTitle(id: id, title: title)
-                _ = try session.applyEdit(id: id, edits: [TextEdit(from: 0, to: 0, insert: "![\(title)](wm-audio://\(hash))\n")], baseVersion: nil)
-                parts.forEach { try? fm.removeItem(at: $0) }
-                made += 1
+                let date = started.formatted(date: .abbreviated, time: .shortened)
+                if locked, let noteId {
+                    let hash = try session.addMediaFor(noteId: noteId, bytes: bytes).hash
+                    let note = try session.note(id: noteId)
+                    if !note.body.contains(hash) {
+                        let card = CardPosition(offset: 0, text: "").edit(in: note.body, reference: "![Recording \(date)](wm-audio://\(hash))")
+                        _ = try session.applyEdit(id: noteId, edits: [card], baseVersion: note.version)
+                    }
+                    // The files are the only other copy: they go once the card is on disk.
+                    guard session.saveNow() == nil else { continue }
+                    attached.append((noteId, hash))
+                } else {
+                    let title = "Recovered recording " + date
+                    let hash = try session.addMedia(bytes: bytes).hash
+                    let id = try session.createNote(notebookId: nil).id
+                    _ = try session.setTitle(id: id, title: title)
+                    _ = try session.applyEdit(id: id, edits: [TextEdit(from: 0, to: 0, insert: "![\(title)](wm-audio://\(hash))\n")], baseVersion: nil)
+                    made += 1
+                }
+                Recorder.remove(base)
             } catch {
-                continue   // kept for the next launch
+                continue   // kept for the next launch or unlock
             }
         }
-        return made
+        return (made, attached)
     }
 
     /// The M4A if it was finished, else the PCM copy encoded to M4A; nil only if what opened
@@ -83,4 +112,14 @@ extension VaultStore {
 
     /// Flushes unsaved text; safe to call from `applicationWillTerminate`.
     public nonisolated func shutdown() { session.shutdown() }
+}
+
+extension Session {
+    /// From the list, so it answers without the key. False for a note that is gone.
+    func isLocked(_ id: String) throws -> Bool {
+        try [false, true].contains { trashed in
+            try listNotes(filter: NoteFilter(notebookId: nil, tag: nil, status: nil, trashed: trashed))
+                .contains { $0.meta.id == id && $0.meta.locked }
+        }
+    }
 }

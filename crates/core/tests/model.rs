@@ -24,6 +24,8 @@ fn meta_serializes_camel_case() {
         source: None,
         due: None,
         reminder: None,
+        personal_trash: false,
+        locked: false,
     };
     let v = serde_json::to_value(&m).unwrap();
     assert!(v.get("notebookId").is_some() && v.get("createdAt").is_some());
