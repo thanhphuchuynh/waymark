@@ -508,37 +508,57 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
 }
 
 #if os(macOS)
-// Undo and redo in the title field: what it then shows is what's saved.
+// Undo and redo in the title field, and the typing after them: what it shows is what's saved.
+// A search field of the same window shares the field editor: its undo isn't the title's.
 @MainActor @Test func templatesAnUndoneTitleIsSavedAsShown() async throws {
     let lib = await openLibrary(); let b = Browser(library: lib)
     await b.createNote(); let id = try #require(b.selectedNoteId)
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 50), styleMask: [.titled], backing: .buffered, defer: true)
-    let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 50))
-    field.isFieldEditor = true
-    field.allowsUndo = true
-    window.contentView = field
-    field.insertText("Typed", replacementRange: field.selectedRange())
-    let undo = try #require(field.undoManager)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 80), styleMask: [.titled], backing: .buffered, defer: true)
+    let title = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+    title.placeholderString = titlePlaceholder
+    let search = NSSearchField(frame: NSRect(x: 0, y: 40, width: 200, height: 30))
+    let content = NSView()
+    content.addSubview(title); content.addSubview(search)
+    window.contentView = content
+
+    func type(_ words: String, into field: NSTextField) throws -> NSTextView {
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.allowsUndo = true
+        editor.insertText(words, replacementRange: editor.selectedRange())
+        editor.breakUndoCoalescing()
+        return editor
+    }
+    let editor = try type("Typed", into: title)
+    let undo = try #require(editor.undoManager)
     nonisolated(unsafe) var heard: [Notification] = []
-    let watch = [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map { name in
-        NotificationCenter.default.addObserver(forName: name, object: undo, queue: nil) { heard.append($0) }
+    let watch = [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map {
+        NotificationCenter.default.addObserver(forName: $0, object: undo, queue: nil) { heard.append($0) }
     }
     defer { watch.forEach(NotificationCenter.default.removeObserver) }
     for (step, shown) in [({ undo.undo() }, ""), ({ undo.redo() }, "Typed")] {
         heard = []
         step()
         let n = try #require(heard.last)
-        let title = try #require(titleAfterUndo(n, in: field))
-        #expect(title == shown)
-        b.queueTitle(title, for: id)
+        let text = try #require(titleFieldText(after: n, in: editor, undone: false))
+        #expect(text == shown)
+        b.queueTitle(text, for: id)
         await b.flush(); await lib.refresh()
         #expect(try meta(lib, id).title == shown)
     }
-    // Another view's undo, and a view that isn't a field editor: not the title's.
-    let n = try #require(heard.last)
-    #expect(titleAfterUndo(Notification(name: n.name, object: UndoManager()), in: field) == nil)
-    field.isFieldEditor = false
-    #expect(titleAfterUndo(n, in: field) == nil)
+    let undid = try #require(heard.last)
+    #expect(titleFieldText(after: Notification(name: undid.name, object: UndoManager()), in: editor, undone: false) == nil)
+    // Typing is the binding's to save, except after an undo, when it may not notice.
+    let typed = Notification(name: NSText.didChangeNotification, object: editor)
+    #expect(titleFieldText(after: typed, in: editor, undone: false) == nil)
+    #expect(titleFieldText(after: typed, in: editor, undone: true) == "Typed")
+    #expect(titleFieldText(after: Notification(name: typed.name, object: NSTextView()), in: editor, undone: true) == nil)
+
+    let other = try type("find me", into: search)
+    for name in [undid.name, typed.name] {
+        let n = Notification(name: name, object: name == typed.name ? other : other.undoManager)
+        #expect(titleFieldText(after: n, in: other, undone: true) == nil)
+    }
 }
 #endif
 

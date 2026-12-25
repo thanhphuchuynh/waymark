@@ -145,10 +145,12 @@ struct TitleField: View {
     /// What an undo or redo left in the field. AppKit tells the binding nothing, and assigning
     /// it then would throw the redo away: saved at once, the binding put right on leaving.
     @State private var undone: String?
+    /// `focused` stays true in a window that isn't key, whose keyboard another window has.
+    @Environment(\.controlActiveState) private var window
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Untitled", text: $title, axis: .vertical)
+        TextField(titlePlaceholder, text: $title, axis: .vertical)
             .font(.system(size: 26, weight: .bold))
             .textFieldStyle(.plain)
             .focused($focused)
@@ -160,8 +162,10 @@ struct TitleField: View {
                 DispatchQueue.main.async { focused = true }
             }
             .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange)
-                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange))) { done in
-                guard focused, let shown = titleAfterUndo(done, in: NSApp.keyWindow?.firstResponder) else { return }
+                .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange),
+                       NotificationCenter.default.publisher(for: NSText.didChangeNotification))) { change in
+                // The same words typed again after an undo are no change to the binding.
+                guard window == .key, let shown = titleFieldText(after: change, in: NSApp.keyWindow?.firstResponder, undone: undone != nil) else { return }
                 undone = shown
                 browser.queueTitle(shown, for: note.meta.id)
             }

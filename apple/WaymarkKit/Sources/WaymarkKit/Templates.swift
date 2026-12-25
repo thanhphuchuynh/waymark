@@ -155,10 +155,18 @@ extension SidebarItem {
 }
 
 #if os(macOS)
-/// What a title field shows after its own undo or redo, which AppKit doesn't report as
-/// typing. Nil: the undo was another view's.
-@MainActor public func titleAfterUndo(_ done: Notification, in responder: NSResponder?) -> String? {
-    guard let editor = responder as? NSTextView, editor.isFieldEditor, editor.undoManager === done.object as? UndoManager else { return nil }
-    return editor.string.replacingOccurrences(of: "\n", with: " ")
+/// The title field's placeholder, which also tells its editor from another field's.
+public let titlePlaceholder = "Untitled"
+
+/// The text to save when the title's own editor changed in a way its binding doesn't hear of:
+/// an undo or redo, and (`undone`) the typing after one. `responder`: what has the keyboard in
+/// the title's window. Nil: another view's, as a search or find field sharing that editor.
+@MainActor public func titleFieldText(after change: Notification, in responder: NSResponder?, undone: Bool) -> String? {
+    guard let editor = responder as? NSTextView, editor.isFieldEditor,
+          (editor.delegate as? NSTextField)?.placeholderString == titlePlaceholder else { return nil }
+    let ours = change.name == NSText.didChangeNotification
+        ? undone && change.object as? NSTextView === editor
+        : change.object as? UndoManager === editor.undoManager
+    return ours ? editor.string.replacingOccurrences(of: "\n", with: " ") : nil
 }
 #endif
