@@ -4,6 +4,7 @@ use std::path::Path;
 use jiff::ToSpan;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 
+use crate::links;
 use crate::query::Query;
 use crate::reminder::date_in;
 use crate::{
@@ -17,7 +18,7 @@ pub struct Index {
 }
 
 /// `user_version` of `SCHEMA`; an older index is dropped, and the vault rebuilds an empty one.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notes(
@@ -26,6 +27,9 @@ CREATE TABLE IF NOT EXISTS notes(
   due TEXT, reminder_json TEXT);
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
+CREATE TABLE IF NOT EXISTS links(src TEXT NOT NULL, target TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS links_src ON links(src);
+CREATE INDEX IF NOT EXISTS links_target ON links(target);
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY);
@@ -45,6 +49,13 @@ fn snippet(body: &str) -> String {
         .take(160)
         .collect()
 }
+
+/// `CROSS JOIN` keeps the search table outside, read once: the other way round it is scanned
+/// for every note found.
+const LINKING_TO: &str = "
+SELECT n.meta_json, f.body FROM notes_fts f CROSS JOIN notes n ON n.id = f.id
+WHERE f.id IN (SELECT src FROM links WHERE target = ?1) AND f.id <> ?2 AND n.trashed = 0
+ORDER BY n.updated_at DESC, n.id DESC";
 
 /// Builds `WHERE` conditions + params shared by search and list.
 struct Where {
@@ -131,7 +142,7 @@ impl Index {
         if version < VERSION {
             // `unsent` stays: it can't be rebuilt from the notes.
             conn.execute_batch(
-                "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts;",
+                "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts; DROP TABLE IF EXISTS links;",
             )?;
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", VERSION)?;
@@ -150,7 +161,7 @@ impl Index {
 
     pub fn clear(&self) -> Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM dirty;",
+            "DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM links; DELETE FROM dirty;",
         )?;
         Ok(())
     }
@@ -167,6 +178,21 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         for table in ["notes", "note_tags", "notes_fts"] {
             tx.execute(&format!("DELETE FROM {table} WHERE id = ?"), [&meta.id])?;
+        }
+        tx.execute("DELETE FROM links WHERE src = ?", [&meta.id])?;
+        // A trashed note links to nothing.
+        if !meta.trashed {
+            let targets: HashSet<String> = links::wiki_links(body)
+                .into_iter()
+                .map(|r| links::key(&body[r.start + 2..r.end - 2]))
+                .filter(|k| !k.is_empty())
+                .collect();
+            for target in targets {
+                tx.execute(
+                    "INSERT INTO links(src, target) VALUES (?, ?)",
+                    params![meta.id, target],
+                )?;
+            }
         }
         tx.execute(
             "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json)
@@ -321,8 +347,26 @@ impl Index {
             .execute("DELETE FROM note_tags WHERE id = ?", [id])?;
         self.conn
             .execute("DELETE FROM notes_fts WHERE id = ?", [id])?;
+        self.conn.execute("DELETE FROM links WHERE src = ?", [id])?;
         self.conn.execute("DELETE FROM dirty WHERE id = ?", [id])?;
         Ok(())
+    }
+
+    /// The live notes linking to the title key `target`, but not `not` itself, each with its
+    /// body; newest first.
+    pub(crate) fn linking_to(&self, target: &str, not: &str) -> Result<Vec<(NoteMeta, String)>> {
+        let mut st = self.conn.prepare(LINKING_TO)?;
+        let rows = st.query_map([target, not], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (json, body) = row?;
+            if let Ok(meta) = serde_json::from_str(&json) {
+                out.push((meta, body));
+            }
+        }
+        Ok(out)
     }
 
     /// Ids of live notes whose reminder matches `f`.
@@ -523,5 +567,30 @@ impl Index {
             w.books(ids);
         }
         self.run(w, None, now, here)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backlinks_use_the_links_index_and_read_the_search_table_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        let mut st = index
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {LINKING_TO}"))
+            .unwrap();
+        let plan: Vec<String> = st
+            .query_map(["a", "b"], |r| r.get(3))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        // The first table listed is the outer loop.
+        assert!(plan[0].starts_with("SCAN f VIRTUAL TABLE"), "{plan:?}");
+        assert_eq!(plan.iter().filter(|p| p.contains("SCAN f")).count(), 1);
+        assert!(plan.iter().any(|p| p.contains("links_target")), "{plan:?}");
+        assert!(plan.iter().any(|p| p.starts_with("SEARCH n ")), "{plan:?}");
     }
 }

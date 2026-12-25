@@ -126,6 +126,20 @@ pub struct NewNote {
     pub commit_message: Option<String>,
 }
 
+/// A note that links to, or mentions, another one: the line, cut around `hit`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Backlink {
+    pub id: String,
+    pub title: String,
+    pub notebook_id: Option<String>,
+    pub updated_at: i64,
+    pub before: String,
+    /// The link's text, without its brackets.
+    pub hit: String,
+    pub after: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteSummary {

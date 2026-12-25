@@ -6,6 +6,7 @@ mod history;
 mod images;
 pub mod import;
 mod index;
+mod links;
 mod lock;
 mod model;
 mod note;

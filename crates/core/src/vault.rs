@@ -2,13 +2,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
-    NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
-    TagDef, TextChange, WorkspaceDoc, check_local,
+    AgentEdit, Backlink, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc,
+    NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze,
+    Store, TagDef, TextChange, WorkspaceDoc, check_local,
     crypto::{Key, keyed_hash, open, seal},
     due_bucket,
     images::{MediaKind, references, typed_references},
-    new_id,
+    links, new_id,
     note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
 };
@@ -494,6 +494,35 @@ impl Vault {
 
     pub fn has_unsaved(&self) -> bool {
         !self.dirty.is_empty() || !self.held_sealed.is_empty()
+    }
+
+    /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
+    /// a locked note's own links aren't indexed, and its title is in its record.
+    pub fn backlinks(&mut self, id: &str) -> Result<Vec<Backlink>> {
+        let meta = self.meta_of(id)?;
+        let target = links::key(&meta.title);
+        if meta.trashed || target.is_empty() {
+            return Ok(vec![]);
+        }
+        let found = self.index.linking_to(&target, id)?;
+        Ok(found
+            .into_iter()
+            .filter_map(|(source, body)| {
+                let link = links::wiki_links(&body)
+                    .into_iter()
+                    .find(|r| links::key(&body[r.start + 2..r.end - 2]) == target)?;
+                let (before, hit, after) = links::excerpt(&body, link);
+                Some(Backlink {
+                    id: source.id,
+                    title: source.title,
+                    notebook_id: source.notebook_id,
+                    updated_at: source.updated_at,
+                    before,
+                    hit: hit[2..hit.len() - 2].to_string(),
+                    after,
+                })
+            })
+            .collect())
     }
 
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.

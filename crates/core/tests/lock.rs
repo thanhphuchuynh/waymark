@@ -331,6 +331,74 @@ fn reopen(dir: &Path, v: Vault) -> Vault {
 }
 
 #[test]
+fn locking_removes_a_notes_links() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let target = v.create_note(None).unwrap().id;
+    v.set_title(&target, "Plans").unwrap();
+    let id = v.create_note(None).unwrap().id;
+    // Enough links to spread over several pages of the table and its indexes, among another
+    // note's links that stay.
+    let many = |word: &str| -> String {
+        (0..600)
+            .map(|i| format!("[[{word} ledger {i}]] "))
+            .collect()
+    };
+    let other = v.create_note(None).unwrap().id;
+    v.apply_edit(&other, &ins(&many("zebu"))).unwrap();
+    v.apply_edit(
+        &id,
+        &ins(&format!("[[Plans]] [[quokka ledger]] {}", many("quokka"))),
+    )
+    .unwrap();
+    v.flush().unwrap();
+    let linked = |v: &mut Vault| !v.backlinks(&target).unwrap().is_empty();
+    assert!(linked(&mut v));
+
+    v.lock_note(&id).unwrap();
+    assert!(!linked(&mut v), "even while unlocked");
+    let index = Store::open(dir.path()).unwrap().index_path();
+    let gone = || {
+        for ext in ["", "-wal"] {
+            if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+                assert!(!has(&bytes, b"quokka"), "index{ext}");
+            }
+        }
+    };
+    gone();
+    v.lock_now().unwrap();
+    assert!(!linked(&mut v));
+    v.unlock(PW).unwrap();
+    v.apply_edit(&id, &ins("more ")).unwrap();
+    v.flush().unwrap();
+    assert!(!linked(&mut v));
+    gone();
+    drop(v);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", index.display()));
+    }
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(!linked(&mut v));
+    gone();
+    v.unlock(PW).unwrap();
+    v.remove_lock(&id).unwrap();
+    assert!(linked(&mut v));
+}
+
+#[test]
+fn a_locked_note_shows_its_backlinks_without_the_key() {
+    let (dir, mut v, id) = locked_note();
+    let src = v.create_note(None).unwrap().id;
+    v.apply_edit(&src, &ins("see [[plans]]")).unwrap();
+    v.flush().unwrap();
+    let mut v = reopen(dir.path(), v);
+    assert!(!v.is_unlocked());
+    let found = v.backlinks(&id).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, src);
+}
+
+#[test]
 fn lock_seals_and_deletes_plain() {
     let (dir, mut v, id) = locked_note();
     let notes = dir.path().join("notes");
