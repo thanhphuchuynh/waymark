@@ -247,6 +247,175 @@ fn what_is_left_of_a_deleted_note_never_goes_out() {
         assert!(!keys.contains(&format!("note:{id}")), "{keys:?}");
     }
 }
+/// B reads that two notes, one of them locked, were deleted for good, and can't remove their
+/// files. They are in the Trash and nowhere else, and nobody writes in one: it would be gone
+/// once the file can be removed.
+#[cfg(unix)]
+#[test]
+fn a_note_deleted_for_good_elsewhere_is_in_the_trash_while_its_file_is_here() {
+    const DELETED: &str = "This note was deleted for good on all devices";
+    const BODY: &str = "zebra [[Target]] to Lisbon";
+    let mut t = two();
+    let secret = locked_note(&mut t); // "Plans"
+    t.b.unlock(PW).unwrap();
+    let [target, city, id] = ["Target", "Lisbon", "Old"].map(|title| {
+        let note = NewNote {
+            title: title.into(),
+            body: (if title == "Old" { BODY } else { "" }).into(),
+            ..Default::default()
+        };
+        t.a.create_complete_note(&note).unwrap().id
+    });
+    t.a.set_reminder(&id, "2031-05-01T09:00", "UTC", Repeat::None, None)
+        .unwrap();
+    both(&mut t);
+    assert_eq!(t.b.backlinks(&target).unwrap().len(), 1);
+    assert_eq!(t.b.unlinked_mentions(&city).unwrap().len(), 1);
+    for id in [&id, &secret] {
+        t.a.trash_note(id).unwrap();
+    }
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let notes = data(&t, 1).join("notes");
+    read_only(&notes, true);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let trash = NoteFilter {
+        trashed: true,
+        ..Default::default()
+    };
+    let refused = |r: waymark_core::Result<NoteMeta>| match r {
+        Err(Error::Invalid(m)) => assert_eq!(m, DELETED),
+        other => panic!("{other:?}"),
+    };
+    for when in ["at once", "after a restart", "with a new index"] {
+        if when != "at once" {
+            t.b = Vault::open(data(&t, 1)).unwrap();
+        }
+        if when == "with a new index" {
+            for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+                let _ = std::fs::remove_file(data(&t, 1).join(name));
+            }
+            t.b = Vault::open(data(&t, 1)).unwrap();
+        }
+        let v = &mut t.b;
+        assert_eq!(titles(v), ["Lisbon", "Target"], "{when}");
+        let mut left = v.list_notes(&trash).unwrap();
+        left.sort_by(|a, b| a.meta.title.cmp(&b.meta.title));
+        assert!(left.iter().all(|s| s.meta.trashed && s.reminder.is_none()));
+        let left: Vec<_> = left.iter().map(|s| s.meta.title.as_str()).collect();
+        match when {
+            // No key and no record: nothing here knows the locked one's title any more.
+            "with a new index" => assert_eq!(left, ["Old"]),
+            _ => assert_eq!(left, ["Old", "Plans"], "{when}"),
+        }
+        assert!(v.note(&id).unwrap().0.trashed, "{when}");
+        assert!(v.search("zebra").unwrap().is_empty(), "{when}");
+        assert!(v.upcoming_reminders(9, 9).unwrap().is_empty(), "{when}");
+        assert!(v.backlinks(&target).unwrap().is_empty(), "{when}");
+        assert!(v.unlinked_mentions(&city).unwrap().is_empty(), "{when}");
+        assert!(!v.link_mention(&id, &city).unwrap(), "{when}");
+        let out = tempfile::tempdir().unwrap();
+        assert_eq!(v.export_markdown(out.path()).unwrap().written, 2);
+
+        let mut agent = |name: &str, id: &str| {
+            let args = serde_json::json!({ "id": id, "query": "zebra", "body": "agent" });
+            tools::call(v, name, &args)
+        };
+        assert_eq!(agent("search_notes", "").unwrap(), "No notes match.");
+        let read = agent("read_note", &id).unwrap();
+        assert!(read.contains("trashed: true"), "{when}: {read}");
+        assert!(agent("update_note", &id).is_err(), "{when}");
+        assert!(agent("read_note", &secret).is_err(), "{when}");
+
+        refused(v.restore_note(&id));
+        refused(v.apply_edit(&id, &ins(0, "typed ")));
+        refused(v.apply_edit_at(&id, &ins(0, "typed "), None).map(|r| r.0));
+        refused(v.set_title(&id, "New"));
+        assert_eq!(v.note(&id).unwrap().1, BODY, "{when}");
+        let why = v.empty_trash().unwrap_err().to_string();
+        assert!(why.contains("was deleted for good, but can't be"), "{why}");
+        let round = v.sync(&t.folder, &t.key, "B").unwrap();
+        assert!(round.stuck.is_some(), "{when}");
+    }
+    read_only(&notes, false);
+    t.b.empty_trash().unwrap();
+    assert!(t.b.list_notes(&trash).unwrap().is_empty());
+    assert_eq!(all_files(&notes).len(), 2, "only what was not deleted");
+}
+
+/// The lock went with the note before this device heard of it: a plain copy is left here, and
+/// nothing else says that agents must not read it.
+#[cfg(unix)]
+#[test]
+fn an_agent_reads_nothing_of_a_note_locked_and_then_deleted_elsewhere() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let args = serde_json::json!({ "id": id });
+    assert!(tools::call(&mut t.b, "read_note", &args).is_ok());
+    t.a.lock_note(&id).unwrap();
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let notes = data(&t, 1).join("notes");
+    read_only(&notes, true);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert!(notes.join(format!("{id}.loro")).exists());
+    let read = tools::call(&mut t.b, "read_note", &args);
+    read_only(&notes, false);
+    assert!(matches!(read, Err(Error::NotFound(_))), "{read:?}");
+}
+
+/// The app ended between the news and the removal, or the file can go now: no sync needed.
+#[test]
+fn a_note_deleted_for_good_goes_at_the_next_open() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    let file = data(&t, 1).join(format!("notes/{id}.loro"));
+    let bytes = std::fs::read(&file).unwrap();
+    stick(&file);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    unstick(&file);
+    std::fs::write(&file, bytes).unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert!(!file.exists());
+    for trashed in [false, true] {
+        let filter = NoteFilter {
+            trashed,
+            ..Default::default()
+        };
+        assert!(t.b.list_notes(&filter).unwrap().is_empty());
+    }
+}
+
+/// Deleting or merging its notebook asks every note in it, those in the Trash too.
+#[test]
+fn a_notebook_goes_with_a_note_in_it_that_cannot_be_removed() {
+    let mut t = two();
+    let nb = t.a.create_notebook("Diary", None).unwrap();
+    t.a.set_notebook_personal(&nb, true).unwrap();
+    let id = t.a.create_note(Some(&nb)).unwrap().id;
+    both(&mut t);
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    stick(&data(&t, 1).join(format!("notes/{id}.loro")));
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    let other = t.b.create_notebook("diary", None).unwrap();
+    t.b.set_notebook_personal(&other, true).unwrap();
+    assert_eq!(t.b.merge_same_name_notebooks().unwrap(), 1);
+    assert_eq!(notebook_names(&t.b).len(), 1);
+    let left = if notebook_names(&t.b) == ["Diary"] {
+        nb
+    } else {
+        other
+    };
+    t.b.delete_notebook(&left).unwrap();
+    assert!(notebook_names(&t.b).is_empty());
+}
+
 #[cfg(unix)]
 fn read_only(dir: &Path, on: bool) {
     use std::os::unix::fs::PermissionsExt;

@@ -1264,7 +1264,7 @@ impl Vault {
 
     /// Deletes here what was deleted for good, here or elsewhere. Every note gets its try; for
     /// the first that can't be removed it says why.
-    fn purge_deleted(&mut self) -> Option<String> {
+    pub(crate) fn purge_deleted(&mut self) -> Option<String> {
         // Without files too: a row can be left of a note whose files went some other way.
         let rows = self.index.ids().unwrap_or_default().0;
         let rows: HashSet<String> = rows.into_iter().collect();

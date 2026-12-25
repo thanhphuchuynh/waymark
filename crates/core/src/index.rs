@@ -334,6 +334,19 @@ impl Index {
         if due > 0 { self.scrub() } else { Ok(()) }
     }
 
+    /// The note's row as `upsert` writes it for one in the Trash, without needing the note.
+    pub(crate) fn trash(&self, id: &str) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute("DELETE FROM links WHERE src = ?", [id])?;
+        tx.execute(
+            "UPDATE notes SET trashed = 1, reminder_json = NULL,
+             meta_json = json_set(meta_json, '$.trashed', json('true')) WHERE id = ?",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The title in the note's row; `None` without a row.
     pub(crate) fn title(&self, id: &str) -> Result<Option<String>> {
         Ok(self

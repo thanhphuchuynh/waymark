@@ -88,32 +88,6 @@ pub(crate) fn read_workspace(store: &Store) -> Result<WorkspaceDoc> {
     Ok(workspace)
 }
 
-/// Writes the note's index row, with the text of the images and recordings its body still references.
-// ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
-pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
-    let body = doc.body();
-    let (mut image_text, mut transcript) = (vec![], vec![]);
-    let mut hashes = references(&body).peekable();
-    if hashes.peek().is_some() {
-        let mut texts: HashMap<_, _> = doc.media_texts().into_iter().collect();
-        // `remove`: a file referenced twice is indexed once.
-        for t in hashes.filter_map(|h| texts.remove(h)) {
-            match t {
-                MediaText::Image { lines } => image_text.extend(lines.into_iter().map(|l| l.text)),
-                MediaText::Transcript { text, .. } => transcript.push(text),
-            }
-        }
-    }
-    index.upsert(
-        &doc.meta(),
-        &body,
-        &image_text.join("\n"),
-        &transcript.join("\n"),
-        doc.reminder_state().as_ref(),
-        None,
-    )
-}
-
 /// `source`'s line around `hit`.
 fn backlink(source: NoteMeta, body: &str, hit: Range<usize>) -> Backlink {
     let (before, hit, after) = links::excerpt(body, hit);
@@ -188,6 +162,7 @@ impl Vault {
         } else {
             v.reconcile_index(&ids)?;
         }
+        v.purge_deleted(); // cut short, or not possible the last time; the next round says so
         let _ = v.index.scrub_if_due(); // an earlier lock's scrub that didn't finish
         let _ = v.drop_marked_media(); // and its plain media
         Ok(v)
@@ -222,12 +197,53 @@ impl Vault {
                     if state.lacks(id, &doc) {
                         self.index.mark_unsent(id)?;
                     }
-                    index_note(&self.index, &doc)?;
+                    self.index_note(&doc)?;
                 }
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
         Ok(())
+    }
+
+    /// One deleted for good counts as in the Trash while its files can't be removed here. Only
+    /// this says so, and all metadata read here goes through it: the rows' (`index_note`,
+    /// `index_locked`) and a single note's (`meta_of`).
+    fn shown(&self, meta: NoteMeta) -> NoteMeta {
+        NoteMeta {
+            trashed: meta.trashed || self.workspace.is_purged(&meta.id),
+            ..meta
+        }
+    }
+
+    /// Writes the note's index row, with the text of the images and recordings its body still
+    /// references. Returns its metadata.
+    // ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
+    pub(crate) fn index_note(&self, doc: &NoteDoc) -> Result<NoteMeta> {
+        let meta = self.shown(doc.meta());
+        let body = doc.body();
+        let (mut image_text, mut transcript) = (vec![], vec![]);
+        let mut hashes = references(&body).peekable();
+        if hashes.peek().is_some() {
+            let mut texts: HashMap<_, _> = doc.media_texts().into_iter().collect();
+            // `remove`: a file referenced twice is indexed once.
+            for t in hashes.filter_map(|h| texts.remove(h)) {
+                match t {
+                    MediaText::Image { lines } => {
+                        image_text.extend(lines.into_iter().map(|l| l.text))
+                    }
+                    MediaText::Transcript { text, .. } => transcript.push(text),
+                }
+            }
+        }
+        self.index.upsert(
+            &meta,
+            &body,
+            &image_text.join("\n"),
+            &transcript.join("\n"),
+            doc.reminder_state().as_ref(),
+            None,
+        )?;
+        Ok(meta)
     }
 
     /// Rewrites every locked note's row from its record. A row that still held a note's text
@@ -243,7 +259,7 @@ impl Vault {
 
     /// A locked note's row: its record's metadata and no text.
     pub(crate) fn index_locked(&self, id: &str) -> Result<()> {
-        let Some(f) = self.workspace.locked_fields(id) else {
+        let (Some(f), Some(meta)) = (self.workspace.locked_fields(id), self.locked_meta(id)) else {
             return Ok(());
         };
         if self.index.row_locked(id)? != Some(true) {
@@ -254,11 +270,6 @@ impl Vault {
             self.index.remove(id)?;
             self.index.remove_search_rows(id)?;
         }
-        let meta = NoteMeta {
-            locked: true,
-            template: false, // a lock wins over the flag
-            ..f.meta(id)
-        };
         let reminder = f.reminder_state();
         self.index
             .upsert(&meta, "", "", "", reminder.as_ref(), Some("Locked"))
@@ -267,19 +278,35 @@ impl Vault {
     /// A locked note's metadata, from its record.
     pub(crate) fn locked_meta(&self, id: &str) -> Option<NoteMeta> {
         let f = self.workspace.locked_fields(id)?;
-        Some(NoteMeta {
+        Some(self.shown(NoteMeta {
             locked: true,
             template: false, // a lock wins over the flag
             ..f.meta(id)
-        })
+        }))
     }
 
     /// The note's metadata; for a locked note its record's, which needs no key.
     pub(crate) fn meta_of(&mut self, id: &str) -> Result<NoteMeta> {
         match self.locked_meta(id) {
             Some(m) => Ok(m),
-            None => Ok(self.doc(id)?.meta()),
+            None => {
+                let meta = self.doc(id)?.meta();
+                Ok(self.shown(meta))
+            }
         }
+    }
+
+    /// Nothing is written in a note deleted for good: the next round that can remove its files
+    /// would take the words.
+    fn refuse_deleted(&mut self, id: &str) -> Result<()> {
+        if !self.workspace.is_purged(id) {
+            return Ok(());
+        }
+        self.notes.remove(id); // with what was just written in it
+        self.dirty.remove(id);
+        Err(Error::Invalid(
+            "This note was deleted for good on all devices".into(),
+        ))
     }
 
     /// Where the note's metadata is edited: its record when locked, else the note.
@@ -315,7 +342,12 @@ impl Vault {
         }
         let locked = self.workspace.locked_ids();
         let on_disk: std::collections::HashSet<&String> = ids.iter().chain(&locked).collect();
-        for id in indexed.iter().filter(|id| !on_disk.contains(id)) {
+        // A locked note deleted for good has no record any more, but may still have files.
+        let left = |id: &str| self.workspace.is_purged(id) && self.store.has_note_files(id);
+        for id in indexed
+            .iter()
+            .filter(|id| !on_disk.contains(id) && !left(id))
+        {
             self.index.remove(id)?;
         }
         let indexed: std::collections::HashSet<String> = indexed.into_iter().collect();
@@ -437,6 +469,7 @@ impl Vault {
     /// Writes the note's snapshot and refreshes its index row.
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
+        self.refuse_deleted(id)?;
         let typed = self.dirty.remove(id);
         let locked = self.workspace.is_locked(id);
         // Before the file, so the app dying in between can't lose it. (A power cut can: the index
@@ -454,10 +487,9 @@ impl Vault {
             .notes
             .get(id)
             .ok_or_else(|| Error::NotFound(format!("note {id}")))?;
-        let meta = doc.meta();
         self.index.mark_dirty(id)?;
         self.store.write_note(id, &doc.snapshot())?;
-        index_note(&self.index, doc)?;
+        let meta = self.index_note(doc)?;
         // A link moved out of a locked note gets its plain copy while the key is held.
         for hash in references(&doc.body()) {
             let _ = self.unseal_for_plain(hash); // else `media` tries again
@@ -646,6 +678,7 @@ impl Vault {
 
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
     pub(crate) fn touch(&mut self, id: &str) -> Result<NoteMeta> {
+        self.refuse_deleted(id)?;
         self.dirty.insert(id.to_string());
         self.doc(id)?;
         if let Some(f) = self.workspace.locked_fields(id) {
@@ -654,10 +687,8 @@ impl Vault {
             self.index_locked(id)?;
             return Ok(self.locked_meta(id).expect("locked"));
         }
-        let doc = &self.notes[id];
         self.index.mark_dirty(id)?;
-        index_note(&self.index, doc)?;
-        Ok(doc.meta())
+        self.index_note(&self.notes[id])
     }
 
     pub(crate) fn save_workspace(&self) -> Result<()> {
@@ -1110,14 +1141,9 @@ impl Vault {
     }
 
     /// Restores from Trash; a note whose notebook is gone comes back with no notebook, or in
-    /// the Personal notebook if it was Personal. One deleted for good whose file couldn't be
-    /// removed stays: the next sync that clears it would take what was written in it since.
+    /// the Personal notebook if it was Personal. One deleted for good stays.
     pub fn restore_note(&mut self, id: &str) -> Result<NoteMeta> {
-        if self.workspace.is_purged(id) {
-            return Err(Error::Invalid(
-                "This note was deleted for good on all devices".into(),
-            ));
-        }
+        self.refuse_deleted(id)?;
         let meta = self.meta_of(id)?;
         let orphan = matches!(&meta.notebook_id, Some(nb) if !self.workspace.exists(nb));
         let home = match orphan && meta.personal_trash {
@@ -1155,17 +1181,18 @@ impl Vault {
                 w.remove_locked(&s.meta.id, None);
             }
         })?;
-        // Every note gets its try: one that can't be removed blocks no other.
-        let mut first = Ok(());
-        for s in &trash {
-            first = first.and(self.purge_for_good(&s.meta.id));
+        // These, and what is left of those deleted before.
+        match self.purge_deleted() {
+            None => Ok(trash.len()),
+            Some(why) => Err(Error::Invalid(why)),
         }
-        first.map(|()| trash.len()).map_err(Error::Invalid)
     }
 
     /// Removes what is here of a note deleted for good. The error is for the person: it names
     /// the note.
     pub(crate) fn purge_for_good(&mut self, id: &str) -> std::result::Result<(), String> {
+        // First, for what can't be removed: its row says Trash from now on (see `shown`).
+        let _ = self.index.trash(id); // else at the next open
         self.purge_local(id).map_err(|e| {
             let title = self.index.title(id).ok().flatten().unwrap_or_default();
             let title = if title.is_empty() { "Untitled" } else { &title };
@@ -1317,7 +1344,8 @@ impl Vault {
             ..Default::default()
         };
         for s in self.listed(&trash, Some(&gone))? {
-            if self.is_private(&s.meta) {
+            // One deleted for good takes no change, and counts as Personal without its notebook.
+            if self.is_private(&s.meta) && !self.workspace.is_purged(&s.meta.id) {
                 self.fields(&s.meta.id)?.set_personal_trash(true);
                 self.save_fields(&s.meta.id)?;
             }
@@ -1345,6 +1373,9 @@ impl Vault {
                     ..Default::default()
                 };
                 for s in self.listed(&f, Some(std::slice::from_ref(&gone)))? {
+                    if self.workspace.is_purged(&s.meta.id) {
+                        continue; // takes no change
+                    }
                     self.update_meta(&s.meta.id, &into)?;
                 }
             }

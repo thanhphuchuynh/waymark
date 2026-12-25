@@ -11,7 +11,7 @@ use crate::images::{references, store_media};
 use crate::note::{TEXT_KEYS, as_str};
 use crate::store::pending_gen;
 use crate::sync::landed;
-use crate::vault::{index_note, locked_aad};
+use crate::vault::locked_aad;
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
@@ -579,10 +579,8 @@ impl Vault {
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
         }
-        let doc = &self.notes[id];
-        index_note(&self.index, doc)?;
+        let meta = self.index_note(&self.notes[id])?;
         self.index.clear_dirty(id)?;
-        let meta = doc.meta();
         let _ = self.drop_marked_media(); // the note is plain: this only clears its mark
         Ok(meta)
     }
