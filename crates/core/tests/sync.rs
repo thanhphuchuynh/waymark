@@ -808,6 +808,81 @@ fn a_trashed_note_whose_personal_notebook_goes_is_personal_on_the_other_device()
     assert!(t.b.note(&id).unwrap().0.personal_trash);
 }
 
+/// The save of a received change fails once; the change has to be on disk after the next round.
+#[test]
+fn a_received_note_that_could_not_be_saved_is_read_again() {
+    for locked in [false, true] {
+        let mut t = two();
+        let id = shared_note(&mut t);
+        if locked {
+            t.a.lock_note(&id).unwrap();
+            both(&mut t);
+            t.b.unlock(PW).unwrap();
+        }
+        both(&mut t);
+        t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.apply_edit(&id, &ins(8, " phone")).unwrap();
+        t.b.flush().unwrap(); // as the round does first: else it stops there, before reading
+        let ext = if locked { "locked" } else { "loro" };
+        let blocker = data(&t, 1).join(format!("notes/{id}.{ext}.tmp"));
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(t.b.sync(&t.folder, &t.key, "B").is_err());
+        std::fs::remove_dir(&blocker).unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.b = Vault::open(data(&t, 1)).unwrap();
+        if locked {
+            t.b.unlock(PW).unwrap();
+        }
+        assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar phone", "{locked}");
+        both(&mut t);
+        assert_eq!(t.a.note(&id).unwrap().1, "mac zanzibar phone", "{locked}");
+    }
+}
+
+/// The same for a note first seen, and for the workspace.
+#[test]
+fn a_new_note_or_workspace_that_could_not_be_saved_is_read_again() {
+    let mut t = two();
+    let gone = shared_note(&mut t);
+    both(&mut t);
+    let id = imported(&mut t.a, "Lisbon");
+    t.a.create_notebook("Trips", None).unwrap();
+    t.a.trash_note(&gone).unwrap();
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    for file in ["workspace.loro.tmp", &format!("notes/{id}.loro.tmp")] {
+        let blocker = data(&t, 1).join(file);
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(t.b.sync(&t.folder, &t.key, "B").is_err(), "{file}");
+        std::fs::remove_dir(&blocker).unwrap();
+    }
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    assert_eq!(notebook_names(&t.b), ["Trips"]);
+    assert!(t.b.note(&gone).is_err(), "deleted for good");
+}
+
+/// What is typed while a round can't save stays, in memory and then on disk.
+#[test]
+fn typing_that_cannot_be_saved_stops_the_round_before_it_reads() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.apply_edit(&id, &ins(8, " phone")).unwrap();
+    let blocker = data(&t, 1).join(format!("notes/{id}.loro.tmp"));
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(t.b.sync(&t.folder, &t.key, "B").is_err());
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar phone");
+    std::fs::remove_dir(&blocker).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar phone");
+}
+
 /// The marks go with an index file that is lost or can't be read.
 #[test]
 fn a_rebuilt_index_sends_what_never_went_out_and_nothing_else() {

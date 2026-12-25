@@ -55,6 +55,14 @@ fn open_index(store: &Store) -> Result<Index> {
     }
 }
 
+/// The workspace as it was last saved.
+pub(crate) fn read_workspace(store: &Store) -> Result<WorkspaceDoc> {
+    match store.read_workspace()? {
+        Some(b) => WorkspaceDoc::from_snapshot(&b),
+        None => Ok(WorkspaceDoc::new()),
+    }
+}
+
 /// Writes the note's index row, with the text of the images and recordings its body still references.
 // ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
 pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
@@ -115,10 +123,7 @@ fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
 impl Vault {
     pub fn open(root: &Path) -> Result<Vault> {
         let store = Store::open(root)?;
-        let workspace = match store.read_workspace()? {
-            Some(b) => WorkspaceDoc::from_snapshot(&b)?,
-            None => WorkspaceDoc::new(),
-        };
+        let workspace = read_workspace(&store)?;
         let index = open_index(&store)?;
         let mut v = Vault {
             store,

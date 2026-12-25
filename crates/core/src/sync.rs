@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
 use crate::store::{pending_gen, write_atomic};
-use crate::vault::{locked_aad, pending_aad};
+use crate::vault::{locked_aad, pending_aad, read_workspace};
 use crate::{
     Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, TextChange, Vault, new_id, now_ms,
 };
@@ -825,7 +825,10 @@ impl Vault {
             if after != before {
                 // Before anything below changes the workspace: that has to go out.
                 state.received(k, &before, after);
-                self.save_workspace()?;
+                if let Err(e) = self.save_workspace() {
+                    self.workspace = read_workspace(&self.store)?; // see `save_received`
+                    return Err(e);
+                }
                 self.hold_retired(); // lock keys may have been merged elsewhere
                 // Records may have come or changed: locked rows lose their text, get new titles.
                 self.index_locked_notes()?;
@@ -887,6 +890,18 @@ impl Vault {
         Ok(())
     }
 
+    /// Saves what a round merged into the note. If that fails, the copy in memory goes too:
+    /// the round fails, and the next one reads the same file again. It would find the text
+    /// already there, and take the file as read with nothing on disk. No typing goes with it:
+    /// a round starts with a `flush` that worked, and holds the vault until it ends.
+    fn save_received(&mut self, id: &str) -> Result<()> {
+        let saved = self.save(id);
+        if saved.is_err() {
+            self.notes.remove(id);
+        }
+        saved.map(drop)
+    }
+
     fn import_plain(&mut self, k: &str, id: &str, bytes: &[u8]) -> Result<bool> {
         match self.doc(id) {
             Ok(doc) => {
@@ -909,7 +924,7 @@ impl Vault {
             }
             Err(e) => return Err(e),
         }
-        self.save(id)?;
+        self.save_received(id)?;
         Ok(true)
     }
 
@@ -927,7 +942,7 @@ impl Vault {
         if doc.doc().oplog_vv() == before {
             return Ok(false);
         }
-        self.save(id)?;
+        self.save_received(id)?;
         Ok(true)
     }
 
@@ -991,7 +1006,7 @@ impl Vault {
                 .map_err(|e| Error::Loro(e.to_string()))?;
         }
         if doc.doc().oplog_vv() != before {
-            self.save(id)?;
+            self.save_received(id)?;
         }
         Ok(())
     }
@@ -1089,7 +1104,7 @@ impl Vault {
             )));
         }
         self.notes.insert(id.to_string(), doc);
-        self.save(id)?; // the plain file first: what it merged goes only after
+        self.save_received(id)?; // the plain file first: what it merged goes only after
         self.held_sealed.remove(id);
         for (path, _) in merged {
             fs::remove_file(path)?;
