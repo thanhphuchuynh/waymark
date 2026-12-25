@@ -541,3 +541,48 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     #expect(titleAfterUndo(n, in: field) == nil)
 }
 #endif
+
+// A title that can't be saved is said once, not at every letter.
+@MainActor @Test func templatesAnUnsavableTitleIsSaidOnce() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await b.createNote(); let id = try #require(b.selectedNoteId)
+    await b.trash(); await lib.emptyTrash()
+    lib.actionError = nil
+    b.queueTitle("a", for: id); await b.flush()
+    #expect(lib.actionError == "That note is no longer here.")
+    lib.actionError = nil
+    b.queueTitle("ab", for: id); b.queueTitle("abc", for: id); await b.flush()
+    #expect(lib.actionError == nil)
+}
+
+@MainActor @Test func templatesADeletedNotebookLeavesAllNotes() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await lib.createNotebook(name: "Work", parent: nil)
+    let book = try #require(lib.notebooks.first).id
+    await b.select(.notebook(book))
+    await lib.deleteNotebook(id: book)
+    #expect(b.selection == .allNotes)
+    #expect(describe(WaymarkError.NotFound(message: "notebook 0@1")) == "That notebook is no longer here.")
+    #expect(describe(WaymarkError.Invalid(message: "unknown notebook 0@1")) == "That notebook is no longer here.")
+}
+
+@MainActor @Test func templatesNotesAreMadeOnceTheVaultIsOpen() async throws {
+    let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+    #expect(!lib.canMakeNotes)
+    await lib.open(dataDir: tempVault(), keychain: false)
+    #expect(lib.canMakeNotes)
+}
+
+@MainActor @Test func templatesSearchingAllNotebooksSpeaksOfNotes() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await b.select(.templates); await b.setQuery("zz")
+    #expect(listSubtitle(2, in: b.listed) == "2 templates")
+    #expect(b.noMatchTitle(in: "Templates") == "No templates match “zz”")
+    await b.searchEverywhere()
+    #expect(listSubtitle(2, in: b.listed) == "2 notes")
+    #expect(b.noMatchTitle(in: "Templates") == "No notes match “zz”")
+    await b.setQuery("")
+    #expect(listSubtitle(2, in: b.listed) == "2 templates")
+    await b.select(.inbox); b.searchAll = false; await b.setQuery("zz")
+    #expect(b.noMatchTitle(in: "Inbox") == "No notes in Inbox match “zz”")
+}

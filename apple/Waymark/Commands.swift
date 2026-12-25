@@ -97,6 +97,7 @@ struct WaymarkCommands: Commands {
                     Text("Title").tag(NoteSort.title)
                     Text("Due Date").tag(NoteSort.due)
                 }
+                .disabled(browser.selection == .templates)
             }
         }
         CommandGroup(replacing: .help) {

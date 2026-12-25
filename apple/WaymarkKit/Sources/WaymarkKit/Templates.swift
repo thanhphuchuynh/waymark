@@ -120,6 +120,22 @@ extension Library {
     }
 }
 
+extension Library {
+    /// The vault is open: a menu bar command before that would be dropped.
+    public var canMakeNotes: Bool { phase == .ready || phase == .firstLaunch }
+}
+
+extension Browser {
+    /// What the list shows notes of: everything, while a search looks in all notebooks.
+    public var listed: SidebarItem { searchAll && !query.isEmpty ? .allNotes : selection }
+
+    /// `name`: the selection's.
+    public func noMatchTitle(in name: String) -> String {
+        let place = searchAll ? "notes" : selection == .templates ? "templates" : "notes in \(name)"
+        return "No \(place) match “\(query)”"
+    }
+}
+
 /// Under the list's title.
 public func listSubtitle(_ count: Int, in item: SidebarItem) -> String {
     let noun = item == .templates ? "template" : "note"

@@ -16,6 +16,7 @@ struct MenuBarMenu: View {
                 openMain()
             }
         }
+        .disabled(!library.canMakeNotes)
         Divider()
         ForEach(library.recentNotes(3), id: \.meta.id) { n in
             Button(n.meta.title.isEmpty ? "Untitled" : n.meta.title) {

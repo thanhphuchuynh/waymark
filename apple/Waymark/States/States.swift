@@ -85,7 +85,7 @@ struct NoResultsView: View {
     let name: String
     let browser: Browser
     var body: some View {
-        StateMessage(symbol: "magnifyingglass", title: "No notes in \(name) match “\(browser.query)”",
+        StateMessage(symbol: "magnifyingglass", title: browser.noMatchTitle(in: name),
                      message: "Narrow with tag:rust · status:active · book:Work") {
             if !browser.searchAll && browser.selection != .allNotes {
                 Button("Search all notebooks") { Task { await browser.searchEverywhere() } }

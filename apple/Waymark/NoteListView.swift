@@ -40,7 +40,7 @@ struct NoteListView: View {
             if browser.openNote?.meta.trashed == false { Task { await browser.trash() } }
         }
         .navigationTitle(name)
-        .navigationSubtitle(listSubtitle(notes.count, in: browser.selection))
+        .navigationSubtitle(listSubtitle(notes.count, in: browser.listed))
         .searchable(text: $browser.searchText, placement: .toolbar, prompt: "Search \(name)")
         .onChange(of: browser.searchText) { _, q in Task { await browser.setQuery(q) } }
         .onChange(of: browser.selection) { _, _ in browser.searchAll = false }
@@ -57,6 +57,7 @@ struct NoteListView: View {
                     if case .status = browser.selection { Toggle("Group by Due Date", isOn: $browser.groupByDue) }
                 } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
                 .help("Sort notes")
+                .disabled(browser.selection == .templates)   // by title, and search by rank
                 if browser.selection == .trash {
                     Button { Task { await library.emptyTrash() } } label: { Label("Empty Trash", systemImage: "trash.slash") }
                         .disabled(notes.isEmpty).help("Empty Trash")

@@ -555,6 +555,8 @@ public final class Browser {
     func libraryRefreshed(justLocked: Set<String>) {
         // At once: a load can take seconds.
         links = withoutLocked(links)
+        // Deleted here, in another window or by sync: its list is no more.
+        if let book = selectedNotebook, findNotebook(book, in: library.notebooks) == nil { selection = .allNotes }
         guard let id = selectedNoteId else { return }
         if justLocked.contains(id) || isAway(id) { lockHistory() }
         if isAway(id) { links = NoteLinks() }
@@ -703,8 +705,12 @@ public final class Browser {
         enqueue {
             do {
                 let m = try await self.library.run { try $0.setTitle(id: id, title: t) }
+                self.failedSaves.remove(id)
                 if self.openNote?.meta.id == id { self.openNote?.meta = m }
-            } catch { self.library.report(error) }
+            } catch {
+                // Said once, as the text's: the field calls this at every letter.
+                if self.failedSaves.insert(id).inserted, !self.isAway(id) { self.library.report(error) }
+            }
             self.scheduleListRefresh()
         }
     }
