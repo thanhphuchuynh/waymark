@@ -35,11 +35,18 @@ test('lining up changes only spaces, dashes, colons and missing pipes', () => {
 })
 
 // What a merge makes of two devices sending the same insertions: each stands twice, side by side.
-test.each(['|---|---|\n', '|:--|--:|\n', '| --- | --- |\n'])('two devices lining up %j still have a table', (delimiter) => {
-  const text = `| Item | Who |\n${delimiter}| apples and pears | Ana |`
-  const e = tableEdit(text, 0, 0, 'lineUp')!
-  const merged = apply(text, { cursor: 0, changes: e.changes.map((c) => ({ ...c, insert: c.insert + c.insert })) })
-  expect(tableEdit(merged, 0, 0, 'deleteColumn')).not.toBeNull()
+const wide = 'apples and pears'
+test.each([
+  '|---|---|', '|----|----|', '|---|---|---|', '|:--|--:|', '|:---|---:|', '|---:|---:|', '| --- | --- |', '|:-:|:-:|',
+])('two devices lining up %s still have a table, whichever column is wide', (delimiter) => {
+  const columns = delimiter.split('|').length - 2
+  for (let w = 0; w < columns; w++) {
+    const row = (cell: (i: number) => string) => `|${Array.from({ length: columns }, (_, i) => cell(i)).join('|')}|`
+    const text = [row(() => 'a'), delimiter, row((i) => (i === w ? wide : 'b'))].join('\n')
+    const e = tableEdit(text, 0, 0, 'lineUp')!
+    const merged = apply(text, { cursor: 0, changes: e.changes.map((c) => ({ ...c, insert: c.insert + c.insert })) })
+    expect(merged.split('\n')[1], merged).toMatch(/^\|( *:?-+:? *\|)+$/)
+  }
 })
 
 test('every table of the shared block cases is found, and no other', () => {
@@ -305,5 +312,136 @@ describe('in the editor', () => {
     Vim.handleKey(cm, 'G', 'user')
     await tick()
     expect(doc(view)).toBe('| a   |\n| --- |\n| b   |\n\ntext')
+  })
+
+  const under = '|a|b|\n|-|-|\n|1|2|\n'
+  test.each<[string, string, (v: EditorView) => void]>([
+    ['Enter on the blank line under it', under + '‸', (v) => press(v, 'Enter')],
+    ['Space there', under + '‸', (v) => type(v, ' ')],
+    ['Backspace there', under + '‸', (v) => press(v, 'Backspace')],
+    ['Backspace on the second blank line', under + '\n‸', (v) => press(v, 'Backspace')],
+    ['deleting the paragraph under it', under + '\npara‸', (v) => v.dispatch({ changes: { from: under.length + 1, to: v.state.doc.length }, userEvent: 'delete.selection' })],
+    ['deleting that paragraph with its blank line', under + '\npara‸', (v) => v.dispatch({ changes: { from: under.length - 1, to: v.state.doc.length }, userEvent: 'delete.selection' })],
+  ])('a table nobody edited stays as it is: %s', async (_, marked, act) => {
+    const v = editor(marked)
+    const before = doc(v)
+    act(v)
+    expect(doc(v)).not.toBe(before)
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toContain(under.trimEnd())
+  })
+
+  test('typing on the line under a table adds a row, which counts', async () => {
+    const v = editor('|a|\n|-|\n‸\n\ntext')
+    type(v, 'longer')
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe('| a      |\n| ------ |\n| longer |\n\ntext')
+  })
+
+  test('after Enter leaves a table, undo takes back only the lining up', async () => {
+    const v = editor('|a|\n|-|\n|‸  |')
+    v.dispatch({ selection: { anchor: 10 } })
+    press(v, 'Enter')
+    await tick()
+    undo(v)
+    expect(doc(v)).toBe('|a|\n|-|\n\n')
+  })
+
+  test('typing that was undone does not line up, and can be redone', async () => {
+    const v = editor(loose)
+    type(v, 'xyz')
+    undo(v)
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe(split(loose).text)
+    redo(v)
+    expect(doc(v)).toBe(typed)
+  })
+
+  test('undoing part of what was typed still lines up', async () => {
+    const v = editor(loose)
+    type(v, 'xyz')
+    move(v, 13) // a step apart
+    type(v, 'q')
+    undo(v)
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe(lined)
+  })
+
+  test('closing the pane or switching the note stops the pending line-up', async () => {
+    for (const close of [(v: EditorView) => v.destroy(), (v: EditorView) => v.setState(state(loose.replace('‸', '') + '‸', () => true))]) {
+      const v = editor(loose)
+      type(v, 'xyz')
+      move(v, doc(v).length)
+      close(v)
+      const left = doc(v)
+      await tick()
+      expect(doc(v)).toBe(left)
+    }
+  })
+
+  test('the pending line-up follows its table when text is added above', async () => {
+    const v = editor(loose)
+    type(v, 'xyz')
+    const above = 'one\n\ntwo\n\nthree\n\nfour\n\n'
+    v.dispatch({ changes: { from: 0, insert: above }, annotations: Mirrored.of(true) })
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe(above + lined)
+  })
+
+  test('a change from elsewhere that moves the caret out is not leaving', async () => {
+    const v = editor(loose)
+    type(v, 'xyz')
+    v.dispatch({ selection: { anchor: doc(v).length }, annotations: Mirrored.of(true) })
+    await tick()
+    expect(doc(v)).toBe(typed)
+  })
+
+  test('a redo that moves the caret out is not leaving', async () => {
+    const v = editor('|a|b|\n|-|-|\n|1|2|\n\ntext‸')
+    type(v, 'Z')
+    undo(v)
+    v.dispatch({ changes: { from: 13, insert: 'x' }, selection: { anchor: 14 }, userEvent: 'input.type', annotations: Transaction.addToHistory.of(false) })
+    redo(v)
+    await tick()
+    expect(doc(v)).toBe('|a|b|\n|-|-|\n|x1|2|\n\ntextZ')
+  })
+
+  test('a selection with one end in the table has not left it', async () => {
+    const v = editor('a|b\n-|-\n1‸|2\n\ntext') // without outer pipes, only reading the note tells the rows apart
+    type(v, 'xyz')
+    v.dispatch({ selection: { anchor: 1, head: doc(v).length }, userEvent: 'select' })
+    await tick()
+    expect(doc(v)).toBe('a|b\n-|-\n1xyz|2\n\ntext')
+  })
+
+  // A drag of text out of a table: one change that edits it and leaves it, with no step in between.
+  test('the lining up is an undo step apart from the change that left the table', async () => {
+    const v = editor('|a|b|\n|-|-|\n\ntex‸t')
+    v.dispatch({ changes: { from: 2, insert: 'xyz' }, selection: { anchor: v.state.doc.length + 3 }, userEvent: 'move.drop' })
+    await tick()
+    expect(doc(v)).toBe('| axyz | b   |\n| ---- | --- |\n\ntext')
+    undo(v)
+    expect(doc(v)).toBe('|axyz|b|\n|-|-|\n\ntext')
+  })
+
+  test("with Vim: . repeats the typing, not the lining up", async () => {
+    let view: EditorView
+    view = editor(loose, () => !!getCM(view)?.state.vim?.insertMode, vim())
+    const cm = getCM(view)!
+    Vim.handleKey(cm, 'i', 'user')
+    type(view, 'xyz')
+    move(view, doc(view).length)
+    await tick()
+    expect(doc(view)).toBe(lined)
+    Vim.handleKey(cm, '<Esc>', 'user')
+    Vim.handleKey(cm, '.', 'user')
+    expect(doc(view).replace('xyz', '').length).toBe(lined.length)
+    expect(doc(view)).not.toContain('-x')
+    expect(doc(view).split('xyz').length).toBe(3)
   })
 })

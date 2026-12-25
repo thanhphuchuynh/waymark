@@ -1,9 +1,10 @@
 // Tables in the Markdown source: keys, commands and lining up. The rules are those of the Mac and iPhone app
 // (TableCommands.swift and NoteBlocks.swift), held to them by the cases in test/cases/table-commands.json.
 import { completionStatus } from '@codemirror/autocomplete'
-import { insertNewline, isolateHistory } from '@codemirror/commands'
+import { insertNewline, isolateHistory, undoDepth } from '@codemirror/commands'
 import { Annotation, Prec, type Extension, type Text, type Transaction } from '@codemirror/state'
 import { EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view'
+import { Vim } from '@replit/codemirror-vim'
 
 /** A change that was made elsewhere (another pane, device or agent): not this person's editing. */
 export const Mirrored = Annotation.define<boolean>()
@@ -224,13 +225,14 @@ function matching(a: string[], b: string[]): [number, number][] {
 }
 
 /** One line's edits, `at` being where it starts. The characters that aren't padding are matched first, so that
- * moving a cell's padding never takes its text out and puts it in again. The last dash of a run is matched
- * with a last dash: new dashes then go in before it, and the space after it is a change of its own, so two
- * devices that line up the same `|---|` row still leave a delimiter row. */
+ * moving a cell's padding never takes its text out and puts it in again. The first dash of a run is matched
+ * with a first dash and the last with a last one: new dashes then go in between them, and the spaces around
+ * the run are changes of their own, so two devices that line up the same `|---|` row still leave a delimiter
+ * row. */
 function lineChanges(old: string, next: string, at: number): Change[] {
   if (old === next) return []
   const a = characters(old), b = characters(next)
-  const text = (s: string[]) => s.flatMap((c, i) => (c === ' ' || c === '\t' ? [] : [{ i, key: c === '-' && s[i + 1] !== '-' ? '-.' : c }]))
+  const text = (s: string[]) => s.flatMap((c, i) => (c === ' ' || c === '\t' ? [] : [{ i, key: c !== '-' ? c : s[i + 1] !== '-' ? '-.' : s[i - 1] !== '-' ? '-<' : c }]))
   const ia = text(a), ib = text(b)
   const kept = matching(ia.map((c) => c.key), ib.map((c) => c.key)).map(([x, y]) => [ia[x].i, ib[y].i])
   const out: Change[] = []
@@ -498,25 +500,40 @@ export function runTable(view: EditorView, action: TableAction): boolean {
 const counts = (tr: Transaction) => !tr.annotation(Mirrored) && ['input', 'delete', 'move'].some((e) => tr.isUserEvent(e))
 const quiet = (tr: Transaction) => !!tr.annotation(Mirrored) || tr.isUserEvent('undo') || tr.isUserEvent('redo')
 
+/** The lines a change touches, down to the first blank one: no table goes on past it. */
+function touched(doc: Text, from: number, to: number): string {
+  const out: string[] = []
+  for (let n = doc.lineAt(from).number; n <= doc.lineAt(to).number && !isBlank(doc.line(n).text); n++) out.push(doc.line(n).text)
+  return out.join('\n')
+}
+
+type Mark = { at: number; depth: number } // a position in an edited table, and the undo depth from before the edit
+
 /** Lines up a table that was edited, once the caret has left it. */
 const lineUpOnLeave = ViewPlugin.fromClass(class {
-  private marks: number[] = [] // a position in each edited table that isn't lined up yet
+  private marks: Mark[] = [] // the edited tables that aren't lined up yet
   private timer: number | undefined
   constructor(private view: EditorView) {}
 
   update(u: ViewUpdate) {
     let takenBack = false
     for (const tr of u.transactions) {
-      if (tr.docChanged) this.marks = this.marks.map((p) => tr.changes.mapPos(p))
+      if (tr.docChanged) this.marks = this.marks.map((m) => ({ ...m, at: tr.changes.mapPos(m.at) }))
+      // Undone to where it was before the edit: nothing is left to line up.
+      if (tr.isUserEvent('undo')) this.marks = this.marks.filter((m) => undoDepth(tr.state) > m.depth)
       if (quiet(tr)) takenBack = true
       else if (counts(tr)) {
         const { doc } = tr.state
-        tr.changes.iterChangedRanges((_a, _b, from) => {
+        tr.changes.iterChangedRanges((fromA, toA, from, to) => {
+          // Line breaks or blanks added or removed beside a table leave it as it was.
+          if (touched(tr.startState.doc, fromA, toA) === touched(doc, from, to)) return
           // ↩ out of a table leaves a blank line where the change is: the table is just before it.
-          const p = from > 0 && isBlank(doc.lineAt(from).text) ? from - 1 : from
+          const p = tr.isUserEvent('input.table') && from > 0 && isBlank(doc.lineAt(from).text) ? from - 1 : from
           if (!mayBeTable(doc, p)) return
           const line = doc.lineAt(p)
-          this.marks = [...this.marks.filter((m) => m < line.from || m > line.to), p]
+          const same = (m: Mark) => m.at >= line.from && m.at <= line.to
+          const depth = Math.min(undoDepth(tr.startState), ...this.marks.filter(same).map((m) => m.depth))
+          this.marks = [...this.marks.filter((m) => !same(m)), { at: p, depth }]
         })
       }
     }
@@ -529,12 +546,12 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
   }
 
   /** The marks whose table the selection is no longer in. Reads the note only when that isn't plain to see. */
-  private left(): number[] {
+  private left(): Mark[] {
     const { doc, selection: { main } } = this.view.state
     const ends = [doc.lineAt(main.anchor).number, doc.lineAt(main.head).number]
     // Lines that all start with a pipe, from the mark's to the caret's, are one table.
-    const near = (mark: number) => {
-      const at = doc.lineAt(mark).number
+    const near = (mark: Mark) => {
+      const at = doc.lineAt(mark.at).number
       return ends.some((end) => {
         for (let n = Math.min(at, end); n <= Math.max(at, end); n++) {
           if (at !== end && !/^ {0,3}\|/.test(doc.line(n).text)) return false
@@ -546,11 +563,11 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
     if (!far.length) return []
     const tables = tablesOf(doc.toString())
     return far.filter((m) => {
-      const t = tables.find((t) => around(t, m))
+      const t = tables.find((t) => around(t, m.at))
       const inside = t && [main.head, main.anchor].find((p) => around(t, p))
       if (inside === undefined) return true
       // Still in it: the mark comes to the caret's line, so the next key press needn't read the note.
-      this.marks[this.marks.indexOf(m)] = inside
+      m.at = inside
       return false
     })
   }
@@ -566,8 +583,17 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
     this.marks = this.marks.filter((m) => !left.includes(m))
     const text = this.view.state.doc.toString()
     const changes = new Map<number, Change>() // two marks in one table give the same changes
-    for (const m of left) for (const c of lineUp(text, m)?.changes ?? []) changes.set(c.from, c)
-    if (changes.size) this.view.dispatch({ changes: [...changes.values()], annotations: isolateHistory.of('full') })
+    for (const m of left) for (const c of lineUp(text, m.at)?.changes ?? []) changes.set(c.from, c)
+    if (!changes.size) return
+    // Vim records what changes while it inserts, for `.`: this isn't typing, so it looks away as it does while replaying.
+    const macro = Vim.getVimGlobalState_().macroModeState
+    const playing = macro.isPlaying
+    macro.isPlaying = true
+    try {
+      this.view.dispatch({ changes: [...changes.values()], annotations: isolateHistory.of('full') })
+    } finally {
+      macro.isPlaying = playing
+    }
   }
 
   destroy() { clearTimeout(this.timer) }
