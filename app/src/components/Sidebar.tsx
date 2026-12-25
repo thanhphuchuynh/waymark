@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, type JSX, Show } from 'solid-js'
 import { api, type NoteMeta, type Notebook, type NoteSummary, type Status, type TagDef } from '../api'
 import { byDue, dueGroupTitle, dueSections, REMINDER_GROUPS, reminderGroups } from '../lib/reminders'
+import { keysOf } from '../lib/shortcuts'
 import { splitPersonal } from '../lib/tree'
 import { Chips } from './ReminderPanel'
 
@@ -278,7 +279,7 @@ export default function Sidebar(props: {
   }
   const newMenu = () => (
     <span style={{ position: 'relative', display: 'inline-flex' }}>
-    <select class="icon-btn new-menu" aria-label="New note, or from a template" title="New note, or from a template (Today's Note: Ctrl+Shift+D)"
+    <select class="icon-btn new-menu" aria-label="New note, or from a template" title={`New note, or from a template (Today's Note: ${keysOf('today')})`}
       onKeyDown={openList} onChange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; pickNew(v) }}>
       <option value="">Choose…</option>
       <option value="blank">Blank Note</option>
@@ -339,7 +340,7 @@ export default function Sidebar(props: {
       </div>
       <button onClick={props.onSearch} style={{ height: '30px', display: 'flex', 'align-items': 'center', gap: '8px', padding: '0 10px', 'border-radius': '7px', background: 'var(--bg-raise)', border: '1px solid var(--line)', color: 'var(--muted)', 'text-align': 'left' }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-        <span style={{ flex: 1 }}>Search</span><span style={{ 'font-family': 'var(--mono)', 'font-size': '11px', color: 'var(--faint)' }}>⌘K</span>
+        <span style={{ flex: 1 }}>Search</span><span style={{ 'font-family': 'var(--mono)', 'font-size': '11px', color: 'var(--faint)' }}>{keysOf('palette')}</span>
       </button>
 
       <Show when={props.mode === 'notes' || props.mode === 'status' || props.mode === 'tags'}>
@@ -378,7 +379,7 @@ export default function Sidebar(props: {
           </Show>
           <Templates />
           <Show when={!props.notebooks.length && !props.notes.length && adding() === undefined}>
-            <p style={{ color: 'var(--faint)', padding: '8px', margin: 0, 'font-size': '12px' }}>No notes yet. Create a notebook or press ⌘N.</p>
+            <p style={{ color: 'var(--faint)', padding: '8px', margin: 0, 'font-size': '12px' }}>No notes yet. Create a notebook or press {keysOf('newNote')}.</p>
           </Show>
         </Show>
 

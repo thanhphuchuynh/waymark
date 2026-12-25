@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
 import { api, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary, type OpenedNote } from './api'
-import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
+import EditorPane, { type Cursor, PANE_EVENT, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
@@ -15,6 +15,7 @@ import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
 import { dismissNotice, settings, settingsNotice, updateSettings } from './lib/settings'
+import { keysOf, matchShortcut, SHORTCUTS, type ShortcutId } from './lib/shortcuts'
 import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
 import { clearDrawings } from './lib/diagrams'
@@ -188,6 +189,27 @@ export default function App() {
     if (current) open(current, 'p2')
     else setFocused('p2')
   }
+  /** One pane again. It gets the right one's tabs too, and shows the note that had the focus. */
+  const unsplit = () => {
+    const [left, right] = panes()
+    const tabs = [...new Set([...left.tabs, ...right.tabs])]
+    const active = (focused() === 'p2' && right.active) || left.active || right.active
+    // Nothing new for the left pane: its editor stays, with its cursor and undo.
+    setPanes([tabs.length === left.tabs.length && active === left.active ? left : { ...left, tabs, active }])
+    setFocused('p1')
+  }
+  const stepTab = (by: 1 | -1) => {
+    const p = pane(focused())
+    if (p?.active && p.tabs.length > 1) open(p.tabs[(p.tabs.indexOf(p.active) + by + p.tabs.length) % p.tabs.length])
+  }
+  const tellPane = (detail: 'preview' | 'focus') => window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail }))
+  const focusPane = (id: PaneId) => {
+    if (!pane(id)) return
+    setFocused(id)
+    // A pane without an editor takes no focus, and typing must not go on in the other one.
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    tellPane('focus')
+  }
 
   // A body edit only touches its row; anything that moves a note in the tree refreshes the lists.
   const onSaved = (m: NoteMeta) => {
@@ -217,7 +239,6 @@ export default function App() {
     } catch (e) { fail(e) }
   }
   const openMade = async (make: () => Promise<OpenedNote>, title: boolean) => {
-    setPalette(false) // Ctrl+Shift+D works with it open, and typing must not go on behind it
     const mine = ++ticket
     const where = focused()
     try {
@@ -256,27 +277,38 @@ export default function App() {
     if (exact) open(exact.meta.id)
   }
 
+  const actions: Record<ShortcutId, () => unknown> = {
+    palette: () => setPalette((p) => !p),
+    newNote: () => newNote(),
+    today: openToday,
+    closeTab: () => activeId() && closeTab(focused(), activeId()!),
+    save: () => activeId() && saves.flush(activeId()!),
+    remind: () => remind(metas()[activeId() ?? '']),
+    due: () => window.dispatchEvent(new Event(DUE_EVENT)),
+    split: () => (pane('p2') ? unsplit() : split()),
+    prevTab: () => stepTab(-1),
+    nextTab: () => stepTab(1),
+    focusPane1: () => focusPane('p1'),
+    focusPane2: () => focusPane('p2'),
+    // The preview needs the focus for the arrow keys to scroll it.
+    togglePreview: () => { tellPane('preview'); tellPane('focus') },
+  }
+  // Before the editor hears the key, so that one press does one thing.
   const onKey = (e: KeyboardEvent) => {
-    if (!(e.metaKey || e.ctrlKey)) return
-    const run = shortcut(e)
-    if (!run) return
-    e.preventDefault()
+    const hit = matchShortcut(e)
+    if (!hit) return
     // Nothing happens behind a dialog: what is typed there next, a passphrase for one, must not go into a note.
-    if (!(syncOpen() || privacy() || reminding() || historyOf())) run()
+    if (syncOpen() || privacy() || reminding() || historyOf()) return e.preventDefault()
+    // In the editor Vim keeps the Ctrl keys it uses. ⌘ is never Vim's.
+    if (hit.vim && e.ctrlKey && settings().editor.vim && (e.target as Element).closest?.('.cm-editor')) return
+    e.preventDefault()
+    if (hit.id !== 'palette') setPalette(false) // typing must not go on behind it
+    actions[hit.id]()
   }
-  const shortcut = (e: KeyboardEvent): (() => unknown) | undefined => {
-    const k = e.key.toLowerCase()
-    // By key position: Option changes what `key` says.
-    if (e.shiftKey && e.altKey && e.code === 'KeyD') return () => window.dispatchEvent(new Event(DUE_EVENT))
-    if (e.shiftKey && !e.altKey && e.code === 'KeyD') return openToday
-    if (e.shiftKey && e.code === 'KeyR') return () => remind(metas()[activeId() ?? ''])
-    if (k === 'k' || k === 'p') return () => setPalette((p) => !p)
-    if (k === 'n') return () => newNote()
-    if (k === 'w' && activeId()) return () => closeTab(focused(), activeId()!)
-    if (k === '\\') return split
-  }
-  onMount(() => window.addEventListener('keydown', onKey))
-  onCleanup(() => window.removeEventListener('keydown', onKey))
+  // After Vim. A key it left alone must not reach the web view: Ctrl+P would print.
+  const onKeyLate = (e: KeyboardEvent) => { if (matchShortcut(e)) e.preventDefault() }
+  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate) })
+  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate) })
   onCleanup(saves.onSaved(onSaved))
   // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
   const offSynced = listen('waymark://synced', async () => {
@@ -337,7 +369,7 @@ export default function App() {
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>
           <RailButton label="Notes" on={mode() === 'notes'} onClick={() => goTo('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
-          <RailButton label="Search (⌘K)" onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
+          <RailButton label={`Search (${keysOf('palette')})`} onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
           <RailButton label="Statuses" on={mode() === 'status'} onClick={() => goTo('status')}><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></RailButton>
           <div style={{ position: 'relative' }}>
             <RailButton label="Reminders" on={mode() === 'reminders'} onClick={() => goTo('reminders')}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21h4" /></RailButton>
@@ -380,8 +412,8 @@ export default function App() {
             </div>
             <Show when={p.active} keyed fallback={
               <div style={{ flex: 1, display: 'flex', 'flex-direction': 'column', gap: '10px', 'align-items': 'center', 'justify-content': 'center', color: 'var(--faint)' }}>
-                <button class="field" onClick={() => { setFocused(p.id); newNote() }}>New note (⌘N)</button>
-                <span class="label">or press ⌘K to open one</span>
+                <button class="field" onClick={() => { setFocused(p.id); newNote() }}>New note ({keysOf('newNote')})</button>
+                <span class="label">or press {keysOf('palette')} to open one</span>
               </div>}>
               {(noteId) => (
                 <Show when={!away().has(noteId)} fallback={<LockedNote onUnlocked={refreshLock} />}>
@@ -441,10 +473,10 @@ export default function App() {
       )}</Show>
       <Show when={palette()}>
         <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
-          { label: 'New note', run: () => newNote() },
-          ...listed().templates.map((t) => ({ label: `New Note from Template: ${t.meta.title || 'Untitled'}`, run: () => newFrom(t.meta.id) })),
-          { label: "Today's Note", run: openToday },
-          { label: 'Split pane', run: split },
+          ...SHORTCUTS.flatMap(({ id, label, note }) => (!id || id === 'palette' || (note && !activeId()) ? [] : [
+            { label, hint: keysOf(id), run: actions[id] },
+            ...(id === 'newNote' ? listed().templates.map((t) => ({ label: `New Note from Template: ${t.meta.title || 'Untitled'}`, run: () => newFrom(t.meta.id) })) : []),
+          ])),
           { label: 'Toggle Vim', run: toggleVim },
           { label: 'Show Statuses', run: () => goTo('status') },
           { label: 'Show Reminders', run: () => goTo('reminders') },
