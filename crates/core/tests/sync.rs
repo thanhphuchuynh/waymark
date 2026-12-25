@@ -390,6 +390,78 @@ fn a_note_deleted_for_good_goes_at_the_next_open() {
     }
 }
 
+/// v0.1.0 listed the notes as deleted before it removed them. When that failed, one could be
+/// restored and written in, and stayed on the list.
+fn list_as_deleted(root: &Path, ids: &[&String]) {
+    let store = Store::open(root).unwrap();
+    let saved = store.read_workspace().unwrap().unwrap();
+    let mut w = WorkspaceDoc::from_snapshot(&saved).unwrap();
+    ids.iter().for_each(|id| w.purge(id));
+    store.write_workspace(&w.snapshot()).unwrap();
+}
+
+/// Without sync no other device can have deleted it. One in the Trash still goes, and one that
+/// can't be read stays: nobody can tell.
+#[test]
+fn a_note_restored_after_a_failed_empty_trash_lives() {
+    let mut t = two();
+    let ids = ["Living", "Locked", "Old", "Broken"].map(|title| imported(&mut t.a, title));
+    let [living, locked, old, broken] = &ids;
+    t.a.set_up_lock(PW, None, None).unwrap();
+    t.a.lock_note(locked).unwrap();
+    for id in [living, locked] {
+        t.a.trash_note(id).unwrap();
+        t.a.restore_note(id).unwrap();
+        t.a.apply_edit(id, &ins(0, "typed since ")).unwrap();
+    }
+    t.a.trash_note(old).unwrap();
+    t.a.flush().unwrap();
+    let root = data(&t, 0).to_path_buf();
+    let file = |id: &str| root.join(format!("notes/{id}.loro"));
+    std::fs::write(file(broken), "no note").unwrap();
+    list_as_deleted(&root, &ids.each_ref());
+    // v0.1.0's index is of another version, so it is written anew.
+    std::fs::remove_file(root.join("index.sqlite")).unwrap();
+    let check = |t: &mut Two, when: &str| {
+        t.a = Vault::open(&root).unwrap();
+        t.a.unlock(PW).unwrap();
+        assert_eq!(titles(&t.a), ["Living", "Locked"], "{when}");
+        for id in [living, locked] {
+            let (meta, body) = t.a.note(id).unwrap();
+            assert!(!meta.trashed, "{when}");
+            assert_eq!(body, "typed since zanzibar", "{when}");
+        }
+        assert!(!file(old).exists(), "{when}");
+        assert_eq!(std::fs::read(file(broken)).unwrap(), b"no note", "{when}");
+    };
+    check(&mut t, "first start");
+    assert_eq!(t.a.unreadable(), [broken.clone()]);
+    check(&mut t, "second start");
+    t.a.empty_trash().unwrap();
+    both(&mut t);
+    check(&mut t, "after sync was set up");
+    assert_eq!(t.b.note(living).unwrap().1, "typed since zanzibar");
+    t.a.apply_edit(living, &ins(0, "still ")).unwrap();
+}
+
+/// The list can't be written at the first start, and sync is set up before the second.
+#[test]
+fn a_restored_note_lives_though_the_first_start_could_not_save() {
+    let mut t = two();
+    let id = imported(&mut t.a, "Living");
+    t.a.create_notebook("Work", None).unwrap(); // so that there is a workspace file
+    let root = data(&t, 0).to_path_buf();
+    list_as_deleted(&root, &[&id]);
+    let tmp = root.join("workspace.loro.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    t.a = Vault::open(&root).unwrap();
+    assert_eq!(titles(&t.a), ["Living"]);
+    std::fs::remove_dir(&tmp).unwrap();
+    both(&mut t);
+    t.a = Vault::open(&root).unwrap();
+    assert_eq!(titles(&t.a), ["Living"]);
+}
+
 /// Deleting or merging its notebook asks every note in it, those in the Trash too.
 #[test]
 fn a_notebook_goes_with_a_note_in_it_that_cannot_be_removed() {

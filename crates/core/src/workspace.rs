@@ -70,6 +70,12 @@ impl WorkspaceDoc {
         self.doc.commit();
     }
 
+    /// Takes the note off that list.
+    pub(crate) fn unpurge(&mut self, note_id: &str) {
+        self.doc.get_map("purged").delete(note_id).unwrap();
+        self.doc.commit();
+    }
+
     pub fn is_purged(&self, note_id: &str) -> bool {
         self.doc.get_map("purged").get(note_id).is_some()
     }

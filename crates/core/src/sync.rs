@@ -589,6 +589,8 @@ impl Vault {
             state.version = STATE_VERSION;
         }
         if state.last_round_ms == 0 {
+            // From the first round on, the saved list of deleted notes counts (`keep_restored`).
+            self.save_workspace()?;
             // Not by date alone: a locked note without its key goes out later, by its mark.
             self.index.mark_all_unsent()?;
         }

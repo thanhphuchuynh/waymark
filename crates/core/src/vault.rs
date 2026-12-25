@@ -144,6 +144,7 @@ impl Vault {
             snapshots_read: HashSet::new(),
             held_sealed: HashMap::new(),
         };
+        v.keep_restored(); // before anything asks what was deleted
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
         let mut ids = v.store.note_ids()?;
         for id in ids.iter().filter(|id| locked.contains(*id)) {
@@ -166,6 +167,33 @@ impl Vault {
         let _ = v.index.scrub_if_due(); // an earlier lock's scrub that didn't finish
         let _ = v.drop_marked_media(); // and its plain media
         Ok(v)
+    }
+
+    /// Takes notes that live off the list of those deleted for good. v0.1.0 listed them before it
+    /// removed them: when that failed, one could be restored and written in. In a vault that has
+    /// synced, one can't be told from a note deleted on another device, and stays listed.
+    fn keep_restored(&mut self) {
+        if self.has_sync_history().unwrap_or(true) {
+            return;
+        }
+        let ids = self.workspace.purged().into_iter();
+        let live: Vec<String> = ids.filter(|id| !self.gone_or_trashed(id)).collect();
+        live.iter().for_each(|id| self.workspace.unpurge(id));
+        if !live.is_empty() {
+            let _ = self.save_workspace(); // else with the next change, or the first round
+        }
+    }
+
+    /// By the note itself. False for one that can't be read: nobody can tell.
+    fn gone_or_trashed(&self, id: &str) -> bool {
+        if let Some(record) = self.workspace.locked_fields(id) {
+            return record.meta(id).trashed;
+        }
+        let note = self.store.read_note(id);
+        match note.and_then(|b| NoteDoc::from_snapshot(&b)) {
+            Ok(doc) => doc.meta().trashed,
+            Err(e) => matches!(e, Error::NotFound(_)),
+        }
     }
 
     fn rebuild_index(&mut self, ids: &[String]) -> Result<()> {
