@@ -6,7 +6,9 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
+import { cachedDrawing, draw } from './lib/diagrams'
 import { installFakeVault } from './test/fakeVault'
+import { FakeWorker } from './test/fakeWorker'
 
 beforeAll(() => {
   // CodeMirror measures layout; jsdom has no layout engine.
@@ -264,4 +266,87 @@ test('after a lock, Vim cannot paste what was yanked from the locked note', asyn
   const other = await newNote()
   Vim.handleKey(getCM(other)!, 'p', 'user')
   expect(other.state.doc.toString()).toBe('')
+})
+
+test('a lock clears the pictures', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await new Promise((r) => setTimeout(r, 50))
+  draw('mermaid', 'pie')
+  FakeWorker.all[0].answer()
+  draw('mermaid', 'gantt')
+  expect(cachedDrawing('mermaid', 'pie')).toBeDefined()
+  vault.away.push('some note')
+  await emit('waymark://synced')
+  await waitFor(() => expect(cachedDrawing('mermaid', 'pie')).toBeUndefined())
+  expect(FakeWorker.all[0].terminated).toBe(true)
+  vi.unstubAllGlobals()
+})
+
+test("the palette's Insert Table puts a table into the note, saved as one insertion", async () => {
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: 'intro' }, selection: { anchor: 5 } })
+  const note = [...vault.notes.values()][0]
+  await waitFor(() => expect(note.body).toBe('intro'))
+  vault.sync.calls.length = 0
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.click(await within(await screen.findByRole('dialog')).findByText('Insert Table'))
+  const table = '\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |'
+  await waitFor(() => expect(note.body).toBe('intro' + table))
+  expect(vault.sync.calls.filter((c) => c.cmd === 'apply_edit').map((c) => c.args.changes)).toEqual([[{ from: 5, to: 5, insert: table }]])
+  expect(view.state.selection.main.head).toBe(9) // in the first header cell
+})
+
+const fence = (s: string) => '```mermaid\n' + s + '\n```'
+const pictures = () => [...document.querySelectorAll('img.diagram')].map((i) => decodeURIComponent(i.getAttribute('src')!))
+/** A note with `body`, open in the only pane. */
+const noteWith = async (body: string) => {
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Markdown source' })).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown source' }))
+  await new Promise((r) => setTimeout(r, 50))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body } })
+  await waitFor(() => expect([...vault.notes.values()].some((n) => n.body === body)).toBe(true), { timeout: 2000 })
+}
+
+test('another note opened in the preview is drawn at once, without the last picture', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  const asked = () => FakeWorker.all.flatMap((w) => w.asked.map((a) => a.source))
+  render(() => <App />)
+  await noteWith(fence('first'))
+  fireEvent.input(screen.getByPlaceholderText('Untitled'), { target: { value: 'One' } })
+  await noteWith(fence('second'))
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+  await waitFor(() => expect(asked()).toContain('second'))
+  FakeWorker.all[0].answer()
+  await waitFor(() => expect(pictures().join()).toContain('second'))
+  fireEvent.click(await library().findByText('One'))
+  // Well under the 600 ms that typing waits for.
+  await waitFor(() => expect(asked()).toContain('first'), { timeout: 300 })
+  expect(pictures()).toEqual([])
+  vi.unstubAllGlobals()
+})
+
+test('a note locked while its preview waits to draw is not drawn afterwards', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  render(() => <App />)
+  await noteWith('text')
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  await screen.findByRole('region', { name: 'Right pane' })
+  await new Promise((r) => setTimeout(r, 100))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '$secret$' } })
+  await waitFor(() => expect(document.querySelector('.preview .math')).toBeTruthy())
+  vault.away.push([...vault.notes.keys()][0])
+  await emit('waymark://synced')
+  await waitFor(() => expect(document.querySelector('.preview')).toBeNull())
+  await new Promise((r) => setTimeout(r, 700))
+  expect(FakeWorker.all.flatMap((w) => w.asked)).toEqual([])
+  vi.unstubAllGlobals()
 })

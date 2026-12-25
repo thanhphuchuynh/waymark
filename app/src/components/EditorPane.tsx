@@ -2,15 +2,16 @@ import { autocompletion, type CompletionContext } from '@codemirror/autocomplete
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { Annotation, ChangeSet, Compartment, EditorState, Text } from '@codemirror/state'
+import { ChangeSet, Compartment, EditorState, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
 import { api, type NoteMeta } from '../api'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
+import { Mirrored, runTable, tableEditing, type TableAction } from '../lib/tables'
 import { GOTO_EVENT } from './InfoPanel'
 import Preview from './Preview'
 
@@ -20,7 +21,6 @@ export type Cursor = { line: number; col: number }
 const MIRROR_EVENT = 'waymark:mirror'
 /** Ask every pane showing a note to reload it from the Vault (after a failed save). */
 export const RELOAD_EVENT = 'waymark:reload'
-const Mirrored = Annotation.define<boolean>()
 
 const FORMATS: { kind: FormatKind; glyph: string; label: string; weight?: number }[] = [
   { kind: 'h1', glyph: 'H1', label: 'Heading 1', weight: 600 }, { kind: 'h2', glyph: 'H2', label: 'Heading 2', weight: 600 },
@@ -77,6 +77,7 @@ export default function EditorPane(props: {
   const vimSlot = new Compartment()
   const [text, setText] = createSignal('')
   const [locked, setLocked] = createSignal(false)
+  const [shownId, setShownId] = createSignal('') // the note `text` belongs to
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
   const [vimOn, setVimOn] = createSignal(localStorage.getItem('waymark.vim') === '1')
   // Set only when a note loads, so a late save never overwrites what is being typed.
@@ -128,6 +129,8 @@ export default function EditorPane(props: {
     extensions: [
       vimSlot.of(vimOn() ? vim() : []),
       basicSetup,
+      // Before markdown(), whose own ↩ has the same precedence.
+      tableEditing(() => !vimOn() || !!(view && getCM(view)?.state.vim?.insertMode)),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(highlight),
       theme,
@@ -166,7 +169,7 @@ export default function EditorPane(props: {
     if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
     setLocked(!!n.meta.locked)
-    setText(body)
+    batch(() => { setShownId(id); setText(body) })
     props.onSaved(n.meta)
     props.onBody(body)
     if (reload && view) {
@@ -204,6 +207,13 @@ export default function EditorPane(props: {
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
     view.focus()
   }
+  // The palette's table commands go to the focused pane, in the source.
+  const onTable = (e: Event) => {
+    if (!props.focused || !view) return
+    if (mode() !== 'source') pickMode('source')
+    runTable(view, (e as CustomEvent<TableAction>).detail)
+    view.focus()
+  }
   const toggleVim = () => {
     const next = !vimOn()
     setVimOn(next)
@@ -218,6 +228,7 @@ export default function EditorPane(props: {
     window.addEventListener(RELOAD_EVENT, onReload)
     window.addEventListener('waymark:title', onTitleMirror)
     window.addEventListener(GOTO_EVENT, onGoto)
+    window.addEventListener('waymark:table', onTable)
     window.addEventListener('waymark:toggle-vim', toggleVim)
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
@@ -228,6 +239,7 @@ export default function EditorPane(props: {
     window.removeEventListener(RELOAD_EVENT, onReload)
     window.removeEventListener('waymark:title', onTitleMirror)
     window.removeEventListener(GOTO_EVENT, onGoto)
+    window.removeEventListener('waymark:table', onTable)
     window.removeEventListener('waymark:toggle-vim', toggleVim)
     view?.destroy()
   })
@@ -279,7 +291,7 @@ export default function EditorPane(props: {
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
         <Show when={mode() === 'preview'}>
-          <Preview source={text()} locked={locked()} onWikilink={props.onWikilink} />
+          <Preview source={text()} noteId={shownId()} locked={locked()} onWikilink={props.onWikilink} />
         </Show>
       </div>
     </div>
