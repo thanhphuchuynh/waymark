@@ -123,10 +123,11 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
         return ranges
     }
 
-    /// Replaces text and puts the caret behind it, in the order AppKit and UIKit tell about it.
+    /// Replaces text and puts the caret behind it, in the order AppKit and UIKit tell about it. The new text
+    /// has the editor's base look, as what is typed has: no mark of the letter beside it.
     @discardableResult func edit(_ range: NSRange, _ insert: String, byUser: Bool = true, caret: Int? = nil) -> [NSRange] {
         let old = text
-        storage.replaceCharacters(in: range, with: insert)
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: insert, attributes: [.font: Self.body, .foregroundColor: NSColor.labelColor, .paragraphStyle: Self.paragraph]))
         let edited = NSRange(location: range.location, length: insert.utf16.count)
         let new = text
         selection = NSRange(location: caret ?? NSMaxRange(edited), length: 0)
@@ -149,7 +150,7 @@ private extension NSAttributedString.Key { static let agent = NSAttributedString
         restyle(ranges + places.enumerated().map { i, at in (text as NSString).paragraphRange(for: NSRange(location: at + i * grown, length: other.utf16.count)) })
     }
 
-    func type(_ insert: String, at location: Int) { edit(NSRange(location: location, length: 0), insert) }
+    @discardableResult func type(_ insert: String, at location: Int) -> [NSRange] { edit(NSRange(location: location, length: 0), insert) }
 
     func apply(_ command: TextCommand, byUser: Bool = true) {
         edit(NSRange(location: Int(command.edit.from), length: Int(command.edit.to - command.edit.from)), command.edit.insert,
@@ -573,6 +574,15 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         }
     }
 
+    /// Every row of it is restyled only once: a letter is one line.
+    @Test func aKeyInATableOver200RowsRestylesOneLine() {
+        let e = Editor("| a | b |\n|---|---|" + String(repeating: "\n| x | y |", count: 1_000) + "\n\nend")
+        let middle = (e.text as NSString).length / 2, line = (e.text as NSString).lineRange(for: NSRange(location: middle, length: 0))
+        let named = e.type("z", at: line.location + 3)
+        #expect(!named.isEmpty && named.allSatisfy { $0 == NSRange(location: line.location, length: line.length + 1) }, "\(named)")
+        #expect(e.select(0) == [])
+    }
+
     /// A row that TextKit has in one paragraph with the next, or cells that can't be narrower: the source stays.
     @Test func whatCantBeAGridStaysSource() {
         #expect(!Editor("| a | b |\u{2028}|---|---|\u{2028}| 1 | 2 |").isClosed(0))
@@ -857,18 +867,67 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(leave() != nil)
     }
 
+    /// Every table that would be lined up now or later.
+    private func linedUp(_ e: Editor) -> [String] {
+        var out: [String] = []
+        for at in [e.storage.length, 0] {
+            e.select(at)
+            while let c = e.blocks.lineUpAfterLeaving(e.text, selection: NSRange(location: at, length: 0)) { out.append(c.edit.insert); e.apply(c) }
+        }
+        return out
+    }
+
+    /// What the person typed in is lined up once they leave, also when the last change wasn't in it alone.
+    @Test func aTypedTableLinesUpWhateverComesAfter() {
+        // Enter, Enter out of it: with and without text in the new row, with text below and at the note's end.
+        for (typed, word) in [("!", ""), ("!", "tablet"), ("", "tablet"), ("", "")] {
+            for below in ["\n\nb", "\n# b", "\n", ""] {
+                for goesOn in [true, false] {
+                    let e = Editor("a\n\n\(table)\(below)")
+                    func enter() { e.apply(tableCommand(e.text, selection: e.selection!, .newRow)!) }
+                    if typed != "" { e.type(typed, at: e.end("phone")) }
+                    e.select(e.end("95 ms |"))
+                    enter()
+                    if word != "" {
+                        e.type(word, at: e.selection!.location)
+                        enter()
+                    }
+                    enter()
+                    if goesOn { e.type("so", at: e.selection!.location) }
+                    #expect(linedUp(e).count == (typed + word == "" ? 0 : 1), "\(typed) \(word) \(below.debugDescription) \(goesOn)")
+                }
+            }
+        }
+        /// The table with "phone!" typed in it.
+        func typed(_ text: String) -> Editor {
+            let e = Editor(text)
+            e.type("!", at: e.end("| phone"))
+            return e
+        }
+        // A sync change in it and one elsewhere.
+        for (old, new) in [("40 ms", "140 ms"), ("\nb", "\nmore")] {
+            let e = typed("a\n\n\(table)\n\nb")
+            e.edit(e.all, e.text.replacingOccurrences(of: "95 ms", with: "96 ms").replacingOccurrences(of: old, with: new), byUser: false)
+            #expect(linedUp(e).count == 1, "\(new)")
+        }
+        let above = typed("a\n\n\(table)\n\nb")
+        above.edit(above.all, above.text.replacingOccurrences(of: "95 ms", with: "96 ms").replacingOccurrences(of: "a\n\n", with: "more\n\n"), byUser: false)
+        #expect(linedUp(above).count == 1)
+        // Replace All in it and elsewhere.
+        for (text, word) in [("a\n\n\(table)\n\nlaptop", "computer"), ("laptop\n\n\(table)\n\nlaptop", "tablet")] {
+            let e = typed(text)
+            e.replaceAll("laptop", with: word)
+            #expect(linedUp(e).count == 1, "\(word)")
+        }
+        // A plain line break between two rows.
+        let split = typed("a\n\n\(table)\n\nb")
+        split.type("\n", at: split.find("| phone"))
+        #expect(linedUp(split).count == 1)
+    }
+
     /// One change with many edits, or text put in at once: a table the person didn't touch is never rewritten.
     @Test func aTableThatWasOnlyMovedOrPutInDoesntLineUp() {
         let other = "| p | q |\n|-|-|\n| 1 | long |", third = "| r |\n|-|\n| word |"
-        /// Every table that would be lined up after the change, now or later.
-        func linedUp(_ e: Editor) -> [String] {
-            var out: [String] = []
-            for at in [e.storage.length, 0] {
-                e.select(at)
-                while let c = e.blocks.lineUpAfterLeaving(e.text, selection: NSRange(location: at, length: 0)) { out.append(c.edit.insert); e.apply(c) }
-            }
-            return out
-        }
         func paste(_ new: String, over old: String, in text: String) -> Editor {
             let e = Editor(text), r = (text as NSString).range(of: old)
             e.select(r.location, r.length)
@@ -908,6 +967,20 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
             e.edit(NSRange(location: 0, length: 0), twin, byUser: byUser)
             #expect(linedUp(e).count == (byUser ? 0 : 1) && e.text.hasPrefix(twin), "\(byUser)")
         }
+        // By sync while that one changes too, or in its place.
+        for new in [other, String(twin.dropLast(2))] {
+            for speed in ["45 ms", "140 ms"] {
+                let e = Editor("\(table)\n\nb")
+                e.type("!", at: e.end("95 ms"))
+                e.edit(e.all, "\(new)\n\n" + e.text.replacingOccurrences(of: "40 ms", with: speed), byUser: false)
+                _ = linedUp(e)
+                #expect(e.text.hasPrefix(new), "\(speed)")
+            }
+        }
+        let gone = Editor("\(table)\n\nb")
+        gone.type("!", at: gone.end("95 ms"))
+        gone.edit(gone.all, "\(other)\n\nmore", byUser: false)
+        #expect(linedUp(gone).isEmpty)
         // Edited copies of the note in which the table has other rows, or a column more.
         #expect(linedUp(paste("a\n\n\(twin)more", over: "a\n\n\(table)\n\nb", in: "a\n\n\(table)\n\nb")).isEmpty)
         let wider = "| Name | Speed | |\n|---|--:|---|\n| laptop | 40 ms | |\n| phone | 95 ms | |"

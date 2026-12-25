@@ -148,6 +148,15 @@ public struct BlockLook {
         lazy var oldSources = Set(old.map(\.source))
         lazy var changed = singleEdit(from: oldText as String, to: text as String)
             .map { NSRange(location: Int($0.from), length: $0.insert.utf16.count) } ?? NSRange()
+        /// Whether it has the old table's header line, and no other table that changed or is new has it.
+        func isOnlyOne(_ table: Table, like old: NoteBlock) -> Bool {
+            guard case .table(let old) = old.kind else { return false }
+            let header = text.substring(with: table.header.line)
+            guard header == oldText.substring(with: old.header.line) else { return false }
+            return blocks.indices.filter { i in
+                if was[i] == nil, case .table(let t) = blocks[i].kind { text.substring(with: t.header.line) == header } else { false }
+            }.count == 1
+        }
         var drawAgain = false
         shown = blocks.indices.map { i in
             let block = blocks[i]
@@ -161,11 +170,14 @@ public struct BlockLook {
             if key(block) != nil {
                 drawAgain = true
                 now.last = place.flatMap { i in key(old[i].block).flatMap { pictures[$0] } ?? old[i].last }
-            } else if case .table(let table) = block.kind, place != nil || places.isEmpty,
-                      isTyped(changed, in: table, block.range, was: place.map { old[$0].block }, oldText) {
-                now.before = place.flatMap { old[$0].before }
+            } else if case .table(let table) = block.kind, place != nil || places.isEmpty {
+                let was = place.map { old[$0] }, isTyped = isTyped(changed, in: table, block.range, was: was?.block, oldText)
+                // What was typed before still counts after a change beyond this table (Enter out of it is one), if this is
+                // surely the same: sync can put another where it was. Not known again until the next edit in it: one whose
+                // delimiter row was broken for a key, that lost a column by hand, was pasted elsewhere, or became its twin.
+                if let was, was.before != nil, !isAllSelected(was.block), isTyped || isOnlyOne(table, like: was.block) { now.before = was.before }
                 // A copy of another table isn't typing.
-                if !oldSources.contains(sources[i]) { now.previous = place.map { old[$0].previous ?? old[$0].source } ?? "" }
+                if isTyped, !oldSources.contains(sources[i]) { now.previous = was.map { $0.previous ?? $0.source } ?? "" }
             }
             return now
         }
@@ -175,18 +187,24 @@ public struct BlockLook {
     }
 
     /// Whether the change of a table, or the change that made it one, can be the person's typing. A table that
-    /// was put in, or is between other edits, is left alone. `selection` is still the one before the change.
+    /// was put in, or is between other edits, is left alone.
     private func isTyped(_ changed: NSRange, in table: Table, _ range: NSRange, was old: NoteBlock?, _ oldText: NSString) -> Bool {
         // With its line break: that of a row put in last counts as the one after the table.
         let lines = text.lineRange(for: range)
         guard NSUnionRange(changed, lines) == lines else { return false }
-        if let old, let selection, selection.length > 0, NSUnionRange(selection, old.range) == selection { return false }   // over all of it
+        if let old, isAllSelected(old) { return false }
         if old == nil, changed.length == 0 { return false }   // what stood beside it is gone
         // Through the delimiter row into other lines goes only a table put in at once, or a column.
         // Rows put in further down are a change of the table.
         let mark = table.delimiter
         if NSIntersectionRange(changed, mark).length == 0 || NSUnionRange(changed, mark) == mark { return true }
         return old.map { isOneColumnApart($0.kind, oldText, table) } == true
+    }
+
+    /// Before a change: what is put in then replaces the block.
+    private func isAllSelected(_ block: NoteBlock) -> Bool {
+        guard let selection, selection.length > 0 else { return false }
+        return NSUnionRange(selection, block.range) == selection
     }
 
     private func isOneColumnApart(_ old: NoteBlock.Kind, _ oldText: NSString, _ new: Table) -> Bool {
@@ -303,7 +321,7 @@ public struct BlockLook {
                    (first, last, tinted) == (n == 0, n == lines.count - 1, n == current) { return nil }
                 return text.lineRange(for: line)
             }
-        case .plainTable: right = marks.allSatisfy { $0.mark?.isPlain == true }
+        case .plainTable: return marks.filter { $0.mark?.isPlain != true }.map { text.lineRange(for: $0.range) }   // each on its own: there are many
         case .picture(let wanted):
             switch marks[0].mark?.part {
             case .fence(let p), .equation(let p): guard p.drawing.page === wanted.page else { return [all] }
