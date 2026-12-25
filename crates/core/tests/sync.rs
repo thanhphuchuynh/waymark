@@ -1614,6 +1614,48 @@ fn lnote_before_record(locked_before: bool) {
 }
 
 #[test]
+fn typing_kept_during_a_lock_goes_out_when_a_later_edit_comes_with_the_unlock() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let (_, open_at) = t.b.note_with_version(&id).unwrap();
+    t.a.lock_note(&id).unwrap();
+    both(&mut t);
+    t.b.apply_edit_at(&id, &ins(8, " phone"), Some(&open_at))
+        .unwrap();
+    // B sleeps through the unlock and an edit after it: both come in one round.
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    for _ in 0..3 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    assert_eq!(t.a.note(&id).unwrap().1, "mac zanzibar phone");
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar phone");
+}
+
+/// Importing the lock, B seals the note and lists its image in the workspace: a change of its
+/// own, which everything B changes there later builds on.
+#[test]
+fn notebooks_still_sync_after_an_image_and_a_lock_at_once() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    let (hash, _) = t.b.add_media_for(&id, &png(7)).unwrap();
+    t.b.apply_edit(&id, &ins(0, &format!("![](wm-img://{hash})\n")))
+        .unwrap();
+    t.a.lock_note(&id).unwrap();
+    both(&mut t);
+    both(&mut t);
+    t.b.create_notebook("Trips", None).unwrap();
+    both(&mut t);
+    assert_eq!(t.a.notebooks().len(), 1);
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+}
+
+#[test]
 fn unlock_merges_a_kept_sealed_edit_without_a_round() {
     let mut t = two();
     let id = b_edits_locked(&mut t);

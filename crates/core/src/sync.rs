@@ -147,6 +147,15 @@ impl SyncState {
     pub(crate) fn lacks(&self, id: &str, doc: &NoteDoc) -> bool {
         !vv_of(self, &format!("note:{id}")).includes_vv(&doc.doc().oplog_vv())
     }
+
+    /// An import took `key` from `before` to `after`. Not recorded while `before` holds changes
+    /// made here that never went out: recorded, they never would, and other devices can't apply
+    /// what builds on them. The next round sends them then, and what arrived with them.
+    fn received(&mut self, key: &str, before: &VersionVector, after: VersionVector) {
+        if vv_of(self, key).includes_vv(before) {
+            self.exported.insert(key.into(), after.encode());
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -415,7 +424,10 @@ impl Vault {
             let sent = vv_of(&state, &k);
             let Ok(doc) = self.doc(&id) else { continue };
             let Some(u) = updates_since(doc.doc(), &sent) else {
-                self.index.sent(&id)?; // marked when it was received
+                // Marked when it was received. (`None` can also be an export that failed.)
+                if sent.includes_vv(&doc.doc().oplog_vv()) {
+                    self.index.sent(&id)?;
+                }
                 continue;
             };
             if locked {
@@ -775,7 +787,7 @@ impl Vault {
         key: &Key,
         state: &mut SyncState,
     ) -> Result<()> {
-        let mut touched = vec![];
+        let mut changed = false;
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
             let before = self.workspace.doc().oplog_vv();
@@ -783,25 +795,28 @@ impl Vault {
                 .doc()
                 .import(bytes)
                 .map_err(|e| Error::Loro(e.to_string()))?;
-            if self.workspace.doc().oplog_vv() != before {
+            let after = self.workspace.doc().oplog_vv();
+            if after != before {
+                // Before anything below changes the workspace: that has to go out.
+                state.received(k, &before, after);
                 self.save_workspace()?;
                 self.hold_retired(); // lock keys may have been merged elsewhere
                 // Records may have come or changed: locked rows lose their text, get new titles.
                 self.index_locked_notes()?;
-                touched.push(k.clone());
+                changed = true;
             }
         }
         // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
-        for id in if touched.is_empty() {
-            vec![]
-        } else {
+        for id in if changed {
             self.workspace.purged()
+        } else {
+            vec![]
         } {
             if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
                 self.purge_local(&id)?;
             }
         }
-        if !touched.is_empty() {
+        if changed {
             self.convert_plain_copies(key, state)?;
         }
         // The lock generation each note's next `lnote:` entries were sealed under.
@@ -817,6 +832,9 @@ impl Vault {
             if self.workspace.is_purged(id) {
                 continue;
             }
+            // Empty for a note that isn't here, or can't be opened: then it isn't merged either.
+            let version = |doc: &NoteDoc| doc.doc().oplog_vv();
+            let before = self.doc(id).map(|d| version(d)).unwrap_or_default();
             let merged = if k.starts_with("lnote:") {
                 let lock_gen = gens.get(id).map(String::as_str).filter(|g| !g.is_empty());
                 self.import_sealed(id, bytes, lock_gen)?
@@ -837,10 +855,9 @@ impl Vault {
                 self.import_plain(k, id, bytes)?
             };
             if merged {
-                touched.push(k.clone());
+                state.received(k, &before, version(&self.notes[id]));
             }
         }
-        self.mark_exported(state, touched.into_iter());
         Ok(())
     }
 
