@@ -1,6 +1,6 @@
 # Handwriting and drawing: design
 
-Status: draft (Claude's calls under delegation, 2026-12-24; awaiting the user's review)
+Status: approved 2026-12-25 (Claude's calls under delegation, 2026-12-24)
 Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockups: board "MacHandwriting" in the Waymark mockup canvas (states: iPad drawing, iPhone, Search).
 

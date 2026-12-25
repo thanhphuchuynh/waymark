@@ -1,6 +1,6 @@
 # Properties, table view and board view: design
 
-Status: draft (Claude's calls under delegation, 2026-12-24; awaiting the user's review)
+Status: approved 2026-12-25 (Claude's calls under delegation, 2026-12-24)
 Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs, except for the one amendment to §3 that this design asks for (see Locked and Personal notes).
 
 Mockup: the board "MacProperties" in the Waymark mockup canvas (states Table, Board, Note with properties, Nested tags).
@@ -198,7 +198,7 @@ Nested tags stay paths in front matter (`tags: [study/english/ets]`), which Obsi
 - Select values store option ids; multi-select is last-writer-wins as a whole list.
 - Number fields can display as stars, with an optional range.
 - Property changes move `updated_at` but aren't versions.
-- Locked notes seal `props` with the body: an amendment to shared rules §3 that needs the user's OK.
+- Locked notes seal `props` with the body: an amendment to shared rules §3 (approved with this design, 2026-12-25).
 - Search syntax details: `:` vs comparisons, `_` or quotes for spaces, `:empty`/`:any`, comma lists, `today`.
 - The filter bar compiles to a visible search query.
 - No manual card order. No group-by on multi-select. A "No value" lane is always there.

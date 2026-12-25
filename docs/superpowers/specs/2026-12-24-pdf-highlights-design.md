@@ -1,6 +1,6 @@
 # PDFs with highlights and notes: design
 
-Status: draft (Claude's calls under delegation, 2026-12-24; awaiting the user's review)
+Status: approved 2026-12-25 (Claude's calls under delegation, 2026-12-24)
 Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs.
 Mockup: board MacPdf in the Waymark mockup canvas (states Reading, Highlight menu, Highlight in a note).
 
