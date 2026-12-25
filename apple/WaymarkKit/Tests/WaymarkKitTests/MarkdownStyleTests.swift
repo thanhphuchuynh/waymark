@@ -121,3 +121,22 @@ func runs(_ t: String) -> [(String, MDStyle)] {
     let cell = (t as NSString).range(of: "b$ **c**")
     #expect(inlineRuns(t, in: cell).map(\.style) == [.mark, .bold, .mark])
 }
+
+@Test func dollarNamesKeepTheirBoldAndLinks() {
+    #expect(runs("**$HOME** and **$PATH**").filter { $0.1 == .bold }.map(\.0) == ["$HOME", "$PATH"])
+    #expect(runs("[$HOME](a) [$PATH](b)").contains { $0 == ("$PATH", .link(url: "b")) })
+    #expect(runs("[[$ref]] [[$id]]").contains { $0 == ("$id", .wikiLink(title: "$id")) })
+}
+
+@Test func backticksLaterOnTheLineMakeNoFence() {
+    let r = runs("```npm i``` installs it\n**y**")
+    #expect(!r.contains { if case .codeBlock = $0.1 { true } else { false } })
+    #expect(r.contains { $0 == ("y", .bold) })
+    #expect(runs("~~~ a`b\n**y**").contains { $0.1 == .codeBlock(language: "a") })   // tildes may
+}
+
+@Test func aClosingFenceHasNothingAfterIt() {
+    let r = runs("```\n```js\n**x**\n```  \n**y**")
+    #expect(!r.contains { $0 == ("x", .bold) })
+    #expect(r.contains { $0 == ("y", .bold) })
+}

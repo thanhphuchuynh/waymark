@@ -25,7 +25,8 @@ public struct StyleRun: Equatable, Sendable {
 private enum RX {
     static func r(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
     static let fence = r(#"^( {0,3})(`{3,}|~{3,})[ \t]*([\w+#.-]*)"#)
-    static let math = r(#"(?<![\\$])\$(?=[^\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\d$])"#)
+    // The `$` sit at the edge of a word, so prices and shell names stay text. The same in every app.
+    static let math = r(#"(?<![\\$\p{L}\p{M}\p{N}])\$(?=[^\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\p{L}\p{M}\p{N}${(]|_[\p{L}\p{N}_])"#)
     static let heading = r(#"^(#{1,6})[ \t]+(.*?)[ \t]*$"#)
     static let quote = r(#"^[ \t]*>[ \t]?"#)
     static let task = r(#"^([ \t]*[-*+][ \t]+)(\[[ xX]\])(?:[ \t]+(.*))?$"#)
@@ -87,13 +88,19 @@ public func markdownRuns(_ text: String, in range: NSRange? = nil) -> [StyleRun]
 /// A ``` or ~~~ line. `noteBlocks` reads fences by the same rules.
 struct Fence {
     let marker: String, info: String, indent: Int
+    let bare: Bool   // only spaces after the marker
     /// Whether this line ends the block that `open` started.
-    func closes(_ open: Fence) -> Bool { marker.first == open.marker.first && marker.count >= open.marker.count }
+    func closes(_ open: Fence) -> Bool { bare && marker.first == open.marker.first && marker.count >= open.marker.count }
 }
 
 func fenceLine(_ s: NSString, _ line: NSRange) -> Fence? {
     guard mayBeFence(s, line), let f = matches(RX.fence, s, line).first else { return nil }
-    return Fence(marker: s.substring(with: f.range(at: 2)), info: s.substring(with: f.range(at: 3)), indent: f.range(at: 1).length)
+    let marker = s.substring(with: f.range(at: 2)), after = NSMaxRange(f.range(at: 2))
+    let rest = s.substring(with: NSRange(location: after, length: NSMaxRange(line) - after))
+    // "```npm i``` installs it" is a line with code in it, not a fence.
+    if marker.hasPrefix("`"), rest.contains("`") { return nil }
+    return Fence(marker: marker, info: s.substring(with: f.range(at: 3)), indent: f.range(at: 1).length,
+                 bare: rest.allSatisfy { $0 == " " || $0 == "\t" })
 }
 
 /// Cheap pre-check before the fence regex: the line's first non-space character is ` or ~.
@@ -159,7 +166,7 @@ private func inlineRuns(_ s: NSString, _ r: NSRange) -> [StyleRun] {
     guard r.length > 0 else { return [] }
     var out: [StyleRun] = []
     var taken: [NSRange] = []   // code spans, links and images: emphasis inside them is skipped
-    var formulas: [NSRange] = []   // these may sit inside a link or emphasis, but not cross its marks
+    var formulas: [NSRange] = []   // a link or emphasis around a whole formula stays; one whose marks it crosses is dropped
     func free(_ x: NSRange) -> Bool { !taken.contains { NSIntersectionRange($0, x).length > 0 } }
     func free(_ m: NSTextCheckingResult, inner: Int) -> Bool {
         let i = m.range(at: inner)
