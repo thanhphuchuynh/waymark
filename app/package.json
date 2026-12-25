@@ -40,5 +40,10 @@
     "vite": "^8.0.16",
     "vite-plugin-solid": "^2.11.12",
     "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "katex@0.19.1": "patches/katex@0.19.1.patch"
+    }
   }
 }

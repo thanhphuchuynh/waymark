@@ -48,6 +48,10 @@ describe("renderMermaid", () => {
         expect(svg.startsWith("<svg"), name).toBe(true);
         expect(width, name).toBeGreaterThan(0);
         expect(height, name).toBeGreaterThan(0);
+        // In an <img> with no size of its own, the root's is the picture's.
+        const root = svg.match(/^<svg[^>]*>/)![0];
+        expect(root, name).toContain(` width="${width}"`);
+        expect(root, name).toContain(` height="${height}"`);
         expectHarmless(svg);
         if (dark) expect(svg, name).not.toBe((await draw(source)).svg);
       }
@@ -82,6 +86,38 @@ describe("renderMermaid", () => {
     }
   });
 
+  it("draws labels at the text's 16 px", async () => {
+    const { svg } = await draw("graph TD\n  A[Start] --> B");
+    expect(svg).toMatch(/^<svg[^>]* font-size="16/);
+  });
+
+  it("a diagram with an image isn't drawn", async () => {
+    for (const address of ["data:image/png;base64,iVBORw0KGgo=", "data:image/webp;base64,UklGRg==", "x.png", "/x.png"]) {
+      expect(await renderMermaid(`graph TD\n  A@{ img: "${address}" }`, false), address).toEqual({
+        error: "A diagram can't hold images.",
+      });
+    }
+  });
+
+  it("keeps no link", async () => {
+    for (const source of [
+      'graph TD\n  A-->B\n  click A "x.html"',
+      'graph TD\n  A-->B\n  click A href "../x" _top',
+      'graph TD\n  A["`[y](x.html)`"]',
+    ]) {
+      const { svg } = await draw(source);
+      expect(svg, source).not.toMatch(/<\/?a\b|x\.html|\.\.\/x/);
+    }
+  });
+
+  it("keeps an error on one line, with no control characters", async () => {
+    for (const bad of ["\u2028", "\u2029", "\u0000", "\u001b", "\u0085"]) {
+      const drawn = await renderMermaid(`graph TD\n  A --> ${bad}`, false);
+      if ("svg" in drawn) continue;
+      expect(drawn.error, JSON.stringify(bad)).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
+    }
+  });
+
   it("keeps the options fixed", () => {
     expect(mermaidOptions(true)).toEqual({
       securityLevel: "stricter",
@@ -90,6 +126,7 @@ describe("renderMermaid", () => {
       startOnLoad: false,
       output: { cssVariables: false },
       theme: "dark",
+      themeVariables: { fontSize: "16px" },
     });
     expect(mermaidOptions(false).theme).toBe("default");
   });
@@ -112,7 +149,10 @@ describe("renderMermaid", () => {
       `%%{init: {"securityLevel": "loose", "imageLabels": true}}%%\ngraph TD\n  A@{ img: "${url}" }`,
       `---\nconfig:\n  themeCSS: ".node rect { fill: url(${url}) } @import url(${url});"\n---\ngraph TD\n  A-->B`,
       `---\nconfig:\n  fontFamily: "a;} * { background: url(${url})"\n  themeVariables:\n    primaryColor: "url(${url})"\n---\ngraph TD\n  A-->B`,
-      `graph TD\n  A-->B\n  style A fill:url(${url})\n  classDef c fill:url(${url}),background:url(${url})\n  class B c`,
+      `classDiagram\n  class A\n  class B\n  style A fill:url(${url})\n  classDef c fill:url(${url}),background:url(${url})\n  cssClass "B" c`,
+      `graph TD\n  A@{ img: "data:image/png;base64,iVBORw0KGgo=" }`,
+      'graph TD\n  A@{ img: "x.png" }',
+      'graph TD\n  A-->B\n  click A "x.html"',
       `sequenceDiagram\n  participant A\n  link A: x @ javascript:alert(1)\n  links A: {"y": "${url}"}\n  A->>A: <img src=x onerror=alert(1)>`,
       `classDiagram\n  class A\n  click A href "javascript:alert(1)"\n  link A "${url}"\n  callback A "f"`,
       `gantt\n  dateFormat YYYY-MM-DD\n  One :a1, 2026-01-01, 3d\n  click a1 href "${url}"`,
@@ -122,6 +162,8 @@ describe("renderMermaid", () => {
       const drawn = await renderMermaid(source, false);
       if ("svg" in drawn) expectHarmless(drawn.svg);
       else expect(drawn.error, source).not.toMatch(/[\r\n]/);
+      // A source that stops at a parse error proves nothing.
+      if (source.startsWith("classDiagram")) expect("svg" in drawn, source).toBe(true);
     }
   });
 });

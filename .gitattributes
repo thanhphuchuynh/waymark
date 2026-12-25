@@ -1,2 +1,4 @@
 apple/WaymarkKit/Sources/WaymarkKit/Render/render.js linguist-generated -diff
 apple/WaymarkKit/Sources/WaymarkKit/Render/render.css linguist-generated -diff
+# pnpm matches a patch byte for byte; Windows must not turn its line ends to CRLF.
+app/patches/*.patch -text

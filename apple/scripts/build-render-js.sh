@@ -22,9 +22,16 @@ fi
 
 mkdir -p "$out" public
 cp "$built/render.js" "$built/render.css" "$out/"
-for file in mermaid/LICENSE mermaid/THIRD_PARTY_NOTICES katex/LICENSE; do
-  printf '===== %s =====\n\n' "$file"
+# The core package sits next to Mermaid, not at the top of node_modules.
+# The KaTeX fonts are under another licence than KaTeX, which its package doesn't carry.
+for file in mermaid/LICENSE mermaid/THIRD_PARTY_NOTICES mermaid/../@mermaid-js/core/THIRD_PARTY_NOTICES \
+  katex/LICENSE; do
+  printf '===== %s =====\n\n' "${file#mermaid/../}"
   cat "node_modules/$file"
   printf '\n'
 done > "$out/licenses.txt"
+{
+  printf '===== KaTeX fonts =====\n\n'
+  cat ../apple/scripts/katex-fonts-license.txt
+} >> "$out/licenses.txt"
 cp "$out/licenses.txt" public/licenses.txt
