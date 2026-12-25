@@ -30,7 +30,7 @@ fn loro_doc() -> LoroDoc {
 
 const MERGE_SECONDS: i64 = 60;
 
-fn loro_err(e: impl std::fmt::Display) -> Error {
+pub(crate) fn loro_err(e: impl std::fmt::Display) -> Error {
     Error::Loro(e.to_string())
 }
 
@@ -272,10 +272,14 @@ impl NoteDoc {
         if self.body() == body {
             return self.touch(now); // no text changes, so nobody to name
         }
-        self.doc
-            .get_text("body")
-            .update(body, Default::default())
-            .expect("body update");
+        let text = self.doc.get_text("body");
+        let updated = match message {
+            // By line: an old version can differ in every character, and comparing those takes
+            // seconds in a long note.
+            Some(_) => text.update_by_line(body, Default::default()),
+            None => text.update(body, Default::default()),
+        };
+        updated.expect("body update");
         self.fields().touch(now);
         self.commit_text(now, message);
     }
@@ -301,12 +305,7 @@ impl NoteDoc {
 
     /// Version token for the current text (hex-encoded Loro frontiers).
     pub fn version(&self) -> String {
-        self.doc
-            .oplog_frontiers()
-            .encode()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        token(&self.doc.oplog_frontiers())
     }
 
     /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
@@ -620,7 +619,13 @@ fn opt_str(s: Option<&str>) -> LoroValue {
     s.map(LoroValue::from).unwrap_or(LoroValue::Null)
 }
 
-fn parse_version(hex: &str) -> Result<loro::Frontiers> {
+pub(crate) fn token(version: &loro::Frontiers) -> String {
+    (version.encode().iter())
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn parse_version(hex: &str) -> Result<loro::Frontiers> {
     let bytes: Option<Vec<u8>> = (0..hex.len())
         .step_by(2)
         .map(|i| {
@@ -633,14 +638,14 @@ fn parse_version(hex: &str) -> Result<loro::Frontiers> {
         .ok_or_else(|| Error::Invalid("bad version".into()))
 }
 
-fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
+pub(crate) fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
     match map {
         LoroValue::Map(m) => m.get(key).cloned(),
         _ => None,
     }
 }
 
-fn as_str(v: impl std::borrow::Borrow<LoroValue>) -> Option<String> {
+pub(crate) fn as_str(v: impl std::borrow::Borrow<LoroValue>) -> Option<String> {
     match v.borrow() {
         LoroValue::String(s) => Some(s.to_string()),
         _ => None,

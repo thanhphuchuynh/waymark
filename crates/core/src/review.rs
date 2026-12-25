@@ -56,10 +56,36 @@ fn unwind<T: PartialEq + Clone>(
 
 const REFUSED: &str = "You've edited these lines since; undo them by hand.";
 
-/// Line diff of `a` → `b`, every line included.
-// ponytail: O(n·m) LCS table; switch to Myers if notes with many thousand lines get slow.
-fn diff(a: &str, b: &str) -> Vec<DiffLine> {
-    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+/// The most cells a diff's table may have: 16 MB.
+const MAX_CELLS: usize = 4_000_000;
+
+/// Line diff of `old` → `new`, every line included.
+// ponytail: O(n·m) LCS table for the lines between the common start and end, and above
+// `MAX_CELLS` that block is just removed and added; switch to Myers if that is too coarse.
+pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let ends = a[start..].iter().rev().zip(b[start..].iter().rev());
+    let end = ends.take_while(|(x, y)| x == y).count();
+    let (same, a) = a.split_at(start);
+    let (a, same_end) = a.split_at(a.len() - end);
+    let b = &b[start..b.len() - end];
+    let line = |kind, s: &&str| DiffLine {
+        kind,
+        text: s.to_string(),
+    };
+    let mut out: Vec<DiffLine> = same.iter().map(|s| line(DiffKind::Same, s)).collect();
+    if a.len() * b.len() > MAX_CELLS {
+        out.extend(a.iter().map(|s| line(DiffKind::Removed, s)));
+        out.extend(b.iter().map(|s| line(DiffKind::Added, s)));
+    } else {
+        diff_table(a, b, |kind, s| out.push(line(kind, &s)));
+    }
+    out.extend(same_end.iter().map(|s| line(DiffKind::Same, s)));
+    out
+}
+
+fn diff_table<'a>(a: &[&'a str], b: &[&'a str], mut push: impl FnMut(DiffKind, &'a str)) {
     let mut t = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -70,29 +96,22 @@ fn diff(a: &str, b: &str) -> Vec<DiffLine> {
             };
         }
     }
-    let (mut i, mut j, mut out) = (0, 0, vec![]);
-    let push = |out: &mut Vec<DiffLine>, kind, s: &str| {
-        out.push(DiffLine {
-            kind,
-            text: s.into(),
-        })
-    };
+    let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
-            push(&mut out, DiffKind::Same, a[i]);
+            push(DiffKind::Same, a[i]);
             (i, j) = (i + 1, j + 1);
         } else if j == b.len() || (i < a.len() && t[i + 1][j] >= t[i][j + 1]) {
-            push(&mut out, DiffKind::Removed, a[i]);
+            push(DiffKind::Removed, a[i]);
             i += 1;
         } else {
-            push(&mut out, DiffKind::Added, b[j]);
+            push(DiffKind::Added, b[j]);
             j += 1;
         }
     }
-    out
 }
 
-/// `diff(a, x)` seen from `a`'s lines: which of them are gone in `x`, and which lines `x`
+/// `diff_lines(a, x)` seen from `a`'s lines: which of them are gone in `x`, and which lines `x`
 /// inserts before each of them (index `a.len()` = at the end).
 struct Delta {
     removed: Vec<bool>,
@@ -106,7 +125,7 @@ fn delta(a: &str, x: &str) -> Delta {
         inserted: vec![vec![]; n + 1],
     };
     let mut k = 0;
-    for l in diff(a, x) {
+    for l in diff_lines(a, x) {
         match l.kind {
             DiffKind::Same => k += 1,
             DiffKind::Removed => {
@@ -213,7 +232,7 @@ impl Vault {
                 (doc.body_at(&first.before)?, doc.body_at(&last.after)?)
             }
         };
-        let d = diff(&from, &to);
+        let d = diff_lines(&from, &to);
         let near = |i: usize| {
             (i.saturating_sub(1)..=(i + 1).min(d.len().saturating_sub(1)))
                 .any(|k| d[k].kind != DiffKind::Same)
@@ -235,10 +254,10 @@ impl Vault {
         let doc = self.doc(id)?;
         // Each edit's own additions: what the user typed between two agent edits isn't theirs.
         // ponytail: matched by text, so a repeated line ("}") can tint an earlier copy; map
-        // positions through diff(last.after, current) if that bites.
+        // positions through diff_lines(last.after, current) if that bites.
         let mut added: std::collections::HashMap<String, usize> = Default::default();
         for e in &edits {
-            for l in diff(&doc.body_at(&e.before)?, &doc.body_at(&e.after)?) {
+            for l in diff_lines(&doc.body_at(&e.before)?, &doc.body_at(&e.after)?) {
                 if l.kind == DiffKind::Added {
                     *added.entry(l.text).or_default() += 1;
                 }
@@ -294,5 +313,36 @@ impl Vault {
             return self.trash_note(id);
         }
         self.save(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_rewrite_is_shown_as_one_block() {
+        let text = |name: &str| {
+            let middle: String = (1..2999).map(|i| format!("{name} {i}\n")).collect();
+            format!("first\n{middle}last\n")
+        };
+        let d = diff_lines(&text("old"), &text("new"));
+        let kinds: Vec<_> = d.chunk_by(|a, b| a.kind == b.kind).collect();
+        assert_eq!(
+            kinds
+                .iter()
+                .map(|k| (k[0].kind, k.len()))
+                .collect::<Vec<_>>(),
+            [
+                (DiffKind::Same, 1),
+                (DiffKind::Removed, 2998),
+                (DiffKind::Added, 2998),
+                (DiffKind::Same, 1),
+            ]
+        );
+        assert_eq!(
+            (d[1].text.as_str(), d[2999].text.as_str()),
+            ("old 1", "new 1")
+        );
     }
 }

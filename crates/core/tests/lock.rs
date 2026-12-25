@@ -355,6 +355,42 @@ fn lock_seals_and_deletes_plain() {
 }
 
 #[test]
+fn history_of_a_locked_note_needs_the_key() {
+    let (dir, mut v, id) = locked_note();
+    v.set_now_for_tests(Some(now_ms() + 600_000));
+    v.apply_edit(&id, &ins("new ")).unwrap();
+    let old = v.history(&id, None).unwrap()[1].version.clone();
+    v.lock_now().unwrap();
+    for e in [
+        v.history(&id, None).unwrap_err(),
+        v.version_text(&id, &old).unwrap_err(),
+        v.version_changes(&id, &old).unwrap_err(),
+        v.restore_version(&id, &old).unwrap_err(),
+    ] {
+        assert!(matches!(e, Error::NoteLocked(_)), "{e}");
+    }
+    v.unlock(PW).unwrap();
+    assert_eq!(v.history(&id, None).unwrap().len(), 2);
+    assert_eq!(v.version_text(&id, &old).unwrap(), "the zanzibar body");
+    assert_eq!(v.version_changes(&id, &old).unwrap().len(), 2);
+    let restored = now_ms() + 1_200_000;
+    v.set_now_for_tests(Some(restored));
+    let meta = v.restore_version(&id, &old).unwrap();
+    assert!(meta.locked);
+    assert_eq!(meta.updated_at, restored);
+    v.flush().unwrap();
+    let notes = dir.path().join("notes");
+    let files: Vec<_> = (std::fs::read_dir(&notes).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [format!("{id}.locked")]);
+    let mut v = reopen(dir.path(), v);
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    assert_eq!(v.history(&id, None).unwrap().len(), 3);
+}
+
+#[test]
 fn meta_edits_while_locked_need_no_key() {
     let (dir, mut v, id) = locked_note();
     v.lock_now().unwrap();

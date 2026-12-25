@@ -879,3 +879,37 @@ fn locked_hidden_even_with_personal_on() {
     assert_eq!(listed[0].meta.title, "diary");
     assert_eq!(listed[0].meta.status, None);
 }
+
+/// Backlinks and history are the user's: agents get neither (shared rules).
+#[test]
+fn agents_get_no_history_links_or_computer_names() {
+    let tools = tools::definitions();
+    let names: Vec<_> = (tools.as_array().unwrap().iter())
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 10);
+    for word in ["history", "version", "link"] {
+        assert!(!names.iter().any(|n| n.contains(word)), "{names:?}");
+    }
+    let (_d, mut v) = vault();
+    v.set_device_name("Studio Mac");
+    let id = create(&mut v, "Plan", "alpha");
+    create(&mut v, "Weekly review", "see [[Plan]]");
+    v.set_now_for_tests(Some(now_ms() + 600_000));
+    let typed = TextChange {
+        from: 0,
+        to: 0,
+        insert: "beta ".into(),
+    };
+    v.apply_edit(&id, &[typed]).unwrap();
+    assert_eq!(v.history(&id, None).unwrap().len(), 2);
+    for (tool, args) in [
+        ("read_note", json!({ "id": id })),
+        ("search_notes", json!({ "query": "alpha" })),
+    ] {
+        let out = call(&mut v, tool, args).unwrap();
+        assert!(out.contains("Plan"), "{tool}: {out}");
+        assert!(!out.contains("Studio Mac"), "{tool}: {out}");
+        assert!(!out.contains("Weekly review"), "{tool}: {out}");
+    }
+}

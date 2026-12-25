@@ -497,7 +497,7 @@ impl Vault {
     }
 
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
-    fn touch(&mut self, id: &str) -> Result<NoteMeta> {
+    pub(crate) fn touch(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.insert(id.to_string());
         self.doc(id)?;
         if let Some(f) = self.workspace.locked_fields(id) {
