@@ -558,8 +558,7 @@ test.each([['a dialog', 'Mod-,', 'Settings'], ['the palette', 'Mod-k', 'Command 
   expect(dialogs()).toEqual([name])
   expect(inDialog()).toBe(true)
   expect(screen.getByLabelText('Markdown source').getAttribute('aria-pressed')).toBe('false')
-  if (keys !== 'Mod-,') return
-  // Made last, it has the keyboard after the dialog, not the button from before.
+  // Made last, it has the keyboard afterwards, not the button from before.
   esc()
   expect(document.activeElement!.closest('section')?.getAttribute('aria-label')).toBe('Left pane')
 })
@@ -2138,9 +2137,73 @@ test("the web view's menu, which has Refresh, only comes where there is text to 
   expect(comes(editor().contentDOM.querySelector('.cm-line')!)).toBe(true)
   // A tick box has the page's own menu.
   for (const el of [within(dialog).getByLabelText('Teal'), within(dialog).getByText('Accent colour'), dialog.parentElement!, library().getByText('One'), document.body]) expect(comes(el)).toBe(false)
+  // Selected text has it, and nothing beside or around that text.
   getSelection()!.selectAllChildren(within(dialog).getByText('Accent colour'))
   expect(comes(within(dialog).getByText('Accent colour'))).toBe(true)
+  for (const el of [within(dialog).getByLabelText('Teal'), within(dialog).getByText('A light theme is planned.'), within(dialog).getByRole('button', { name: 'Editor' }), dialog, dialog.parentElement!, document.body]) expect(comes(el)).toBe(false)
   getSelection()!.removeAllRanges()
+})
+
+test("a picture in the preview has the web view's menu, a link and a locked note's picture do not", async () => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  const picture = `![](wm-img://${'a'.repeat(64)})`
+  seed('a', { title: 'One' }, `${picture}\n\n[site](https://example.com)\n\n[${picture}](https://example.com)`)
+  seed('b', { title: 'Two', locked: true }, picture)
+  render(() => <App />)
+  await openAll('One')
+  const article = () => inPane('Left pane').querySelector('article')!
+  await waitFor(() => expect(article().querySelectorAll('img')).toHaveLength(2))
+  const [alone, linked] = article().querySelectorAll('img')
+  expect(fireEvent.contextMenu(alone)).toBe(true)
+  // Open Link would replace the app.
+  expect(fireEvent.contextMenu(linked)).toBe(false)
+  expect(fireEvent.contextMenu(within(article()).getByText('site'))).toBe(false)
+  await openAll('Two')
+  await waitFor(() => expect(article().querySelectorAll('img')).toHaveLength(1))
+  expect(fireEvent.contextMenu(article().querySelector('img')!)).toBe(false)
+})
+
+test('a page that starts has no recovery key on it', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  expect(calls('recovery_key_shown').map((c) => c.args.on)).toEqual([false])
+})
+
+test('leaving the palette without a choice gives the keyboard back', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().dispatch({ selection: { anchor: 3 } })
+  const search = () => screen.getByLabelText('Search notes and commands')
+  for (const place of [editor().contentDOM, title(), library().getByLabelText('New notebook')]) {
+    for (const leave of [esc, () => pressKeys('Mod-k', search()), () => click(screen.getByRole('dialog').parentElement!)]) {
+      place.focus()
+      pressKeys('Mod-k', place)
+      expect(document.activeElement).toBe(search())
+      leave()
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(place)
+    }
+  }
+  expect(editor().state.selection.main.head).toBe(3)
+  // A click that only opens it doesn't count as a place.
+  for (const opener of [screen.getByLabelText(/^Search \(/), library().getByRole('button', { name: /^Search/ })]) {
+    editor().focus()
+    click(opener)
+    expect(document.activeElement).toBe(search())
+    esc()
+    expect(document.activeElement).toBe(editor().contentDOM)
+  }
+  // With nobody's place to go back to, the open note has it.
+  ;(document.activeElement as HTMLElement).blur()
+  press('k')
+  esc()
+  await typingIn('Left pane', 'text one')
+  // A choice goes where it goes.
+  title().focus()
+  await palette('Settings')
+  expect(inDialog()).toBe(true)
+  await pause()
 })
 
 test('Lock Note asks for Settings late: not over a dialog, and in place of the palette', async () => {

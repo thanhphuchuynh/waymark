@@ -324,7 +324,7 @@ export default function Sidebar(props: {
         <svg width="18" height="18" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="#F2A93B" /><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418" /><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418" /><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418" /></svg>
         <span style={{ 'font-weight': 600 }}>Waymark</span>
       </div>
-      <button onClick={props.onSearch} style={{ height: '30px', display: 'flex', 'align-items': 'center', gap: '8px', padding: '0 10px', 'border-radius': '7px', background: 'var(--bg-raise)', border: '1px solid var(--line)', color: 'var(--muted)', 'text-align': 'left' }}>
+      <button onMouseDown={(e) => e.preventDefault()} onClick={props.onSearch} style={{ height: '30px', display: 'flex', 'align-items': 'center', gap: '8px', padding: '0 10px', 'border-radius': '7px', background: 'var(--bg-raise)', border: '1px solid var(--line)', color: 'var(--muted)', 'text-align': 'left' }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
         <span style={{ flex: 1 }}>Search</span><span style={{ 'font-family': 'var(--mono)', 'font-size': '11px', color: 'var(--faint)' }}>{keysOf('palette')}</span>
       </button>

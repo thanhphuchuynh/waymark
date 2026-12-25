@@ -213,15 +213,17 @@ export default function App() {
   const keepKeyboard = () => {
     if (document.activeElement === document.body && !palette() && !dialogOpen() && start?.id !== activeId()) tellPane('focus')
   }
-  // The person's place before a dialog opened: what had the keyboard.
+  // The person's place before a dialog or the palette opened: what had the keyboard.
   let place: Element | null = null
-  createComputed(on(dialogOpen, (open) => { if (open) place = document.activeElement }))
-  createEffect(on(dialogOpen, (open) => {
-    if (open) return
+  createComputed(on([dialogOpen, palette], (open) => { if (open.includes(true)) place = document.activeElement }))
+  const goBack = () => {
     // The text goes through its editor, which knows the caret.
     if (place instanceof HTMLElement && !place.matches('.cm-content')) place.focus({ preventScroll: true })
     keepKeyboard() // that place is gone, or was the text
-  }, { defer: true }))
+  }
+  createEffect(on(dialogOpen, (open) => { if (!open) goBack() }, { defer: true }))
+  /** What is chosen there decides by itself where the keyboard goes. */
+  const closePalette = (chosen?: boolean) => { setPalette(false); if (!chosen) goBack() }
   const focusPane = (id: PaneId) => {
     if (!pane(id)) return
     letGo()
@@ -424,7 +426,7 @@ export default function App() {
   }
 
   const actions: Record<ShortcutId, () => unknown> = {
-    palette: () => setPalette((p) => !p),
+    palette: () => (palette() ? closePalette() : setPalette(true)),
     newNote: () => newNote(),
     today: openToday,
     closeTab: closeActive,
@@ -485,9 +487,17 @@ export default function App() {
     const types = e.dataTransfer?.types ?? []
     if (types.includes('Files') || (types.includes('text/uri-list') && !(e.target as Element).matches(':read-write'))) e.preventDefault()
   }
-  // The web view's own menu has Refresh, which would take a recovery key off the screen. It stays where it has Copy or Paste instead.
-  const onMenu = (e: Event) => { if (!(e.target as Element).matches(':read-write') && !getSelection()?.toString()) e.preventDefault() }
+  // The web view's own menu has Refresh, which would take a recovery key off the screen. It stays where it has Copy or Paste instead:
+  // in a field, on selected text and on a picture. Not on a link, whose Open Link would replace the app.
+  const onMenu = (e: Event) => {
+    const target = e.target as Element
+    const picked = getSelection()
+    // Its own text, not what lies somewhere inside it: the backdrop is around everything.
+    const onPicked = !!picked?.toString() && [...target.childNodes].some((n) => n instanceof Text && picked.getRangeAt(0).intersectsNode(n))
+    if (!onPicked && (!target.matches(':read-write, .preview img') || target.closest('a'))) e.preventDefault()
+  }
   onMount(() => {
+    api.recoveryKeyShown(false).catch(() => {}) // a reload took it off the screen
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('keydown', onKeyLate)
     window.addEventListener('beforeinput', onUndo, true)
@@ -564,7 +574,10 @@ export default function App() {
       <div inert={dialogOpen()} style={{ flex: 1, display: 'flex', 'min-height': 0, '--sidebar-w': `${fit().sidebar ?? 0}px`, '--info-w': `${fit().info ?? 0}px` }}>
         <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>
           <RailButton label="Notes" on={onList('notes')} onClick={() => goTo('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
-          <RailButton label={`Search (${keysOf('palette')})`} onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
+          {/* A click here leaves the keyboard where it is, so that it goes back there afterwards. */}
+          <div onMouseDown={(e) => e.preventDefault()} style={{ display: 'contents' }}>
+            <RailButton label={`Search (${keysOf('palette')})`} onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
+          </div>
           <RailButton label="Statuses" on={onList('status')} onClick={() => goTo('status')}><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></RailButton>
           <div style={{ position: 'relative' }}>
             <RailButton label="Reminders" on={onList('reminders')} onClick={() => goTo('reminders')}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21h4" /></RailButton>
@@ -575,7 +588,7 @@ export default function App() {
           <RailButton label="Tags" on={onList('tags')} onClick={() => goTo('tags')}><path d="M3 12V4h8l10 10-8 8z" /><circle cx="7.5" cy="8.5" r="1.5" /></RailButton>
           <RailButton label="Trash" on={onList('trash')} onClick={() => goTo('trash')}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></RailButton>
           <div style={{ flex: 1 }} />
-          {/* A click here leaves the keyboard where it is, so that it goes back there after the dialog. */}
+          {/* As with Search. */}
           <div onMouseDown={(e) => e.preventDefault()} style={{ display: 'contents' }}>
           <RailButton label="Privacy" onClick={() => openSettings()}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></RailButton>
           <RailButton label="Sync settings" onClick={() => openSettings('sync')}><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9" /><path d="M18 3v4.5h-4.5M6 21v-4.5h4.5" /></RailButton>
@@ -689,7 +702,7 @@ export default function App() {
         <ReminderPanel note={m} onClose={(saved) => { setReminding(undefined); if (saved) onSaved(saved) }} />
       )}</Show>
       <Show when={palette()}>
-        <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
+        <Palette onClose={closePalette} onOpen={(id) => open(id)} commands={[
           ...SHORTCUTS.flatMap(({ id, label, note, vim }) => (!id || id === 'palette' || (note && !activeId()) || ((id === 'remind' || id === 'due') && !canRemind(metas()[activeId()!])) ? [] : [
             // Not a key that is Vim's in the editor.
             { label, hint: vim && settings().editor.vim ? undefined : keysOf(id), run: actions[id] },
