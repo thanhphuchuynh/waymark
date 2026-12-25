@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
+use loro::VersionVector;
+
 use crate::{
     AgentEdit, Backlink, Error, Index, MENTIONS_MAX, MediaText, MetaPatch, MissingMedia, NewNote,
     NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result,
@@ -12,6 +14,7 @@ use crate::{
     links, new_id,
     note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
+    sync::landed,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -41,6 +44,20 @@ pub struct Vault {
     pub(crate) last_locked_use: i64,
     /// The sync vault key, from the last round: seals typing that reaches a note locked elsewhere.
     pub(crate) late_key: Option<Key>,
+    /// Notes with a pending change that builds on one not here yet, as they were when that was
+    /// last looked at (see `fold_pending`).
+    pub(crate) waits: HashMap<String, Waits>,
+    /// Snapshots read since the vault was opened: none has to be read twice.
+    pub(crate) snapshots_read: HashSet<String>,
+}
+
+/// While none of these change, the pending files needn't be read again.
+#[derive(PartialEq)]
+pub(crate) struct Waits {
+    /// It says which locks were removed.
+    pub(crate) workspace: VersionVector,
+    pub(crate) note: VersionVector,
+    pub(crate) files: Vec<(crate::PendingKind, std::path::PathBuf)>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -57,6 +74,18 @@ fn open_index(store: &Store) -> Result<Index> {
 
 fn template_has_none() -> Error {
     Error::Invalid("A template can't have a reminder or a due date".into())
+}
+
+/// The workspace as it was last saved.
+pub(crate) fn read_workspace(store: &Store) -> Result<WorkspaceDoc> {
+    let workspace = match store.read_workspace()? {
+        Some(b) => WorkspaceDoc::from_snapshot(&b)?,
+        None => WorkspaceDoc::new(),
+    };
+    if let Some(waiting) = store.read_workspace_waiting()? {
+        let _ = workspace.doc().import(&waiting); // damaged: no reason not to open
+    }
+    Ok(workspace)
 }
 
 /// Writes the note's index row, with the text of the images and recordings its body still references.
@@ -119,10 +148,7 @@ fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
 impl Vault {
     pub fn open(root: &Path) -> Result<Vault> {
         let store = Store::open(root)?;
-        let workspace = match store.read_workspace()? {
-            Some(b) => WorkspaceDoc::from_snapshot(&b)?,
-            None => WorkspaceDoc::new(),
-        };
+        let workspace = read_workspace(&store)?;
         let index = open_index(&store)?;
         let mut v = Vault {
             store,
@@ -140,6 +166,8 @@ impl Vault {
             unlocked: HashMap::new(),
             last_locked_use: 0,
             late_key: None,
+            waits: HashMap::new(),
+            snapshots_read: HashSet::new(),
             held_sealed: HashMap::new(),
         };
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
@@ -153,19 +181,7 @@ impl Vault {
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
             // Finishes a Remove Lock cut short after the record was removed (here or elsewhere).
-            // The sealed file may hold edits the plain one lacks: it waits as a pending entry
-            // until a key merges it, as do the pending entries (vault or lock key).
-            if let Some(sealed) = v.store.read_locked(id)? {
-                // Its lock was removed (the record is gone): any removed generation tells so.
-                let lock_gen = v.workspace.removed_gens(id).pop();
-                v.store.add_pending_gen(
-                    id,
-                    crate::PendingKind::Sealed,
-                    &sealed,
-                    lock_gen.as_deref(),
-                )?;
-                v.store.delete_locked(id)?;
-            }
+            v.sealed_to_pending(id)?;
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
@@ -181,6 +197,20 @@ impl Vault {
         self.index.clear()?;
         // First: each one scans the search table, which is still nearly empty.
         self.index_locked_notes()?;
+        self.index_files(ids.iter())
+    }
+
+    /// Writes the rows of plain notes from their files. Marks unsent what sync neither sent nor
+    /// received, as the mark is gone with the row: `open_index` replaces an unreadable file, and
+    /// a power cut can take its last writes.
+    fn index_files<'a>(&mut self, ids: impl Iterator<Item = &'a String>) -> Result<()> {
+        let mut ids = ids.peekable();
+        if ids.peek().is_none() {
+            return Ok(()); // the usual open: no need to read the sync state
+        }
+        // An unreadable one fails the sync round, not the open.
+        let state = self.store.read_sync_state().ok().flatten();
+        let state = state.unwrap_or_default();
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
             match self
@@ -188,7 +218,12 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => index_note(&self.index, &doc)?,
+                Ok(doc) => {
+                    if state.lacks(id, &doc) {
+                        self.index.mark_unsent(id)?;
+                    }
+                    index_note(&self.index, &doc)?;
+                }
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
@@ -284,19 +319,10 @@ impl Vault {
             self.index.remove(id)?;
         }
         let indexed: std::collections::HashSet<String> = indexed.into_iter().collect();
-        for id in ids
-            .iter()
-            .filter(|id| !indexed.contains(*id) || dirty.contains(id))
-        {
-            match self
-                .store
-                .read_note(id)
-                .and_then(|b| NoteDoc::from_snapshot(&b))
-            {
-                Ok(doc) => index_note(&self.index, &doc)?,
-                Err(_) => self.unreadable.push(id.clone()),
-            }
-        }
+        self.index_files(
+            ids.iter()
+                .filter(|id| !indexed.contains(*id) || dirty.contains(id)),
+        )?;
         // Always: cheap, and a row left from before the note was locked may hold its text.
         self.index_locked_notes()
     }
@@ -312,7 +338,8 @@ impl Vault {
             .ok_or_else(|| Error::Invalid("the locked note can't be opened".into()))
     }
 
-    /// Merges the note's sealed pending entries into `doc`; returns the files merged.
+    /// Merges the note's sealed pending entries into `doc`; returns the files merged. Not among
+    /// them: one that builds on a change that isn't here yet, which no snapshot of `doc` holds.
     fn merge_sealed_pending(&self, id: &str, doc: &NoteDoc) -> Result<Vec<std::path::PathBuf>> {
         let mut merged = vec![];
         for (kind, path, bytes) in self.store.pending(id)? {
@@ -321,10 +348,11 @@ impl Vault {
                 && let Some(plain) = self.open_held(id, &bytes)
                 && doc.doc().import(&plain).is_ok()
             {
-                merged.push(path);
+                merged.push((path, plain));
             }
         }
-        Ok(merged)
+        merged.retain(|(_, plain)| landed(doc.doc(), plain));
+        Ok(merged.into_iter().map(|(path, _)| path).collect())
     }
 
     /// A locked note's document with its sealed pending entries merged. Needs its key.
@@ -340,6 +368,9 @@ impl Vault {
                 Err(Error::NotFound(_)) if !self.store.pending(id)?.is_empty() => {
                     let doc = NoteDoc::empty();
                     self.merge_sealed_pending(id, &doc)?;
+                    if doc.doc().oplog_vv().is_empty() {
+                        return Err(Error::NotFound(format!("note {id}"))); // they all wait
+                    }
                     return Ok(doc);
                 }
                 Err(e) => return Err(e),
@@ -406,8 +437,17 @@ impl Vault {
     /// Writes the note's snapshot and refreshes its index row.
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
-        self.dirty.remove(id);
-        if self.workspace.is_locked(id) {
+        let typed = self.dirty.remove(id);
+        let locked = self.workspace.is_locked(id);
+        // Before the file, so the app dying in between can't lose it. (A power cut can: the index
+        // isn't synced to disk at every write.) `updated_at` doesn't tell sync what to send: an
+        // import keeps a note's own date, and a clock can be set back.
+        // A locked note is also saved for a new key or another device's text, with nothing to
+        // send: what changes one here without `touch` marks it itself.
+        if typed || !locked {
+            self.index.mark_unsent(id)?;
+        }
+        if locked {
             return self.save_locked(id);
         }
         let doc = self
@@ -735,8 +775,7 @@ impl Vault {
             return Ok(());
         }
         doc.set_media_text(hash, t);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)?;
         Ok(())
     }
@@ -806,6 +845,7 @@ impl Vault {
     /// Keep: accepts every unreviewed agent change to the note.
     pub fn keep_agent_edits(&mut self, id: &str) -> Result<NoteMeta> {
         self.doc(id)?.review_agent_edits();
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)
     }
 
@@ -904,8 +944,6 @@ impl Vault {
             return Ok(meta);
         }
         self.fields(id)?.set_template(on);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
         let meta = self.save_fields(id)?;
         // The export mirror watches the workspace's time: the note's file then leaves it.
         self.save_workspace()?;
@@ -983,8 +1021,6 @@ impl Vault {
             return self.meta_of(id);
         }
         f.add_reminder_done(key);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
         self.save_fields(id)
     }
 
@@ -1000,7 +1036,6 @@ impl Vault {
             return self.meta_of(id);
         };
         f.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
-        self.index.mark_unsent(id)?;
         self.save_fields(id)
     }
 
@@ -1113,16 +1148,13 @@ impl Vault {
             },
             None,
         )?;
-        let before = self.workspace.snapshot();
-        for s in &trash {
-            self.workspace.purge(&s.meta.id);
-            self.workspace.remove_locked(&s.meta.id);
-        }
-        if let Err(e) = self.save_workspace() {
-            // As it was: without its record, a locked note's unsaved typing would be saved plain.
-            self.workspace = WorkspaceDoc::from_snapshot(&before)?;
-            return Err(e);
-        }
+        // All or nothing: without its record, a locked note's unsaved typing would be saved plain.
+        self.change_workspace(|w| {
+            for s in &trash {
+                w.purge(&s.meta.id);
+                w.remove_locked(&s.meta.id, None);
+            }
+        })?;
         // Every note gets its try: one that can't be removed blocks no other.
         let mut first = Ok(());
         for s in &trash {
@@ -1138,7 +1170,7 @@ impl Vault {
         self.notes.remove(id);
         self.dirty.remove(id);
         if self.workspace.is_locked(id) {
-            self.workspace.remove_locked(id);
+            self.workspace.remove_locked(id, None);
             self.save_workspace()?;
         }
         self.store.delete_note(id)?;
@@ -1146,6 +1178,7 @@ impl Vault {
         self.store.remove_pending(id)?;
         self.held_sealed.remove(id);
         self.index.remove(id)?;
+        self.index.sent(id)?; // not in `Index::remove`: locking uses that, and still has to send
         Ok(())
     }
 
@@ -1223,11 +1256,12 @@ impl Vault {
     /// Trashed while Personal, in a Personal notebook, or one that isn't there (deleted, not synced yet): unknown
     /// counts as Personal. Unfiled notes aren't.
     pub(crate) fn is_private(&self, meta: &NoteMeta) -> bool {
-        (meta.trashed && meta.personal_trash)
-            || meta
-                .notebook_id
-                .as_deref()
-                .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
+        (meta.trashed && meta.personal_trash) || self.is_private_book(meta.notebook_id.as_deref())
+    }
+
+    /// See `is_private`.
+    pub(crate) fn is_private_book(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
     }
 
     /// Tags that are on notes hidden from agents and on no other, trashed ones included.

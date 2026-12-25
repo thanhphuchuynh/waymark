@@ -17,7 +17,7 @@ export function installFakeVault() {
   const stuck = new Set<string>()
   const daily = { template: null as string | null }
   let seq = 0
-  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
+  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
   const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
   const tree = (parent: string | null): Notebook[] =>
@@ -136,7 +136,10 @@ export function installFakeVault() {
       case 'save_status': return sync.saveError
       case 'vault_problems': return sync.unreadable
       case 'sync_devices': return sync.devices
-      case 'sync_forget_device': sync.devices = sync.devices.filter((d) => d.id !== a.id); return null
+      case 'sync_forget_device':
+        sync.devices = sync.devices.filter((d) => d.id !== a.id)
+        if (sync.forgetError) throw sync.forgetError
+        return null
       case 'export_stop_mirror': sync.mirror = null; return null
       case 'sync_inspect': return sync.existing
       case 'sync_setup': sync.status = { ...sync.status, folder: a.folder, lastSync: Date.now() }; return 'ABCD-EFGH-JKMN-PQRS'

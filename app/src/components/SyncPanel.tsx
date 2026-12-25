@@ -108,7 +108,7 @@ export default function SyncPanel(props: { onClose: () => void }) {
                         onClick={async () => {
                           // The dialog plugin makes confirm() async in the app: always await it.
                           if (await window.confirm(`Forget ${d.name}? Its sync files are removed; if it syncs again it starts over from a snapshot.`))
-                            act(async () => { await api.syncForgetDevice(d.id); await refetchDevices() })
+                            act(async () => { try { await api.syncForgetDevice(d.id) } finally { await refetchDevices() } })
                         }}>×</button>
                     </Show>
                   </div>

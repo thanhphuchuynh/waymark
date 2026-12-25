@@ -887,6 +887,28 @@ fn a_remove_lock_cut_short_keeps_the_sealed_files_pending() {
 }
 
 #[test]
+fn a_remove_lock_cut_short_is_still_sent_and_listed_as_plain() {
+    let (dir, mut v, id) = locked_note();
+    let index = Store::open(dir.path()).unwrap().index_path();
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch("DELETE FROM unsent;")
+        .unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    // It stops at the sealed file, right after the record went, as a crash there would.
+    let sealed = dir.path().join(format!("notes/{id}.locked"));
+    std::fs::remove_file(&sealed).unwrap();
+    std::fs::create_dir(&sealed).unwrap();
+    assert!(v.remove_lock(&id).is_err());
+    let unsent = Index::open(&index).unwrap().changed_since(i64::MAX);
+    assert_eq!(unsent.unwrap(), std::slice::from_ref(&id));
+    std::fs::remove_dir(&sealed).unwrap();
+    let mut v = reopen(dir.path(), v);
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    assert_eq!(v.search("zanzibar").unwrap().len(), 1);
+}
+
+#[test]
 fn a_scrub_that_cannot_finish_is_done_at_the_next_open() {
     let (dir, mut v) = vault();
     v.set_up_lock(PW, None, None).unwrap();
@@ -1352,6 +1374,21 @@ fn a_merge_that_cannot_reseal_keeps_both_keys() {
     p.a.lock_now().unwrap();
     p.a.unlock(PW).unwrap();
     assert_eq!(p.a.note(&p.nb).unwrap().1, link(&p.hash_b));
+}
+
+/// Nothing of the locked note is here but its record: what came of it still waits.
+#[test]
+fn a_merge_says_that_a_locked_note_has_not_arrived() {
+    let mut p = pair();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    p.a = reopen(p._d[0].path(), p.a);
+    std::fs::remove_file(p._d[0].path().join(format!("notes/{}.locked", p.nb))).unwrap();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    let error = p.a.merge_lock_keys(&p.keep, &p.gone).unwrap_err();
+    let text = "a locked note hasn't fully arrived yet";
+    assert!(matches!(&error, Error::Invalid(m) if m == text), "{error}");
 }
 
 fn record_key(dir: &Path, id: &str) -> String {

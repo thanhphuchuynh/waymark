@@ -1,6 +1,8 @@
+use std::collections::{BTreeSet, HashMap};
+
 use loro::{
     Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, UpdateOptions,
-    UpdateTimeoutError, ValueOrContainer,
+    UpdateTimeoutError, ValueOrContainer, VersionVector,
 };
 
 use crate::{
@@ -365,6 +367,38 @@ impl NoteDoc {
         Ok(self.fork(version)?.meta())
     }
 
+    /// The note at the last point all of `versions` have in common. None without any, or while
+    /// changes of one of them aren't here yet.
+    pub(crate) fn common(&self, versions: &[String]) -> Option<NoteDoc> {
+        let mut common: Option<VersionVector> = None;
+        for v in versions {
+            let vv = self.doc.frontiers_to_vv(&parse_version(v).ok()?)?;
+            common = Some(common.map_or(vv.clone(), |c| c.intersection(&vv)));
+        }
+        self.fork(&token(&self.doc.vv_to_frontiers(&common?))).ok()
+    }
+
+    /// Devices that lock the note at once each write its title and tags into the one record, which
+    /// has them one after the other then. That is no change: which of them `record` holds so.
+    pub(crate) fn doubled(&self, record: &MetaFields, same_at: &[String]) -> Vec<&'static str> {
+        let bases = record.meta.keys().filter(|k| k.starts_with("base:"));
+        let bases: Vec<_> = bases
+            .filter_map(|k| as_str(value(&record.meta, &k)?))
+            .collect();
+        if bases.len() < 2 {
+            return vec![];
+        }
+        let then = bases.iter().chain(same_at);
+        let then: Vec<_> = then.filter_map(|v| self.fork(v).ok()).collect();
+        let copies = |k| -> Vec<Vec<String>> {
+            let copies = then.iter().map(|n| pieces(&n.fields().now(k)));
+            copies.filter(|c| !c.is_empty()).collect()
+        };
+        (TEXT_KEYS.into_iter())
+            .filter(|k| is_joined(&pieces(&record.now(k)), &copies(k), bases.len()))
+            .collect()
+    }
+
     fn fork(&self, version: &str) -> Result<NoteDoc> {
         let doc = self
             .doc
@@ -446,7 +480,7 @@ pub(crate) struct MetaFields {
 }
 
 /// Plain values of `meta` that make up a note's metadata (shared rules §3), title and tags aside.
-const META_KEYS: [&str; 13] = [
+pub(crate) const META_KEYS: [&str; 13] = [
     "notebook_id",
     "status",
     "pinned",
@@ -462,20 +496,19 @@ const META_KEYS: [&str; 13] = [
     "personal_trash",
 ];
 
+/// The others: a text and a list, where the same change made by two devices comes out twice.
+pub(crate) const TEXT_KEYS: [&str; 2] = ["title", "tags"];
+
 impl MetaFields {
     pub(crate) fn meta(&self, id: &str) -> NoteMeta {
         let m = self.meta.get_value();
-        let tags = match self.tags.get_value() {
-            LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
-            _ => vec![],
-        };
         // Whatever another device set before it synced, a template never fires.
         let template = matches!(field(&m, "template"), Some(LoroValue::Bool(true)));
         NoteMeta {
             id: id.to_string(),
-            title: self.title.to_string(),
+            title: as_str(self.now("title")).unwrap_or_default(),
             notebook_id: field(&m, "notebook_id").and_then(as_str),
-            tags,
+            tags: strings(&self.now("tags")),
             status: field(&m, "status")
                 .and_then(as_str)
                 .and_then(|s| Status::parse(&s)),
@@ -517,10 +550,22 @@ impl MetaFields {
     }
 
     pub(crate) fn set_title(&self, title: &str, now: i64) {
+        self.write_title(title);
+        self.touch(now);
+    }
+
+    fn write_title(&self, title: &str) {
         self.title
             .update(title, Default::default())
             .expect("title update");
-        self.touch(now);
+        self.forget("over:title");
+    }
+
+    /// Removes a key, if it is there.
+    fn forget(&self, key: &str) {
+        if self.meta.get(key).is_some() {
+            self.meta.delete(key).unwrap();
+        }
     }
 
     pub(crate) fn patch_meta(&self, patch: &MetaPatch, now: i64) {
@@ -549,6 +594,7 @@ impl MetaFields {
         for t in tags {
             self.tags.push(t.as_str()).unwrap();
         }
+        self.forget("over:tags");
     }
 
     pub(crate) fn set_trashed(&self, trashed: bool, now: i64) {
@@ -598,8 +644,141 @@ impl MetaFields {
         self.meta.insert("updated_at", now).unwrap();
     }
 
+    /// A field as it is stored. `Null`: not set.
+    fn raw(&self, k: &str) -> LoroValue {
+        match k {
+            "title" => self.title.to_string().into(),
+            "tags" => self.tags.get_value(),
+            _ => value(&self.meta, k).unwrap_or(LoroValue::Null),
+        }
+    }
+
+    /// A field as it shows: a title or tags can be shown over the stored ones, see `take_late`.
+    fn now(&self, k: &str) -> LoroValue {
+        let raw = self.raw(k);
+        match TEXT_KEYS
+            .contains(&k)
+            .then(|| value(&self.meta, &format!("over:{k}")))
+        {
+            Some(Some(LoroValue::List(l))) if l.first() == Some(&raw) => l[1].clone(),
+            _ => raw,
+        }
+    }
+
+    /// What `take_late` last saw of a field in the other place.
+    fn late(&self, k: &str) -> Option<LoroValue> {
+        value(&self.meta, &format!("late:{k}"))
+    }
+
+    /// The generations of the locks a record was made for, several if they came at the same time.
+    pub(crate) fn bases(&self) -> BTreeSet<String> {
+        let gens = |k: loro::InternalString| Some(k.strip_prefix("base:")?.to_string());
+        self.meta.keys().filter_map(gens).collect()
+    }
+
+    /// The generation of the lock a record was made for.
+    pub(crate) fn lock_gen(&self) -> Option<String> {
+        value(&self.meta, "gen").and_then(as_str)
+    }
+
+    fn updated_at(&self) -> i64 {
+        as_i64(self.raw("updated_at")).unwrap_or(0)
+    }
+
+    /// Lock and Remove Lock copy a note's metadata to another place: `from` is the old one, where
+    /// a device that didn't know yet went on changing it. Takes over what changed there since
+    /// `was`, the note when both places held the same. True if anything was written.
+    ///
+    /// Every device that has both does this, and all write the same. A title or tags would come
+    /// out twice, so `over:<field>` holds a pair: shown is the second while the first is what is
+    /// stored, that is until someone changes it. `late:<field>` keeps what was seen in `from`,
+    /// taken or not: it isn't judged again, and what the person changes here afterwards stays.
+    /// `texts`: which of title and tags too. A lock record gets none, as it isn't sealed: they
+    /// stay in the note until `copy_back`. `back`: fields that go before those in `from`.
+    pub(crate) fn take_late(
+        &self,
+        from: &MetaFields,
+        back: &HashMap<String, LoroValue>,
+        was: impl FnOnce() -> Option<NoteDoc>,
+        texts: &[&str],
+        private: impl Fn(&LoroValue) -> bool,
+    ) -> bool {
+        let theirs = |k: &str| back.get(k).cloned().unwrap_or_else(|| from.now(k));
+        let mut keys: Vec<&str> = META_KEYS.into();
+        keys.extend(texts);
+        // A locked note is no template, also when it was made one beside the lock: its record never
+        // says so, which would hide its due date and reminder, and Remove Lock takes the flag away.
+        keys.retain(|k| {
+            !["updated_at", "template"].contains(k)
+                && theirs(k) != self.late(k).unwrap_or_else(|| self.now(k))
+        });
+        let mut done: Vec<_> = from.done.keys().collect();
+        done.retain(|k| self.done.get(k).is_none());
+        if keys.is_empty() && done.is_empty() {
+            return false; // the usual case, and `was` takes a while
+        }
+        let Some(was) = was() else {
+            return false;
+        };
+        let was = was.fields();
+        let newer = from.updated_at() >= self.updated_at();
+        let mut took = false;
+        for k in keys {
+            let (late, mine) = (theirs(k), self.now(k));
+            let base = self.late(k).unwrap_or_else(|| was.now(k));
+            if late == base {
+                continue; // changed here only
+            }
+            if late != mine && (mine == base || goes_first(k, &late, &mine, newer, &private)) {
+                if TEXT_KEYS.contains(&k) {
+                    let pair = LoroValue::from(vec![self.raw(k), late.clone()]);
+                    self.meta.insert(&format!("over:{k}"), pair).unwrap();
+                } else {
+                    self.meta.insert(k, late.clone()).unwrap();
+                }
+            }
+            self.meta.insert(&format!("late:{k}"), late).unwrap();
+            took = true;
+        }
+        for k in done.iter().filter(|k| was.done.get(k).is_none()) {
+            self.done.insert(k, true).unwrap();
+            took = true;
+        }
+        if took && newer {
+            self.touch(from.updated_at());
+        }
+        took
+    }
+
+    /// `copy_into` for Remove Lock, from the record into its note. `was`: the note when it was
+    /// locked. A title or tags changed since by a device that didn't know of the lock are in the
+    /// note only; they stay, unless the record's were changed later. `doubled`: these never were.
+    pub(crate) fn copy_back(&self, note: &MetaFields, was: Option<&NoteDoc>, doubled: &[&str]) {
+        let newer = note.updated_at() >= self.updated_at();
+        let stays = |k: &&str| {
+            doubled.contains(k)
+                || was.is_some_and(|was| {
+                    let (late, mine, base) = (note.now(k), self.now(k), was.fields().now(k));
+                    late != base && (mine == base || newer)
+                })
+        };
+        let keep: Vec<&str> = TEXT_KEYS.into_iter().filter(stays).collect();
+        self.copy(note, &keep);
+        for k in keep.iter().filter(|k| !doubled.contains(k)) {
+            note.meta.insert(&format!("late:{k}"), self.now(k)).unwrap();
+        }
+    }
+
     /// Makes `other` hold the same metadata: every field, the title, the tags and the Done keys.
     pub(crate) fn copy_into(&self, other: &MetaFields) {
+        self.copy(other, &[]);
+    }
+
+    fn copy(&self, other: &MetaFields, keep: &[&str]) {
+        // From here on both hold the same.
+        for k in META_KEYS.iter().chain(&TEXT_KEYS) {
+            other.forget(&format!("late:{k}"));
+        }
         for k in META_KEYS {
             match self.meta.get(k) {
                 Some(ValueOrContainer::Value(v)) => {
@@ -611,25 +790,32 @@ impl MetaFields {
                 _ => {}
             }
         }
-        let title = self.title.to_string();
-        if other.title.to_string() != title {
-            other
-                .title
-                .update(&title, Default::default())
-                .expect("title update");
+        if !keep.contains(&"title") && other.now("title") != self.now("title") {
+            other.write_title(&as_str(self.now("title")).unwrap_or_default());
         }
-        if other.tags.get_value() != self.tags.get_value() {
-            let tags: Vec<String> = match self.tags.get_value() {
-                LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
-                _ => vec![],
-            };
-            other.set_tags(&tags);
+        if !keep.contains(&"tags") && other.now("tags") != self.now("tags") {
+            other.set_tags(&strings(&self.now("tags")));
         }
         for k in self.done.keys() {
             if other.done.get(&k).is_none() {
                 other.done.insert(&k, true).unwrap();
             }
         }
+    }
+}
+
+/// Whether a field changed in the place its note left (`late`) goes before what it was changed to
+/// in the new one: a Personal notebook always does, else the `newer`.
+fn goes_first(
+    k: &str,
+    late: &LoroValue,
+    mine: &LoroValue,
+    newer: bool,
+    private: impl Fn(&LoroValue) -> bool,
+) -> bool {
+    match k == "notebook_id" && private(late) != private(mine) {
+        true => private(late),
+        false => newer,
     }
 }
 
@@ -664,6 +850,35 @@ pub(crate) fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
     match map {
         LoroValue::Map(m) => m.get(key).cloned(),
         _ => None,
+    }
+}
+
+/// A title's letters, or the tags.
+fn pieces(v: &LoroValue) -> Vec<String> {
+    match v {
+        LoroValue::String(s) => s.chars().map(String::from).collect(),
+        _ => strings(v),
+    }
+}
+
+/// Whether `all` is up to `n` of `copies` one after the other.
+fn is_joined(all: &[String], copies: &[Vec<String>], n: usize) -> bool {
+    all.is_empty()
+        || n > 0
+            && copies.iter().any(|c| {
+                all.strip_prefix(&c[..])
+                    .is_some_and(|rest| is_joined(rest, copies, n - 1))
+            })
+}
+
+fn value(map: &LoroMap, key: &str) -> Option<LoroValue> {
+    map.get(key)?.into_value().ok()
+}
+
+fn strings(v: &LoroValue) -> Vec<String> {
+    match v {
+        LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
+        _ => vec![],
     }
 }
 

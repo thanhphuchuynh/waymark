@@ -96,7 +96,7 @@ fn delete_rows(conn: &Connection, id: &str) -> Result<()> {
 
 /// Replaces an older version's tables with empty ones, for the vault to rebuild.
 fn upgrade(conn: &Connection) -> Result<()> {
-    // `unsent` stays: it can't be rebuilt from the notes.
+    // `unsent` stays: it can't be rebuilt for locked notes.
     conn.execute_batch(
         "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts; DROP TABLE IF EXISTS links;",
     )?;
@@ -374,12 +374,20 @@ impl Index {
         Ok(rows)
     }
 
-    /// For changes that leave `updated_at` alone: keeps the note in `changed_since` until `sent`.
-    // ponytail: not rebuildable from the notes (`clear` leaves it); if index.db is deleted first,
-    // the change goes out with the note's next edit.
+    /// Keeps the note in `changed_since` until `sent`, whatever its `updated_at` says: `save`
+    /// calls it for whatever there is to send.
+    // ponytail: a rebuilt index marks plain notes again, from the sync state; a locked one's
+    // change goes out with its next edit if index.db is deleted first.
     pub fn mark_unsent(&self, id: &str) -> Result<()> {
         self.conn
             .execute("INSERT OR IGNORE INTO unsent(id) VALUES (?)", [id])?;
+        Ok(())
+    }
+
+    /// Every note in the index, trashed and locked ones too.
+    pub(crate) fn mark_all_unsent(&self) -> Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO unsent(id) SELECT id FROM notes", [])?;
         Ok(())
     }
 
@@ -778,6 +786,13 @@ mod tests {
 
     fn count(index: &Index, sql: &str) -> i64 {
         index.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// A changed `SCHEMA` needs a higher `VERSION`: `IF NOT EXISTS` leaves an older table as it is.
+    #[test]
+    fn a_changed_schema_has_a_new_version() {
+        let hash = crate::images::sha256_hex(&[SCHEMA.as_bytes()]);
+        assert_eq!((VERSION, &hash[..16]), (5, "734d9965899b6e6e"));
     }
 
     #[test]

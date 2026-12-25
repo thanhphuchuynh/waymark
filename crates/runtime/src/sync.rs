@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
-use waymark_core::{DeviceInfo, FolderStore, SyncReport, SyncStore, now_ms};
+use waymark_core::{DeviceInfo, FolderStore, StoreError, SyncReport, SyncStore, now_ms};
 
 use crate::{Net, NewPassword, Runtime, ServerClient, ServerStore, SetupRequest, events};
 
@@ -493,8 +493,7 @@ impl Runtime {
         }
         let (vf, key, recovery) = VaultFile::create(passphrase, KdfParams::default());
         write_vault_json(folder, &vf)?;
-        self.sync.activate_folder(folder, key)?;
-        self.sync_now()?;
+        self.start_in_folder(folder, key)?;
         Ok(recovery)
     }
 
@@ -507,7 +506,15 @@ impl Runtime {
             .unlock(secret)
             .or_else(|_| vf.unlock_recovery(secret))
             .map_err(|_| "wrong passphrase or recovery key".to_string())?;
+        self.start_in_folder(folder, key)
+    }
+
+    /// Syncs through `folder` from now on. What went to an earlier folder isn't sent again, so
+    /// this one gets a snapshot, and those there are read: with the first round that works,
+    /// should this one fail.
+    fn start_in_folder(&self, folder: &str, key: Key) -> Res<()> {
         self.sync.activate_folder(folder, key)?;
+        self.lock_vault().enter_sync_folder().map_err(err)?;
         self.sync_now().map(|_| ())
     }
 
@@ -598,11 +605,34 @@ impl Runtime {
             .collect())
     }
 
-    /// Removes another device's files from the sync folder.
+    /// Removes another device's files from the sync folder, once what is in them is safe here
+    /// and in a snapshot there. If that fails, they stay. The error can also say that the device
+    /// is gone, with files that couldn't be read.
     pub fn sync_forget_device(&self, id: &str) -> Res<()> {
+        gone_unread(self.forget_device(id)?)
+    }
+
+    /// Returns how many of its files were not read.
+    fn forget_device(&self, id: &str) -> Res<usize> {
         let active = self.sync.active.lock().unwrap();
         let a = active.as_ref().ok_or("sync is not set up")?;
-        self.lock_vault().forget_device(a.store(), id).map_err(err)
+        let done = self
+            .lock_vault()
+            .forget_device(a.store(), &a.key, &self.sync.device_name, id)
+            .map_err(err);
+        drop(active);
+        self.listener.notes_changed(); // even if it failed: it may have read something new
+        done
+    }
+}
+
+/// What the person has to hear after a device was removed, if anything.
+fn gone_unread(files: usize) -> Res<()> {
+    match files {
+        0 => Ok(()),
+        n => Err(format!(
+            "The device is removed. {n} of its file(s) could not be read, so changes only in them are lost."
+        )),
     }
 }
 
@@ -943,13 +973,18 @@ impl Runtime {
         Ok(out)
     }
 
-    /// Signs another device out and deletes its files on the server. Reads them first and
-    /// writes a snapshot: its notes stay for devices that haven't read them, and new ones.
+    /// Signs another device out and deletes its files on the server (see `sync_forget_device`).
+    /// It is signed out first, whatever comes after: it may be stolen.
     pub fn server_revoke_device(&self, id: &str) -> Res<()> {
-        self.signed_in()?;
-        self.sync_now()?;
-        self.snapshot_now()?;
-        self.sync_forget_device(id)
+        let s = self.signed_in()?;
+        match self.sync.store(&s.url, &s.token).sign_out_device(id) {
+            Ok(()) => gone_unread(self.forget_device(id).map_err(|e| {
+                format!("The device is signed out. Its files stay on the server for now: {e}")
+            })?),
+            // An older server signs a device out only together with deleting its files.
+            Err(StoreError::NotFound) => self.sync_forget_device(id),
+            Err(e) => Err(err(e)),
+        }
     }
 
     /// A snapshot of everything on the current target now.

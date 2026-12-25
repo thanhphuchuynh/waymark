@@ -401,6 +401,7 @@ impl Vault {
         if created && text.trim().is_empty() {
             return self.trash_note(id);
         }
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)
     }
 }

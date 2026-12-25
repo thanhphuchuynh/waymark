@@ -1,15 +1,19 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use loro::{
-    Container, ExportMode, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId,
-    ValueOrContainer,
+    Container, ContainerID, ContainerTrait, ContainerType, ExportMode, LoroDoc, LoroMap, LoroTree,
+    LoroValue, TreeID, TreeParentId, ValueOrContainer,
 };
 
-use crate::{Error, LockKeyRecord, Notebook, Result, TagDef, note::MetaFields};
+use crate::{
+    Error, LockKeyRecord, Notebook, Result, TagDef,
+    note::{MetaFields, as_str, field},
+};
 
 /// The workspace document: notebook tree (`notebooks`), tag colors (`tags`), purged note ids
 /// (`purged`), imported source ids (`imported_sources`), wrapped lock keys (`lock_keys`),
-/// vault-wide `settings`, and the metadata records of locked notes (`locked_notes`).
+/// vault-wide `settings`, the metadata records of locked notes (`locked_notes`), their removed
+/// locks (`removed_locks`), and fields a removed record should have had (`put_back`).
 pub struct WorkspaceDoc {
     doc: LoroDoc,
 }
@@ -44,6 +48,20 @@ impl WorkspaceDoc {
 
     pub(crate) fn doc(&self) -> &LoroDoc {
         &self.doc
+    }
+
+    /// Other devices' changes that build on one not here yet: a snapshot leaves them out.
+    pub(crate) fn waiting(&self) -> Result<Option<Vec<u8>>> {
+        self.doc.export_pending_updates().map_err(loro_err)
+    }
+
+    /// A copy, with what is `waiting`.
+    pub(crate) fn copy(&self) -> Result<WorkspaceDoc> {
+        let copy = WorkspaceDoc::from_snapshot(&self.snapshot())?;
+        if let Some(waiting) = self.waiting()? {
+            copy.doc.import(&waiting).map_err(loro_err)?;
+        }
+        Ok(copy)
     }
 
     /// Notes deleted forever (Empty Trash): synced, so no device brings them back.
@@ -292,6 +310,110 @@ impl WorkspaceDoc {
         self.locked_record(id).is_some()
     }
 
+    /// The note's record, also after it was removed, and then only to be read. A mergeable map is
+    /// hidden by that, not gone: what a device that doesn't know yet changes in it is still there.
+    pub(crate) fn record(&self, id: &str) -> Option<MetaFields> {
+        let notes = ContainerID::new_root("locked_notes", ContainerType::Map);
+        let rec = ContainerID::new_mergeable(&notes, id, ContainerType::Map);
+        let child = |key, kind| ContainerID::new_mergeable(&rec, key, kind);
+        let (title, tags, done) = (
+            child("title", ContainerType::Text),
+            child("tags", ContainerType::List),
+            child("reminder_done", ContainerType::Map),
+        );
+        // In a removed record those that never held anything can't be found: empty ones do.
+        Some(MetaFields {
+            title: self.doc.try_get_text(title).unwrap_or_default(),
+            tags: self.doc.try_get_list(tags).unwrap_or_default(),
+            done: self.doc.try_get_map(done).unwrap_or_default(),
+            meta: self.doc.try_get_map(rec)?,
+        })
+    }
+
+    /// Every note that has a record or had one, with all that `Vault::carry` reads of it.
+    pub(crate) fn records(&self) -> HashMap<String, [LoroValue; 3]> {
+        let removed = self.doc.get_map("removed_locks");
+        let ids = removed
+            .keys()
+            .map(|k| k.to_string())
+            .chain(self.locked_ids());
+        ids.filter_map(|id| {
+            let record = self.record(&id)?.meta.get_deep_value();
+            let back = self.put_back_to(&id).into();
+            Some((id.clone(), [record, self.tombstones(&id), back]))
+        })
+        .collect()
+    }
+
+    /// The versions of the note at which it held the same metadata as its record: when it was locked,
+    /// or, once that lock is removed, then. Several if devices locked it at the same time.
+    /// Without those of older builds, which don't note it.
+    pub(crate) fn same_at(&self, id: &str) -> Vec<String> {
+        let Some(record) = self.record(id) else {
+            return vec![];
+        };
+        let rec = record.meta.get_value();
+        let removed = self.tombstones(id);
+        let mut gens = record.bases();
+        gens.extend(field(&rec, "gen").and_then(as_str));
+        gens.iter()
+            .filter_map(|g| {
+                field(&removed, g)
+                    .or_else(|| field(&rec, &format!("base:{g}")))
+                    .and_then(as_str)
+            })
+            .collect()
+    }
+
+    /// Generation to version for the note's removed locks; a date from older builds.
+    fn tombstones(&self, id: &str) -> LoroValue {
+        match self.doc.get_map("removed_locks").get(id) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => m.get_value(),
+            _ => LoroValue::Null,
+        }
+    }
+
+    /// The records, removed ones too, of notes that devices locked at the same time.
+    pub(crate) fn locked_twice(&self) -> Vec<MetaFields> {
+        let ids = self.records().into_keys();
+        ids.filter_map(|id| self.record(&id))
+            .filter(|r| r.bases().len() > 1)
+            .collect()
+    }
+
+    /// Writes a field of this record again. Loro lets no one write into a removed record: then it
+    /// is noted beside it, by the lock's generation, for the plain note to take over. Uncommitted.
+    pub(crate) fn put_back(&self, record: &ContainerID, key: &str, value: LoroValue) -> Result<()> {
+        for id in self.records().into_keys() {
+            let Some(rec) = self.record(&id).filter(|r| r.meta.id() == *record) else {
+                continue;
+            };
+            if self.is_locked(&id) {
+                rec.meta.insert(key, value).map_err(loro_err)?;
+            } else if let Some(lock_gen) = rec.lock_gen() {
+                let back = self.doc.get_map("put_back");
+                let key = format!("{lock_gen}:{key}");
+                back.insert(&key, value).map_err(loro_err)?;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    /// What `put_back` noted for the plain note, by field.
+    pub(crate) fn put_back_to(&self, id: &str) -> HashMap<String, LoroValue> {
+        let lock_gen = self.record(id).and_then(|r| r.lock_gen());
+        let (Some(lock_gen), LoroValue::Map(all)) =
+            (lock_gen, self.doc.get_map("put_back").get_value())
+        else {
+            return HashMap::new();
+        };
+        let of_lock = |k: &String| Some(k.strip_prefix(&lock_gen)?.strip_prefix(':')?.to_string());
+        (all.iter())
+            .filter_map(|(k, v)| Some((of_lock(k)?, v.clone())))
+            .collect()
+    }
+
     /// The record's metadata: the source of truth while the note is locked.
     pub(crate) fn locked_fields(&self, id: &str) -> Option<MetaFields> {
         let rec = self.locked_record(id)?;
@@ -311,39 +433,64 @@ impl WorkspaceDoc {
     }
 
     /// The record for `id`, locked with `key_id`. Uncommitted. Mergeable: two devices
-    /// that lock the same note at once share one record.
-    pub(crate) fn new_locked(&mut self, id: &str, key_id: &str) -> MetaFields {
+    /// that lock the same note at once share one record. It gets the note's metadata, `fields`, as
+    /// they are at `version`. The caller sets its media.
+    pub(crate) fn new_locked(
+        &mut self,
+        id: &str,
+        key_id: &str,
+        fields: &MetaFields,
+        version: &str,
+    ) {
+        // This lock's generation: its `lnote:` entries carry it, and Remove Lock tombstones it.
+        // It names the first change made here, so `lock_removed` can tell if the record came.
+        self.doc.commit();
+        let peer = self.doc.peer_id();
+        let at = self.doc.oplog_vv().get(&peer).copied().unwrap_or(0);
+        let lock_gen = format!("{peer}-{at}");
         let rec = self
             .doc
             .get_map("locked_notes")
             .ensure_mergeable_map(id)
             .expect("a map");
+        for k in rec.keys().filter(|k| k.starts_with("base:")) {
+            rec.delete(&k).unwrap();
+        }
         rec.insert("key_id", key_id).unwrap();
-        // This lock's generation: its `lnote:` entries carry it, and Remove Lock tombstones it.
-        rec.insert("gen", crate::new_id()).unwrap();
+        rec.insert("gen", lock_gen.as_str()).unwrap();
         rec.ensure_mergeable_map("media").expect("a map");
-        let fields = self.locked_fields(id).expect("just made");
-        // A mergeable map comes back with what an earlier lock of this note left in it. (The
-        // caller sets every other field, `media` included.)
-        for k in fields
+        let record = self.locked_fields(id).expect("just made");
+        // A mergeable map comes back with what an earlier lock of this note left in it. (Every
+        // other field is set here, `media` by the caller.)
+        for k in record
             .done
             .keys()
             .map(|k| k.to_string())
             .collect::<Vec<_>>()
         {
-            fields.done.delete(&k).unwrap();
+            record.done.delete(&k).unwrap();
         }
-        fields
+        fields.copy_into(&record);
+        // Last: what this lock wrote from `gen` to here is a copy, see `Vault::under_copies`.
+        rec.insert(&format!("base:{lock_gen}"), version).unwrap();
     }
 
     /// Removes the record and, in the same commit, tombstones its generation: a device that
-    /// sees the record gone also learns that entries of that lock may now go plain.
-    pub fn remove_locked(&mut self, id: &str) {
+    /// sees the record gone also learns that entries of that lock may now go plain. `version` is
+    /// the note's, with the record's metadata copied into it; `None` if it is deleted.
+    pub(crate) fn remove_locked(&mut self, id: &str, version: Option<&str>) {
         if self.doc.get_map("locked_notes").get(id).is_some() {
-            if let Some(lock_gen) = self.locked_gen(id) {
+            // Also those of the devices that locked it at the same time, as far as known here.
+            let rec = self.record(id).expect("locked");
+            let mut gens = rec.bases();
+            gens.extend(self.locked_gen(id));
+            if !gens.is_empty() {
                 let removed = self.doc.get_map("removed_locks");
-                let gens = removed.ensure_mergeable_map(id).expect("a map");
-                gens.insert(&lock_gen, crate::now_ms()).unwrap();
+                let removed = removed.ensure_mergeable_map(id).expect("a map");
+                for lock_gen in gens {
+                    let value = version.map_or_else(|| crate::now_ms().into(), LoroValue::from);
+                    removed.insert(&lock_gen, value).unwrap();
+                }
             }
             self.doc.get_map("locked_notes").delete(id).unwrap();
             self.doc.commit();
@@ -368,9 +515,20 @@ impl WorkspaceDoc {
         }
     }
 
-    /// Whether the lock of generation `lock_gen` was removed (`None`: unknown, so not known).
+    /// Whether the lock of generation `lock_gen` was removed (`None`: unknown, so not known). Also
+    /// if its record came here and the note is plain: two devices locked the note, and the
+    /// removal of the other's lock had the last word.
     pub(crate) fn lock_removed(&self, id: &str, lock_gen: Option<&str>) -> bool {
-        lock_gen.is_some_and(|g| self.removed_gens(id).iter().any(|r| r == g))
+        let Some(lock_gen) = lock_gen else {
+            return false;
+        };
+        let came = || {
+            let (peer, at) = lock_gen.split_once('-')?;
+            let (peer, at): (u64, i32) = (peer.parse().ok()?, at.parse().ok()?);
+            self.doc.oplog_vv().get(&peer).map(|next| *next > at)
+        };
+        self.removed_gens(id).iter().any(|r| r == lock_gen)
+            || (!self.is_locked(id) && came() == Some(true))
     }
 
     /// Blob ids of the locked note's sealed media.

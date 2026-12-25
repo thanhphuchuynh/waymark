@@ -407,12 +407,15 @@ fn devices_are_listed_and_an_old_one_can_be_forgotten() {
         "{names:?}"
     );
     let office = list.iter().find(|d| !d.this_device).unwrap().id.clone();
-    t.a.forget_device(&t.folder, &office).unwrap();
+    t.a.forget_device(&t.folder, &t.key, "A", &office).unwrap();
     assert_eq!(t.a.sync_devices(&t.folder, &t.key).unwrap().len(), 1);
-    assert!(t.a.forget_device(&t.folder, "../escape").is_err());
+    assert!(
+        t.a.forget_device(&t.folder, &t.key, "A", "../escape")
+            .is_err()
+    );
     let me = list.iter().find(|d| d.this_device).unwrap().id.clone();
     assert!(
-        t.a.forget_device(&t.folder, &me).is_err(),
+        t.a.forget_device(&t.folder, &t.key, "A", &me).is_err(),
         "can't forget this device"
     );
 }
@@ -550,8 +553,9 @@ fn a_failed_list_stops_the_round_and_prunes_nothing() {
     let (n, before) = (files(&devices), mtimes(&blobs));
     assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 6, 1));
     let own = format!("devices/{}", device_id(t._d[0].path()));
-    // The image listing (upload and download), then prune's two listings.
-    for (dir, skip) in [("blobs", 0), ("snapshots", 0), (&own, 0)] {
+    // The image listing (upload and download), then prune's two listings (the first listing of
+    // the snapshots is the receive loop's).
+    for (dir, skip) in [("blobs", 0), ("snapshots", 1), (&own, 0)] {
         *store.fail_list.lock().unwrap() = Some((dir.to_string(), skip));
         assert!(t.a.sync(&store, &t.key, "A").is_err(), "{dir} {skip}");
         assert_eq!(files(&devices), n, "{dir} {skip}");
@@ -581,6 +585,15 @@ fn a_write_that_landed_but_errored_is_not_overwritten() {
     assert!(own.join("000000000002.bin").exists());
     t.b.sync(&store, &t.key, "B").unwrap();
     assert_eq!(titles(&t.b), vec!["one", "two"]);
+    // Nor does a snapshot take its number: B wouldn't look at it.
+    t.a.set_title(&id, "three").unwrap();
+    store.lose_reply.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    t.b.sync(&store, &t.key, "B").unwrap();
+    t.a.set_title(&id, "four").unwrap();
+    t.a.write_snapshot_now(&store, &t.key).unwrap();
+    t.b.sync(&store, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), vec!["four", "one"]);
 }
 
 #[test]
@@ -661,6 +674,21 @@ fn move_sync_twice_copies_nothing_new() {
     assert_eq!(mtimes(), before);
 }
 
+/// A's file went to another folder, so it is missing in this one and nothing follows it here.
+#[test]
+fn a_snapshot_newer_than_the_last_file_read_is_read() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    let elsewhere = tempfile::tempdir().unwrap();
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&FolderStore::new(elsewhere.path()), &t.key, "A")
+        .unwrap();
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
+}
+
 #[test]
 fn a_vault_that_never_synced_keeps_other_snapshots() {
     let mut t = two();
@@ -680,6 +708,398 @@ fn imported_sources_sync() {
     t.a.sync(&t.folder, &t.key, "A").unwrap();
     t.b.sync(&t.folder, &t.key, "B").unwrap();
     assert!(t.b.was_imported("applenotes:A1"));
+}
+
+/// The ids sync still has to send, whatever their dates say.
+fn unsent(t: &Two, i: usize) -> Vec<String> {
+    let index = Store::open(data(t, i)).unwrap().index_path();
+    Index::open(&index)
+        .unwrap()
+        .changed_since(i64::MAX)
+        .unwrap()
+}
+
+/// A note as an import makes it: with its own date, from before any round.
+fn imported(v: &mut Vault, title: &str) -> String {
+    v.create_complete_note(&NewNote {
+        title: title.into(),
+        body: "zanzibar".into(),
+        created_at: Some(1_000),
+        updated_at: Some(2_000),
+        source: Some(format!("applenotes:{title}")),
+        ..Default::default()
+    })
+    .unwrap()
+    .id
+}
+
+#[test]
+fn an_imported_note_with_an_old_date_reaches_the_other_device() {
+    let mut t = two();
+    both(&mut t);
+    let id = imported(&mut t.a, "Lisbon");
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), ["Lisbon"]);
+    let (meta, body) = t.b.note(&id).unwrap();
+    assert_eq!((meta.updated_at, body.as_str()), (2_000, "zanzibar"));
+    // Once: neither device sends it again, or keeps it on its list.
+    both(&mut t);
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+    assert!(unsent(&t, 0).is_empty() && unsent(&t, 1).is_empty());
+}
+
+#[test]
+fn a_note_is_marked_unsent_before_its_file_is_written() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    assert!(unsent(&t, 0).is_empty());
+    t.a.apply_edit(&id, &ins(0, "x")).unwrap();
+    // The save stops at the file, as a crash there would.
+    std::fs::create_dir(data(&t, 0).join(format!("notes/{id}.loro.tmp"))).unwrap();
+    assert!(t.a.flush().is_err());
+    assert_eq!(unsent(&t, 0), [id]);
+}
+
+#[test]
+fn edits_after_the_clock_was_set_back_reach_the_other_device() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let locked = t.a.create_note(None).unwrap().id;
+    t.a.lock_note(&locked).unwrap();
+    both(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    t.a.set_now_for_tests(Some(1_000)); // long before the last round
+    t.a.apply_edit(&id, &ins(0, "early ")).unwrap();
+    t.a.apply_edit(&locked, &ins(0, "sealed")).unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "early zanzibar");
+    assert_eq!(t.b.note(&locked).unwrap().1, "sealed");
+}
+
+/// "zanzibar" with an agent's unreviewed "b" after it, on both devices and dated before any round.
+fn agent_edited_note(t: &mut Two) -> String {
+    t.a.set_up_lock(PW, None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "anzibar")).unwrap();
+    let args = serde_json::json!({ "id": id, "body": "anzibar\nb" });
+    tools::call(&mut t.a, "update_note", &args).unwrap();
+    t.a.set_now_for_tests(Some(1_000));
+    t.a.apply_edit(&id, &ins(0, "z")).unwrap();
+    t.a.set_now_for_tests(None);
+    both(t);
+    assert_eq!(t.b.agent_edits(&id).unwrap().len(), 1);
+    id
+}
+
+#[test]
+fn keeping_an_agents_change_reaches_the_other_device() {
+    let mut t = two();
+    let id = agent_edited_note(&mut t);
+    t.a.keep_agent_edits(&id).unwrap();
+    // An edit from B, then one here: this one builds on the Keep, so B needs that too.
+    t.b.apply_edit(&id, &ins(0, "B ")).unwrap();
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "A ")).unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "A B zanzibar\nb");
+    assert!(t.b.agent_edits(&id).unwrap().is_empty());
+}
+
+#[test]
+fn reviewing_an_agents_change_in_a_locked_note_reaches_the_other_device() {
+    for keep in [true, false] {
+        let mut t = two();
+        let id = agent_edited_note(&mut t);
+        t.a.lock_note(&id).unwrap();
+        both(&mut t);
+        t.b.unlock(PW).unwrap();
+        both(&mut t);
+        if keep {
+            t.a.keep_agent_edits(&id).unwrap();
+        } else {
+            t.a.undo_agent_edit(&id).unwrap();
+        }
+        both(&mut t);
+        assert!(t.b.agent_edits(&id).unwrap().is_empty(), "keep: {keep}");
+        let want = if keep { "zanzibar\nb" } else { "zanzibar" };
+        assert_eq!(t.b.note(&id).unwrap().1, want);
+    }
+}
+
+#[test]
+fn a_trashed_note_whose_personal_notebook_goes_is_personal_on_the_other_device() {
+    let mut t = two();
+    let nb = t.a.create_notebook("Diary", None).unwrap();
+    let id = t.a.create_note(Some(&nb)).unwrap().id;
+    t.a.set_now_for_tests(Some(1_000));
+    t.a.trash_note(&id).unwrap();
+    t.a.set_notebook_personal(&nb, true).unwrap();
+    both(&mut t);
+    assert!(!t.b.note(&id).unwrap().0.personal_trash);
+    t.a.delete_notebook(&nb).unwrap();
+    both(&mut t);
+    assert!(t.b.note(&id).unwrap().0.personal_trash);
+}
+
+/// The save of a received change fails once; the change has to be on disk after the next round.
+#[test]
+fn a_received_note_that_could_not_be_saved_is_read_again() {
+    for locked in [false, true] {
+        let mut t = two();
+        let id = shared_note(&mut t);
+        if locked {
+            t.a.lock_note(&id).unwrap();
+            both(&mut t);
+            t.b.unlock(PW).unwrap();
+        }
+        both(&mut t);
+        t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        t.b.apply_edit(&id, &ins(8, " phone")).unwrap();
+        t.b.flush().unwrap(); // as the round does first: else it stops there, before reading
+        let ext = if locked { "locked" } else { "loro" };
+        let blocker = data(&t, 1).join(format!("notes/{id}.{ext}.tmp"));
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(t.b.sync(&t.folder, &t.key, "B").is_err());
+        std::fs::remove_dir(&blocker).unwrap();
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.b = Vault::open(data(&t, 1)).unwrap();
+        if locked {
+            t.b.unlock(PW).unwrap();
+        }
+        assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar phone", "{locked}");
+        both(&mut t);
+        assert_eq!(t.a.note(&id).unwrap().1, "mac zanzibar phone", "{locked}");
+    }
+}
+
+/// The same for a note first seen, and for the workspace.
+#[test]
+fn a_new_note_or_workspace_that_could_not_be_saved_is_read_again() {
+    let mut t = two();
+    let gone = shared_note(&mut t);
+    both(&mut t);
+    let id = imported(&mut t.a, "Lisbon");
+    t.a.create_notebook("Trips", None).unwrap();
+    t.a.trash_note(&gone).unwrap();
+    t.a.empty_trash().unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    for file in ["workspace.loro.tmp", &format!("notes/{id}.loro.tmp")] {
+        let blocker = data(&t, 1).join(file);
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(t.b.sync(&t.folder, &t.key, "B").is_err(), "{file}");
+        std::fs::remove_dir(&blocker).unwrap();
+    }
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    assert_eq!(notebook_names(&t.b), ["Trips"]);
+    assert!(t.b.note(&gone).is_err(), "deleted for good");
+}
+
+/// What is typed while a round can't save stays, in memory and then on disk.
+#[test]
+fn typing_that_cannot_be_saved_stops_the_round_before_it_reads() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.b.apply_edit(&id, &ins(8, " phone")).unwrap();
+    let blocker = data(&t, 1).join(format!("notes/{id}.loro.tmp"));
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(t.b.sync(&t.folder, &t.key, "B").is_err());
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar phone");
+    std::fs::remove_dir(&blocker).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar phone");
+}
+
+/// The marks go with an index file that is lost or can't be read.
+#[test]
+fn a_rebuilt_index_sends_what_never_went_out_and_nothing_else() {
+    let mut t = two();
+    let known = shared_note(&mut t);
+    both(&mut t);
+    let missed = imported(&mut t.a, "Lisbon");
+    // B has nothing to send, and its index is rebuilt too.
+    for i in 0..2 {
+        for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+            let _ = std::fs::remove_file(data(&t, i).join(name));
+        }
+    }
+    t.a = Vault::open(data(&t, 0)).unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(unsent(&t, 0), std::slice::from_ref(&missed));
+    assert!(unsent(&t, 1).is_empty());
+
+    let before = walk(t.folder.root());
+    both(&mut t);
+    let sent: Vec<_> = walk(t.folder.root())
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert_eq!(sent.len(), 1, "one change file, from A: {sent:?}");
+    let keys = entry_keys(&t, &sent[0]);
+    assert!(keys.contains(&format!("note:{missed}")), "{keys:?}");
+    assert!(!keys.contains(&format!("note:{known}")), "{keys:?}");
+    assert_eq!(t.b.note(&missed).unwrap().1, "zanzibar");
+}
+
+/// `sync.json` of device `i`, changed by `f`.
+fn change_state(t: &Two, i: usize, f: impl FnOnce(&mut serde_json::Value)) {
+    let path = data(t, i).join("sync.json");
+    let mut state = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    f(&mut state);
+    std::fs::write(&path, state.to_string()).unwrap();
+}
+
+#[test]
+fn a_note_deleted_for_good_is_no_longer_on_the_list() {
+    let mut t = two();
+    both(&mut t);
+    let id = imported(&mut t.a, "Lisbon");
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    assert!(unsent(&t, 0).is_empty());
+}
+
+#[test]
+fn a_received_locked_note_is_neither_marked_nor_sent_back() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().received, 1);
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
+    assert!(unsent(&t, 1).is_empty());
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+}
+
+/// Everything device `i` has is recorded as sent, though its last changes never went out: what
+/// builds before this record had a version could do.
+fn recorded_but_not_sent(t: &mut Two, i: usize) {
+    let path = data(t, i).join("sync.json");
+    let before = std::fs::read(&path).unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
+    let v = [&mut t.a, &mut t.b].into_iter().nth(i).unwrap();
+    v.sync(&FolderStore::new(nowhere.path()), &t.key, "x")
+        .unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, before).unwrap();
+    change_state(t, i, |s| {
+        s["exported"] = after["exported"].clone();
+        s.as_object_mut().unwrap().remove("version");
+    });
+}
+
+fn notebook_names(v: &Vault) -> Vec<String> {
+    let mut names: Vec<_> = v.notebooks().into_iter().map(|b| b.name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn what_older_builds_recorded_but_never_sent_goes_out_once() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let other = t.b.create_note(None).unwrap().id;
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.create_notebook("Trips", None).unwrap();
+    recorded_but_not_sent(&mut t, 0);
+    t.b.apply_edit(&other, &ins(0, "phone")).unwrap();
+    t.b.create_notebook("Work", None).unwrap();
+    recorded_but_not_sent(&mut t, 1);
+    // These build on what the other device never got.
+    t.a.apply_edit(&id, &ins(0, "later ")).unwrap();
+    t.a.create_notebook("Later", None).unwrap();
+    both(&mut t);
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "later mac zanzibar");
+        assert_eq!(v.note(&other).unwrap().1, "phone");
+        assert_eq!(notebook_names(v), ["Later", "Trips", "Work"]);
+    }
+    let n = files(t.folder.root());
+    both(&mut t);
+    assert_eq!(files(t.folder.root()), n, "nothing more to send");
+}
+
+#[test]
+fn a_device_that_gets_everything_again_saves_and_sends_nothing() {
+    let mut t = two();
+    let ids = [shared_note(&mut t), imported(&mut t.a, "Lisbon")];
+    let locked = t.a.create_note(None).unwrap().id;
+    t.a.lock_note(&locked).unwrap();
+    both(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    recorded_but_not_sent(&mut t, 0);
+    let (sent, before) = (walk(t.folder.root()), mtimes(data(&t, 1)));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 1);
+    let again = walk(t.folder.root())
+        .into_iter()
+        .find(|p| !sent.contains(p));
+    let keys = entry_keys(&t, &again.unwrap());
+    for key in ids.map(|id| format!("note:{id}")) {
+        assert!(keys.contains(&key), "{keys:?}");
+    }
+    assert!(keys.contains(&format!("lnote:{locked}")), "{keys:?}");
+    let got = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!((got.received, got.sent), (1, 0));
+    assert_eq!(mtimes(data(&t, 1)), before, "B saved nothing");
+    assert!(unsent(&t, 1).is_empty());
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+}
+
+#[test]
+fn sending_everything_again_survives_broken_rounds() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    recorded_but_not_sent(&mut t, 0);
+    let n = change_files(&t.folder);
+    let store = Flaky::new(t.folder.root());
+    // Before the file is written, then after it.
+    store.fail_read.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    store.fail_read.store(false, Relaxed);
+    *store.fail_list.lock().unwrap() = Some(("blobs".into(), 0));
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    *store.fail_list.lock().unwrap() = None;
+    for _ in 0..2 {
+        t.a.sync(&store, &t.key, "A").unwrap();
+        t.b.sync(&store, &t.key, "B").unwrap();
+    }
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
+    assert_eq!(change_files(&t.folder), n + 1, "sent once");
+}
+
+#[test]
+fn a_locked_note_is_sent_again_once_its_key_is_there() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    recorded_but_not_sent(&mut t, 0);
+    t.a.lock_now().unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    t.a.unlock(PW).unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
 }
 
 fn line(s: &str) -> MediaText {
@@ -1447,6 +1867,14 @@ fn lnote_before_record(locked_before: bool) {
     let a_dir = t.folder.root().join("devices").join(device_id(data(&t, 0)));
     let hidden = t.folder.root().join("hidden-a");
     std::fs::rename(&a_dir, &hidden).unwrap();
+    // Nor a snapshot, which has the record too.
+    let snapshots = walk(&t.folder.root().join("snapshots"));
+    let hidden_snapshots: Vec<_> = (snapshots.iter())
+        .map(|p| (p, std::fs::read(p).unwrap()))
+        .collect();
+    for (p, _) in &hidden_snapshots {
+        std::fs::remove_file(p).unwrap();
+    }
     let b_files = t.folder.root().join("devices").join(device_id(data(&t, 1)));
     let before = walk(&b_files);
     for _ in 0..2 {
@@ -1463,11 +1891,56 @@ fn lnote_before_record(locked_before: bool) {
     }
     // A's record arrives: the note is locked here too, and C's text merges into it.
     std::fs::rename(&hidden, &a_dir).unwrap();
+    for (p, bytes) in &hidden_snapshots {
+        std::fs::write(p, bytes).unwrap();
+    }
     t.b.sync(&t.folder, &t.key, "B").unwrap();
     assert!(t.b.note(&id).unwrap().0.locked);
     assert_eq!(t.b.note(&id).unwrap().1, "secretword zanzibar");
     assert!(!data(&t, 1).join(format!("notes/{id}.loro")).exists());
     assert!(t.b.search("secretword").unwrap().is_empty());
+}
+
+#[test]
+fn typing_kept_during_a_lock_goes_out_when_a_later_edit_comes_with_the_unlock() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let (_, open_at) = t.b.note_with_version(&id).unwrap();
+    t.a.lock_note(&id).unwrap();
+    both(&mut t);
+    t.b.apply_edit_at(&id, &ins(8, " phone"), Some(&open_at))
+        .unwrap();
+    // B sleeps through the unlock and an edit after it: both come in one round.
+    t.a.remove_lock(&id).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    for _ in 0..3 {
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+    }
+    assert_eq!(t.a.note(&id).unwrap().1, "mac zanzibar phone");
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar phone");
+}
+
+/// Importing the lock, B seals the note and lists its image in the workspace: a change of its
+/// own, which everything B changes there later builds on.
+#[test]
+fn notebooks_still_sync_after_an_image_and_a_lock_at_once() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    let (hash, _) = t.b.add_media_for(&id, &png(7)).unwrap();
+    t.b.apply_edit(&id, &ins(0, &format!("![](wm-img://{hash})\n")))
+        .unwrap();
+    t.a.lock_note(&id).unwrap();
+    both(&mut t);
+    both(&mut t);
+    t.b.create_notebook("Trips", None).unwrap();
+    both(&mut t);
+    assert_eq!(t.a.notebooks().len(), 1);
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
 }
 
 #[test]
@@ -1642,5 +2115,2069 @@ fn two_devices_open_the_same_daily_note() {
     for v in [&mut t.a, &mut t.b] {
         let got = v.daily_note("2026-12-26", "10:00", None).unwrap();
         assert_eq!((&got.id, got.created), (&a.id, false));
+    }
+}
+
+const MAC: usize = 0;
+const PAD: usize = 1;
+const PHONE: usize = 2;
+
+/// Three devices that all know the note "Plans" (body "x"), and the folder between them.
+struct Three {
+    dirs: Vec<tempfile::TempDir>,
+    folder: FolderStore,
+    key: Key,
+    v: Vec<Vault>,
+    id: String,
+    /// The lock key: unlocking with the password is slow.
+    lock: (String, [u8; 32]),
+    /// Change files the phone had sent before anything waited.
+    phone_sent: usize,
+}
+impl Three {
+    /// With `locked`, the note is locked and every device holds the key.
+    fn new(locked: bool) -> Three {
+        let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+        let v = (0..3).map(|i| Vault::open(dirs[i].path()).unwrap());
+        let mut t = Three {
+            v: v.collect(),
+            folder: FolderStore::new(dirs[3].path()),
+            key: key(),
+            id: String::new(),
+            lock: Default::default(),
+            phone_sent: 0,
+            dirs,
+        };
+        t.v[MAC].set_up_lock(PW, None, None).unwrap();
+        let key_id = t.v[MAC].lock_status().keys[0].key_id.clone();
+        t.lock = (key_id.clone(), t.v[MAC].lock_key_bytes(&key_id).unwrap());
+        t.id = t.v[PAD].create_note(None).unwrap().id;
+        t.v[PAD].set_title(&t.id, "Plans").unwrap();
+        t.v[PAD].apply_edit(&t.id, &ins(0, "x")).unwrap();
+        t.all();
+        if locked {
+            t.v[MAC].lock_note(&t.id).unwrap();
+            t.all();
+            for i in [MAC, PAD, PHONE] {
+                t.unlock(i);
+            }
+            t.all();
+        }
+        t.phone_sent = t.phone_files();
+        t
+    }
+    /// The same with the body "zanzibar x", closed: to be copied.
+    fn with_text(locked: bool) -> Three {
+        let mut t = Three::new(locked);
+        t.edit(MAC, "zanzibar ");
+        t.all();
+        t.v.clear();
+        t
+    }
+    /// The same three devices and folder in a copy, just opened. With `locked`, each holds the
+    /// lock key.
+    fn copy(&self, locked: bool) -> Three {
+        let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+        for (from, to) in self.dirs.iter().zip(&dirs) {
+            for f in all_files(from.path()) {
+                let to = to.path().join(f.strip_prefix(from.path()).unwrap());
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::copy(&f, to).unwrap();
+            }
+        }
+        let v = (0..3).map(|i| Vault::open(dirs[i].path()).unwrap());
+        let mut t = Three {
+            v: v.collect(),
+            folder: FolderStore::new(dirs[3].path()),
+            key: Key(self.key.0),
+            id: self.id.clone(),
+            lock: self.lock.clone(),
+            phone_sent: self.phone_sent,
+            dirs,
+        };
+        for i in 0..if locked { 3 } else { 0 } {
+            t.unlock(i);
+        }
+        t
+    }
+    fn unlock(&mut self, i: usize) {
+        self.v[i]
+            .unlock_with_key(&self.lock.0, self.lock.1)
+            .unwrap();
+    }
+    fn phone_files(&self) -> usize {
+        sync_state(self.data(PHONE)).seq as usize
+    }
+    fn all(&mut self) {
+        for i in [PAD, MAC, PHONE, PAD, MAC, PHONE] {
+            self.sync(i);
+        }
+    }
+    fn sync(&mut self, i: usize) -> SyncReport {
+        self.v[i].sync(&self.folder, &self.key, "device").unwrap()
+    }
+    fn edit(&mut self, i: usize, text: &str) {
+        let id = self.id.clone();
+        self.v[i].apply_edit(&id, &ins(0, text)).unwrap();
+    }
+    /// The iPad edits the note and adds a notebook; the Mac gets both and does the same.
+    fn mac_builds_on_pad(&mut self) {
+        self.edit(PAD, "pad ");
+        self.v[PAD].create_notebook("from iPad", None).unwrap();
+        self.sync(PAD);
+        self.sync(MAC);
+        self.edit(MAC, "mac ");
+        self.v[MAC].create_notebook("from Mac", None).unwrap();
+        self.sync(MAC);
+    }
+    fn data(&self, i: usize) -> &Path {
+        self.dirs[i].path()
+    }
+    fn reopen(&mut self, i: usize) {
+        self.v[i] = Vault::open(self.dirs[i].path()).unwrap();
+    }
+    fn body(&mut self, i: usize) -> String {
+        let id = self.id.clone();
+        self.v[i].note(&id).unwrap().1
+    }
+    /// The folder before the iPad's last files got to the phone.
+    fn without_pad(&self) -> Late {
+        self.without(PAD, PHONE)
+    }
+    /// The folder before `from`'s last files got to `at`.
+    fn without(&self, from: usize, at: usize) -> Late {
+        let from = device_id(self.data(from));
+        let seen = sync_state(self.data(at)).read_upto[&from];
+        Late {
+            inner: FolderStore::new(self.folder.root()),
+            first: device_id(self.data(MAC)),
+            hidden: Mutex::new(
+                (seen + 1..seen + 9)
+                    .map(|n| format!("devices/{from}/{n:012}.bin"))
+                    .collect(),
+            ),
+            reads: Mutex::default(),
+            left: Mutex::new(usize::MAX),
+            full: AtomicBool::new(false),
+            on_snapshot: AtomicBool::new(false),
+        }
+    }
+    /// The folder with everything in it, `first`'s files read before the others'.
+    fn reading(&self, first: usize) -> Late {
+        let mut late = self.without_pad();
+        late.hidden.get_mut().unwrap().clear();
+        late.first = device_id(self.data(first));
+        late
+    }
+    /// The note is in the phone's list and search as a plain one with this text, and no sealed
+    /// copy of it is left there.
+    fn plain_on_phone(&mut self, body: &str, case: &str) {
+        let v = &self.v[PHONE];
+        let found = |l: Vec<NoteSummary>| -> Vec<_> {
+            (l.into_iter().map(|s| (s.meta.title, s.meta.locked))).collect()
+        };
+        let plans = [("Plans".to_string(), false)];
+        assert_eq!(
+            found(v.list_notes(&NoteFilter::default()).unwrap()),
+            plans,
+            "{case}: the list"
+        );
+        assert_eq!(
+            found(v.search("zanzibar").unwrap()),
+            plans,
+            "{case}: search"
+        );
+        assert_eq!(self.body(PHONE), body, "{case}");
+        let sealed = format!("notes/{}.locked", self.id);
+        assert!(!self.data(PHONE).join(sealed).exists(), "{case}");
+    }
+    /// Everything the iPad and the Mac did is on the phone, and it has nothing to send for it.
+    fn phone_has_all(&mut self, case: &str) {
+        assert_eq!(self.body(PHONE), "mac pad x", "{case}");
+        let books = notebook_names(&self.v[PHONE]);
+        assert_eq!(books, ["from Mac", "from iPad"], "{case}");
+        self.sync(PHONE);
+        assert_eq!(self.sync(PHONE).sent, 0, "{case}");
+        assert_eq!(
+            self.phone_files(),
+            self.phone_sent,
+            "{case}: sent back what it received"
+        );
+        assert!(
+            all_files(&self.data(PHONE).join("pending")).is_empty(),
+            "{case}"
+        );
+        assert!(
+            !self.data(PHONE).join("workspace.pending").exists(),
+            "{case}"
+        );
+        self.edit(MAC, "later ");
+        self.sync(MAC);
+        self.sync(PHONE);
+        assert_eq!(self.body(PHONE), "later mac pad x", "{case}");
+    }
+}
+
+fn sync_state(data: &Path) -> SyncState {
+    serde_json::from_slice(&std::fs::read(data.join("sync.json")).unwrap()).unwrap()
+}
+
+/// A folder whose sync tool hasn't delivered `hidden` yet. Lists `first` before the other
+/// devices, counts reads, and fails every call once `left` have been made.
+struct Late {
+    inner: FolderStore,
+    first: String,
+    hidden: Mutex<Vec<String>>,
+    reads: Mutex<Vec<String>>,
+    left: Mutex<usize>,
+    /// Small files still fit, a snapshot doesn't: a server close to its limit.
+    full: AtomicBool,
+    /// What is `hidden` comes while a snapshot is written.
+    on_snapshot: AtomicBool,
+}
+impl Late {
+    fn call(&self) -> Result<(), StoreError> {
+        let mut left = self.left.lock().unwrap();
+        if *left == 0 {
+            return Err(StoreError::Other("cut off".into()));
+        }
+        *left -= 1;
+        Ok(())
+    }
+    fn reads(&self) -> Vec<String> {
+        std::mem::take(&mut self.reads.lock().unwrap())
+    }
+    fn hides(&self, rel: &str) -> bool {
+        self.hidden.lock().unwrap().iter().any(|h| rel == h)
+    }
+}
+impl SyncStore for Late {
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.call()?;
+        if rel.starts_with("snapshots/") {
+            if self.full.load(Relaxed) {
+                return Err(StoreError::Other("out of space".into()));
+            }
+            if self.on_snapshot.swap(false, Relaxed) {
+                self.hidden.lock().unwrap().clear();
+            }
+        }
+        self.inner.write(rel, bytes)
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
+        self.call()?;
+        if self.hides(rel) {
+            return Err(StoreError::NotFound);
+        }
+        let bytes = self.inner.read(rel)?;
+        self.reads.lock().unwrap().push(rel.into());
+        Ok(bytes)
+    }
+    fn remove(&self, rel: &str) -> Result<(), StoreError> {
+        self.call()?;
+        self.inner.remove(rel)
+    }
+    fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
+        self.call()?;
+        let mut names = self.inner.list(dir)?;
+        names.retain(|n| !self.hides(&format!("{dir}/{n}")));
+        Ok(names)
+    }
+    fn devices(&self) -> Result<Vec<String>, StoreError> {
+        self.call()?;
+        let mut ids = self.inner.devices()?;
+        ids.sort_by_key(|id| *id != self.first);
+        Ok(ids)
+    }
+    fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.call()?;
+        self.inner.remove_device(id)
+    }
+}
+
+/// The Mac's file builds on the iPad's, which comes to the phone after it.
+#[test]
+fn a_change_that_waits_for_another_device_is_kept() {
+    for locked in [false, true] {
+        for then in ["go on", "lock", "end", "end, then unlock after the round"] {
+            let case = format!("locked: {locked}, {then}");
+            let mut t = Three::new(locked);
+            t.mac_builds_on_pad();
+            let late = t.without_pad();
+            t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+            assert_eq!(t.body(PHONE), "x", "{case}");
+            match then {
+                "lock" => t.v[PHONE].lock_now().unwrap(),
+                "end" | "end, then unlock after the round" => t.reopen(PHONE),
+                _ => {}
+            }
+            if locked && then == "end" {
+                t.v[PHONE].unlock(PW).unwrap();
+            }
+            t.sync(PHONE);
+            if locked && !t.v[PHONE].is_unlocked() {
+                t.v[PHONE].unlock(PW).unwrap();
+                // The iPad's entry came without the lock key, so it can't be told from typing
+                // kept sealed here: it goes out again, once.
+                t.phone_sent += 1;
+            }
+            t.phone_has_all(&case);
+        }
+    }
+}
+
+/// The Mac's edit is read before the iPad's file that made the note.
+#[test]
+fn a_note_first_seen_through_another_devices_edit() {
+    for end in [false, true] {
+        let mut t = Three::new(false);
+        let new = t.v[PAD].create_note(None).unwrap().id;
+        t.v[PAD].set_title(&new, "Lisbon").unwrap();
+        t.sync(PAD);
+        t.sync(MAC);
+        t.v[MAC].apply_edit(&new, &ins(0, "tram 28")).unwrap();
+        t.sync(MAC);
+        let late = t.without_pad();
+        if !end {
+            late.hidden.lock().unwrap().clear(); // it is there, only read second
+        }
+        let mut round = || t.v[PHONE].sync(&late, &t.key, "phone").map(drop);
+        let rounds = [round(), round(), round()];
+        assert!(rounds.iter().all(|r| r.is_ok()), "{rounds:?}");
+        if end {
+            assert_eq!(titles(&t.v[PHONE]), ["Plans"]);
+            assert!(t.v[PHONE].note(&new).is_err());
+            t.reopen(PHONE);
+            t.sync(PHONE);
+        }
+        assert_eq!(titles(&t.v[PHONE]), ["Lisbon", "Plans"], "ended: {end}");
+        assert_eq!(t.v[PHONE].note(&new).unwrap().1, "tram 28");
+    }
+}
+
+/// A round cut off, and the app ended, at every call to the store: before the iPad's file is
+/// here, and in the round that gets it.
+#[test]
+fn an_app_that_ends_at_any_point_loses_no_waiting_change() {
+    for (locked, second) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut before = Three::new(locked);
+        before.mac_builds_on_pad();
+        if second {
+            let late = before.without_pad();
+            before.v[PHONE].sync(&late, &before.key, "phone").unwrap();
+        }
+        before.v.clear(); // closed
+        for n in 0.. {
+            let mut t = before.copy(locked);
+            let late = t.without_pad();
+            if second {
+                late.hidden.lock().unwrap().clear();
+            }
+            *late.left.lock().unwrap() = n;
+            let cut = t.v[PHONE].sync(&late, &t.key, "phone").is_err();
+            t.reopen(PHONE);
+            if locked {
+                t.v[PHONE].unlock(PW).unwrap();
+            }
+            t.sync(PHONE);
+            t.phone_has_all(&format!("locked: {locked}, second: {second}, call {n}"));
+            if !cut {
+                assert!(n >= 10, "a round of {n} calls");
+                break;
+            }
+        }
+    }
+}
+
+/// The iPad is gone, and with it the file the Mac's change builds on.
+#[test]
+fn a_file_that_never_comes_makes_no_round_slower() {
+    for locked in [false, true] {
+        let mut t = Three::new(locked);
+        let late = t.without_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        late.reads();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        let idle = late.reads().len(); // the others' state files
+        t.mac_builds_on_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        late.reads();
+        let before = mtimes(t.data(PHONE));
+        assert_eq!(all_files(&t.data(PHONE).join("pending")).len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        for _ in 0..3 {
+            t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+            assert_eq!(late.reads().len(), idle, "locked: {locked}");
+        }
+        assert_eq!(mtimes(t.data(PHONE)), before, "saved nothing");
+        // After a start each snapshot is read once; the files aren't read again.
+        t.reopen(PHONE);
+        let snapshots = t.folder.list("snapshots").unwrap().len();
+        for extra in [snapshots, 0, 0] {
+            t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+            assert!(late.reads().len() <= idle + extra, "locked: {locked}");
+        }
+        // More edits cost one small file each, and an entry read twice isn't kept twice.
+        if locked {
+            t.v[PHONE].unlock(PW).unwrap();
+        }
+        t.edit(MAC, "more ");
+        t.sync(MAC);
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        assert_eq!(all_files(&t.data(PHONE).join("pending")).len(), 2);
+        let mut state = sync_state(t.data(PHONE));
+        *state.read_upto.get_mut(&device_id(t.data(MAC))).unwrap() -= 2;
+        std::fs::write(
+            t.data(PHONE).join("sync.json"),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        assert_eq!(all_files(&t.data(PHONE).join("pending")).len(), 2);
+    }
+}
+
+#[test]
+fn a_later_snapshot_brings_what_a_change_waits_for() {
+    for (locked, end) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut t = Three::new(locked);
+        t.mac_builds_on_pad();
+        let late = t.without_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        if end {
+            t.reopen(PHONE);
+            if locked {
+                t.v[PHONE].unlock(PW).unwrap();
+            }
+        }
+        t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        assert_eq!(t.body(PHONE), "mac pad x", "locked: {locked}, ended: {end}");
+        assert_eq!(notebook_names(&t.v[PHONE]), ["from Mac", "from iPad"]);
+    }
+}
+
+/// Any version can read a snapshot from a device where something waits, v0.1.0 too: that one
+/// drops a waiting change, and takes an entry that doesn't hold its note's id as damaged.
+#[test]
+fn a_snapshot_does_not_claim_what_only_waits_here() {
+    let mut t = Three::new(false);
+    let mac = device_id(t.data(MAC));
+    let new = t.v[PAD].create_note(None).unwrap().id;
+    t.mac_builds_on_pad();
+    t.v[MAC].apply_edit(&new, &ins(0, "tram 28")).unwrap();
+    let before = sync_state(t.data(PHONE)).read_upto[&mac];
+    t.sync(MAC);
+    let late = t.without_pad();
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    assert!(sync_state(t.data(PHONE)).read_upto[&mac] > before);
+    t.reopen(PHONE);
+    t.v[PHONE].write_snapshot_now(&t.folder, &t.key).unwrap();
+    let mine = device_id(t.data(PHONE));
+    let covered = |t: &Three| -> std::collections::BTreeMap<String, u64> {
+        let names = t.folder.list("snapshots").unwrap();
+        let name = names.iter().find(|n| n.starts_with(&mine)).unwrap();
+        let all = entries(&t.key, t.folder.root(), &format!("snapshots/{name}"));
+        for (k, bytes) in &all {
+            if let Some(id) = k.strip_prefix("note:") {
+                let doc = NoteDoc::from_updates(bytes).unwrap();
+                assert_eq!(doc.meta().id, id, "an entry that is no whole note");
+            }
+        }
+        let c = all.iter().find(|(k, _)| k == "covered").unwrap();
+        serde_json::from_slice(&c.1).unwrap()
+    };
+    assert_eq!(covered(&t)[&mac], before);
+    t.sync(PHONE);
+    t.v[PHONE].write_snapshot_now(&t.folder, &t.key).unwrap();
+    assert_eq!(covered(&t)[&mac], sync_state(t.data(MAC)).seq);
+}
+
+/// What a change file or snapshot holds, opened with the vault key.
+fn entries(key: &Key, root: &Path, rel: &str) -> Vec<(String, Vec<u8>)> {
+    let sealed = std::fs::read(root.join(rel)).unwrap();
+    let mut b = &crypto::open(key, rel.as_bytes(), &sealed).unwrap()[..];
+    let take = |b: &mut &[u8]| {
+        let len = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+        let v = b[4..4 + len].to_vec();
+        *b = &b[4 + len..];
+        v
+    };
+    let mut out = vec![];
+    while !b.is_empty() {
+        out.push((String::from_utf8(take(&mut b)).unwrap(), take(&mut b)));
+    }
+    out
+}
+
+#[test]
+fn a_note_deleted_for_good_takes_its_waiting_changes_with_it() {
+    for (here, new) in [(true, false), (false, false), (false, true)] {
+        let case = format!("deleted here: {here}, never seen here: {new}");
+        let mut t = Three::new(false);
+        if new {
+            t.id = t.v[PAD].create_note(None).unwrap().id;
+        }
+        t.edit(PAD, "pad ");
+        t.sync(PAD);
+        t.sync(MAC);
+        t.edit(MAC, "mac ");
+        t.sync(MAC);
+        let late = t.without_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        assert_eq!(all_files(&t.data(PHONE).join("pending")).len(), 1, "{case}");
+        let by = if here { PHONE } else { MAC };
+        let id = t.id.clone();
+        t.v[by].trash_note(&id).unwrap();
+        t.v[by].empty_trash().unwrap();
+        t.sync(MAC);
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        assert!(
+            all_files(&t.data(PHONE).join("pending")).is_empty(),
+            "{case}"
+        );
+        for _ in 0..2 {
+            t.reopen(PHONE);
+            t.sync(PHONE);
+            assert!(t.v[PHONE].note(&id).is_err(), "{case}");
+            assert!(!titles(&t.v[PHONE]).contains(&"".into()), "{case}");
+            assert!(
+                all_files(&t.data(PHONE).join("pending")).is_empty(),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_note_that_is_locked_leaves_no_readable_waiting_change() {
+    for (by, key_held) in [(PHONE, true), (MAC, true), (MAC, false)] {
+        let case = format!("locked by {by}, key held: {key_held}");
+        let mut t = Three::new(false);
+        t.mac_builds_on_pad();
+        t.edit(MAC, "mackerel ");
+        t.sync(MAC);
+        let late = t.without_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        if key_held {
+            t.v[PHONE].unlock(PW).unwrap();
+        }
+        t.v[MAC].unlock(PW).unwrap();
+        let id = t.id.clone();
+        t.v[by].lock_note(&id).unwrap();
+        t.sync(MAC);
+        if by == MAC {
+            t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        }
+        t.v[PHONE].lock_now().unwrap();
+        for f in all_files(t.data(PHONE)) {
+            assert!(!holds(&f, b"mackerel"), "{case}: {f:?}");
+        }
+        if key_held {
+            for f in all_files(&t.data(PHONE).join("pending")) {
+                assert!(f.extension().unwrap() == "sealed", "{case}: {f:?}");
+            }
+        }
+        if by == MAC {
+            t.reopen(PHONE); // not when the lock was made here: that must keep it all in memory too
+        }
+        t.sync(PHONE);
+        t.v[PHONE].unlock(PW).unwrap();
+        t.sync(PHONE);
+        assert_eq!(t.body(PHONE), "mackerel mac pad x", "{case}");
+        let books = notebook_names(&t.v[PHONE]);
+        assert_eq!(books, ["from Mac", "from iPad"], "{case}");
+        assert!(
+            all_files(&t.data(PHONE).join("pending")).is_empty(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn removing_a_lock_keeps_a_waiting_change() {
+    for end in [false, true] {
+        let mut t = Three::new(true);
+        t.mac_builds_on_pad();
+        let late = t.without_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        let id = t.id.clone();
+        t.v[PHONE].remove_lock(&id).unwrap();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        // Only the phone knows of it, and only the phone syncs from here on.
+        for f in all_files(&t.data(PHONE).join("pending")) {
+            assert!(f.extension().unwrap() == "plain", "{f:?}");
+        }
+        if end {
+            t.reopen(PHONE);
+            t.v[PHONE].unlock(PW).unwrap(); // the iPad's file is still a locked note's
+        }
+        t.sync(PHONE);
+        assert_eq!(t.body(PHONE), "mac pad x", "ended: {end}");
+        assert!(all_files(&t.data(PHONE).join("pending")).is_empty());
+    }
+}
+
+/// Nothing else writes these files half: a cut-off write leaves a `.tmp`. Damage may still come.
+#[test]
+fn damaged_waiting_files_stop_nothing() {
+    let mut t = Three::new(false);
+    t.mac_builds_on_pad();
+    let late = t.without_pad();
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    let mut waiting = all_files(&t.data(PHONE).join("pending"));
+    waiting.push(t.data(PHONE).join("workspace.pending"));
+    assert_eq!(waiting.len(), 2);
+    for f in &waiting {
+        let bytes = std::fs::read(f).unwrap();
+        let mut tmp = f.clone().into_os_string();
+        tmp.push(".tmp");
+        std::fs::write(tmp, &bytes[..bytes.len() / 2]).unwrap();
+    }
+    t.reopen(PHONE);
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    for f in &waiting {
+        let bytes = std::fs::read(f).unwrap();
+        std::fs::write(f, &bytes[..bytes.len() / 2]).unwrap();
+    }
+    t.reopen(PHONE);
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    t.sync(PHONE);
+    assert_eq!(t.body(PHONE), "pad x");
+    t.edit(PHONE, "phone ");
+    t.sync(PHONE);
+    assert_eq!(notebook_names(&t.v[PHONE]), ["from iPad"]);
+}
+
+/// The waiting change can't be written down: the file isn't counted as read.
+#[test]
+fn a_waiting_change_that_cannot_be_saved_is_read_again() {
+    let mut t = Three::new(false);
+    t.mac_builds_on_pad();
+    let late = t.without_pad();
+    let blocker = t.data(PHONE).join("workspace.pending.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(t.v[PHONE].sync(&late, &t.key, "phone").is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    let blocker = t.data(PHONE).join("pending");
+    std::fs::write(&blocker, b"").unwrap();
+    assert!(t.v[PHONE].sync(&late, &t.key, "phone").is_err());
+    std::fs::remove_file(&blocker).unwrap();
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    t.reopen(PHONE);
+    t.sync(PHONE);
+    t.phone_has_all("after two failed rounds");
+}
+
+/// What a device makes while something waits goes out as ever, and only that.
+#[test]
+fn typing_while_a_change_waits_goes_out_alone() {
+    for end in [false, true] {
+        let mut t = Three::new(false);
+        t.mac_builds_on_pad();
+        let late = t.without_pad();
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        t.edit(PHONE, "phone ");
+        assert_eq!(t.v[PHONE].sync(&late, &t.key, "phone").unwrap().sent, 1);
+        if end {
+            t.reopen(PHONE);
+        }
+        for _ in 0..2 {
+            assert_eq!(t.sync(PHONE).sent, 0, "ended: {end}");
+        }
+        for i in [MAC, PAD, MAC, PHONE] {
+            t.sync(i);
+        }
+        let all = t.body(PHONE);
+        for text in ["phone ", "mac ", "pad ", "x"] {
+            assert!(all.contains(text), "ended: {end}: {all}");
+        }
+        assert_eq!([t.body(MAC), t.body(PAD)], [all.clone(), all]);
+    }
+}
+
+/// A device in the folder that never sent anything, a snapshot that still has the locked note as
+/// a plain one, and a phone without the lock key.
+#[test]
+fn a_device_that_never_sent_anything_costs_nothing() {
+    let mut t = Three::new(false);
+    t.v[PAD].write_snapshot_now(&t.folder, &t.key).unwrap();
+    let id = t.id.clone();
+    t.v[MAC].lock_note(&id).unwrap();
+    t.sync(MAC);
+    t.folder.write("devices/quiet/state", b"").unwrap();
+    let late = t.without_pad();
+    let pending = |t: &Three| all_files(&t.data(PHONE).join("pending")).len();
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    let (kept, all) = (pending(&t), late.reads());
+    assert!(all.iter().any(|r| r.starts_with("snapshots/")), "{all:?}");
+    for _ in 0..3 {
+        t.reopen(PHONE);
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        let reads = late.reads();
+        assert!(
+            !reads.iter().any(|r| r.starts_with("snapshots/")),
+            "{reads:?}"
+        );
+        assert_eq!(pending(&t), kept);
+    }
+    t.v[PHONE].unlock(PW).unwrap();
+    assert_eq!(t.body(PHONE), "x");
+}
+
+/// Only the Mac got the iPad's last change. It and the phone move to a server, or to another
+/// folder, and the iPad doesn't.
+#[test]
+fn a_move_brings_what_only_the_other_device_received() {
+    let base = Three::with_text(false);
+    for to_server in [true, false] {
+        for order in [[MAC, PHONE], [PHONE, MAC]] {
+            let mut t = base.copy(false);
+            t.edit(PAD, "pad ");
+            t.sync(PAD);
+            t.sync(MAC);
+            let place = tempfile::tempdir().unwrap();
+            let to = FolderStore::new(place.path());
+            for i in order {
+                if to_server {
+                    t.v[i].move_sync(&t.folder, &to, &t.key).unwrap();
+                } else {
+                    t.v[i].enter_sync_folder().unwrap();
+                }
+                t.v[i].sync(&to, &t.key, "device").unwrap();
+            }
+            t.v[PHONE].sync(&to, &t.key, "device").unwrap();
+            let case = format!("to a server: {to_server}, in the order {order:?}");
+            assert_eq!(t.body(PHONE), "pad zanzibar x", "{case}");
+        }
+    }
+}
+
+/// The Mac forgets the iPad.
+fn forget_pad(t: &mut Three, folder: &dyn SyncStore) -> waymark_core::Result<usize> {
+    let pad = device_id(t.data(PAD));
+    t.v[MAC].forget_device(folder, &t.key, "Mac", &pad)
+}
+
+/// The phone was off while the iPad was used for the last time.
+#[test]
+fn forgetting_a_device_keeps_its_last_changes_for_the_others() {
+    for locked in [false, true] {
+        let base = Three::with_text(locked);
+        for (read, restart) in [(true, false), (true, true), (false, false)] {
+            let case = format!("locked: {locked}, the Mac had read it: {read}, {restart}");
+            let mut t = base.copy(locked);
+            t.edit(PAD, "pad ");
+            let new = t.v[PAD].create_note(None).unwrap().id;
+            t.v[PAD].set_title(&new, "Lisbon").unwrap();
+            t.v[PAD].create_notebook("from iPad", None).unwrap();
+            t.sync(PAD);
+            if read {
+                t.sync(MAC);
+            }
+            let folder = FolderStore::new(t.folder.root());
+            forget_pad(&mut t, &folder).unwrap();
+            assert_eq!(t.folder.devices().unwrap().len(), 2, "{case}");
+            if restart {
+                t.reopen(PHONE);
+                if locked {
+                    t.unlock(PHONE);
+                }
+            }
+            t.sync(PHONE);
+            assert_eq!(t.body(PHONE), "pad zanzibar x", "{case}");
+            assert_eq!(titles(&t.v[PHONE]), ["Lisbon", "Plans"], "{case}");
+            assert_eq!(notebook_names(&t.v[PHONE]), ["from iPad"], "{case}");
+            assert_eq!(t.sync(PHONE).sent, 0, "{case}");
+            t.edit(MAC, "later ");
+            t.sync(MAC);
+            t.sync(PHONE);
+            assert_eq!(t.body(PHONE), "later pad zanzibar x", "{case}");
+        }
+    }
+}
+
+/// The iPad's last change builds on one of the phone's that hasn't come to the Mac: the Mac
+/// can't put it in a snapshot.
+#[test]
+fn forgetting_a_device_keeps_its_change_that_still_waits() {
+    for locked in [false, true] {
+        let mut t = Three::with_text(locked).copy(locked);
+        t.edit(PHONE, "phone ");
+        t.v[PHONE].create_notebook("from phone", None).unwrap();
+        t.sync(PHONE);
+        t.sync(PAD);
+        t.edit(PAD, "pad ");
+        t.v[PAD].create_notebook("from iPad", None).unwrap();
+        t.sync(PAD);
+        let late = t.without(PHONE, MAC);
+        forget_pad(&mut t, &late).unwrap();
+        assert_eq!(t.body(MAC), "zanzibar x", "locked: {locked}");
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        for i in [MAC, MAC, PHONE] {
+            t.sync(i);
+        }
+        for i in [MAC, PHONE] {
+            assert_eq!(t.body(i), "pad phone zanzibar x", "locked: {locked}");
+            let books = notebook_names(&t.v[i]);
+            assert_eq!(books, ["from iPad", "from phone"], "locked: {locked}");
+        }
+    }
+}
+
+/// Cut off at every call to the folder, and the app ended: the iPad's files are there, or all
+/// of it is in the Mac's.
+#[test]
+fn forgetting_a_device_that_is_cut_off_removes_nothing_too_early() {
+    let base = Three::with_text(false);
+    for n in 0.. {
+        let mut t = base.copy(false);
+        t.edit(PAD, "pad ");
+        t.sync(PAD);
+        let late = t.reading(MAC);
+        *late.left.lock().unwrap() = n;
+        let cut = forget_pad(&mut t, &late).is_err();
+        assert_eq!(t.folder.devices().unwrap().len(), if cut { 3 } else { 2 });
+        t.reopen(MAC);
+        t.sync(PHONE);
+        assert_eq!(t.body(PHONE), "pad zanzibar x", "call {n}");
+        // The number the Mac took for its snapshot stops nobody.
+        t.sync(MAC);
+        t.edit(MAC, "later ");
+        t.sync(MAC);
+        t.sync(PHONE);
+        assert_eq!(t.body(PHONE), "later pad zanzibar x", "call {n}");
+        if !cut {
+            assert!(n >= 10, "{n} calls");
+            break;
+        }
+    }
+}
+
+/// The iPad typed in a locked note after the Mac removed its lock, and didn't know. The Mac has
+/// that text sealed only, beside its plain note, and its lock key isn't held.
+#[test]
+fn forgetting_a_device_keeps_what_it_typed_under_a_removed_lock() {
+    let base = Three::with_text(true);
+    for restart in [false, true] {
+        let mut t = base.copy(true);
+        let id = t.id.clone();
+        t.v[MAC].remove_lock(&id).unwrap();
+        t.sync(MAC);
+        t.edit(PAD, "pad ");
+        t.sync(PAD);
+        t.v[MAC].lock_now().unwrap();
+        let folder = FolderStore::new(t.folder.root());
+        assert_eq!(forget_pad(&mut t, &folder).unwrap(), 0);
+        if restart {
+            t.reopen(PHONE);
+            t.sync(PHONE); // its lock key comes later
+            assert_eq!(t.body(PHONE), "zanzibar x");
+            t.unlock(PHONE);
+        }
+        t.sync(PHONE);
+        t.plain_on_phone("pad zanzibar x", &format!("restart: {restart}"));
+        for i in [PHONE, MAC] {
+            t.sync(i);
+        }
+        assert_eq!(t.body(MAC), "pad zanzibar x", "restart: {restart}");
+    }
+}
+
+/// The Mac's snapshot doesn't fit, by itself or after the app was cut off at any point before.
+/// What it writes afterwards reaches the phone, and only a snapshot that is still asked for
+/// makes its rounds fail.
+#[test]
+fn a_refused_snapshot_holds_nothing_back() {
+    let base = Three::with_text(false);
+    for how in ["a snapshot", "forgetting", "a new folder"] {
+        for cut in [None, Some(0), Some(3), Some(6), Some(9), Some(12), Some(15)] {
+            let case = format!("{how}, cut off: {cut:?}");
+            let mut t = base.copy(false);
+            let mut late = t.reading(MAC);
+            late.full = AtomicBool::new(true);
+            if let Some(n) = cut {
+                *late.left.lock().unwrap() = n;
+            }
+            let refused = match how {
+                "a snapshot" => t.v[MAC].write_snapshot_now(&late, &t.key),
+                "forgetting" => forget_pad(&mut t, &late).map(drop),
+                _ => {
+                    t.v[MAC].enter_sync_folder().unwrap();
+                    t.v[MAC].sync(&late, &t.key, "Mac").map(drop)
+                }
+            };
+            assert!(refused.is_err(), "{case}");
+            *late.left.lock().unwrap() = usize::MAX;
+            t.reopen(MAC);
+            for (n, text) in ["one ", "two ", "three "].into_iter().enumerate() {
+                t.edit(MAC, text);
+                let round = t.v[MAC].sync(&late, &t.key, "Mac");
+                if cut.is_none() {
+                    // A new folder still needs its snapshot.
+                    assert_eq!(round.is_err(), how == "a new folder", "{case}: {round:?}");
+                }
+                t.sync(PHONE);
+                let body = [
+                    "one zanzibar x",
+                    "two one zanzibar x",
+                    "three two one zanzibar x",
+                ];
+                assert_eq!(t.body(PHONE), body[n], "{case}");
+            }
+            late.full = AtomicBool::new(false);
+            t.edit(MAC, "four ");
+            t.v[MAC].sync(&late, &t.key, "Mac").unwrap();
+            t.sync(PHONE);
+            assert_eq!(t.body(PHONE), "four three two one zanzibar x", "{case}");
+        }
+    }
+}
+
+/// The Mac enters a folder where the phone is, with a note the phone never got: it came from the
+/// iPad through the folder before. The Mac's snapshot doesn't fit at first.
+#[test]
+fn a_snapshot_that_fits_later_is_still_read() {
+    let mut t = Three::with_text(false).copy(false);
+    let new = t.v[PAD].create_note(None).unwrap().id;
+    t.v[PAD].set_title(&new, "Lisbon").unwrap();
+    t.sync(PAD);
+    t.sync(MAC);
+    let place = tempfile::tempdir().unwrap();
+    let mut late = t.reading(MAC);
+    late.inner = FolderStore::new(place.path());
+    late.full = AtomicBool::new(true);
+    for i in [PHONE, MAC] {
+        t.v[i].enter_sync_folder().unwrap();
+    }
+    for text in ["one ", "two "] {
+        t.edit(MAC, text);
+        assert!(t.v[MAC].sync(&late, &t.key, "Mac").is_err());
+        t.v[PHONE].sync(&late.inner, &t.key, "phone").unwrap();
+    }
+    assert_eq!(t.body(PHONE), "two one zanzibar x");
+    let files = change_files(&late.inner);
+    for _ in 0..3 {
+        assert!(t.v[MAC].sync(&late, &t.key, "Mac").is_err());
+    }
+    assert_eq!(change_files(&late.inner), files, "nothing new, no new file");
+    late.full = AtomicBool::new(false);
+    t.v[MAC].sync(&late, &t.key, "Mac").unwrap();
+    t.v[PHONE].sync(&late.inner, &t.key, "phone").unwrap();
+    assert_eq!(titles(&t.v[PHONE]), ["Lisbon", "Plans"]);
+}
+
+/// The iPad's last file is damaged, or came only in part. The device goes, and the caller hears
+/// that not all of it was read.
+#[test]
+fn forgetting_a_device_tells_what_could_not_be_read() {
+    let mut t = Three::with_text(false).copy(false);
+    t.edit(PAD, "pad ");
+    t.sync(PAD);
+    let pad = device_id(t.data(PAD));
+    let last = sync_state(t.data(PAD)).seq;
+    let file = |n: u64| t.folder.root().join(format!("devices/{pad}/{n:012}.bin"));
+    let bytes = std::fs::read(file(last)).unwrap();
+    std::fs::write(file(last), &bytes[..bytes.len() / 2]).unwrap();
+    t.edit(PAD, "more ");
+    t.sync(PAD);
+    let folder = FolderStore::new(t.folder.root());
+    assert_eq!(forget_pad(&mut t, &folder).unwrap(), 2);
+    assert_eq!(t.folder.devices().unwrap().len(), 2);
+}
+
+/// The iPad is still in use: a file of it comes while the Mac writes the snapshot.
+#[test]
+fn forgetting_a_device_reads_what_it_wrote_meanwhile() {
+    let mut t = Three::with_text(false).copy(false);
+    t.edit(PAD, "pad ");
+    t.sync(PAD);
+    let late = t.without(PAD, MAC);
+    late.on_snapshot.store(true, Relaxed);
+    assert_eq!(forget_pad(&mut t, &late).unwrap(), 0);
+    assert_eq!(t.folder.devices().unwrap().len(), 2);
+    assert_eq!(t.body(MAC), "pad zanzibar x");
+    t.sync(PHONE);
+    assert_eq!(t.body(PHONE), "pad zanzibar x");
+}
+
+/// The Mac's Remove Lock builds on a change of the iPad, which the phone reads second: the
+/// note's text comes while its lock is still there.
+#[test]
+fn a_note_stays_when_its_removed_lock_is_read_too_early() {
+    let base = Three::with_text(true);
+    for first in [MAC, PAD] {
+        for (key_held, edit) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("first: {first}, key held: {key_held}, edited: {edit}");
+            let mut t = base.copy(true);
+            if edit {
+                t.edit(PAD, "pad ");
+            } else {
+                t.v[PAD].create_notebook("from iPad", None).unwrap();
+            }
+            t.sync(PAD);
+            t.sync(MAC);
+            let id = t.id.clone();
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.sync(MAC);
+            if !key_held {
+                t.v[PHONE].lock_now().unwrap();
+            }
+            let folder = t.reading(first);
+            t.v[PHONE].sync(&folder, &t.key, "phone").unwrap();
+            let body = if edit { "pad zanzibar x" } else { "zanzibar x" };
+            t.plain_on_phone(body, &case);
+            t.reopen(PHONE);
+            t.plain_on_phone(body, &format!("{case}, after a restart"));
+            t.all();
+            t.edit(PHONE, "phone ");
+            t.all();
+            for i in [MAC, PAD, PHONE] {
+                assert_eq!(t.body(i), format!("phone {body}"), "{case}");
+            }
+            // What came sealed waits for its key, and then has nothing new.
+            t.unlock(PHONE);
+            assert!(
+                all_files(&t.data(PHONE).join("pending")).is_empty(),
+                "{case}"
+            );
+            t.plain_on_phone(&format!("phone {body}"), &case);
+        }
+    }
+}
+
+/// The iPad, offline, types in a note and locks it, while the Mac locks and unlocks the same
+/// note after a change of the phone. Which of the two has the last word is Loro's to say, but
+/// they all say the same, and what was typed is there.
+#[test]
+fn typing_in_a_note_locked_on_two_devices_survives_one_removal() {
+    let mut plain = vec![];
+    let base = Three::with_text(false);
+    for first in [MAC, PHONE] {
+        for busy in [MAC, PAD] {
+            let case = format!("first: {first}, last word: {busy}");
+            let mut t = base.copy(true);
+            let id = t.id.clone();
+            t.v[PHONE].create_notebook("from phone", None).unwrap();
+            t.sync(PHONE);
+            t.sync(MAC);
+            for i in 0..8 {
+                let name = format!("{busy} {i}");
+                t.v[busy].create_notebook(&name, None).unwrap();
+            }
+            t.v[MAC].lock_note(&id).unwrap();
+            t.sync(MAC);
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.sync(MAC);
+            t.edit(PAD, "pad ");
+            t.v[PAD].lock_note(&id).unwrap();
+            let folder = t.reading(first);
+            t.v[PAD].sync(&folder, &t.key, "iPad").unwrap();
+            t.reopen(PAD);
+            t.unlock(PAD);
+            t.all();
+            for i in [MAC, PAD, PHONE] {
+                assert_eq!(t.body(i), "pad zanzibar x", "{case}, on {i}");
+            }
+            let locked: Vec<bool> = (t.v.iter_mut())
+                .map(|v| v.note(&id).unwrap().0.locked)
+                .collect();
+            assert!(locked.iter().all(|l| *l == locked[0]), "{case}: {locked:?}");
+            if !locked[0] {
+                t.plain_on_phone("pad zanzibar x", &case);
+            }
+            plain.push(!locked[0]);
+        }
+    }
+    assert!(plain.contains(&true), "{plain:?}");
+}
+
+/// The iPad typed in the note and locked it, sent that, and is gone. The Mac's Remove Lock, of a
+/// lock of its own, may have the last word: then the iPad's lock is over too, and its text is
+/// all that is left of it, still sealed.
+#[test]
+fn typing_in_a_lost_devices_locked_note_survives_anothers_removal() {
+    let mut plain = vec![];
+    let base = Three::with_text(false);
+    for forget in [false, true] {
+        for busy in [MAC, PAD] {
+            let case = format!("forgotten: {forget}, last word: {busy}");
+            let mut t = base.copy(true);
+            let id = t.id.clone();
+            for i in 0..8 {
+                let name = format!("{busy} {i}");
+                t.v[busy].create_notebook(&name, None).unwrap();
+            }
+            t.v[MAC].lock_note(&id).unwrap();
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.edit(PAD, "pad ");
+            t.v[PAD].lock_note(&id).unwrap();
+            t.sync(PAD);
+            if forget {
+                let folder = t.reading(MAC);
+                forget_pad(&mut t, &folder).unwrap();
+            }
+            for i in [MAC, PHONE, MAC, PHONE] {
+                t.sync(i);
+            }
+            let mut locked = vec![];
+            for i in [MAC, PHONE] {
+                assert_eq!(t.body(i), "pad zanzibar x", "{case}, on {i}");
+                locked.push(t.v[i].note(&id).unwrap().0.locked);
+                let pending = all_files(&t.data(i).join("pending"));
+                assert!(pending.is_empty(), "{case}, on {i}: {pending:?}");
+            }
+            assert_eq!(locked[0], locked[1], "{case}");
+            plain.push(!locked[0]);
+        }
+    }
+    assert!(plain.contains(&true), "{plain:?}");
+}
+
+/// Nothing on the phone can be read without the lock key: no file, no search, no note.
+fn locked_on_phone(t: &mut Three, case: &str) {
+    let id = t.id.clone();
+    t.v[PHONE].lock_now().unwrap();
+    assert!(t.v[PHONE].note(&id).is_err(), "{case}");
+    assert!(t.v[PHONE].search("zanzibar").unwrap().is_empty(), "{case}");
+    let all = t.v[PHONE].list_notes(&NoteFilter::default()).unwrap();
+    assert!(all.iter().all(|s| s.meta.locked), "{case}: {all:?}");
+    for f in all_files(t.data(PHONE)) {
+        assert!(!holds(&f, b"zanzibar"), "{case}: {f:?}");
+    }
+    let plain = format!("notes/{id}.loro");
+    assert!(!t.data(PHONE).join(plain).exists(), "{case}");
+}
+
+/// The removal still waits for the iPad's change, or the Mac locked the note again: it is
+/// locked, whatever came of it meanwhile.
+#[test]
+fn a_removed_lock_opens_nothing_that_is_locked() {
+    let base = Three::with_text(true);
+    for key_held in [true, false] {
+        for again in ["not yet", "in a later round", "in the same round"] {
+            let case = format!("key held: {key_held}, locked again: {again}");
+            let mut t = base.copy(true);
+            t.v[PAD].create_notebook("from iPad", None).unwrap();
+            t.sync(PAD);
+            t.sync(MAC);
+            let id = t.id.clone();
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.sync(MAC);
+            if !key_held {
+                t.v[PHONE].lock_now().unwrap();
+            }
+            let late = t.without_pad();
+            t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+            if again == "not yet" {
+                locked_on_phone(&mut t, &case);
+                t.reopen(PHONE);
+                locked_on_phone(&mut t, &case);
+                t.sync(PHONE);
+                if !key_held {
+                    t.plain_on_phone("zanzibar x", &case);
+                }
+                t.unlock(PHONE);
+                t.plain_on_phone("zanzibar x", &case);
+                continue;
+            }
+            if again == "in a later round" {
+                t.sync(PHONE);
+                t.plain_on_phone("zanzibar x", &case);
+            }
+            t.edit(MAC, "zanzibar again ");
+            t.v[MAC].lock_note(&id).unwrap();
+            t.sync(MAC);
+            t.sync(PHONE);
+            locked_on_phone(&mut t, &case);
+            t.reopen(PHONE);
+            t.sync(PHONE);
+            locked_on_phone(&mut t, &case);
+            t.unlock(PHONE);
+            assert_eq!(t.body(PHONE), "zanzibar again zanzibar x", "{case}");
+            t.sync(PHONE);
+            locked_on_phone(&mut t, &case);
+        }
+    }
+}
+
+/// An earlier build left the note as a sealed file nothing reads. The phone has typing in it
+/// that no other device got.
+#[test]
+fn a_note_an_earlier_build_hid_comes_back() {
+    let base = Three::with_text(true);
+    for how in ["round with the key", "unlock after a round", "a snapshot"] {
+        let mut t = base.copy(true);
+        let id = t.id.clone();
+        let sealed = t.data(PHONE).join(format!("notes/{id}.locked"));
+        let hidden = std::fs::read(&sealed).unwrap();
+        t.v[MAC].remove_lock(&id).unwrap();
+        t.sync(MAC);
+        if how == "a snapshot" {
+            t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap();
+        }
+        t.all(); // the phone has read that snapshot too
+        t.v.pop(); // closed
+        std::fs::remove_file(t.data(PHONE).join(format!("notes/{id}.loro"))).unwrap();
+        std::fs::write(&sealed, hidden).unwrap();
+        t.v.push(Vault::open(t.data(PHONE)).unwrap());
+        assert!(titles(&t.v[PHONE]).is_empty(), "{how}");
+        match how {
+            "round with the key" => t.unlock(PHONE),
+            "unlock after a round" => {
+                t.sync(PHONE);
+                t.unlock(PHONE);
+            }
+            _ => {}
+        }
+        if how != "unlock after a round" {
+            t.sync(PHONE);
+        }
+        t.plain_on_phone("zanzibar x", how);
+        t.reopen(PHONE);
+        t.plain_on_phone("zanzibar x", how);
+    }
+}
+
+/// Every round of entering a folder is cut off a little later than the one before.
+#[test]
+fn a_round_cut_off_while_entering_a_folder_reads_no_snapshot_twice() {
+    let base = Three::with_text(false);
+    for to_server in [true, false] {
+        let mut t = base.copy(false);
+        for i in [MAC, PAD, PHONE] {
+            t.v[i].write_snapshot_now(&t.folder, &t.key).unwrap();
+        }
+        let place = tempfile::tempdir().unwrap();
+        if to_server {
+            for i in [MAC, PAD] {
+                let to = FolderStore::new(place.path());
+                t.v[i].move_sync(&t.folder, &to, &t.key).unwrap();
+            }
+        }
+        let mut late = t.reading(MAC);
+        if to_server {
+            late.inner = FolderStore::new(place.path());
+            t.v[PHONE].move_sync(&t.folder, &late, &t.key).unwrap();
+        } else {
+            t.v[PHONE].enter_sync_folder().unwrap();
+        }
+        late.reads();
+        for n in 0.. {
+            *late.left.lock().unwrap() = n;
+            if t.v[PHONE].sync(&late, &t.key, "phone").is_ok() {
+                break;
+            }
+        }
+        let mut read = late.reads();
+        read.retain(|r| r.starts_with("snapshots/"));
+        read.sort();
+        // On a server the phone's own is the one it wrote for the move.
+        assert_eq!(read.len(), if to_server { 2 } else { 3 }, "{read:?}");
+        read.dedup();
+        assert_eq!(read.len(), if to_server { 2 } else { 3 });
+    }
+}
+
+/// The Mac deletes a note for good. The phone saves the news, and then can't go on.
+#[test]
+fn a_deleted_note_goes_even_if_the_round_that_brought_it_failed() {
+    let base = Three::with_text(false);
+    for restart in [false, true] {
+        let mut t = base.copy(false);
+        let id = t.id.clone();
+        t.v[MAC].trash_note(&id).unwrap();
+        t.v[MAC].empty_trash().unwrap();
+        t.sync(MAC);
+        let blocker = t.data(PHONE).join("workspace.pending");
+        std::fs::create_dir(&blocker).unwrap();
+        let round = t.v[PHONE].sync(&t.folder, &t.key, "phone");
+        assert!(round.is_err(), "{round:?}");
+        std::fs::remove_dir(&blocker).unwrap();
+        if restart {
+            t.reopen(PHONE);
+        }
+        t.sync(PHONE);
+        assert!(titles(&t.v[PHONE]).is_empty(), "restart: {restart}");
+        assert!(t.v[PHONE].search("zanzibar").unwrap().is_empty());
+        assert!(!t.data(PHONE).join(format!("notes/{id}.loro")).exists());
+    }
+}
+
+/// A snapshot only the waiting change asks for: that it can't be read stops nothing else.
+#[test]
+fn an_unreadable_snapshot_stops_no_round_while_something_waits() {
+    let mut t = Three::new(false);
+    t.mac_builds_on_pad();
+    let late = t.without_pad();
+    let bad = t.folder.root().join("snapshots/x-000000000001.bin");
+    std::fs::create_dir_all(&bad).unwrap(); // reading it is an error
+    t.v[PHONE].add_image(&png(1)).unwrap();
+    let read = |t: &Three| {
+        let mine = device_id(t.data(PHONE));
+        let rel = format!("devices/{mine}/state");
+        let bytes = std::fs::read(t.folder.root().join(&rel)).unwrap();
+        let state = crypto::open(&t.key, rel.as_bytes(), &bytes).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        state["read_upto"][device_id(t.data(MAC))].as_u64()
+    };
+    let before = read(&t);
+    let report = t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    assert_eq!(report.skipped, 1, "the person is told");
+    assert_eq!(t.folder.list("blobs").unwrap().len(), 1, "the image went");
+    assert!(read(&t) > before, "the others see how far it is");
+    std::fs::remove_dir(&bad).unwrap();
+    t.v[MAC].write_snapshot_now(&t.folder, &t.key).unwrap();
+    let report = t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    assert_eq!(report.skipped, 0);
+    assert_eq!(t.body(PHONE), "mac pad x");
+}
+
+/// One entry with two devices' changes, of which one waits, and the disk is full while that one
+/// is put aside.
+#[cfg(unix)]
+#[test]
+fn what_landed_is_saved_even_if_the_rest_cannot_be_kept() {
+    use loro::{ExportMode, LoroDoc};
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = Three::new(false);
+    let plain = std::fs::read(t.data(PHONE).join(format!("notes/{}.loro", t.id))).unwrap();
+    let typing = |texts: &[&str]| {
+        let doc = LoroDoc::from_snapshot(&plain).unwrap();
+        for text in texts {
+            doc.get_text("body").insert(0, text).unwrap();
+            doc.commit();
+        }
+        doc
+    };
+    let (one, other) = (typing(&["one "]), typing(&["first "]));
+    let from = other.oplog_vv(); // without "first ", which the entry lacks
+    other.get_text("body").insert(0, "second ").unwrap();
+    other.commit();
+    one.import(&other.export(ExportMode::all_updates()).unwrap())
+        .unwrap();
+    let updates = one.export(ExportMode::updates(&from)).unwrap();
+    let key = format!("note:{}", t.id);
+    let mut file = vec![];
+    for part in [key.as_bytes(), &updates] {
+        file.extend((part.len() as u32).to_le_bytes());
+        file.extend(part);
+    }
+    let rel = "devices/other/000000000001.bin";
+    let sealed = crypto::seal(&t.key, rel.as_bytes(), &file);
+    t.folder.write(rel, &sealed).unwrap();
+    let pending = t.data(PHONE).join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    let mode = |m| std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let round = t.v[PHONE].sync(&t.folder, &t.key, "phone");
+    mode(0o755);
+    assert!(round.is_err(), "{round:?}");
+    t.sync(PHONE);
+    assert_eq!(all_files(&pending).len(), 1, "the rest waits");
+    t.reopen(PHONE);
+    assert_eq!(t.body(PHONE), "one x");
+}
+
+/// `Three` with the note in the notebook "Home", beside "Work" and "Diary", a Personal one.
+struct Books {
+    t: Three,
+    work: String,
+    diary: String,
+}
+impl Books {
+    fn new(locked: bool) -> Books {
+        let mut t = Three::new(locked);
+        let book = |t: &mut Three, name| t.v[MAC].create_notebook(name, None).unwrap();
+        let [home, work, diary] = ["Home", "Work", "Diary"].map(|n| book(&mut t, n));
+        t.v[MAC].set_notebook_personal(&diary, true).unwrap();
+        t.move_to(MAC, &home);
+        for _ in 0..2 {
+            t.all();
+        }
+        t.v.clear();
+        Books { t, work, diary }
+    }
+}
+/// Every order for three devices to sync in.
+const ORDERS: [[usize; 3]; 6] = [
+    [MAC, PAD, PHONE],
+    [MAC, PHONE, PAD],
+    [PAD, MAC, PHONE],
+    [PAD, PHONE, MAC],
+    [PHONE, MAC, PAD],
+    [PHONE, PAD, MAC],
+];
+impl Three {
+    fn move_to(&mut self, i: usize, book: &str) {
+        let to = MetaPatch {
+            notebook_id: Some(Some(book.into())),
+            ..Default::default()
+        };
+        self.patch(i, &to);
+    }
+    fn patch(&mut self, i: usize, patch: &MetaPatch) {
+        // The clock decides between two devices' changes: never the same ms.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let id = self.id.clone();
+        self.v[i].update_meta(&id, patch).unwrap();
+    }
+    /// Everything about a note but its text and Trash, changed by one device.
+    fn change_all(&mut self, i: usize, book: &str) {
+        let id = self.id.clone();
+        self.patch(
+            i,
+            &MetaPatch {
+                notebook_id: Some(Some(book.into())),
+                tags: Some(vec!["later".into()]),
+                status: Some(Some(Status::Active)),
+                pinned: Some(true),
+            },
+        );
+        let v = &mut self.v[i];
+        v.set_title(&id, "Renamed").unwrap();
+        v.set_due(&id, Some("2031-05-01"), Some(true)).unwrap();
+    }
+    /// The note in the device's list.
+    fn listed(&self, i: usize) -> NoteMeta {
+        [false, true]
+            .iter()
+            .flat_map(|trashed| {
+                let f = NoteFilter {
+                    trashed: *trashed,
+                    ..Default::default()
+                };
+                self.v[i].list_notes(&f).unwrap()
+            })
+            .find(|s| s.meta.id == self.id)
+            .unwrap()
+            .meta
+    }
+    /// All three show the same, whether from the list or the note. Then nothing more is sent.
+    fn settled(&mut self, case: &str) -> NoteMeta {
+        for _ in 0..2 {
+            self.all();
+        }
+        let id = self.id.clone();
+        let shown = self.listed(MAC);
+        for i in [PAD, PHONE, MAC] {
+            assert_eq!(self.listed(i), shown, "{case}: device {i}");
+            if let Ok((meta, _)) = self.v[i].note(&id) {
+                assert_eq!(meta, shown, "{case}: device {i}, the note");
+            }
+        }
+        for i in [MAC, PAD, PHONE] {
+            assert_eq!(self.sync(i).sent, 0, "{case}: device {i} goes on sending");
+        }
+        shown
+    }
+    /// What `change_all` does shows.
+    fn changed(&mut self, book: &str, case: &str) -> NoteMeta {
+        let m = self.settled(case);
+        assert_eq!(m.notebook_id.as_deref(), Some(book), "{case}");
+        assert_eq!((m.status, m.pinned), (Some(Status::Active), true), "{case}");
+        assert_eq!(m.due.as_deref(), Some("2031-05-01"), "{case}");
+        assert!(m.reminder.is_some(), "{case}");
+        m
+    }
+}
+
+/// The Mac removes the lock. The iPad, not knowing, changes everything in the locked note's
+/// record, or trashes the note.
+#[test]
+fn changes_beside_a_removed_lock_are_kept() {
+    let base = Books::new(true);
+    for order in ORDERS {
+        for keys in [true, false] {
+            let case = format!("{order:?}, keys held: {keys}");
+            let mut t = base.t.copy(keys);
+            let id = t.id.clone();
+            if !keys {
+                t.unlock(MAC);
+            }
+            t.change_all(PAD, &base.diary);
+            t.v[MAC].remove_lock(&id).unwrap();
+            for i in order {
+                t.sync(i);
+            }
+            let m = t.changed(&base.diary, &case);
+            assert_eq!((m.title.as_str(), m.locked), ("Renamed", false), "{case}");
+            assert_eq!(m.tags, ["later"], "{case}");
+            assert_eq!(t.v[PHONE].search("renamed").unwrap().len(), 1, "{case}");
+            // The person has the last word.
+            t.v[PHONE].set_title(&id, "Plans").unwrap();
+            t.move_to(PHONE, &base.work);
+            let m = t.settled(&case);
+            assert_eq!(m.title, "Plans", "{case}");
+            assert_eq!(m.notebook_id.as_ref(), Some(&base.work), "{case}");
+        }
+        let mut t = base.t.copy(true);
+        let id = t.id.clone();
+        t.v[PAD].trash_note(&id).unwrap();
+        t.v[MAC].remove_lock(&id).unwrap();
+        for i in order {
+            t.sync(i);
+        }
+        assert!(t.settled(&format!("{order:?}, Trash")).trashed);
+    }
+}
+
+/// The Mac locks the note. The iPad, not knowing, changes everything in the plain note. The new
+/// title and tags were never in the record: they stay sealed until the lock goes.
+#[test]
+fn changes_beside_a_new_lock_are_kept() {
+    let base = Books::new(false);
+    for order in ORDERS {
+        for keys in [true, false] {
+            let case = format!("{order:?}, keys held: {keys}");
+            let mut t = base.t.copy(true);
+            let id = t.id.clone();
+            t.change_all(PAD, &base.diary);
+            t.v[MAC].lock_note(&id).unwrap();
+            if !keys {
+                for v in &mut t.v {
+                    v.lock_now().unwrap();
+                }
+            }
+            for i in order {
+                t.sync(i);
+            }
+            // Now all know of the lock, or will before they send again: nothing goes out plain.
+            let root = t.dirs[3].path().to_path_buf();
+            let before = all_files(&root);
+            let m = t.changed(&base.diary, &case);
+            assert_eq!((m.title.as_str(), m.locked), ("Plans", true), "{case}");
+            for f in all_files(&root).iter().filter(|f| !before.contains(f)) {
+                let rel = f.strip_prefix(&root).unwrap().to_str().unwrap();
+                if rel.starts_with("devices/") && !rel.ends_with("state") {
+                    let sent = entries(&t.key, &root, rel);
+                    assert!(
+                        !sent.iter().any(|(k, _)| k.starts_with("note:")),
+                        "{case}: {rel}"
+                    );
+                }
+            }
+            assert_eq!(m.tags, [""; 0], "{case}");
+            for i in [MAC, PAD, PHONE] {
+                let bytes = std::fs::read(t.data(i).join("workspace.loro")).unwrap();
+                let doc = loro::LoroDoc::from_snapshot(&bytes).unwrap();
+                let all = doc.export_json_updates(&Default::default(), &doc.oplog_vv());
+                for op in all.unwrap().changes.iter().flat_map(|c| &c.ops) {
+                    let op = format!("{op:?}");
+                    // A tag's color is kept by its name, for every note.
+                    let shows = op.contains("Renamed") || op.contains("later");
+                    assert!(!shows || op.contains("Root(\"tags\""), "{case}: {op}");
+                }
+                let index = Store::open(t.data(i)).unwrap().index_path();
+                for ext in ["", "-wal"] {
+                    let file = format!("{}{ext}", index.display());
+                    let bytes = std::fs::read(file).unwrap_or_default();
+                    let found = bytes.windows(7).any(|w| w == b"Renamed");
+                    assert!(!found, "{case}: index{ext} of {i}");
+                }
+            }
+            for i in [MAC, PAD, PHONE] {
+                t.unlock(i);
+            }
+            t.v[PHONE].remove_lock(&id).unwrap();
+            t.sync(PHONE);
+            let m = t.changed(&base.diary, &case);
+            assert_eq!((m.title.as_str(), m.locked), ("Renamed", false), "{case}");
+            assert_eq!(m.tags, ["later"], "{case}");
+        }
+        let mut t = base.t.copy(true);
+        let id = t.id.clone();
+        t.v[PAD].trash_note(&id).unwrap();
+        t.v[MAC].lock_note(&id).unwrap();
+        for i in order {
+            t.sync(i);
+        }
+        assert!(t.settled(&format!("{order:?}, Trash")).trashed);
+    }
+}
+
+/// The Mac locks the note while the iPad, not knowing, makes it a template: the lock wins, and the
+/// reminder and due date a template hides still show.
+#[test]
+fn a_template_made_beside_a_new_lock_is_only_locked() {
+    let mut base = Three::new(false);
+    let id = base.id.clone();
+    let v = &mut base.v[MAC];
+    v.set_due(&id, Some("2031-05-01"), Some(true)).unwrap();
+    base.all();
+    base.v.clear();
+    for order in ORDERS {
+        for keys in [true, false] {
+            let case = format!("{order:?}, keys held: {keys}");
+            let mut t = base.copy(true);
+            t.v[PAD].set_template(&id, true).unwrap();
+            t.v[MAC].lock_note(&id).unwrap();
+            if !keys {
+                for v in &mut t.v {
+                    v.lock_now().unwrap();
+                }
+            }
+            for i in order {
+                t.sync(i);
+            }
+            let only_locked = |t: &mut Three, locked: bool| {
+                let m = t.settled(&case);
+                assert_eq!((m.locked, m.template), (locked, false), "{case}");
+                assert_eq!(m.due.as_deref(), Some("2031-05-01"), "{case}");
+                for v in &t.v {
+                    assert_eq!(v.upcoming_reminders(9, 9).unwrap().len(), 1, "{case}");
+                }
+            };
+            only_locked(&mut t, true);
+            for i in [MAC, PAD, PHONE] {
+                t.unlock(i);
+            }
+            t.v[PHONE].remove_lock(&id).unwrap();
+            t.sync(PHONE);
+            only_locked(&mut t, false);
+        }
+        // A lock that is gone again by the time anyone hears of it is no reason against it.
+        let mut t = base.copy(true);
+        t.v[PAD].set_template(&id, true).unwrap();
+        t.v[MAC].lock_note(&id).unwrap();
+        t.v[MAC].remove_lock(&id).unwrap();
+        for i in order {
+            t.sync(i);
+        }
+        let m = t.settled(&format!("{order:?}, no lock"));
+        assert!(m.template && !m.locked, "{order:?}");
+    }
+}
+
+/// The workspace goes back as it was, with what it can't show yet: the Mac's notebook builds on
+/// the iPad's, which comes later.
+#[test]
+fn an_empty_trash_that_cannot_be_saved_keeps_what_waits() {
+    let mut t = Three::new(false);
+    t.mac_builds_on_pad();
+    let late = t.without_pad();
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    let old = t.v[PHONE].create_note(None).unwrap().id;
+    t.v[PHONE].trash_note(&old).unwrap();
+    let tmp = t.data(PHONE).join("workspace.loro.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(t.v[PHONE].empty_trash().is_err());
+    std::fs::remove_dir(&tmp).unwrap();
+    t.sync(PHONE);
+    assert_eq!(notebook_names(&t.v[PHONE]), ["from Mac", "from iPad"]);
+    assert_eq!(t.v[PHONE].empty_trash().unwrap(), 1);
+}
+
+/// The device that made the change, or the one that locked, isn't there anymore.
+#[test]
+fn a_change_beside_a_lock_needs_no_certain_device() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for (gone, rest) in [(MAC, [PAD, PHONE]), (PAD, [MAC, PHONE])] {
+            for first in [MAC, PAD] {
+                let case = format!("locked before: {locked}, {gone} is gone, {first} first");
+                let mut t = base.t.copy(true);
+                let id = t.id.clone();
+                t.change_all(PAD, &base.diary);
+                match locked {
+                    true => t.v[MAC].remove_lock(&id).unwrap(),
+                    false => t.v[MAC].lock_note(&id).unwrap(),
+                };
+                for i in [first, MAC + PAD - first] {
+                    // It leaves without having read what the other did.
+                    let late = t.without(MAC + PAD - i, i);
+                    t.v[i].sync(&late, &t.key, "device").unwrap();
+                }
+                for i in [rest, rest, rest].concat() {
+                    t.sync(i);
+                }
+                for i in rest {
+                    let m = t.listed(i);
+                    assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}: {i}");
+                    assert!(m.pinned && m.due.is_some(), "{case}: {i}");
+                    let title = if locked { "Renamed" } else { "Plans" };
+                    assert_eq!(
+                        (m.title.as_str(), m.locked),
+                        (title, !locked),
+                        "{case}: {i}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Both devices move the note, one of them to a Personal notebook. A plain place never wins,
+/// whoever was later, until someone who sees the note there moves it out.
+#[test]
+fn a_race_never_takes_a_note_out_of_personal() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        // The phone reads one side, then the other. More orders are slow, and the same to the rule.
+        for order in [[MAC, PHONE, PAD], [PAD, PHONE, MAC]] {
+            for (pad, mac) in [(&base.diary, &base.work), (&base.work, &base.diary)] {
+                // The Mac moves it before its Lock or Remove Lock, after, or between both.
+                for how in ["before", "after", "between"] {
+                    for pad_first in [true, false] {
+                        let case = format!(
+                            "locked before: {locked}, {order:?}, the Mac moves it {how}, \
+                             to Personal: {}, the iPad first: {pad_first}",
+                            mac == &base.diary
+                        );
+                        let mut t = base.t.copy(true);
+                        let id = t.id.clone();
+                        if pad_first {
+                            t.move_to(PAD, pad);
+                        }
+                        if how == "before" {
+                            t.move_to(MAC, mac);
+                        }
+                        let turn = |t: &mut Three, lock: bool| match lock {
+                            true => t.v[MAC].lock_note(&id).unwrap(),
+                            false => t.v[MAC].remove_lock(&id).unwrap(),
+                        };
+                        turn(&mut t, !locked);
+                        if how != "before" {
+                            t.move_to(MAC, mac);
+                        }
+                        if how == "between" {
+                            turn(&mut t, locked);
+                        }
+                        if !pad_first {
+                            t.move_to(PAD, pad);
+                        }
+                        for i in order {
+                            t.sync(i);
+                        }
+                        let m = t.settled(&case);
+                        assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
+                        if pad_first {
+                            continue; // moved out once is enough
+                        }
+                        t.move_to(PHONE, &base.work);
+                        let m = t.settled(&case);
+                        assert_eq!(
+                            m.notebook_id.as_ref(),
+                            Some(&base.work),
+                            "{case}: moved out"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Both devices changed the same fields: the later change stays.
+#[test]
+fn the_later_change_beside_a_lock_wins() {
+    let set = |t: &mut Three, i: usize, status, title: &str| {
+        let status = MetaPatch {
+            status: Some(Some(status)),
+            ..Default::default()
+        };
+        t.patch(i, &status);
+        let id = t.id.clone();
+        t.v[i].set_title(&id, title).unwrap();
+    };
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for order in ORDERS {
+            for pad_first in [true, false] {
+                let case =
+                    format!("locked before: {locked}, {order:?}, the iPad first: {pad_first}");
+                let mut t = base.t.copy(true);
+                let id = t.id.clone();
+                if pad_first {
+                    set(&mut t, PAD, Status::Active, "iPad");
+                }
+                match locked {
+                    true => t.v[MAC].remove_lock(&id).unwrap(),
+                    false => t.v[MAC].lock_note(&id).unwrap(),
+                };
+                set(&mut t, MAC, Status::OnHold, "Mac");
+                if !pad_first {
+                    set(&mut t, PAD, Status::Active, "iPad");
+                }
+                for i in order {
+                    t.sync(i);
+                }
+                t.settled(&case);
+                if !locked {
+                    t.v[PHONE].remove_lock(&id).unwrap();
+                    t.sync(PHONE);
+                }
+                let m = t.settled(&case);
+                let want = match pad_first {
+                    true => (Some(Status::OnHold), "Mac"),
+                    false => (Some(Status::Active), "iPad"),
+                };
+                assert_eq!((m.status, m.title.as_str()), want, "{case}");
+            }
+        }
+    }
+}
+
+/// Both lock the note at once and share one record, and each copies the metadata into it. What the
+/// iPad then changes isn't lost to the Mac's copy, also if the Mac has removed its lock again.
+#[test]
+fn changes_beside_a_second_lock_are_kept() {
+    let base = Books::new(false);
+    for removed in [false, true] {
+        for busy in [MAC, PAD] {
+            for order in [[MAC, PAD, PHONE], [PHONE, PAD, MAC]] {
+                let case = format!("removed: {removed}, last word: {busy}, {order:?}");
+                // Something to copy: a status, and a Personal notebook in half of them.
+                let start = |to: &str| {
+                    let mut t = base.t.copy(true);
+                    t.move_to(MAC, to);
+                    let status = Some(Some(Status::OnHold));
+                    let status = MetaPatch {
+                        status,
+                        ..Default::default()
+                    };
+                    t.patch(MAC, &status);
+                    t.settled(&case);
+                    for i in 0..8 {
+                        t.v[busy].create_notebook(&format!("{i}"), None).unwrap();
+                    }
+                    t
+                };
+                let race = |t: &mut Three, change: &dyn Fn(&mut Three)| {
+                    let id = t.id.clone();
+                    t.v[MAC].lock_note(&id).unwrap();
+                    t.v[PAD].lock_note(&id).unwrap();
+                    change(t);
+                    if removed {
+                        t.v[MAC].remove_lock(&id).unwrap();
+                    }
+                    for i in order {
+                        t.sync(i);
+                    }
+                };
+                let mut t = start(&base.work);
+                race(&mut t, &|t| t.change_all(PAD, &base.diary));
+                let m = t.changed(&base.diary, &case);
+                // Two titles in one place come out joined, as ever: nothing is lost.
+                assert!(m.title.contains("Renamed"), "{case}: {}", m.title);
+                assert_eq!(m.tags, ["later"], "{case}");
+                // The Mac only locked it: that is no move back to Personal.
+                let mut t = start(&base.diary);
+                race(&mut t, &|t| t.move_to(PAD, &base.work));
+                let m = t.settled(&case);
+                assert_eq!(m.notebook_id.as_ref(), Some(&base.work), "{case}");
+                // Both moved it, one to Personal.
+                let mut t = start(&base.work);
+                race(&mut t, &|t| {
+                    t.move_to(PAD, &base.diary);
+                    let none = MetaPatch {
+                        notebook_id: Some(None),
+                        ..Default::default()
+                    };
+                    t.patch(MAC, &none);
+                });
+                let m = t.settled(&case);
+                assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}: none");
+            }
+        }
+    }
+}
+
+/// Two devices move a note in the same place at once, one to Personal and one out of any notebook.
+/// The third has the first move when the second comes, and the device that made it is gone.
+#[test]
+fn taken_out_of_all_notebooks_is_no_way_out_of_personal() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for busy in [MAC, PAD] {
+            let mut t = base.t.copy(true);
+            for i in 0..8 {
+                t.v[busy].create_notebook(&format!("{i}"), None).unwrap();
+                let title = MetaPatch {
+                    pinned: Some(i % 2 == 0),
+                    ..Default::default()
+                };
+                t.patch(busy, &title);
+            }
+            t.move_to(MAC, &base.diary);
+            let none = MetaPatch {
+                notebook_id: Some(None),
+                ..Default::default()
+            };
+            t.patch(PAD, &none);
+            for i in [MAC, PHONE, PAD, PHONE] {
+                t.sync(i);
+            }
+            let case = format!("locked: {locked}, last word: {busy}");
+            let nb = t.listed(PHONE).notebook_id;
+            assert_eq!(nb.as_ref(), Some(&base.diary), "{case}");
+            let nb = t.settled(&case).notebook_id;
+            assert_eq!(nb.as_ref(), Some(&base.diary), "{case}");
+        }
+    }
+}
+
+/// The app dies in the round that brings the other side's news, with only some files written. The
+/// next round makes up for it, on this device alone.
+#[test]
+fn a_round_cut_off_beside_a_lock_is_made_up_for() {
+    for locked in [true, false] {
+        let base = Books::new(locked);
+        for (i, other) in [(MAC, PAD), (PAD, MAC)] {
+            // What was written before the end came. `sync.json`, that the file was read, is last.
+            for written in [
+                &["notes", "index"][..],
+                &["workspace"],
+                &["notes", "index", "workspace"],
+            ] {
+                if locked && i == MAC && written == ["workspace"] {
+                    continue; // can't be: what comes for its plain note is saved in that first
+                }
+                let case = format!("locked before: {locked}, device {i}, written: {written:?}");
+                let mut t = base.t.copy(true);
+                let id = t.id.clone();
+                t.change_all(PAD, &base.diary);
+                match locked {
+                    true => t.v[MAC].remove_lock(&id).unwrap(),
+                    false => t.v[MAC].lock_note(&id).unwrap(),
+                };
+                t.sync(i); // its own change is out
+                t.sync(other);
+
+                let files = |t: &Three| -> Vec<_> {
+                    let dir = t.data(i);
+                    let new = |f: &Path| {
+                        let name = f.strip_prefix(dir).unwrap().to_str().unwrap();
+                        written.iter().any(|w| name.starts_with(w))
+                    };
+                    all_files(dir).into_iter().filter(|f| !new(f)).collect()
+                };
+                let elsewhere = tempfile::tempdir().unwrap();
+                let close = |t: &mut Three| {
+                    t.v[i].flush().unwrap();
+                    t.v[i] = Vault::open(elsewhere.path()).unwrap();
+                };
+                close(&mut t);
+                let before: Vec<_> = (files(&t).into_iter())
+                    .map(|f| (std::fs::read(&f).unwrap(), f))
+                    .collect();
+                t.reopen(i);
+                t.unlock(i);
+                t.sync(i);
+                close(&mut t);
+                for f in files(&t) {
+                    std::fs::remove_file(f).unwrap();
+                }
+                for (bytes, f) in before {
+                    std::fs::write(f, bytes).unwrap();
+                }
+
+                t.reopen(i);
+                t.unlock(i);
+                t.sync(i);
+                let m = t.listed(i);
+                assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
+                assert_eq!((m.status, m.pinned), (Some(Status::Active), true), "{case}");
+                assert_eq!(m.locked, !locked, "{case}");
+                let m = t.changed(&base.diary, &case);
+                if !m.locked {
+                    assert_eq!(
+                        (m.title.as_str(), &m.tags[..]),
+                        ("Renamed", &["later".into()][..])
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A note that two devices locked at once, as all three know by now. Its lock is removed on the
+/// Mac, where someone also types, after the iPad changed it in the record: twice, and the second
+/// time the others have already heard of the first.
+#[test]
+fn changes_beside_the_removal_of_two_locks_are_kept() {
+    let pin = |t: &mut Three, on| {
+        let pin = MetaPatch {
+            pinned: Some(on),
+            ..Default::default()
+        };
+        t.patch(PAD, &pin);
+    };
+    let base = Books::new(false);
+    for twice in [false, true] {
+        for order in [[MAC, PAD, PHONE], [PAD, MAC, PHONE], [PHONE, PAD, MAC]] {
+            let case = format!("twice: {twice}, {order:?}");
+            let mut t = base.t.copy(true);
+            let id = t.id.clone();
+            t.v[MAC].lock_note(&id).unwrap();
+            t.v[PAD].lock_note(&id).unwrap();
+            let tags = MetaPatch {
+                tags: Some(vec!["first".into()]),
+                status: Some(Some(Status::OnHold)),
+                ..Default::default()
+            };
+            t.settled(&case);
+            t.patch(PHONE, &tags);
+            t.settled(&case);
+
+            t.v[MAC].remove_lock(&id).unwrap();
+            t.change_all(PAD, &base.diary);
+            t.edit(MAC, "later ");
+            if twice {
+                t.sync(PAD);
+                t.sync(MAC);
+                t.sync(MAC);
+                pin(&mut t, false);
+            }
+            for i in order {
+                t.sync(i);
+            }
+            if twice {
+                assert!(!t.settled(&case).pinned, "{case}");
+                pin(&mut t, true);
+            }
+            let m = t.changed(&base.diary, &case);
+            assert!(!m.locked, "{case}");
+            assert!(m.title.contains("Renamed"), "{case}: {}", m.title);
+            assert_eq!(m.tags, ["later"], "{case}");
+        }
+    }
+}
+
+/// Two devices lock the note at once, so that its record holds the title and the tags twice. That
+/// is no change: what the phone changed, not knowing of any lock, is there after Remove Lock.
+#[test]
+fn a_title_that_two_locks_doubled_is_no_change() {
+    let base = Books::new(false);
+    for changed in [true, false] {
+        for order in ORDERS {
+            let case = format!("changed: {changed}, {order:?}");
+            let mut t = base.t.copy(true);
+            let id = t.id.clone();
+            let tags = MetaPatch {
+                tags: Some(vec!["first".into()]),
+                ..Default::default()
+            };
+            t.patch(MAC, &tags);
+            t.settled(&case);
+            if changed {
+                t.change_all(PHONE, &base.diary);
+            }
+            t.v[MAC].lock_note(&id).unwrap();
+            t.v[PAD].lock_note(&id).unwrap();
+            t.edit(MAC, "later ");
+            for i in order {
+                t.sync(i);
+            }
+            t.settled(&case);
+            t.v[PAD].remove_lock(&id).unwrap();
+            let m = t.settled(&case);
+            let (title, tag) = match changed {
+                true => ("Renamed", "later"),
+                false => ("Plans", "first"),
+            };
+            assert_eq!((m.title.as_str(), m.locked), (title, false), "{case}");
+            assert_eq!(m.tags, [tag], "{case}");
+        }
     }
 }
