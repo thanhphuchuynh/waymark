@@ -5,16 +5,17 @@ import AppKit
 @MainActor public struct LinePlace {
     private let line: Int, y: CGFloat
 
-    /// The line at `offset`, else the caret's while the text has the focus, else the first in sight.
+    /// The line at `offset`, if any of its paragraph is in sight, else the caret's while the text has the focus, else the
+    /// first in sight. The line at `offset` comes into the window if it is above: a tall picture opens at its top.
     public init?(in tv: NSTextView, at offset: Int? = nil) {
-        let seen = tv.visibleRect, focused = tv.window?.firstResponder === tv
+        let seen = tv.visibleRect, caret = tv.window?.firstResponder === tv ? tv.selectedRange() : nil
         // Before all else, and no line is asked for that isn't in sight: layout there changes the heights that
         // TextKit estimates, and with them what is in sight.
         guard let first = tv.line(at: seen.minY + 1), let top = tv.top(of: first.location) else { return nil }
         let end = tv.line(at: seen.maxY).map(NSMaxRange) ?? .max
-        for at in [offset, focused ? tv.selectedRange().location : nil, focused ? NSMaxRange(tv.selectedRange()) : nil].compactMap({ $0 }) {
-            guard first.location <= at, at <= end, let y = tv.top(of: at), seen.minY <= y, y < seen.maxY else { continue }
-            (line, self.y) = (at, y - seen.minY)
+        for at in [offset, caret?.location, caret.map(NSMaxRange)].compactMap({ $0 }) {
+            guard first.location <= at, at <= end, let y = tv.top(of: at), seen.minY <= y || at == offset, y < seen.maxY else { continue }
+            (line, self.y) = (at, max(0, y - seen.minY))
             return
         }
         (line, y) = (first.location, top - seen.minY)
@@ -29,10 +30,15 @@ import AppKit
             // So does the next layout, which asks what is at the top of the window: that lays out lines above it.
             _ = tv.line(at: tv.visibleRect.minY)
             tv.layOut(from: line, height: tv.visibleRect.height - y)
-            guard let now = tv.top(of: line), abs(now - y - tv.visibleRect.minY) >= 0.5 else { return }
-            if now - y + tv.visibleRect.height > tv.frame.height { tv.sizeToFit() }   // it hasn't grown yet
-            tv.scroll(NSPoint(x: tv.visibleRect.minX, y: now - y))
+            guard let now = tv.top(of: line) else { return }
+            let isThere = abs(now - y - tv.visibleRect.minY) < 0.5
+            if !isThere {
+                if now - y + tv.visibleRect.height > tv.frame.height { tv.sizeToFit() }   // it hasn't grown yet
+                tv.scroll(NSPoint(x: tv.visibleRect.minX, y: now - y))
+            }
+            // Also when it is: the window can still show what it had at this height before.
             tv.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            if isThere { return }
         }
     }
 }

@@ -142,11 +142,17 @@ final class MarkdownTextView: NSTextView {
         isSelecting = true
         super.mouseDown(with: event)   // until the button is up
         isSelecting = false
-        if plain, selectedRange().length == 0, let caret = closedCaret?(point) {
-            setSelectedRange(NSRange(location: caret, length: 0))
-            holdPlace(at: line(at: point.y)?.location)   // what was clicked stays under the pointer
-        }
+        if plain, selectedRange().length == 0, let caret = closedCaret?(point) { open(caret, clicked: point) } else { onSelect?() }
+    }
+
+    /// The caret goes into a closed block. The line that was clicked stays under the pointer, as far as the
+    /// caret's is in the window then.
+    private func open(_ caret: Int, clicked point: NSPoint) {
+        setSelectedRange(NSRange(location: caret, length: 0))
+        holdPlace(at: line(at: point.y)?.location)
         onSelect?()
+        layoutSubtreeIfNeeded()
+        if let line = lineFrame(at: caret) { scrollToVisible(line) }   // no further than that: AppKit would go to the middle
     }
 
     /// A right-click or a Control-click on a closed block puts the caret where a click would. By itself the
@@ -155,11 +161,7 @@ final class MarkdownTextView: NSTextView {
         let point = convert(event.locationInWindow, from: nil), caret = closedCaret?(point)
         let inSelection = caret.map { NSLocationInRange($0, selectedRange()) } == true
         let menu = super.menu(for: event)
-        if let caret, !inSelection {
-            setSelectedRange(NSRange(location: caret, length: 0))
-            holdPlace(at: line(at: point.y)?.location)
-            onSelect?()
-        }
+        if let caret, !inSelection { open(caret, clicked: point) }
         // Not in the delegate's `textView(_:menu:for:at:)`, which comes before the caret is there.
         if let menu, let table = tableMenu?() {
             menu.insertItem(table, at: 0)
@@ -185,21 +187,22 @@ final class MarkdownTextView: NSTextView {
     /// caret in the note's last paragraph to the middle: scroll by the line, as without a footer.
     override func scrollRangeToVisible(_ range: NSRange) {
         guard footerRoom > 0, range.length == 0, let text = textStorage?.string as NSString?, range.location <= text.length,
-              NSMaxRange(text.paragraphRange(for: range)) == text.length, let layout = textLayoutManager,
-              let at = layout.textContentManager?.location(layout.documentRange.location, offsetBy: range.location) else {
-            super.scrollRangeToVisible(range)
-            return
-        }
-        let caret = NSTextRange(location: at)
-        layout.ensureLayout(for: caret)
-        var line: CGRect?
-        layout.enumerateTextSegments(in: caret, type: .standard) { _, frame, _, _ in line = frame; return false }
-        guard let line = line?.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y),
+              NSMaxRange(text.paragraphRange(for: range)) == text.length, let line = lineFrame(at: range.location),
               line.minY < visibleRect.maxY + 2 * line.height, line.maxY > visibleRect.minY else {
             super.scrollRangeToVisible(range)   // from further away the middle is fine
             return
         }
         scrollToVisible(line.insetBy(dx: 0, dy: -8))
+    }
+
+    /// Where a caret at `offset` stands: as high as its line.
+    private func lineFrame(at offset: Int) -> CGRect? {
+        guard let layout = textLayoutManager, let at = layout.textContentManager?.location(layout.documentRange.location, offsetBy: offset) else { return nil }
+        let caret = NSTextRange(location: at)
+        layout.ensureLayout(for: caret)
+        var line: CGRect?
+        layout.enumerateTextSegments(in: caret, type: .standard) { _, frame, _, _ in line = frame; return false }
+        return line?.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
     /// The footer moves with every change, also while an input method is composing.

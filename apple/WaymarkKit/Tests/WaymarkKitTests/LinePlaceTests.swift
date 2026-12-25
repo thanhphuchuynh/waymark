@@ -47,8 +47,28 @@ import Testing
         return out
     }
     /// The text gets another look, all of it: heights are estimated anew.
-    func restyle(size: CGFloat = 15) {
-        tv.textStorage!.setAttributes([.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.red], range: NSRange(location: 0, length: tv.textStorage!.length))
+    func restyle() {
+        tv.textStorage!.setAttributes([.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.red], range: NSRange(location: 0, length: tv.textStorage!.length))
+        if let tall { room(tall.height, under: tall.line) }
+    }
+    /// A line with room under it, as that of a closed diagram.
+    var tall: (line: Int, height: CGFloat)?
+    private func room(_ height: CGFloat, under line: Int) {
+        let p = NSMutableParagraphStyle()
+        p.paragraphSpacing = height
+        tv.textStorage!.addAttribute(.paragraphStyle, value: p, range: (tv.string as NSString).paragraphRange(for: NSRange(location: start(line), length: 0)))
+    }
+    /// The window shows the text line under line, from its top to its bottom.
+    var isWhole: Bool {
+        var last: CGFloat?, joined = true, first: CGFloat?
+        layout.enumerateTextLayoutFragments(from: layout.textViewportLayoutController.viewportRange?.location) { f in
+            guard f.state == .layoutAvailable else { return false }
+            if let last, abs(f.layoutFragmentFrame.minY - last) >= 0.5 { joined = false }
+            (first, last) = (first ?? f.layoutFragmentFrame.minY, f.layoutFragmentFrame.maxY)
+            return last! < tv.visibleRect.maxY
+        }
+        guard let first, let last else { return false }
+        return joined && first <= tv.visibleRect.minY && last >= tv.visibleRect.maxY - tv.textContainerOrigin.y
     }
 }
 
@@ -57,7 +77,7 @@ import Testing
 @MainActor @Test(arguments: [430, 860, 2900]) func theFirstLineInSightKeepsItsPlaceWhileTheCaretIsFarAway(lines: Int) {
     let page = Page(lines: lines), line = lines / 3
     page.scroll(to: line)
-    #expect(isNear(page.y(line), 0))
+    #expect(isNear(page.y(line), 0) && page.isWhole)
     // From the second time on the caret's line has no layout.
     for _ in 0..<4 {
         let place = LinePlace(in: page.tv)
@@ -83,5 +103,29 @@ import Testing
         place?.restore(in: page.tv)
         #expect(isNear(page.y(line), 0))
     }
+}
+
+@MainActor @Test(arguments: [700, 1200, 2000] as [CGFloat], [150, 400, 600] as [CGFloat]) func insideABlockTallerThanTheWindow(height: CGFloat, above: CGFloat) {
+    let page = Page(lines: 860)
+    page.tall = (301, height)
+    page.restyle()
+    page.scroll(to: 301, below: -above)
+    let y = page.tv.top(of: page.start(301))! - page.tv.visibleRect.minY
+    #expect(isNear(y, -above) && page.isWhole)
+    // Another look: the block stays where it is, and nothing else comes there.
+    for _ in 0..<3 {
+        let place = LinePlace(in: page.tv)
+        page.restyle()
+        page.show()
+        place?.restore(in: page.tv)
+        #expect(isNear(page.tv.top(of: page.start(301))! - page.tv.visibleRect.minY, y) && page.isWhole)
+    }
+    // A click opens it, and its text is at the top: that comes into the window.
+    let place = LinePlace(in: page.tv, at: page.tv.line(at: page.tv.visibleRect.minY + 50)?.location)
+    page.tall = (301, height + 200)
+    page.restyle()
+    page.show()
+    place?.restore(in: page.tv)
+    #expect(isNear(page.y(301), 0) && page.isWhole)
 }
 #endif
