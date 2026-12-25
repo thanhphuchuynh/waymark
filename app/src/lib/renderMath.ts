@@ -45,6 +45,9 @@ export function renderMath(tex: string, display: boolean): { html: string } | { 
   }
 }
 
+// They hold the rest of their group, but no box is made for that.
+const NO_LEVEL: unknown[] = ["color", "styling", "sizing", "font"];
+
 /** Over 10,000 nodes or 100 levels, or rows stretched past what maxSize allows any other length. */
 function tooLarge(tree: unknown): boolean {
   const left: [node: unknown, above: number][] = [[tree, 0]];
@@ -58,9 +61,10 @@ function tooLarge(tree: unknown): boolean {
       body?: string;
       color?: unknown;
     };
-    if (type) nodes++;
-    // Painting boxes in boxes takes far longer with each level: 400 brackets, many seconds.
-    const depth = type ? above + 1 : above;
+    // Painting takes far longer with each bracket that stretches, side by side or nested, and
+    // nothing can stop a window that paints. This allows 500 pairs, under half a second.
+    if (type) nodes += type === "leftright" || type === "middle" ? 20 : 1;
+    const depth = type && !NO_LEVEL.includes(type) ? above + 1 : above;
     if (depth > 100) return true;
     // \verb holds its text in one node, and a table's \hline lines are bare booleans.
     if (type === "verb") nodes += body!.length;

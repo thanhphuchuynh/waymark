@@ -282,11 +282,9 @@ public final class Browser {
             }
             if let id = self.selectedNoteId, self.isAway(id) {
                 (self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, false, nil)
-                if !self.unsaved(id) {
-                    self.openNote = nil
-                    // Again: until now the editor could still ask for its pictures.
-                    self.library.renderer.drop()
-                }
+                if !self.unsaved(id) { self.openNote = nil }
+                // Again: until now the editor could still ask for its pictures.
+                self.library.renderer.drop()
             }
             self.library.keepUnsavedError()
         }
