@@ -14,7 +14,7 @@ import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
-import { settings, settingsNotice, updateSettings } from './lib/settings'
+import { dismissNotice, settings, settingsNotice, updateSettings } from './lib/settings'
 import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
 import { clearDrawings } from './lib/diagrams'
@@ -84,7 +84,6 @@ export default function App() {
   const byBook = createMemo(() => groupByNotebook(listed().notes, notebooks()))
   const books = createMemo(() => flattenBooks(notebooks()))
   const fail = (e: unknown) => setError(String(e))
-  createEffect(() => { const notice = settingsNotice(); if (notice) setError(notice) })
   const toggleVim = () => updateSettings({ editor: { vim: !settings().editor.vim } })
   const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags(); bump() }
 
@@ -319,6 +318,12 @@ export default function App() {
       <Show when={error()}>
         <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5', display: 'flex', gap: '12px' }}>
           <span style={{ flex: 1 }}>{error()}</span><button onClick={() => setError('')}>Dismiss</button>
+        </div>
+      </Show>
+      {/* Its own line, so that neither message hides the other. */}
+      <Show when={settingsNotice()}>
+        <div role="alert" style={{ padding: '8px 16px', background: '#3a1f1a', color: '#f3c2b5', display: 'flex', gap: '12px' }}>
+          <span style={{ flex: 1 }}>{settingsNotice()}</span><button onClick={dismissNotice}>Dismiss</button>
         </div>
       </Show>
       <Show when={unreadable()?.length}>

@@ -18,9 +18,10 @@ export const DEFAULTS: Settings = {
 export const ACCENTS: Record<Accent, string> = { amber: '#f2a93b', teal: '#5fc4a6', blue: '#7aa7ff', coral: '#e07a5f' }
 
 const [settings, setSettings] = createSignal(DEFAULTS)
-// The same failure twice is told twice.
-const [settingsNotice, setNotice] = createSignal('', { equals: false })
+const [settingsNotice, setNotice] = createSignal('')
 export { settings, settingsNotice }
+export const dismissNotice = () => setNotice('')
+const FAILED = "Couldn't save your settings"
 
 const show = (next: Settings) => {
   setSettings(next)
@@ -38,8 +39,14 @@ const save = (patch: SettingsPatch) => {
   })
   // The answer carries no values, so a late one can't undo a newer change.
   return api.settingsSet(patch).then(
-    (notice) => { if (notice) setNotice(notice); return true },
-    (e) => { setNotice(`Couldn't save your settings: ${e}. They last until you close Waymark.`); return false },
+    (notice) => {
+      if (notice) setNotice(notice)
+      else if (settingsNotice().startsWith(FAILED)) setNotice('')
+      // A choice of Vim that is in the file beats the old one, also when moving that one failed.
+      if (patch.editor?.vim !== undefined) localStorage.removeItem('waymark.vim')
+      return true
+    },
+    (e) => { setNotice(`${FAILED}: ${e}. They last until you close Waymark.`); return false },
   )
 }
 
@@ -52,6 +59,6 @@ export async function loadSettings(): Promise<void> {
     setNotice(notice ?? '')
   } catch { return show(DEFAULTS) } // the window opens all the same
   // The Vim choice used to live in the web view; it moves to the file once.
-  const old = localStorage.getItem('waymark.vim')
-  if (old !== null && (old !== '1' || (await save({ editor: { vim: true } })))) localStorage.removeItem('waymark.vim')
+  if (localStorage.getItem('waymark.vim') === '1') await save({ editor: { vim: true } })
+  else localStorage.removeItem('waymark.vim')
 }

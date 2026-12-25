@@ -817,3 +817,19 @@ test('the pane events act on the focused pane only', async () => {
   expect(article(left)).toBeTruthy()
   expect(article(right)).toBeNull()
 })
+
+test("a settings notice doesn't replace the message about lost typing", async () => {
+  render(() => <App />)
+  const view = await newNote()
+  vault.locks.refuse = true
+  view.dispatch({ changes: { from: 0, insert: 'lost' } })
+  await screen.findByText(/recent typing was not kept/, {}, { timeout: 3000 })
+  vault.settings.refuse = true
+  fireEvent.click(screen.getByRole('button', { name: 'Vim off' }))
+  await screen.findByText(/Couldn't save your settings/)
+  expect(screen.getByText(/recent typing was not kept/)).toBeTruthy()
+  vault.settings.refuse = false
+  fireEvent.click(screen.getByRole('button', { name: /^Vim/ }))
+  await waitFor(() => expect(screen.queryByText(/Couldn't save your settings/)).toBeNull())
+  expect(screen.getByText(/recent typing was not kept/)).toBeTruthy()
+})

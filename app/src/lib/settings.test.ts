@@ -56,3 +56,27 @@ test('a failure is told and the change stays', async () => {
   expect(settingsNotice()).toBe("Couldn't save your settings: disk full. They last until you close Waymark.")
   expect(settings().editor.tabSize).toBe(4)
 })
+
+test('a later choice of Vim drops the old key that failed to move', async () => {
+  localStorage.setItem('waymark.vim', '1')
+  vault.settings.refuse = true
+  await loadSettings()
+  vault.settings.refuse = false
+  await updateSettings({ editor: { vim: false } })
+  expect(localStorage.getItem('waymark.vim')).toBeNull()
+  await loadSettings()
+  expect(settings().editor.vim).toBe(false)
+})
+
+test('a save that works takes back the failure notice, and no other', async () => {
+  vault.settings.refuse = true
+  await updateSettings({ editor: { tabSize: 4 } })
+  vault.settings.refuse = false
+  await updateSettings({ editor: { tabSize: 4 } })
+  expect(settingsNotice()).toBe('')
+
+  vault.settings.notice = 'Your file is kept as settings.json.broken.'
+  await updateSettings({ editor: { tabSize: 2 } })
+  await updateSettings({ editor: { tabSize: 4 } })
+  expect(settingsNotice()).toBe('Your file is kept as settings.json.broken.')
+})
