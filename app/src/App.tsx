@@ -164,6 +164,11 @@ export default function App() {
   createEffect(on(trash, (t, before) => {
     const old = new Set(before?.map((n) => n.meta.id))
     t.forEach((n) => { if (!old.has(n.meta.id)) closeEverywhere(n.meta.id) })
+    // Gone from the Trash: restored, or deleted for good on another device, which leaves nothing to show.
+    const now = new Set(t.map((n) => n.meta.id))
+    old.forEach((id) => {
+      if (!now.has(id) && panes().some((p) => p.tabs.includes(id))) api.note(id).catch((e) => { if (String(e).includes('not found')) closeEverywhere(id) })
+    })
   }, { defer: true }))
   const split = () => {
     const current = activeId()
@@ -241,15 +246,22 @@ export default function App() {
 
   const onKey = (e: KeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey)) return
+    const run = shortcut(e)
+    if (!run) return
+    e.preventDefault()
+    // Nothing happens behind a dialog: what is typed there next, a passphrase for one, must not go into a note.
+    if (!(syncOpen() || privacy() || reminding() || historyOf())) run()
+  }
+  const shortcut = (e: KeyboardEvent): (() => unknown) | undefined => {
     const k = e.key.toLowerCase()
     // By key position: Option changes what `key` says.
-    if (e.shiftKey && e.altKey && e.code === 'KeyD') { e.preventDefault(); window.dispatchEvent(new Event(DUE_EVENT)) }
-    else if (e.shiftKey && !e.altKey && e.code === 'KeyD') { e.preventDefault(); openToday() }
-    else if (e.shiftKey && e.code === 'KeyR') { e.preventDefault(); remind(metas()[activeId() ?? '']) }
-    else if (k === 'k' || k === 'p') { e.preventDefault(); setPalette((p) => !p) }
-    else if (k === 'n') { e.preventDefault(); newNote() }
-    else if (k === 'w' && activeId()) { e.preventDefault(); closeTab(focused(), activeId()!) }
-    else if (k === '\\') { e.preventDefault(); split() }
+    if (e.shiftKey && e.altKey && e.code === 'KeyD') return () => window.dispatchEvent(new Event(DUE_EVENT))
+    if (e.shiftKey && !e.altKey && e.code === 'KeyD') return openToday
+    if (e.shiftKey && e.code === 'KeyR') return () => remind(metas()[activeId() ?? ''])
+    if (k === 'k' || k === 'p') return () => setPalette((p) => !p)
+    if (k === 'n') return () => newNote()
+    if (k === 'w' && activeId()) return () => closeTab(focused(), activeId()!)
+    if (k === '\\') return split
   }
   onMount(() => window.addEventListener('keydown', onKey))
   onCleanup(() => window.removeEventListener('keydown', onKey))

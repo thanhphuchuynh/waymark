@@ -624,3 +624,53 @@ test("Ctrl+Shift+D closes the palette, so that typing doesn't go on behind it", 
   await screen.findByRole('tab', { selected: true })
   expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
 })
+
+test('no global key acts behind an open dialog, and the dialog stays', async () => {
+  render(() => <App />)
+  await newNote()
+  const made = () => calls('create_note').length + calls('daily_note').length
+  const before = made()
+  const keys = () => {
+    today()
+    today({ altKey: true })
+    for (const key of ['n', 'k', 'w', '\\']) expect(fireEvent.keyDown(window, { key, ctrlKey: true }), key).toBe(false)
+    fireEvent.keyDown(window, { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true })
+  }
+  const behind = async (name: string) => {
+    keys()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(made()).toBe(before)
+    expect(screen.getAllByRole('dialog').map((d) => d.getAttribute('aria-label'))).toEqual([name])
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    // What the dialog's own fields do with a key is left alone.
+    expect(fireEvent.keyDown(window, { key: 'v', ctrlKey: true })).toBe(true)
+  }
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  await screen.findByRole('dialog', { name: 'Sync' })
+  await behind('Sync')
+  cleanup()
+  render(() => <App />)
+  await newNote()
+  fireEvent.keyDown(window, { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true })
+  await screen.findByRole('dialog', { name: 'Remind Me' })
+  const again = made()
+  keys()
+  await new Promise((r) => setTimeout(r, 50))
+  expect(made()).toBe(again)
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+})
+
+test('a note opened from the Trash loses its tab when another device deletes it for good', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  seed('b', { title: 'Old two', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  fireEvent.click(library().getByText('Old two'))
+  await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+  await new Promise((r) => setTimeout(r, 50))
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old two×']))
+})
