@@ -7,6 +7,8 @@ import Palette from './components/Palette'
 import SyncPanel from './components/SyncPanel'
 import PrivacyPanel from './components/PrivacyPanel'
 import LockedNote from './components/LockedNote'
+import LinksSection from './components/LinksSection'
+import HistoryDialog from './components/HistoryDialog'
 import { Vim } from '@replit/codemirror-vim'
 import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
@@ -46,6 +48,13 @@ export default function App() {
   const [syncOpen, setSyncOpen] = createSignal(false)
   const [reminding, setReminding] = createSignal<NoteMeta>()
   const [privacy, setPrivacy] = createSignal(false)
+  // The note whose Version History is open.
+  const [historyOf, setHistoryOf] = createSignal<string>()
+  // Goes up when another note may have changed, so backlinks and mentions are asked for again.
+  const [revision, setRevision] = createSignal(0)
+  const bump = () => setRevision((r) => r + 1)
+  let bumpTimer: number | undefined
+  onCleanup(() => clearTimeout(bumpTimer))
   // Locked notes no held key opens: their panes show the placeholder, and their text leaves the webview.
   const [away, setAway] = createSignal<ReadonlySet<string>>(new Set())
   const [agentsSee, { refetch: refetchAgents }] = createResource(() => api.agentsSeePersonal().catch(() => false))
@@ -57,19 +66,22 @@ export default function App() {
   const [notebooks, { refetch: refetchBooks }] = createResource(() => api.notebooks(), { initialValue: [] })
   const [tags, { refetch: refetchTags }] = createResource(() => api.tags(), { initialValue: [] })
 
+  const locked = createMemo(() => new Set(notes().filter((n) => n.meta.locked).map((n) => n.meta.id)))
   const byBook = createMemo(() => groupByNotebook(notes(), notebooks()))
   const books = createMemo(() => flattenBooks(notebooks()))
   const fail = (e: unknown) => setError(String(e))
-  const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags() }
+  const refreshAll = () => { refetchNotes(); refetchTrash(); refetchBooks(); refetchTags(); bump() }
 
   const refreshLock = () => api.lockedAway().then((ids) => {
     // Vim's registers are shared by every editor: they must not outlive a lock.
     if (ids.some((id) => !away().has(id))) Vim.resetVimGlobalState_()
+    // Its history closes, and stays closed after an unlock.
+    if (ids.includes(historyOf()!)) setHistoryOf(undefined)
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
     if (ids.some((id) => id in bodies())) setBodies((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))))
   }, fail)
   refreshLock()
-  const afterLockChange = () => { refreshLock(); refetchNotes(); refetchTrash() }
+  const afterLockChange = () => { refreshLock(); refetchNotes(); refetchTrash(); bump() }
   const lockNow = () => saves.lockNow().catch(fail).finally(afterLockChange)
   const toggleLock = async (m: NoteMeta) => {
     try {
@@ -107,6 +119,15 @@ export default function App() {
     return [...(book?.path ?? ['Unfiled']), titleOf(id) || 'Untitled'].join(' / ')
   }
 
+  // The open note, if its text may be shown.
+  const readable = () => {
+    const m = metas()[activeId() ?? '']
+    return m && !away().has(m.id) ? m : undefined
+  }
+  const historyNote = () => (readable()?.trashed ? undefined : readable())
+  // Changes when the note does, whether it was saved here or arrived from elsewhere.
+  const changedAt = (id: string) => Math.max(metas()[id]?.updatedAt ?? 0, summaryOf(id)?.meta.updatedAt ?? 0)
+
   const updatePane = (id: PaneId, f: (p: Pane) => Pane) => setPanes((ps) => ps.map((p) => (p.id === id ? f(p) : p)))
   const open = (noteId: string, where: PaneId = focused()) => {
     updatePane(where, (p) => ({ ...p, tabs: p.tabs.includes(noteId) ? p.tabs : [...p.tabs, noteId], active: noteId }))
@@ -135,6 +156,11 @@ export default function App() {
   const onSaved = (m: NoteMeta) => {
     const prev = metas()[m.id] ?? notes().find((n) => n.meta.id === m.id)?.meta
     setMetas((all) => ({ ...all, [m.id]: m }))
+    // The open note's own typing can't change who links to it. Loading a note saves nothing.
+    if (m.id !== activeId() && prev?.updatedAt !== m.updatedAt) {
+      clearTimeout(bumpTimer)
+      bumpTimer = window.setTimeout(bump, 400)
+    }
     const moved = !prev || prev.status !== m.status || prev.pinned !== m.pinned || prev.notebookId !== m.notebookId || prev.tags.join() !== m.tags.join() || prev.trashed !== m.trashed || prev.due !== m.due || JSON.stringify(prev.reminder) !== JSON.stringify(m.reminder)
     if (moved) { refetchNotes(); refetchTags(); refetchTrash() }
     else setNotes((list: NoteSummary[]) => list.map((n) => (n.meta.id === m.id ? { ...n, meta: m } : n)))
@@ -280,7 +306,11 @@ export default function App() {
           </section>
         )}</For>
 
-        <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail} />
+        <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail}
+          onHistory={historyNote() ? (m) => setHistoryOf(m.id) : undefined}
+          links={<Show when={readable()}>{(m) => (
+            <LinksSection id={m().id} title={m().title} revision={revision()} books={books()} locked={locked()} onOpen={(id) => open(id)} onError={fail} />
+          )}</Show>} />
       </div>
 
       <footer style={{ height: '26px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '16px', padding: '0 14px', background: 'var(--bg-rail)', 'border-top': '1px solid var(--line)', 'font-size': '11px', color: 'var(--muted)' }}>
@@ -304,6 +334,15 @@ export default function App() {
       <Show when={privacy()}>
         <PrivacyPanel onClose={() => { setPrivacy(false); refetchAgents(); afterLockChange() }} />
       </Show>
+      <Show when={historyOf()} keyed>{(id) => (
+        <HistoryDialog note={metas()[id]} revision={changedAt(id)} onClose={() => setHistoryOf(undefined)}
+          onRestored={(m) => {
+            setHistoryOf(undefined)
+            onSaved(m)
+            // The editor takes the old text as one change, so it can be undone.
+            window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
+          }} />
+      )}</Show>
       <Show when={reminding()} keyed>{(m) => (
         <ReminderPanel note={m} onClose={(saved) => { setReminding(undefined); if (saved) onSaved(saved) }} />
       )}</Show>
@@ -319,6 +358,7 @@ export default function App() {
           { label: 'Sync settings', run: () => setSyncOpen(true) },
           { label: 'Lock Now', run: lockNow },
           { label: 'Privacy', run: () => setPrivacy(true) },
+          ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
           { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
         ]} />
       </Show>
