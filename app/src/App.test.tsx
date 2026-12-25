@@ -1217,3 +1217,101 @@ test('the palette has no Remind Me or Due Date for a template or a note in the T
   await newNote()
   expect(shown()).toEqual(['Remind Me…', 'Due Date…', 'Close tab'])
 })
+
+/** A command of Vim's `:` line, run in this editor. */
+const ex = (view: EditorView, command: string) => Vim.handleEx(getCM(view) as never, command)
+const vimNotes = async (...names: string[]) => {
+  await updateSettings({ editor: { vim: true } })
+  threeNotes()
+  render(() => <App />)
+  await openAll(...names)
+}
+
+test(':w saves before any timer runs', async () => {
+  await vimNotes('One')
+  editor().dispatch({ changes: { from: 0, insert: 'typed ' } })
+  ex(editor(), 'w')
+  for (let i = 0; i < 20; i++) await null // no timer runs between these
+  expect(vault.notes.get('a')!.body).toBe('typed text one')
+  expect(tabs()).toEqual(['One'])
+})
+
+test(':q closes the tab of its own pane', async () => {
+  await vimNotes('One', 'Two')
+  splitKey()
+  await openAll('Three')
+  press('1', window, { code: 'Digit1' })
+  ex(viewIn('Right pane'), 'q')
+  await pause()
+  expect([tabs(), tabs('Right pane')]).toEqual([['One', 'Two'], ['Two']])
+  await typingIn('Right pane', 'text two')
+})
+
+test("`:q` typed into Vim's prompt, with nothing thrown", async () => {
+  const thrown: unknown[] = []
+  const onError = (e: ErrorEvent) => thrown.push(e.error)
+  window.addEventListener('error', onError)
+  await vimNotes('One', 'Two')
+  press(':', editor().contentDOM, { code: 'Semicolon', shiftKey: true, ctrlKey: false })
+  const prompt = document.querySelector<HTMLInputElement>('.cm-vim-panel input')!
+  prompt.value = 'q'
+  fireEvent.keyDown(prompt, { key: 'Enter', keyCode: 13 })
+  await typingIn('Left pane', 'text one')
+  expect(tabs()).toEqual(['One'])
+  expect(thrown).toEqual([])
+  window.removeEventListener('error', onError)
+})
+
+test(':wq and :x save, then close', async () => {
+  await vimNotes('One', 'Two', 'Three')
+  for (const [command, id] of [['wq', 'c'], ['x', 'b']]) {
+    const text = vault.notes.get(id)!.body
+    await typingIn('Left pane', text).catch(() => editor().focus())
+    editor().dispatch({ changes: { from: 0, insert: 'more ' } })
+    ex(editor(), command)
+    await pause()
+    expect(vault.notes.get(id)!.body).toBe(`more ${text}`)
+  }
+  expect(tabs()).toEqual(['One'])
+})
+
+test(':wq keeps the tab when the save fails', async () => {
+  await vimNotes('One')
+  vault.notes.delete('a') // the Vault now rejects every save of this note
+  editor().dispatch({ changes: { from: 0, insert: 'lost?' } })
+  ex(editor(), 'wq')
+  expect((await screen.findByRole('alert')).textContent).toContain("Couldn't save")
+  await pause()
+  expect(tabs()).toHaveLength(1)
+})
+
+test(':e Beta opens it; :e Nope says so', async () => {
+  seed('beta', { title: 'Beta' }, 'text beta')
+  await vimNotes('One')
+  const status = () => screen.getByRole('status').textContent
+  ex(editor(), 'e Nope')
+  await waitFor(() => expect(status()).toBe('No note called “Nope”'))
+  ex(editor(), 'e') // nothing to open
+  await pause()
+  expect([status(), tabs()]).toEqual(['No note called “Nope”', ['One']])
+  press(':', editor().contentDOM, { code: 'Semicolon', shiftKey: true, ctrlKey: false })
+  const prompt = document.querySelector<HTMLInputElement>('.cm-vim-panel input')!
+  prompt.value = 'e Beta'
+  fireEvent.keyDown(prompt, { key: 'Enter', keyCode: 13 })
+  await typingIn('Left pane', 'text beta')
+  expect([status(), tabs()]).toEqual(['', ['One', 'Beta']])
+})
+
+test(':sp and :vs open the split, and leave one that is open', async () => {
+  await vimNotes('One')
+  for (const command of ['sp', 'vs']) {
+    ex(viewIn('Left pane'), command)
+    await typingIn('Right pane', 'text one')
+    ex(viewIn('Left pane'), command)
+    await pause()
+    expect([tabs(), tabs('Right pane')]).toEqual([['One'], ['One']])
+    press('\\', window, { code: 'Backslash' })
+    await pause()
+    expect(screen.queryByRole('region', { name: 'Right pane' })).toBeNull()
+  }
+})
