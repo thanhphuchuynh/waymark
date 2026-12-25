@@ -40,7 +40,7 @@ struct NoteListView: View {
             if browser.openNote?.meta.trashed == false { Task { await browser.trash() } }
         }
         .navigationTitle(name)
-        .navigationSubtitle(notes.count == 1 ? "1 note" : "\(notes.count) notes")
+        .navigationSubtitle(listSubtitle(notes.count, in: browser.selection))
         .searchable(text: $browser.searchText, placement: .toolbar, prompt: "Search \(name)")
         .onChange(of: browser.searchText) { _, q in Task { await browser.setQuery(q) } }
         .onChange(of: browser.selection) { _, _ in browser.searchAll = false }
@@ -61,11 +61,31 @@ struct NoteListView: View {
                     Button { Task { await library.emptyTrash() } } label: { Label("Empty Trash", systemImage: "trash.slash") }
                         .disabled(notes.isEmpty).help("Empty Trash")
                 } else {
-                    Button { Task { await browser.createNote() } } label: { Label("New Note", systemImage: "square.and.pencil") }
-                        .help("New note (⌘N)")
+                    newNoteButton
                 }
             }
         }
+    }
+
+    /// A click makes a note; the arrow has the templates.
+    private var newNoteButton: some View {
+        let templates = browser.selection == .templates
+        return Menu {
+            Button(templates ? "Blank Template" : "Blank Note") { Task { await browser.createNote() } }
+                .keyboardShortcut("n")
+            // A section has its own separators.
+            if library.templateEntries.isEmpty { Divider() }
+            TemplateMenu(browser: browser, heading: "From template") {
+                TodaysNoteButton(browser: browser)
+            }
+        } label: {
+            Label(templates ? "New Template" : "New Note", systemImage: "square.and.pencil")
+        } primaryAction: {
+            Task { await browser.createNote() }
+        }
+        .help(templates ? "New template (⌘N)" : "New note (⌘N)")
+        // AppKit keeps a toolbar menu's items as first built: a new menu when they change.
+        .id([String(templates)] + library.templateEntries.map { "\($0.id) \($0.title)" })
     }
 
     /// The Reminders list in its groups; a status list by due date when asked; search results as ranked.
@@ -102,12 +122,16 @@ struct NoteListView: View {
                 Button("Edit Reminder…") { browser.metaSheet = .reminder(m.id) }
                 Button("Remove Reminder") { Task { await library.clearReminder(id: m.id) } }
                 Divider()
-            } else {
+            } else if !m.template {
                 Button("Remind Me…") { browser.metaSheet = .reminder(m.id) }
             }
-            Button("Due Date…") { browser.metaSheet = .due(m.id) }
-            Divider()
+            if !m.template {
+                Button("Due Date…") { browser.metaSheet = .due(m.id) }
+                Divider()
+            }
             Button(m.pinned ? "Unpin" : "Pin") { Task { await browser.selectNote(m.id); await browser.setPinned(!m.pinned) } }
+            Button(m.template ? "Stop Using as Template" : "Make Template") { Task { await browser.selectNote(m.id); await browser.setTemplate(!m.template) } }
+                .disabled(m.locked)
             Button("Move to Trash") { Task { await browser.selectNote(m.id); await browser.trash() } }
         }
     }

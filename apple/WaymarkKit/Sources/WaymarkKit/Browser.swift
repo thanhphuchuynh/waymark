@@ -78,6 +78,9 @@ public final class Browser {
     /// How often the core was searched (for tests).
     @ObservationIgnored private(set) var searches = 0
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
+    /// Notes being made: what was asked for, and when it was last asked.
+    @ObservationIgnored private var making: [String: Int] = [:]
+    @ObservationIgnored private var asks = 0
 
     /// The newest load of `links`, and it again while it hasn't started.
     @ObservationIgnored private(set) var linksTask: Task<Void, Never>?
@@ -192,19 +195,38 @@ public final class Browser {
 
     /// A new note in the selected notebook (or unfiled), selected. In Templates, a new template.
     public func createNote() async {
-        await flush()
         let book = selectedNotebook
         let template = selection == .templates
-        guard let m = try? await library.run({ s in
-            let m = try s.createNote(notebookId: book)
-            return template ? try s.setTemplate(id: m.id, on: true) : m
-        }) else { return }
-        library.markStarted()
-        await library.refresh()
-        if !matches(m, selection, descendants: book.map { descendantIds(of: $0, in: library.notebooks) } ?? []) {
-            selection = .allNotes
+        await once(template ? "template" : "blank") {
+            await flush()
+            guard let m = try? await library.run({ s in
+                let m = try s.createNote(notebookId: book)
+                return template ? try s.setTemplate(id: m.id, on: true) : m
+            }) else { return nil }
+            library.markStarted()
+            await library.refresh()
+            return m.id
+        } show: { id in
+            let ids = book.map { descendantIds(of: $0, in: library.notebooks) } ?? []
+            if let m = library.allNotes.first(where: { $0.meta.id == id })?.meta, !matches(m, selection, descendants: ids) {
+                selection = .allNotes
+            }
+            await selectNote(id)
         }
-        await selectNote(m.id)
+    }
+
+    /// Makes a note and shows it. A second press of the same while it is being made adds none,
+    /// and with several under way only the one asked for last is shown.
+    @discardableResult
+    func once(_ what: String, make: @MainActor () async -> String?, show: @MainActor (String) async -> Void) async -> String? {
+        asks += 1
+        let again = making[what] != nil
+        making[what] = asks
+        if again { return nil }
+        defer { making[what] = nil }
+        guard let id = await make() else { return nil }
+        if making[what] == asks { await show(id) }
+        return id
     }
 
     // MARK: Templates
@@ -223,21 +245,21 @@ public final class Browser {
 
     private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
 
-    /// The new note's id; nil: it failed, and that is reported.
+    /// The new note's id; nil: it failed (and that is reported), or it is being made already.
     @discardableResult
     public func newNote(from templateId: String) async -> String? {
-        await library.drain()   // the words just typed in the template are in the new note
-        guard let id = await library.newNote(from: templateId, in: selectedNotebook) else { return nil }
-        await show(id)
-        return id
+        let book = selectedNotebook
+        return await once("from " + templateId) {
+            await library.drain()   // the words just typed in the template are in the new note
+            return await library.newNote(from: templateId, in: book)
+        } show: { await show($0) }
     }
 
-    /// Today's note's id; nil: it failed, and that is reported.
+    /// Today's note's id; nil: as for `newNote(from:)`.
     @discardableResult
     public func openTodaysNote() async -> String? {
-        guard let id = await library.todaysNote(in: selectedNotebook) else { return nil }
-        await show(id)
-        return id
+        let book = selectedNotebook
+        return await once("today") { await library.todaysNote(in: book) } show: { await show($0) }
     }
 
     /// Makes the selected note a template, or stops using it as one.

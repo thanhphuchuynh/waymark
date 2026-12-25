@@ -82,3 +82,49 @@ public func caretLocation(_ at: Int?, in text: String) -> Int {
     guard let at, at < s.length else { return s.length }
     return s.rangeOfComposedCharacterSequence(at: max(0, at)).location
 }
+
+/// A template as the menus list it. `number`: its ⌥⌘ key, for the first nine.
+public struct TemplateEntry: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let number: Int?
+}
+
+/// A row of the "Daily note template" picker. `id` nil: a blank note.
+public struct DailyChoice: Equatable, Sendable {
+    public let id: String?
+    public let title: String
+}
+
+extension Library {
+    public var templateEntries: [TemplateEntry] {
+        templates.enumerated().map { i, n in
+            TemplateEntry(id: n.meta.id, title: n.meta.title.isEmpty ? "Untitled" : n.meta.title, number: i < 9 ? i + 1 : nil)
+        }
+    }
+
+    public var dailyTemplateChoices: [DailyChoice] {
+        var all = [DailyChoice(id: nil, title: "Blank")] + templateEntries.map { DailyChoice(id: $0.id, title: $0.title) }
+        // Still chosen, so it has a row to show.
+        if dailyTemplateMissing { all.append(DailyChoice(id: dailyTemplate, title: "Blank (template missing)")) }
+        return all
+    }
+}
+
+/// Under the list's title.
+public func listSubtitle(_ count: Int, in item: SidebarItem) -> String {
+    let noun = item == .templates ? "template" : "note"
+    return "\(count) \(noun)\(count == 1 ? "" : "s")"
+}
+
+/// The confirmation for deleting a notebook; `n` from `noteCount`, templates too.
+public func deleteNotebookMessage(notes n: Int) -> String {
+    n == 1 ? "Its 1 note moves to Trash." : "Its \(n) notes move to Trash, including those in notebooks inside it."
+}
+
+extension SidebarItem {
+    /// What an empty list says where "No notes in …" doesn't fit.
+    public var emptyText: (title: String, message: String)? {
+        self == .templates ? ("No templates", "Make any note a template from Note › Make Template") : nil
+    }
+}

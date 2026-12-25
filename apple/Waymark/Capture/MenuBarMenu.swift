@@ -9,6 +9,13 @@ struct MenuBarMenu: View {
 
     var body: some View {
         Button("New Quick Note") { QuickCaptureWindow.show() }
+        Button("Today's Note") {
+            Task {
+                guard let id = await library.todaysNote(in: nil) else { return }
+                library.openRequest = id
+                openMain()
+            }
+        }
         Divider()
         ForEach(library.recentNotes(3), id: \.meta.id) { n in
             Button(n.meta.title.isEmpty ? "Untitled" : n.meta.title) {

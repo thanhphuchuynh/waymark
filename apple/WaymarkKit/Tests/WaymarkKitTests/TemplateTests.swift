@@ -322,3 +322,103 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     #expect(caretLocation(5, in: "a👍🏽b") == 5)
     #expect(caretLocation(0, in: "") == 0)
 }
+
+// Who is asked first can still be slowest: the gate holds the older ask's answer back.
+@MainActor @Test func templatesTheLastAskIsTheOneShown() async throws {
+    let b = Browser(library: await openLibrary())
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    var shown: [String] = []
+    let slow = Task { @MainActor in
+        await b.once("blank") { for await _ in gate {}; return "older" } show: { shown.append($0) }
+    }
+    await Task.yield()
+    await b.once("today") { "newer" } show: { shown.append($0) }
+    open.finish()
+    #expect(await slow.value == "older")   // made all the same
+    #expect(shown == ["newer"])
+}
+
+@MainActor @Test func templatesTwoQuickPressesMakeOneNote() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "T", "x")
+    for press in [{ _ = await b.newNote(from: t) }, { await b.createNote() }] as [@MainActor () async -> Void] {
+        await lib.refresh()
+        let before = lib.allNotes.count
+        let both = [Task { @MainActor in await press() }, Task { @MainActor in await press() }]
+        for p in both { await p.value }
+        await lib.refresh()
+        #expect(lib.allNotes.count == before + 1)
+        // And the next press, once it is done, makes another.
+        await press()
+        await lib.refresh()
+        #expect(lib.allNotes.count == before + 2)
+    }
+}
+
+// The notebook of the open note is no choice: only the one picked in the sidebar is.
+@MainActor @Test func templatesAPersonalNoteStaysOutOfTheOpenNotesNotebook() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await lib.createNotebook(name: "Work", parent: nil)
+    await lib.createNotebook(name: "Diary", parent: nil, personal: true)
+    func book(_ name: String) throws -> String { try #require(lib.notebooks.first { $0.name == name }).id }
+    await b.select(.notebook(try book("Diary")))
+    let t = try await template(b, "Mine")
+    await b.select(.notebook(try book("Work")))
+    await b.createNote()
+    await b.select(.allNotes)
+    let new = try #require(await b.newNote(from: t))
+    #expect(try meta(lib, new).notebookId == book("Diary"))
+}
+
+@MainActor @Test func templatesMenuNumbersTheFirstNineByTitle() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    #expect(lib.templateEntries.isEmpty)
+    var ids: [String] = []
+    for t in ["j", "i", "h", "g", "f", "e", "d", "c", "B", ""] { ids.append(try await template(b, t)) }
+    await lib.refresh()
+    var e = lib.templateEntries
+    #expect(e.map(\.title) == ["B", "c", "d", "e", "f", "g", "h", "i", "j", "Untitled"])
+    #expect(e.map(\.number) == [1, 2, 3, 4, 5, 6, 7, 8, 9, nil])
+    await b.setTitle("a", for: ids[0])   // "j"
+    await lib.refresh()
+    e = lib.templateEntries
+    #expect(e.first == TemplateEntry(id: ids[0], title: "a", number: 1))
+}
+
+@MainActor @Test func templatesDailyChoicesSayWhenTheTemplateIsGone() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let blank = DailyChoice(id: nil, title: "Blank")
+    #expect(lib.dailyTemplateChoices == [blank])
+    let t = try await template(b, "Day")
+    await lib.setDailyTemplate(t)
+    #expect(lib.dailyTemplateChoices == [blank, DailyChoice(id: t, title: "Day")])
+    await b.trash()
+    #expect(lib.dailyTemplateChoices == [blank, DailyChoice(id: t, title: "Blank (template missing)")])
+}
+
+@Test func templatesCountsAndTexts() {
+    #expect(listSubtitle(0, in: .templates) == "0 templates")
+    #expect(listSubtitle(1, in: .templates) == "1 template")
+    #expect(listSubtitle(4, in: .templates) == "4 templates")
+    #expect(listSubtitle(1, in: .allNotes) == "1 note" && listSubtitle(2, in: .inbox) == "2 notes")
+    #expect(SidebarItem.templates.emptyText?.title == "No templates")
+    #expect(SidebarItem.templates.emptyText?.message == "Make any note a template from Note › Make Template")
+    #expect(SidebarItem.inbox.emptyText == nil)
+    #expect(deleteNotebookMessage(notes: 1) == "Its 1 note moves to Trash.")
+    #expect(deleteNotebookMessage(notes: 2) == "Its 2 notes move to Trash, including those in notebooks inside it.")
+}
+
+// The dialog counts templates, also when the notebook holds nothing else.
+@MainActor @Test func templatesCountInTheDeleteDialog() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await lib.createNotebook(name: "Work", parent: nil)
+    let book = try #require(lib.notebooks.first).id
+    await b.select(.notebook(book))
+    _ = try await template(b, "T")
+    await lib.refresh()
+    #expect(noteCount(in: book, books: lib.notebooks, notes: lib.allNotes) == 1)
+    await b.select(.notebook(book))
+    await b.createNote()
+    await lib.refresh()
+    #expect(noteCount(in: book, books: lib.notebooks, notes: lib.allNotes) == 2)
+}
