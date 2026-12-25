@@ -224,9 +224,9 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     await b.createNote(); await b.setTitle("Apple tart"); let n = try #require(b.selectedNoteId)
     await lib.refresh()
     await b.select(.templates); await b.setQuery("apple")
-    await b.select(.allNotes)
+    await b.select(.allNotes); await b.searchTask?.value
     #expect(b.visibleNotes.map(\.meta.id) == [n])
-    await b.select(.templates)
+    await b.select(.templates); await b.searchTask?.value
     #expect(b.visibleNotes.map(\.meta.id) == [t])
 }
 
@@ -245,7 +245,7 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     await b.searchEverywhere()
     b.selection = .notebook(books[1])
     #expect(b.visibleNotes.isEmpty)   // not the old list's results meanwhile
-    await b.select(.notebook(books[1]))
+    await b.searchTask?.value
     #expect(b.visibleNotes.map(\.meta.id) == [notes[1]] && !b.searchAll)
 }
 
@@ -253,7 +253,7 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     let lib = await openLibrary(); let b = Browser(library: lib)
     let t = try await template(b, "Apple pie")
     await b.select(.inbox); await b.setQuery("template:yes apple")
-    await b.select(.allNotes)
+    await b.select(.allNotes); await b.searchTask?.value
     #expect(b.visibleNotes.map(\.meta.id) == [t])
 }
 
@@ -292,4 +292,24 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     b.type(text: "last words", in: t)   // not waited for
     let id = try #require(await lib.todaysNote(in: nil))
     #expect(try await body(lib, id) == "last words")
+}
+
+/// The iPhone chooses the list and sets the query in one task, at every key press.
+@MainActor @Test func templatesSearchAsTypedOnThePhone() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    var ids: [String] = []
+    for title in ["bug", "bus", "bee"] {
+        await b.createNote(); await b.setTitle(title); ids.append(try #require(b.selectedNoteId))
+    }
+    await lib.refresh()
+    func type(_ list: SidebarItem, _ q: String) -> Task<Void, Never> {
+        Task { await b.select(list); await b.setQuery(q) }
+    }
+    for t in ["b", "bu", "bug"].map({ type(.allNotes, $0) }) { await t.value }
+    #expect(b.visibleNotes.map(\.meta.id) == [ids[0]])
+    #expect(b.searches == 1)
+    // A screen for another list opens while the last one's query is still held.
+    await type(.inbox, "bee").value
+    #expect(b.visibleNotes.map(\.meta.id) == [ids[2]])
+    #expect(b.searches == 2)
 }

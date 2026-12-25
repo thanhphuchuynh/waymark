@@ -74,7 +74,9 @@ public final class Browser {
     @ObservationIgnored private var stale: Set<String> = []
     @ObservationIgnored private var lastTyped = Date.distantPast
     @ObservationIgnored private var queue: Task<Void, Never>?
-    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var searchTask: Task<Void, Never>?
+    /// How often the core was searched (for tests).
+    @ObservationIgnored private(set) var searches = 0
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
 
     /// The newest load of `links`, and it again while it hasn't started.
@@ -115,7 +117,6 @@ public final class Browser {
 
     public func select(_ item: SidebarItem) async {
         selection = item
-        await searchTask?.value
     }
 
     public func setQuery(_ q: String) async {
@@ -132,6 +133,7 @@ public final class Browser {
             guard !Task.isCancelled else { return }
             // Scope in the core too: its results are capped, so filtering afterwards could miss matches.
             let scoped = searchAll ? q : q + scope()
+            searches += 1
             let found = (try? await library.run { try $0.search(query: scoped) }) ?? []
             if !Task.isCancelled { searchResults = found }
         }
