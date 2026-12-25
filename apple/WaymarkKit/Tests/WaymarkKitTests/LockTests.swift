@@ -133,6 +133,28 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         #expect(made == nil)
     }
 
+    /// The editor holds the note a moment longer than the first drop, and may still ask.
+    @Test func aPictureAskedForAsTheNoteLocksIsDropped() async throws {
+        let lib = await lockLibrary()
+        let (b, id) = try await lockedNote(lib, body: "$x^2$")
+        await b.selectNote(id)
+        let key = Renderer.Key(kind: .inline, source: "x^2", dark: false)
+        lib.renderer.timeout = .seconds(60)
+        var caller: CheckedContinuation<Renderer.Outcome?, Never>?, stillOpen = false
+        let editor = Task { await withCheckedContinuation { caller = $0 } }
+        while caller == nil { await Task.yield() }
+        // Runs after the first drop, before the window closes the note.
+        lib.onRefresh = {
+            guard let asking = caller, lib.lockedAway.contains(id) else { return }
+            (caller, stillOpen) = (nil, b.openNote != nil)
+            lib.renderer.ask(key, asking)
+        }
+        await lib.lockNow()
+        #expect(await editor.value == nil)
+        #expect(stillOpen && b.openNote == nil)
+        #expect(lib.renderer.cached(key) == nil && lib.renderer.drawn == 0)
+    }
+
     @Test func idleLockArrivesThroughListener() async throws {
         let lib = await lockLibrary()
         _ = try await lockedNote(lib)

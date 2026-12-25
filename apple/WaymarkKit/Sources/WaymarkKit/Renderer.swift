@@ -65,13 +65,18 @@ import WebKit
     /// The moments of a picture, for the tests that lock at each.
     enum Step: CaseIterable { case loading, drawing, printing }
     var reached: ((Step) -> Void)?
+    /// Off in a test: as on the iPhone (see `Page.close`).
+    var endsProcess = true
 
     private let given: ((Key) async -> Outcome)?
     private var cache: [Key: (outcome: Outcome, used: Int)] = [:]
     private var uses = 0
-    /// The pictures asked for and not there yet. Each waits for the one before it.
-    private var jobs: [Key: Task<Outcome?, Never>] = [:]
-    private var last: Task<Outcome?, Never>?
+    /// The pictures to draw, in order, and who waits for each.
+    private var line: [Key] = []
+    private var callers: [Key: [CheckedContinuation<Outcome?, Never>]] = [:]
+    private var working = false
+    /// Given up once: their second try is the last.
+    private var tried: Set<Key> = []
     private var turn: Turn?
     private var page: Page?
     private var resting: Task<Void, Never>?
@@ -92,61 +97,89 @@ import WebKit
     public func render(_ key: Key) async -> Outcome? {
         if let outcome = cached(key) { return outcome }
         let asked = generation
-        let outcome = await (jobs[key] ?? enqueue(key)).value
+        let outcome = await withCheckedContinuation { ask(key, $0) }
         return asked == generation ? outcome : nil
+    }
+
+    func ask(_ key: Key, _ caller: CheckedContinuation<Outcome?, Never>) {
+        if callers[key] == nil { line.append(key) }
+        callers[key, default: []].append(caller)
+        if !working { work() }
     }
 
     /// A note locked: every picture goes, and the web view with the last one in it.
     public func drop() {
         generation += 1
-        cache = [:]
-        jobs = [:]
-        last = nil
+        let waiting = callers.values.joined()
+        (cache, line, callers, tried, working) = ([:], [], [:], [], false)
         closePage()
-        end(nil)
+        end(.dropped)
+        for caller in waiting { caller.resume(returning: nil) }
     }
 
-    private func enqueue(_ key: Key) -> Task<Outcome?, Never> {
+    /// Draws what is in line, one at a time, until there is no more or a note locks.
+    private func work() {
+        working = true
         resting?.cancel()
-        let before = last, asked = generation
-        let job = Task { () -> Outcome? in
-            _ = await before?.value
-            guard asked == generation else { return nil }
-            let outcome = await take(key)
-            guard asked == generation else { return nil }
-            jobs[key] = nil
-            if jobs.isEmpty { rest() }
-            return outcome
+        let asked = generation
+        Task {
+            while asked == generation {
+                guard let key = line.first else {
+                    working = false
+                    return rest()
+                }
+                line.removeFirst()
+                let end = await take(key)
+                guard asked == generation else { return }
+                switch end {
+                case .outcome(let outcome): answer(key, outcome, remember: true)
+                // Slow or crashed once says little about the picture: the app was paused, or the Mac
+                // was busy. So it gets another try, after the others. Twice, it is the picture, unless
+                // the page never loaded.
+                case .gaveUp(let loaded):
+                    if tried.insert(key).inserted { line.append(key) } else {
+                        answer(key, .failed("This took too long to draw."), remember: loaded)
+                    }
+                case .dropped: return
+                }
+            }
         }
-        jobs[key] = job
-        last = job
-        return job
+    }
+
+    private func answer(_ key: Key, _ outcome: Outcome, remember: Bool) {
+        if case .drawing = outcome { drawn += 1 } else { failed += 1 }
+        tried.remove(key)
+        if remember {
+            uses += 1
+            cache[key] = (outcome, uses)
+            if cache.count > 200, let oldest = cache.min(by: { $0.value.used < $1.value.used }) { cache[oldest.key] = nil }
+        }
+        for caller in callers.removeValue(forKey: key) ?? [] { caller.resume(returning: outcome) }
     }
 
     // MARK: One picture's turn
+
+    private enum End { case outcome(Outcome), gaveUp(loaded: Bool), dropped }
 
     /// The first answer ends it: the picture, the clock, a crash or a lock. WebKit may answer
     /// later or never, so nothing waits for it alone.
     private final class Turn {
         let key: Key
-        let answer: CheckedContinuation<Outcome?, Never>
+        let ended: CheckedContinuation<End, Never>
         var clock: Task<Void, Never>?
-        /// The page is there: from now on a failure is the picture's own, and is remembered.
-        var started: Bool
-        init(_ key: Key, _ answer: CheckedContinuation<Outcome?, Never>, started: Bool) {
-            (self.key, self.answer, self.started) = (key, answer, started)
-        }
+        init(_ key: Key, _ ended: CheckedContinuation<End, Never>) { (self.key, self.ended) = (key, ended) }
     }
 
-    private func take(_ key: Key) async -> Outcome? {
-        await withCheckedContinuation { answer in
-            let turn = Turn(key, answer, started: given != nil || page != nil)
+    private func take(_ key: Key) async -> End {
+        await withCheckedContinuation {
+            let turn = Turn(key, $0)
             self.turn = turn
             startClock()
             Task {
+                guard turn === self.turn else { return }   // a lock came before this began
                 let outcome = if let given { await given(key) } else { await drawOnPage(turn) }
                 guard turn === self.turn else { return }
-                if let outcome { end(outcome) } else { giveUp() }
+                if let outcome { end(.outcome(outcome)) } else { giveUp() }
             }
         }
     }
@@ -160,34 +193,25 @@ import WebKit
         }
     }
 
-    private func end(_ outcome: Outcome?) {
+    private func end(_ how: End) {
         guard let turn else { return }
         self.turn = nil
         turn.clock?.cancel()
-        if let outcome {
-            if case .drawing = outcome { drawn += 1 } else { failed += 1 }
-            if turn.started { remember(outcome, for: turn.key) }
-        }
-        turn.answer.resume(returning: outcome)
-    }
-
-    private func remember(_ outcome: Outcome, for key: Key) {
-        uses += 1
-        cache[key] = (outcome, uses)
-        if cache.count > 200, let oldest = cache.min(by: { $0.value.used < $1.value.used }) { cache[oldest.key] = nil }
+        turn.ended.resume(returning: how)
     }
 
     // MARK: The web view
 
     /// Too slow, crashed, or it couldn't load. Whatever the web view is busy with goes with it.
     private func giveUp() {
+        let loaded = given != nil || page?.isLoaded == true
         closePage()
-        end(.failed("This took too long to draw."))
+        end(.gaveUp(loaded: loaded))
     }
 
     private func closePage() {
         resting?.cancel()
-        page?.close()
+        page?.close(endsProcess: endsProcess)
         page = nil
     }
 
@@ -206,7 +230,6 @@ import WebKit
             if let view = new.view { place?(view) }
             reached?(.loading)
             guard await new.load(), turn === self.turn else { return nil }
-            turn.started = true
             startClock()
         }
         reached?(.drawing)
@@ -226,8 +249,10 @@ import WebKit
     /// Nil once closed. Nothing else in here holds it, not even a call that waits for an answer:
     /// one that never comes would keep a busy web view alive.
     private(set) var view: WKWebView?
+    private(set) var isLoaded = false
     private let crashed: () -> Void
-    private var loading: CheckedContinuation<Bool, Never>?
+    private enum Reply: Sendable { case loaded, drawn(Answer), pdf(Data) }
+    private var waiting: CheckedContinuation<Reply?, Never>?
     private var opened = false
 
     init(crashed: @escaping () -> Void) {
@@ -240,17 +265,31 @@ import WebKit
         view?.navigationDelegate = self
     }
 
-    func close() {
+    /// Asks the web view, and waits for WebKit's reply or for `close`: a busy page may never reply,
+    /// and what waits holds the picture's source.
+    private func ask(_ question: (WKWebView) -> Void) async -> Reply? {
+        await withCheckedContinuation {
+            waiting = $0
+            if let view { question(view) } else { reply(nil) }
+        }
+    }
+
+    private func reply(_ reply: Reply?) {
+        waiting?.resume(returning: reply)
+        waiting = nil
+    }
+
+    func close(endsProcess: Bool) {
         view?.navigationDelegate = nil
         view?.removeFromSuperview()
         #if os(macOS)
         // A process busy with a picture that never ends outlives its web view, at full speed, and
         // nothing public stops it. WebKit's own call does; the Mac app isn't in the App Store.
         let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
-        if view?.responds(to: kill) == true { _ = view?.perform(kill) }
+        if endsProcess, view?.responds(to: kill) == true { _ = view?.perform(kill) }
         #endif
         view = nil
-        loaded(false)
+        reply(nil)
     }
 
     func load() async -> Bool {
@@ -270,10 +309,8 @@ import WebKit
             <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1">
             <style>\(style) html { -webkit-text-size-adjust: none; }</style></head><body></body></html>
             """
-        return await withCheckedContinuation {
-            loading = $0
-            _ = view?.loadHTMLString(html, baseURL: nil)
-        }
+        isLoaded = await ask { $0.loadHTMLString(html, baseURL: nil) } != nil
+        return isLoaded
     }
 
     private static func resource(_ type: String) -> String? {
@@ -298,28 +335,23 @@ import WebKit
     func draw(_ key: Renderer.Key) async -> Answer? {
         // The source is an argument, never part of the code.
         let arguments: [String: Any] = ["kind": key.kind.rawValue, "source": key.source, "dark": key.dark]
-        return await withCheckedContinuation { done in
-            guard let view else { return done.resume(returning: nil) }
-            view.callAsyncJavaScript("return await waymarkRender.draw(kind, source, dark)",
-                                     arguments: arguments, in: nil, in: Self.world) { result in
-                done.resume(returning: (try? result.get()).flatMap { Answer($0) })
+        let drawn = await ask {
+            $0.callAsyncJavaScript("return await waymarkRender.draw(kind, source, dark)",
+                                   arguments: arguments, in: nil, in: Self.world) { [weak self] result in
+                self?.reply((try? result.get()).flatMap { Answer($0) }.map { .drawn($0) })
             }
         }
+        return if case .drawn(let answer) = drawn { answer } else { nil }
     }
 
     func pdf(_ size: CGSize) async -> Data? {
         let configuration = WKPDFConfiguration()
         configuration.rect = CGRect(origin: .zero, size: size)
         configuration.allowTransparentBackground = true
-        return await withCheckedContinuation { done in
-            guard let view else { return done.resume(returning: nil) }
-            view.createPDF(configuration: configuration) { done.resume(returning: try? $0.get()) }
+        let made = await ask {
+            $0.createPDF(configuration: configuration) { [weak self] in self?.reply((try? $0.get()).map { .pdf($0) }) }
         }
-    }
-
-    private func loaded(_ ok: Bool) {
-        loading?.resume(returning: ok)
-        loading = nil
+        return if case .pdf(let data) = made { data } else { nil }
     }
 
     // MARK: WKNavigationDelegate
@@ -328,8 +360,8 @@ import WebKit
         defer { opened = true }
         return opened ? .cancel : .allow
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded(true) }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { loaded(false) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { loaded(false) }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { reply(.loaded) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { reply(nil) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { reply(nil) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { crashed() }
 }
