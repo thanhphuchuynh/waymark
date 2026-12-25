@@ -773,14 +773,16 @@ fn bad_values_fall_back_one_by_one() {
         (dir, app, w, got["settings"].clone())
     };
     let (dir, _app, w, got) = read(
-        r#"{"version":1,"editor":{"fontSize":"big","tabSize":3,"vim":true},"layout":[],"appearance":{"accent":"pink"},"extra":{"keep":1}}"#,
+        r#"{"version":1,"editor":{"fontSize":"big","tabSize":3,"vim":true,"mine":7},"layout":[],"appearance":{"accent":"pink"},"extra":{"keep":1}}"#,
     );
     let mut want = defaults();
     want["editor"]["vim"] = json!(true);
+    want["editor"]["mine"] = json!(7);
     want["extra"] = json!({ "keep": 1 });
     assert_eq!(got, want);
     set(&w, json!({ "editor": { "lineNumbers": true } }));
     assert_eq!(on_disk(dir.path())["extra"], json!({ "keep": 1 }));
+    assert_eq!(on_disk(dir.path())["editor"]["mine"], 7);
     for size in ["24", "13.5"] {
         let (.., got) = read(&format!(
             r#"{{"editor":{{"fontSize":{size}}},"layout":{{"split":7,"sidebarWidth":9000}}}}"#
@@ -851,6 +853,38 @@ fn settings_that_cannot_be_written_say_so() {
         std::fs::read(dir.path().join("settings.json")).unwrap(),
         before
     );
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_read_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    std::fs::create_dir(&file).unwrap();
+    let (_app, w) = app(dir.path());
+    let got = settings(&w);
+    assert_eq!(got["settings"], defaults());
+    let notice = got["notice"].as_str().unwrap_or_default();
+    let why = notice
+        .strip_prefix("Waymark couldn't read settings.json, so it uses the default settings: ");
+    assert!(why.is_some_and(|w| !w.is_empty()), "{got}");
+    let patch = json!({ "patch": { "editor": { "vim": true } } });
+    assert!(try_invoke(&w, "settings_set", patch).is_err());
+    assert!(file.is_dir());
+    assert!(!dir.path().join("settings.json.broken").exists());
+}
+
+#[test]
+fn a_read_only_settings_file_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    std::fs::write(&file, "{}").unwrap();
+    let mut perms = std::fs::metadata(&file).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&file, perms).unwrap();
+    let (_app, w) = app(dir.path());
+    let patch = json!({ "patch": { "editor": { "vim": true } } });
+    assert!(try_invoke(&w, "settings_set", patch).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"{}");
 }
 
 #[cfg(unix)]

@@ -1,5 +1,6 @@
 //! `settings.json`: what this computer remembers. It may be edited by hand, so every write
-//! reads it again and nothing in it is thrown away unseen.
+//! reads it again, keeps what it doesn't know and replaces a value that isn't allowed with
+//! the default.
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,9 @@ impl SettingsCtl {
             notice: Mutex::default(),
         };
         let found = ctl.read().unwrap_or_else(|e| {
-            eprintln!("waymark: could not read settings.json: {e}");
+            *lock(&ctl.notice) = Some(format!(
+                "Waymark couldn't read settings.json, so it uses the default settings: {e}"
+            ));
             None
         });
         *lock(&ctl.last) = clean(&found.unwrap_or_default());
@@ -127,6 +130,10 @@ impl SettingsCtl {
         let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
         // A link (into someone's dotfiles) stays one.
         let target = fs::canonicalize(&self.file).unwrap_or_else(|_| self.file.clone());
+        // A rename needs only the folder: without this Linux would replace a read-only file.
+        if fs::metadata(&target).is_ok_and(|m| m.permissions().readonly()) {
+            return Err("settings.json is read-only".into());
+        }
         waymark_core::write_atomic(&target, &bytes).map_err(|e| e.to_string())?;
         *last = next;
         Ok(())
