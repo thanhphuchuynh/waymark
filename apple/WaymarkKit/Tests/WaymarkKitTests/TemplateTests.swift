@@ -453,3 +453,22 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
         #expect(lib.carets[id] == nil && !lib.titleFocus.contains(id))
     }
 }
+
+// What a person asked for says why it failed; a sync round has its own status.
+@MainActor @Test func templatesAFailedActionSaysWhy() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "T")
+    await lib.syncNow()
+    #expect(lib.lastError != nil && lib.actionError == nil)
+    await b.trash()
+    await b.selectNote(t)
+    await b.setTemplate(false)   // the core refuses it in the Trash
+    let why = try #require(lib.actionError)
+    #expect(why.first?.isUppercase == true && !why.contains("("))
+    lib.actionError = nil
+    await lib.renameNotebook(id: "nope", name: "x")
+    #expect(lib.actionError != nil)
+    lib.actionError = nil
+    #expect(await b.newNote(from: "nope") == nil)
+    #expect(lib.actionError != nil)
+}

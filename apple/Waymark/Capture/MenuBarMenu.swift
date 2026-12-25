@@ -11,8 +11,8 @@ struct MenuBarMenu: View {
         Button("New Quick Note") { QuickCaptureWindow.show() }
         Button("Today's Note") {
             Task {
-                guard let id = await library.todaysNote(in: nil) else { return }
-                library.openRequest = id
+                // The window opens also when it failed: it says why.
+                if let id = await library.todaysNote(in: nil) { library.openRequest = id }
                 openMain()
             }
         }

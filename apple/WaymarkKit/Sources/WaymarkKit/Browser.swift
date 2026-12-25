@@ -72,6 +72,7 @@ public final class Browser {
     @ObservationIgnored private var typed: [String: String] = [:]
     /// Notes changed elsewhere while this window was typing in them: offer a reload after the next save.
     @ObservationIgnored private var stale: Set<String> = []
+    @ObservationIgnored private var failedSaves: Set<String> = []
     @ObservationIgnored private var lastTyped = Date.distantPast
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private(set) var searchTask: Task<Void, Never>?
@@ -204,13 +205,18 @@ public final class Browser {
         let template = selection == .templates
         _ = await make(template ? "template" : "blank") {
             await self.flush()
-            guard let m = try? await self.library.run({ s in
-                let m = try s.createNote(notebookId: book)
-                return template ? try s.setTemplate(id: m.id, on: true) : m
-            }) else { return nil }
-            self.library.markStarted()
-            await self.library.refresh()
-            return m.id
+            do {
+                let m = try await self.library.run { s in
+                    let m = try s.createNote(notebookId: book)
+                    return template ? try s.setTemplate(id: m.id, on: true) : m
+                }
+                self.library.markStarted()
+                await self.library.refresh()
+                return m.id
+            } catch {
+                self.library.report(error)
+                return nil
+            }
         } show: { id in
             let ids = book.map { descendantIds(of: $0, in: self.library.notebooks) } ?? []
             if let m = self.library.allNotes.first(where: { $0.meta.id == id })?.meta, !matches(m, self.selection, descendants: ids) {
@@ -330,6 +336,7 @@ public final class Browser {
             let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
             versions[id] = v
             sent[id] = text
+            failedSaves.remove(id)
             // Keep the open note current: a view built again from it (the phone reopening it) shows what was saved.
             if openNote?.meta.id == id { openNote?.body = text; openNote?.version = v }
             library.noteEdited(id, by: self)
@@ -340,7 +347,8 @@ public final class Browser {
             }
         } catch {
             // Not saved: the editor still has the text, and the next save sends it again.
-            library.report(error)
+            // Said once, not at every key; a lock holding it up is said by `saveError`.
+            if failedSaves.insert(id).inserted, !isAway(id) { library.report(error) }
             stale.insert(id)
             library.keepUnsavedError()
             return

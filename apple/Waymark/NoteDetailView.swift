@@ -52,6 +52,7 @@ struct NoteDetailView: View {
             .alert("Locked Notes", isPresented: Binding(get: { browser.lockError != nil }, set: { if !$0 { browser.lockError = nil } })) {} message: {
                 Text(browser.lockError ?? "")
             }
+            .modifier(ActionAlert())
             // Done, Restore, another note or a lock clears `history`.
             .sheet(item: Binding(get: { browser.history }, set: { if $0 == nil { browser.closeHistory() } })) { model in
                 HistorySheet(model: model,
@@ -307,5 +308,27 @@ struct NoteInfo: View {
     }
     private func date(_ ms: Int64) -> String {
         Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// Says why something asked for failed: in the key window, which is where it was asked.
+private struct ActionAlert: ViewModifier {
+    @Environment(\.controlActiveState) private var active
+    @State private var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: library.actionError, initial: true) { claim() }
+            .onChange(of: active) { claim() }
+            .alert("That didn’t work", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {} message: {
+                Text(message ?? "")
+            }
+    }
+
+    /// One window takes it, so it is shown once.
+    private func claim() {
+        guard active == .key, let error = library.actionError else { return }
+        library.actionError = nil
+        message = error
     }
 }
