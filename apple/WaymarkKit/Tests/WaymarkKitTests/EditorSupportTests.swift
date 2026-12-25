@@ -107,7 +107,8 @@ private struct SeededPairs: RandomNumberGenerator {
         ("cafe", "cafe\u{301}", "e", "e\u{301}"),
         ("a 🇻🇳 b", "a 🇻🇺 b", "🇻🇳", "🇻🇺"),
         ("👨‍👩‍👧", "👨‍👩‍👦", "👨‍👩‍👧", "👨‍👩‍👦"),
-        ("x\ncafe\ny", "x1\ncafe\u{301}\ny", "e", "e\u{301}"),
+        // A rewritten line goes by whole words.
+        ("x\ncafe\ny", "x1\ncafe\u{301}\ny", "cafe", "cafe\u{301}"),
         ("🇻🇳\nb", "🇻🇺\nb!", "🇻🇳", "🇻🇺"),
     ]
     for (old, new, out, into) in cases {
@@ -136,14 +137,14 @@ private struct SeededPairs: RandomNumberGenerator {
     }
 }
 
-@Test func linesWithNothingInCommonAreOneEdit() {
+@Test func linesWithNothingInCommonAreOneEditEach() {
     // Comparing them would take seconds, on the main actor.
     var random = SeededPairs(state: 9)
     for (lines, width) in [(400, 400), (20, 2000)] {
         func text() -> String {
             (0..<lines).map { _ in String((0..<width).map { _ in "abcdefghij".randomElement(using: &random)! }) }.joined(separator: "\n")
         }
-        #expect(smallEdits(from: text(), to: text()).count == 1, "\(lines) x \(width)")
+        #expect(smallEdits(from: text(), to: text()).count == lines, "\(lines) x \(width)")
     }
 }
 
@@ -164,4 +165,14 @@ private struct SeededPairs: RandomNumberGenerator {
         #expect(added.count == 200)
         #expect(Array(applied(added, to: new).utf16) == Array(wider.utf16))
     }
+}
+
+@Test func oneVeryLongCellLeavesSmallEdits() throws {
+    // Lining up pads every row to it.
+    let text = "| a | b |\n|---|---|\n| \(String(repeating: "long ", count: 420)) | x |\n| short | y |\n| other | z |"
+    let new = apply(text, try #require(lineUp(text, tableAt: 0, keeping: NSRange(location: 0, length: 0))))
+    let edits = smallEdits(from: text, to: new)
+    #expect(Array(applied(edits, to: text).utf16) == Array(new.utf16))
+    #expect(edits.count > 4)
+    #expect(touched(edits, of: text).joined().allSatisfy { " -".contains($0) })
 }

@@ -15,9 +15,7 @@ public func singleEdit(from old: String, to new: String) -> TextEdit? {
 public func smallEdits(from old: String, to new: String) -> [TextEdit] {
     let a = Array(old.utf16), b = Array(new.utf16)
     guard var (p, s) = commonEnds(a[...], b[...]) else { return [] }
-    if a[p..<a.count - s].contains(10) || b[p..<b.count - s].contains(10), let edits = lineEdits(a, b, p, s) {
-        return edits
-    }
+    if let edits = lineEdits(a, b, p, s) { return edits }
     let o = old as NSString, n = new as NSString
     func start(_ t: NSString, _ i: Int) -> Int { i < t.length ? t.rangeOfComposedCharacterSequence(at: i).location : i }
     func end(_ t: NSString, _ i: Int) -> Int {
@@ -50,23 +48,41 @@ private func replacement(_ a: ArraySlice<UInt16>, _ b: ArraySlice<UInt16>, _ p: 
              insert: String(decoding: b[(b.startIndex + p)..<(b.endIndex - s)], as: UTF16.self))
 }
 
-/// The changed lines, compared one with one. `nil` when their number changed, or there is too much to compare.
+/// The changed lines, compared one with one. `nil` when their number changed or over 400 did, and for a
+/// single line unless it is a table's delimiter row: two devices' one replacement of it leaves no table.
 // ponytail: the work is counted, not timed, so a busy Mac decides as a quiet one does. 450,000 units is
 // under 100 ms in the debug build: 5 for each character of a changed line, and the square of what `diff`
-// has to search. Past it the whole change is one edit; a real line diff, off the main actor, would lift that.
+// has to search. A line that doesn't fit, or was rewritten, is one edit; a real line diff, off the main
+// actor, would lift that.
+// Known limit: two devices lining up a table with no outer pipes, or with `|-|-|`, can still break it.
 private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [TextEdit]? {
     let first = a[..<p].lastIndex(of: 10).map { $0 + 1 } ?? 0
     let last = a[(a.count - s)...].firstIndex(of: 10) ?? a.count
     let old = a[first..<last].split(separator: 10, omittingEmptySubsequences: false)
     let new = b[first..<(b.count - (a.count - last))].split(separator: 10, omittingEmptySubsequences: false)
-    guard old.count == new.count, old.count > 1 else { return nil }
+    func isDelimiterRow(_ line: ArraySlice<UInt16>) -> Bool {
+        line.contains(45) && line.allSatisfy { [9, 13, 32, 45, 58, 124].contains($0) }   // - : |
+    }
+    guard old.count == new.count, old.count > 1 || isDelimiterRow(old[0]) && isDelimiterRow(new[0]) else { return nil }
     let changed = zip(old, new).filter { $0 != $1 }
-    guard changed.count <= 400, changed.allSatisfy({ $0.count <= 2000 && $1.count <= 2000 }) else { return nil }
+    guard changed.count <= 400 else { return nil }
     var work = 0, edits: [TextEdit] = []
     for (x, y) in changed {
-        work += 5 * (x.count + y.count)
-        guard work <= 450_000, let line = characterEdits(x, y, &work) else { return nil }
-        edits += line
+        let cost = 5 * (x.count + y.count)
+        if work + cost <= 450_000 {
+            work += cost
+            if let line = characterEdits(x, y, &work) {
+                edits += line
+                continue
+            }
+        }
+        if var (p, s) = commonEnds(x, y) {
+            // Whole words: an "s" that both happen to end with would be missing from one of two rewrites.
+            func isBreak(_ c: UInt16) -> Bool { c == 32 || c == 9 || c == 13 }
+            while p > 0, !isBreak(x[x.startIndex + p - 1]) { p -= 1 }
+            while s > 0, !isBreak(x[x.endIndex - s]) { s -= 1 }
+            edits.append(replacement(x, y, p, s, at: x.startIndex))
+        }
     }
     return edits
 }
@@ -82,7 +98,17 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
     func isText(_ c: [UInt16]) -> Bool { c != [32] && c != [9] }
     let ia = a.indices.filter { isText(a[$0]) }, ib = b.indices.filter { isText(b[$0]) }
     guard let pairs = matches(ia.map { a[$0] }, ib.map { b[$0] }, &work) else { return nil }
-    let kept = pairs.map { (ia[$0.0], ib[$0.1]) }
+    var kept = pairs.map { (ia[$0.0], ib[$0.1]) }
+    // New dashes go in before the last old one, so that the space after it is an edit of its own: two
+    // devices' "---- " side by side would leave a space inside a delimiter cell, and no table.
+    for k in kept.indices {
+        let x = kept[k].0
+        var y = kept[k].1
+        guard a[x] == [45], x + 1 == a.count || a[x + 1] != [45] else { continue }
+        let limit = k + 1 < kept.count ? kept[k + 1].1 : b.count
+        while y + 1 < limit, b[y + 1] == [45] { y += 1 }
+        kept[k].1 = y
+    }
 
     var edits: [TextEdit] = []
     var i = 0, j = 0, at = old.startIndex   // `at`: the offset of a[i] in the old text
@@ -107,7 +133,8 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
     return edits
 }
 
-/// The positions in `a` and `b` of the characters that stay, in order. `nil` over the limit of work.
+/// The positions in `a` and `b` of the characters that stay, in order. `nil` over the limit of work,
+/// and for a line that was rewritten.
 private func matches(_ a: [[UInt16]], _ b: [[UInt16]], _ work: inout Int) -> [(Int, Int)]? {
     var p = 0, s = 0
     while p < min(a.count, b.count), a[p] == b[p] { p += 1 }
@@ -132,6 +159,11 @@ private func matches(_ a: [[UInt16]], _ b: [[UInt16]], _ work: inout Int) -> [(I
             }
         }
         middle = Array(zip(x.indices.filter { !removed.contains($0) }, y.indices.filter { !inserted.contains($0) }))
+    }
+    // Lines that were rewritten share letters by chance. Merged letter by letter, neither text could be
+    // read, so with under three quarters matched the line is one edit. A table's new pipes and dashes don't count.
+    if !x.isEmpty, middle.count * 4 < more.count * 3, more.filter({ ![[124], [45], [58]].contains($0) }).count > middle.count {
+        return nil
     }
     return (0..<p).map { ($0, $0) } + middle + (0..<s).map { (a.count - s + $0, b.count - s + $0) }
 }

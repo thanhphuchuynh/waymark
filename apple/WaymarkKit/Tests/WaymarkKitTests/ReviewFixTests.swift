@@ -114,18 +114,75 @@ private func linedUp(_ text: String) throws -> String {
 
 private func count(_ part: String, in text: String) -> Int { text.components(separatedBy: part).count - 1 }
 
-@MainActor @Test func twoDevicesLineUpTheSameTable() async throws {
+/// Two devices save their own change to `old` without having seen the other's: what the core makes of
+/// it, in both orders, a few times each because it picks at random whose text comes first.
+@MainActor
+private func merges(_ old: String, _ one: String, _ two: String) async throws -> Set<String> {
     let lib = await openLibrary()
     let b = Browser(library: lib)
-    await b.createNote()
-    let id = try #require(b.selectedNoteId)
-    await b.edit(text: loose)
-    let base = try await lib.run { try $0.note(id: id).version }
-    let edits = smallEdits(from: loose, to: try linedUp(loose))
-    for _ in 0..<2 { _ = try await lib.run { try $0.applyEdit(id: id, edits: edits, baseVersion: base) } }
-    let merged = try await body(lib, id)
-    for cell in cellTexts { #expect(count(cell, in: merged) == 1, "\(cell): \(merged)") }
-    #expect(merged.split(separator: "\n").filter { $0.hasPrefix("|") }.count == 4, "\(merged)")
+    var out: Set<String> = []
+    for round in 0..<8 {
+        await b.createNote()
+        let id = try #require(b.selectedNoteId)
+        await b.edit(text: old)
+        let base = try await lib.run { try $0.note(id: id).version }
+        for new in round % 2 == 0 ? [one, two] : [two, one] {
+            let edits = smallEdits(from: old, to: new)
+            _ = try await lib.run { try $0.applyEdit(id: id, edits: edits, baseVersion: base) }
+        }
+        out.insert(try await body(lib, id))
+    }
+    return out
+}
+
+private func expectOneTable(_ text: String, columns: Int, rows: Int) {
+    let tables = noteBlocks(text).compactMap { if case .table(let t) = $0.kind { t } else { nil } }
+    #expect(tables.count == 1 && tables.first?.aligns.count == columns && tables.first?.body.count == rows,
+            "not a \(columns) x \(rows) table:\n\(text)")
+}
+
+@MainActor @Test(arguments: [
+    loose,
+    loose.replacingOccurrences(of: "|---|---|", with: "|:--|--:|"),
+    // Only the delimiter row changes.
+    "| Item | Who |\n|---|---|\n| teas | Ana |\n| cake | Bob |",
+])
+func twoDevicesLineUpTheSameTable(_ table: String) async throws {
+    let lined = try linedUp(table)
+    for merged in try await merges(table, lined, lined) {
+        expectOneTable(merged, columns: 2, rows: 2)
+        for cell in cellTexts where table.contains(cell) { #expect(count(cell, in: merged) == 1, "\(cell): \(merged)") }
+    }
+}
+
+@MainActor @Test(arguments: ["|---|---|", "|:--|--:|"])
+func oneDeviceLinesUpWhileTheOtherAddsAColumn(_ delimiter: String) async throws {
+    let table = loose.replacingOccurrences(of: "|---|---|", with: delimiter)
+    let c = try #require(tableCommand(table, selection: NSRange(location: (table as NSString).range(of: "Who").location, length: 0),
+                                      .columnRight))
+    for merged in try await merges(table, try linedUp(table), apply(table, c)) {
+        expectOneTable(merged, columns: 3, rows: 2)
+        for cell in cellTexts { #expect(count(cell, in: merged) == 1, "\(cell): \(merged)") }
+    }
+}
+
+/// Lines that were rewritten must not be merged letter by letter: both texts stay, to be tidied by hand.
+@MainActor @Test(arguments: [
+    ("- milk\n- eggs\n- bread", "- apples\n- pears\n- plums", "- soap\n- towels\n- paper"),
+    ("We should meet on Tuesday to agree the budget.\nBring the latest figures with you",
+     "Please bring your final figures to our meeting\nTuesday is when the money gets decided",
+     "Let us settle spending plans early next week;\nhave all of the numbers ready by then"),
+    // Every old letter is in the new line, in order.
+    ("- tea\n- ham", "- take the car away\n- wash the dog", "- order more ink at noon\n- shop for a mat"),
+])
+func twoDevicesRewriteTheSameLines(_ old: String, _ one: String, _ two: String) async throws {
+    for merged in try await merges(old, one, two) {
+        for line in (one + "\n" + two).split(separator: "\n") {
+            // Past the "- " that the list items keep.
+            let text = line.hasPrefix("- ") ? line.dropFirst(2) : line
+            #expect(merged.contains(text), "\(text): \(merged)")
+        }
+    }
 }
 
 @MainActor @Test func anAgentEditsACellWhileColumnsLineUp() async throws {
