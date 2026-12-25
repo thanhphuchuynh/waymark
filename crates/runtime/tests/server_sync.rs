@@ -744,6 +744,7 @@ fn fresh_device_creates_account_and_gets_a_recovery_key() {
         .unwrap()
         .expect("a new account shows its recovery key");
     assert!(recovery.len() > 20);
+    a.sync_now().unwrap();
     // The server's vault.json vouches for it as a lock recovery key.
     assert_eq!(
         a.set_up_lock("password1", None, Some("not a key"))
@@ -849,6 +850,7 @@ fn local_notes_merge_into_an_existing_account() {
     note(&a, Some(&work), "account note");
     a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap();
+    a.sync_now().unwrap();
     let (_dd, d) = device();
     let local = d
         .vault()
@@ -973,6 +975,7 @@ fn forgot_password_reset_with_recovery_key_and_admin_code() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .unwrap();
+    a.sync_now().unwrap();
     // A device that never signed in: only the recovery key and the admin's code.
     let (_dc, c) = device();
     assert!(
@@ -1029,6 +1032,7 @@ fn lost_setup_reply_still_returns_the_recovery_key() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .expect("the account was made with this device's recovery key");
+    a.sync_now().unwrap();
     a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
         .expect("the key opens the account (signed in: the token is the second proof)");
     let (_dc, c) = device();
@@ -1048,6 +1052,7 @@ fn lost_setup_reply_and_a_failing_round_still_return_the_recovery_key() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .expect("the account exists with this device's recovery key");
+    a.sync_tick();
     assert!(a.sync_status().error.is_some(), "the failed round is shown");
     s.puts_left.store(i64::MAX, Ordering::SeqCst);
     let code = Db::open(s.data()).unwrap().reset_login(USER).unwrap();
@@ -1280,12 +1285,113 @@ fn lost_setup_reply_and_a_failed_sign_in_keep_the_recovery_key_for_a_retry() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .expect("the retry returns the account's recovery key");
+    a.sync_now().unwrap();
     a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
         .expect("the key opens the account");
     let (_dc, c) = device();
     c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
         .unwrap();
     assert_eq!(rt_titles(&c), ["mine"]);
+}
+
+/// A note with an image in it.
+fn image_note(rt: &Runtime, title: &str) {
+    let h = rt.vault().lock().unwrap().add_image(&png(5)).unwrap();
+    let id = note(rt, None, title);
+    let text = ins(0, &format!("![](wm-img://{h})"));
+    let v = rt.vault();
+    v.lock().unwrap().apply_edit(&id, &text).unwrap();
+}
+
+/// The first round moves every image: the key, shown only once, is there before it.
+#[test]
+fn the_recovery_key_does_not_wait_for_the_first_round() {
+    for lost_reply in [false, true] {
+        let s = Server::spawn();
+        let (_da, a) = device();
+        image_note(&a, "mine");
+        s.drop_setup_reply.store(lost_reply, Ordering::SeqCst);
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+            .unwrap()
+            .expect("a new account shows its recovery key");
+        let sent = |s: &Server| s.blob_puts.1.load(Ordering::SeqCst);
+        assert_eq!((sent(&s), a.sync_status().last_sync), (0, None));
+        assert_eq!(a.sync_status().server, Some(s.url()));
+        a.sync_tick(); // due at once
+        assert_eq!((sent(&s), a.sync_status().error), (1, None));
+    }
+}
+
+/// /setup landed, but neither its reply nor the sign-in after it came through. Whatever is
+/// typed next, the sign-in that works brings the key.
+#[test]
+fn a_new_accounts_key_survives_a_mistyped_password_and_a_retry_without_the_code() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    s.drop_setup_reply.store(true, Ordering::SeqCst);
+    s.fail_login.store(true, Ordering::SeqCst);
+    let code = Some(s.code.as_str());
+    let sign_in = |password, code| a.server_sign_in(&s.url(), USER, password, code);
+    assert!(sign_in(PASSWORD, code).is_err());
+    assert!(sign_in(NEW_PASSWORD, code).is_err(), "not the password set");
+    let recovery = sign_in(PASSWORD, None)
+        .unwrap()
+        .expect("the account was made here, and its key never shown");
+    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
+        .expect("the key opens the account");
+    assert_eq!(sign_in(NEW_PASSWORD, None), Ok(None), "shown once");
+}
+
+/// The first try reached no server. By the second, this device has a folder vault to move.
+#[test]
+fn a_folder_set_up_between_two_tries_moves_with_its_own_key() {
+    let s = Server::spawn();
+    let f = tempfile::tempdir().unwrap();
+    let (_da, a) = device();
+    s.stop();
+    assert!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+            .is_err()
+    );
+    s.start();
+    let key = a
+        .sync_setup(f.path().to_str().unwrap(), "folder passphrase")
+        .unwrap();
+    note(&a, None, "in the folder");
+    a.sync_now().unwrap();
+    assert_eq!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code)),
+        Ok(None),
+        "moving keeps the folder's recovery key"
+    );
+    a.server_reset_password(&s.url(), USER, &key, NEW_PASSWORD, None)
+        .expect("the folder's key opens the account");
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    assert_eq!(rt_titles(&c), ["in the folder"]);
+    assert_eq!(c.sync_status().error, None, "every file could be read");
+}
+
+/// The server left behind may be gone for good: signing out of it is not waited for.
+#[test]
+fn the_recovery_key_does_not_wait_for_the_server_left_behind() {
+    let (old, new) = (Server::spawn(), Server::spawn());
+    let (proxy, stall) = stalling_proxy(*old.addr.lock().unwrap());
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    a.set_server_stall_timeout(Duration::from_secs(10));
+    a.server_sign_in(&proxy, USER, PASSWORD, Some(&old.code))
+        .unwrap();
+    a.sync_now().unwrap();
+    stall.store(true, Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    a.server_sign_in(&new.url(), USER, PASSWORD, Some(&new.code))
+        .unwrap()
+        .expect("a new account shows its recovery key");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(9), "{took:?}");
 }
 
 /// Forwards to `to` until the flag is set; from then on requests get no answer and

@@ -106,6 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         }
+        if library.recoveryKeyAtRisk {
+            let alert = NSAlert()
+            alert.messageText = "Save your recovery key"
+            alert.informativeText = "Waymark shows it only once, in Settings › Sync. Quit without saving it?"
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit")
+            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        }
         var replied = false, asking = false
         let finish = { (quit: Bool) in
             guard !replied else { return }

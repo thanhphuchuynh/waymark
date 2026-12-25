@@ -120,6 +120,27 @@ func syncedPair() async throws -> (Library, Library) {
     return (a, b)
 }
 
+/// The key of a new sync folder: at risk while on its way, then kept until it is said to be
+/// saved, also when the first round fails (here nothing but vault.json can be written).
+@MainActor @Test func aNewSyncFoldersKeyIsKeptUntilItIsSaved() async throws {
+    let folder = tempVault()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: folder.path + "/devices", withDestinationPath: "gone")
+    let lib = await openLibrary()
+    await #expect(throws: (any Error).self) { try await lib.setUpSync(folder: folder.path, passphrase: "short") }
+    #expect(!lib.recoveryKeyAtRisk)
+    let setUp = Task { try await lib.setUpSync(folder: folder.path, passphrase: "correct horse") }
+    for _ in 0..<1000 where !lib.recoveryKeyAtRisk { await Task.yield() }
+    #expect(lib.recoveryKeyAtRisk && lib.pendingRecoveryKey == nil)
+    try await setUp.value
+    let key = try #require(lib.pendingRecoveryKey)
+    #expect(lib.recoveryKeyAtRisk && lib.sync?.folder == folder.path && lib.lastError == nil)
+    for _ in 0..<300 where lib.sync?.error == nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(lib.sync?.error != nil && lib.pendingRecoveryKey == key)
+    lib.pendingRecoveryKey = nil
+    #expect(!lib.recoveryKeyAtRisk)
+}
+
 /// The phone editor's reload path, now that rounds bring other devices' text.
 @MainActor @Test func syncedChangeIsOfferedAndTakenWithNothingUnsent() async throws {
     let (phone, mac) = try await syncedPair()

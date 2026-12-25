@@ -76,6 +76,8 @@ public final class Browser {
     @ObservationIgnored private(set) var linkLoads = 0
     /// When the newly selected note's links may be asked for.
     @ObservationIgnored private var linksDue = ContinuousClock.now
+    /// How long a note stays selected before they are (longer in a test on a busy Mac).
+    @ObservationIgnored var linksDelay = Duration.milliseconds(250)
     /// Notes whose mention is being made a link.
     @ObservationIgnored private var linking: Set<String> = []
     /// The edit time of the note whose history is open, as last loaded; nil to load again.
@@ -149,7 +151,7 @@ public final class Browser {
             (panel, links, linksStamp) = (nil, NoteLinks(), nil)
             // Going through a list asks once, for the note it stops on: a mentions scan holds
             // the vault, and the next note would wait behind it.
-            linksDue = .now + .milliseconds(250)
+            linksDue = .now + linksDelay
         }
         closeHistory()
         selectedNoteId = id
