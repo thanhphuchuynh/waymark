@@ -23,7 +23,7 @@ app/ (Tauri 2 shell + SolidJS UI)        crates/mcp (waymark-mcp, stdio)
 - **Every note is a CRDT document.** Edits from several devices, or an agent and the user, merge instead of overwriting each other. The SQLite index is a cache and is rebuilt from the documents whenever it doesn't match.
 - **History is read from the note's own changes, with no snapshots.** The CRDT document already holds every edit. Text edits are stamped with a time, and the document keeps a `peers` map of which computer made them; versions are grouped when the history is read. Links, by contrast, are a table in the index, rebuilt like the rest of it.
 - **A template is an ordinary note with a flag.** Lists, search, links, agents and export leave it out by that flag in its metadata, and a lock wins over it.
-- **Deleting for good is a synced list of note ids.** A note on it whose files can't be removed yet counts as in the Trash (`Vault::shown` alone decides that), takes no edits and holds up no sync round.
+- **Deleting for good is a synced list of note ids.** A note on it whose files can't be removed yet counts as in the Trash (`Vault::shown` alone decides that), takes no edits, is hidden from agents and holds up no sync round.
 - **Sync needs no server.** Each device appends sealed change files under `devices/<id>/` in a shared folder and reads everyone else's. Snapshots let new devices catch up quickly, and pruning keeps the folder small.
 - **Edits are saved in batches.** They land in memory and the index right away, and are written to disk every 500 ms and on quit. Crash marks in the index repair any drift on the next start.
 

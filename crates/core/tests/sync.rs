@@ -322,8 +322,7 @@ fn a_note_deleted_for_good_elsewhere_is_in_the_trash_while_its_file_is_here() {
             tools::call(v, name, &args)
         };
         assert_eq!(agent("search_notes", "").unwrap(), "No notes match.");
-        let read = agent("read_note", &id).unwrap();
-        assert!(read.contains("trashed: true"), "{when}: {read}");
+        assert!(agent("read_note", &id).is_err(), "{when}");
         assert!(agent("update_note", &id).is_err(), "{when}");
         assert!(agent("read_note", &secret).is_err(), "{when}");
 
@@ -343,26 +342,38 @@ fn a_note_deleted_for_good_elsewhere_is_in_the_trash_while_its_file_is_here() {
     assert_eq!(all_files(&notes).len(), 2, "only what was not deleted");
 }
 
-/// The lock went with the note before this device heard of it: a plain copy is left here, and
-/// nothing else says that agents must not read it.
+/// It was locked, or became Personal, before it was deleted, and this device hears of it all at
+/// once: the copy left here still says otherwise.
 #[cfg(unix)]
 #[test]
-fn an_agent_reads_nothing_of_a_note_locked_and_then_deleted_elsewhere() {
-    let mut t = two();
-    let id = shared_note(&mut t);
-    let args = serde_json::json!({ "id": id });
-    assert!(tools::call(&mut t.b, "read_note", &args).is_ok());
-    t.a.lock_note(&id).unwrap();
-    t.a.trash_note(&id).unwrap();
-    t.a.empty_trash().unwrap();
-    t.a.sync(&t.folder, &t.key, "A").unwrap();
-    let notes = data(&t, 1).join("notes");
-    read_only(&notes, true);
-    t.b.sync(&t.folder, &t.key, "B").unwrap();
-    assert!(notes.join(format!("{id}.loro")).exists());
-    let read = tools::call(&mut t.b, "read_note", &args);
-    read_only(&notes, false);
-    assert!(matches!(read, Err(Error::NotFound(_))), "{read:?}");
+fn an_agent_reads_nothing_of_a_note_hidden_and_then_deleted_elsewhere() {
+    for how in ["locked", "Personal"] {
+        let mut t = two();
+        let id = shared_note(&mut t);
+        let args = serde_json::json!({ "id": id });
+        assert!(tools::call(&mut t.b, "read_note", &args).is_ok());
+        if how == "locked" {
+            t.a.lock_note(&id).unwrap();
+        } else {
+            let diary = t.a.create_notebook("Diary", None).unwrap();
+            t.a.set_notebook_personal(&diary, true).unwrap();
+            let patch = MetaPatch {
+                notebook_id: Some(Some(diary)),
+                ..Default::default()
+            };
+            t.a.update_meta(&id, &patch).unwrap();
+        }
+        t.a.trash_note(&id).unwrap();
+        t.a.empty_trash().unwrap();
+        t.a.sync(&t.folder, &t.key, "A").unwrap();
+        let notes = data(&t, 1).join("notes");
+        read_only(&notes, true);
+        t.b.sync(&t.folder, &t.key, "B").unwrap();
+        assert!(notes.join(format!("{id}.loro")).exists());
+        let read = tools::call(&mut t.b, "read_note", &args);
+        read_only(&notes, false);
+        assert!(matches!(read, Err(Error::NotFound(_))), "{how}: {read:?}");
+    }
 }
 
 /// The app ended between the news and the removal, or the file can go now: no sync needed.

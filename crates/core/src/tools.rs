@@ -93,12 +93,12 @@ fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
 }
 
 impl Vault {
-    /// Agents don't get this note: it is private and the setting is off.
+    /// Agents don't get this note: it is private and the setting is off, or locked. Nor what is
+    /// left of one deleted for good: it may have become either before that, unseen here.
     pub fn hidden_from_agents(&self, meta: &NoteMeta) -> bool {
-        // Deleted for good, a note loses its lock with its record, but a copy can be left here.
-        let was_locked =
-            self.workspace.is_purged(&meta.id) && !self.workspace.removed_gens(&meta.id).is_empty();
-        (!self.agents_see_personal() && self.is_private(meta)) || meta.locked || was_locked
+        (!self.agents_see_personal() && self.is_private(meta))
+            || meta.locked
+            || self.workspace.is_purged(&meta.id)
     }
 
     /// The templates an agent may use, each with the title it goes by, ordered by it.
