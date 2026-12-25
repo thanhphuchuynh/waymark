@@ -1,12 +1,13 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from 'solid-js'
 import { api, type NoteMeta, type NoteSummary, type Status } from '../api'
 import { remindChoice, toggleStartsOn } from '../lib/reminders'
+import { keysOf } from '../lib/shortcuts'
 import { Chips } from './ReminderPanel'
 import { outline } from '../lib/tree'
 import { ago, STATUS_ROWS } from './Sidebar'
 
 export const GOTO_EVENT = 'waymark:goto-line'
-/** Due Date… (⇧⌥⌘D): show the Info tab and focus the date field. */
+/** Due Date…: show the Info tab and focus the date field. */
 export const DUE_EVENT = 'waymark:due'
 
 export default function InfoPanel(props: {
@@ -86,9 +87,9 @@ export default function InfoPanel(props: {
                     onRemove={m().trashed ? undefined : () => api.clearReminder(m().id).then(props.onSaved).catch(props.onError)} />
                 </Show>
                 <Show when={!m().trashed && !m().template}>
-                  <button class="field" title="Remind Me… (⇧⌘R)" onClick={() => props.onRemind(m())}>Remind Me…</button>
+                  <button class="field" title={`Remind Me… (${keysOf('remind')})`} onClick={() => props.onRemind(m())}>Remind Me…</button>
                   <span class="label" aria-hidden="true">Due date</span>
-                  <input ref={dueInput} type="date" class="field" aria-label="Due date" style={{ width: '100%' }} value={due()} onInput={(e) => setDue(e.currentTarget.value)} />
+                  <input ref={dueInput} type="date" class="field" aria-label="Due date" title={`Due Date… (${keysOf('due')})`} style={{ width: '100%' }} value={due()} onInput={(e) => setDue(e.currentTarget.value)} />
                   <label style={{ display: 'flex', gap: '6px', 'align-items': 'flex-start' }}>
                     <input type="checkbox" checked={remind()} onChange={(e) => setRemind(e.currentTarget.checked)} />
                     Remind me at 09:00 that day

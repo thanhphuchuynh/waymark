@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show } from 'solid-js'
 import { api, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary, type OpenedNote } from './api'
-import EditorPane, { type Cursor, RELOAD_EVENT } from './components/EditorPane'
+import EditorPane, { type Cursor, PANE_EVENT, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
@@ -15,6 +15,7 @@ import Sidebar, { type SideMode } from './components/Sidebar'
 import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
 import { dismissNotice, settings, settingsNotice, updateSettings } from './lib/settings'
+import { keysOf, matchShortcut, SHORTCUTS, type ShortcutId } from './lib/shortcuts'
 import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
 import { clearDrawings } from './lib/diagrams'
@@ -127,7 +128,9 @@ export default function App() {
     const due = reminderGroups(listed().notes).filter(([b]) => b !== 'upcoming')
     return { count: due.reduce((sum, [, n]) => sum + n.length, 0), overdue: due.some(([b]) => b === 'overdue') }
   })
-  const remind = (m?: NoteMeta) => { if (m && !m.trashed && !m.template) setReminding(m) }
+  /** Reminders and due dates are for ordinary notes. */
+  const canRemind = (m?: NoteMeta): m is NoteMeta => !!m && !m.trashed && !m.template
+  const remind = (m?: NoteMeta) => { if (canRemind(m)) setReminding(m) }
   const titleOf = (id: string) => metas()[id]?.title ?? notes().find((n) => n.meta.id === id)?.meta.title ?? ''
   const pathOf = (id: string) => {
     const m = metas()[id]
@@ -148,8 +151,8 @@ export default function App() {
   // Goes up when the person opens a note or a list: an answer still on its way then stays shut.
   let ticket = 0
   const goTo = (m: SideMode) => { ticket++; setMode(m) }
-  // Where the next pane to load this note puts the cursor.
-  let start: { id: string; cursor: number | null; title: boolean } | undefined
+  // Where the next pane to load this note puts the cursor. Without one it only takes the keyboard.
+  let start: { id: string; cursor?: number | null; title: boolean } | undefined
   const takeStart = (id: string) => {
     if (start?.id !== id) return
     const s = start
@@ -182,11 +185,52 @@ export default function App() {
       if (!now.has(id) && panes().some((p) => p.tabs.includes(id))) api.note(id).catch((e) => { if (String(e).includes('not found')) closeEverywhere(id) })
     })
   }, { defer: true }))
+  const tellPane = (detail: 'preview' | 'focus') => window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail }))
+  // Before another note is the open one: a half-typed tag belongs to the old one, and typing must not go on there.
+  const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
+  const focusPane = (id: PaneId) => {
+    if (!pane(id)) return
+    letGo()
+    setFocused(id)
+    tellPane('focus')
+  }
+  /** Opens a note and puts the keyboard in it, once it has loaded: a letter typed before that would be an edit to an empty text. */
+  const enter = (noteId: string, where: PaneId = focused()) => {
+    if (pane(where)?.active === noteId) return focusPane(where)
+    letGo()
+    start = { id: noteId, title: false }
+    open(noteId, where)
+  }
   const split = () => {
     const current = activeId()
     if (!pane('p2')) setPanes((ps) => [...ps, { id: 'p2', tabs: [] }])
-    if (current) open(current, 'p2')
+    if (current) enter(current, 'p2')
     else setFocused('p2')
+  }
+  /** One pane again. It gets the right one's tabs too, and shows the note that had the focus. */
+  const unsplit = () => {
+    const [left, right] = panes()
+    const stays = focused() === 'p1' && left.active
+    const next = right.active ?? left.active
+    if (!stays) letGo()
+    setPanes([{ ...left, tabs: [...new Set([...left.tabs, ...right.tabs])] }])
+    setFocused('p1')
+    if (!stays && next) enter(next)
+  }
+  const stepTab = (by: 1 | -1) => {
+    const p = pane(focused())
+    if (p?.active && p.tabs.length > 1) enter(p.tabs[(p.tabs.indexOf(p.active) + by + p.tabs.length) % p.tabs.length])
+  }
+  /** Closes the open tab. The keyboard goes to the next one, or to the other pane after the last. */
+  const closeActive = () => {
+    const where = focused()
+    const other = where === 'p1' ? 'p2' : 'p1'
+    if (!activeId()) return
+    letGo()
+    closeTab(where, activeId()!)
+    const next = pane(where)?.active
+    if (next) start = { id: next, title: false }
+    else if (pane(other)?.active) focusPane(other)
   }
 
   // A body edit only touches its row; anything that moves a note in the tree refreshes the lists.
@@ -217,7 +261,6 @@ export default function App() {
     } catch (e) { fail(e) }
   }
   const openMade = async (make: () => Promise<OpenedNote>, title: boolean) => {
-    setPalette(false) // Ctrl+Shift+D works with it open, and typing must not go on behind it
     const mine = ++ticket
     const where = focused()
     try {
@@ -256,27 +299,47 @@ export default function App() {
     if (exact) open(exact.meta.id)
   }
 
+  const actions: Record<ShortcutId, () => unknown> = {
+    palette: () => setPalette((p) => !p),
+    newNote: () => newNote(),
+    today: openToday,
+    closeTab: closeActive,
+    save: () => activeId() && saves.flush(activeId()!),
+    remind: () => remind(metas()[activeId() ?? '']),
+    due: () => window.dispatchEvent(new Event(DUE_EVENT)),
+    split: () => (pane('p2') ? unsplit() : split()),
+    prevTab: () => stepTab(-1),
+    nextTab: () => stepTab(1),
+    focusPane1: () => focusPane('p1'),
+    focusPane2: () => focusPane('p2'),
+    // The preview needs the focus for the arrow keys to scroll it.
+    togglePreview: () => { tellPane('preview'); tellPane('focus') },
+  }
+  // Before the editor hears the key, so that one press does one thing.
   const onKey = (e: KeyboardEvent) => {
-    if (!(e.metaKey || e.ctrlKey)) return
-    const run = shortcut(e)
-    if (!run) return
-    e.preventDefault()
+    const hit = matchShortcut(e)
+    if (!hit) return
     // Nothing happens behind a dialog: what is typed there next, a passphrase for one, must not go into a note.
-    if (!(syncOpen() || privacy() || reminding() || historyOf())) run()
+    if (syncOpen() || privacy() || reminding() || historyOf()) return e.preventDefault()
+    // In the editor Vim keeps the Ctrl keys it uses. ⌘ is never Vim's.
+    if (hit.vim && e.ctrlKey && settings().editor.vim && (e.target as Element).closest?.('.cm-editor')) return
+    e.preventDefault()
+    // A held key acts once, but goes on through the tabs.
+    if (e.repeat && hit.id !== 'prevTab' && hit.id !== 'nextTab') return
+    const run = () => {
+      if (hit.id !== 'palette') setPalette(false) // typing must not go on behind it
+      actions[hit.id]()
+    }
+    // Vim's prompt closes a tick after it loses the keyboard, and hands it to its editor. Ours comes after that.
+    const prompt = (e.target as Element).closest?.<HTMLElement>('.cm-vim-panel input')
+    if (!prompt) return run()
+    prompt.blur()
+    setTimeout(run)
   }
-  const shortcut = (e: KeyboardEvent): (() => unknown) | undefined => {
-    const k = e.key.toLowerCase()
-    // By key position: Option changes what `key` says.
-    if (e.shiftKey && e.altKey && e.code === 'KeyD') return () => window.dispatchEvent(new Event(DUE_EVENT))
-    if (e.shiftKey && !e.altKey && e.code === 'KeyD') return openToday
-    if (e.shiftKey && e.code === 'KeyR') return () => remind(metas()[activeId() ?? ''])
-    if (k === 'k' || k === 'p') return () => setPalette((p) => !p)
-    if (k === 'n') return () => newNote()
-    if (k === 'w' && activeId()) return () => closeTab(focused(), activeId()!)
-    if (k === '\\') return split
-  }
-  onMount(() => window.addEventListener('keydown', onKey))
-  onCleanup(() => window.removeEventListener('keydown', onKey))
+  // After Vim. A key it left alone must not reach the web view: Ctrl+P would print.
+  const onKeyLate = (e: KeyboardEvent) => { if (matchShortcut(e)) e.preventDefault() }
+  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate) })
+  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate) })
   onCleanup(saves.onSaved(onSaved))
   // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
   const offSynced = listen('waymark://synced', async () => {
@@ -337,7 +400,7 @@ export default function App() {
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div style={{ width: '44px', 'flex-shrink': 0, display: 'flex', 'flex-direction': 'column', 'align-items': 'center', gap: '6px', padding: '12px 0', background: 'var(--bg-rail)', 'border-right': '1px solid var(--line)' }}>
           <RailButton label="Notes" on={mode() === 'notes'} onClick={() => goTo('notes')}><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z" /><path d="M8 3v18" /></RailButton>
-          <RailButton label="Search (⌘K)" onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
+          <RailButton label={`Search (${keysOf('palette')})`} onClick={() => setPalette(true)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></RailButton>
           <RailButton label="Statuses" on={mode() === 'status'} onClick={() => goTo('status')}><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></RailButton>
           <div style={{ position: 'relative' }}>
             <RailButton label="Reminders" on={mode() === 'reminders'} onClick={() => goTo('reminders')}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M10 21h4" /></RailButton>
@@ -362,42 +425,43 @@ export default function App() {
           onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
           onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
 
-        <For each={panes()}>{(p) => (
-          <section aria-label={p.id === 'p1' ? 'Left pane' : 'Right pane'} onMouseDown={() => { setFocused(p.id); touch(p.active) }} onKeyDown={() => touch(p.active)} onWheel={() => touch(p.active)}
-            style={{ flex: 1, 'min-width': 0, display: 'flex', 'flex-direction': 'column', background: p.id === 'p1' ? 'var(--bg-pane)' : 'var(--bg-pane-2)', 'border-left': p.id === 'p2' ? '1px solid var(--line)' : 'none' }}>
+        {/* Index, not For: a pane whose tabs change keeps its editor, with its cursor and undo. */}
+        <Index each={panes()}>{(p) => (
+          <section aria-label={p().id === 'p1' ? 'Left pane' : 'Right pane'} onMouseDown={() => { setFocused(p().id); touch(p().active) }} onKeyDown={() => touch(p().active)} onWheel={() => touch(p().active)}
+            style={{ flex: 1, 'min-width': 0, display: 'flex', 'flex-direction': 'column', background: p().id === 'p1' ? 'var(--bg-pane)' : 'var(--bg-pane-2)', 'border-left': p().id === 'p2' ? '1px solid var(--line)' : 'none' }}>
             <div role="tablist" style={{ height: '38px', 'flex-shrink': 0, display: 'flex', 'align-items': 'center', gap: '2px', padding: '0 6px', background: 'var(--bg)', 'border-bottom': '1px solid var(--line)', overflow: 'hidden' }}>
-              <For each={p.tabs}>{(id) => {
-                const on = () => p.active === id
+              <For each={p().tabs}>{(id) => {
+                const on = () => p().active === id
                 return (
                   <div role="tab" aria-selected={on()} style={{ height: '28px', display: 'flex', 'align-items': 'center', gap: '6px', padding: '0 4px 0 10px', 'border-radius': '6px', 'min-width': 0, 'max-width': '200px',
-                    background: on() ? 'var(--bg-sel)' : 'none', color: on() ? 'var(--text-strong)' : 'var(--muted)', 'box-shadow': on() && focused() === p.id ? 'inset 0 -2px 0 var(--accent)' : 'none' }}>
-                    <button onClick={() => open(id, p.id)} style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{titleOf(id) || 'Untitled'}</button>
-                    <button class="icon-btn" style={{ width: '20px', height: '20px' }} aria-label={`Close ${titleOf(id) || 'Untitled'}`} onClick={() => closeTab(p.id, id)}>×</button>
+                    background: on() ? 'var(--bg-sel)' : 'none', color: on() ? 'var(--text-strong)' : 'var(--muted)', 'box-shadow': on() && focused() === p().id ? 'inset 0 -2px 0 var(--accent)' : 'none' }}>
+                    <button onClick={() => open(id, p().id)} style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{titleOf(id) || 'Untitled'}</button>
+                    <button class="icon-btn" style={{ width: '20px', height: '20px' }} aria-label={`Close ${titleOf(id) || 'Untitled'}`} onClick={() => closeTab(p().id, id)}>×</button>
                   </div>
                 )
               }}</For>
-              <button class="icon-btn" aria-label="New note" onClick={() => { setFocused(p.id); newNote() }}>+</button>
+              <button class="icon-btn" aria-label="New note" onClick={() => { setFocused(p().id); newNote() }}>+</button>
             </div>
-            <Show when={p.active} keyed fallback={
+            <Show when={p().active} keyed fallback={
               <div style={{ flex: 1, display: 'flex', 'flex-direction': 'column', gap: '10px', 'align-items': 'center', 'justify-content': 'center', color: 'var(--faint)' }}>
-                <button class="field" onClick={() => { setFocused(p.id); newNote() }}>New note (⌘N)</button>
-                <span class="label">or press ⌘K to open one</span>
+                <button class="field" onClick={() => { setFocused(p().id); newNote() }}>New note ({keysOf('newNote')})</button>
+                <span class="label">or press {keysOf('palette')} to open one</span>
               </div>}>
               {(noteId) => (
                 <Show when={!away().has(noteId)} fallback={<LockedNote onUnlocked={refreshLock} />}>
-                <EditorPane noteId={noteId} paneId={p.id} path={pathOf(noteId)} focused={focused() === p.id}
-                  onFocus={() => setFocused(p.id)} onSaved={onSaved} onWikilink={openWikilink}
+                <EditorPane noteId={noteId} paneId={p().id} path={pathOf(noteId)} focused={focused() === p().id}
+                  onFocus={() => setFocused(p().id)} onSaved={onSaved} onWikilink={openWikilink}
                   onBody={(t) => setBodies((b) => ({ ...b, [noteId]: t }))}
-                  onCursor={(c) => { if (focused() === p.id) setCursor(c) }}
-                  onVimMode={(m) => { if (focused() === p.id) setVimMode(m) }}
+                  onCursor={(c) => { if (focused() === p().id) setCursor(c) }}
+                  onVimMode={(m) => { if (focused() === p().id) setVimMode(m) }}
                   template={!!metas()[noteId]?.template} takeStart={takeStart}
-                  onNewFromThis={metas()[noteId]?.trashed ? undefined : () => { setFocused(p.id); newFrom(noteId) }}
-                  onSplit={p.id === 'p1' ? split : undefined} onError={fail} />
+                  onNewFromThis={metas()[noteId]?.trashed ? undefined : () => { setFocused(p().id); newFrom(noteId) }}
+                  onSplit={p().id === 'p1' ? split : undefined} onError={fail} />
                 </Show>
               )}
             </Show>
           </section>
-        )}</For>
+        )}</Index>
 
         <InfoPanel summary={summaryOf(activeId())} onRemind={remind} onLock={toggleLock} meta={metas()[activeId() ?? '']} body={bodies()[activeId() ?? ''] ?? ''} books={books()} onSaved={onSaved} onError={fail}
           onHistory={historyNote() ? (m) => setHistoryOf(m.id) : undefined}
@@ -441,10 +505,10 @@ export default function App() {
       )}</Show>
       <Show when={palette()}>
         <Palette onClose={() => setPalette(false)} onOpen={(id) => open(id)} commands={[
-          { label: 'New note', run: () => newNote() },
-          ...listed().templates.map((t) => ({ label: `New Note from Template: ${t.meta.title || 'Untitled'}`, run: () => newFrom(t.meta.id) })),
-          { label: "Today's Note", run: openToday },
-          { label: 'Split pane', run: split },
+          ...SHORTCUTS.flatMap(({ id, label, note }) => (!id || id === 'palette' || (note && !activeId()) || ((id === 'remind' || id === 'due') && !canRemind(metas()[activeId()!])) ? [] : [
+            { label, hint: keysOf(id), run: actions[id] },
+            ...(id === 'newNote' ? listed().templates.map((t) => ({ label: `New Note from Template: ${t.meta.title || 'Untitled'}`, run: () => newFrom(t.meta.id) })) : []),
+          ])),
           { label: 'Toggle Vim', run: toggleVim },
           { label: 'Show Statuses', run: () => goTo('status') },
           { label: 'Show Reminders', run: () => goTo('reminders') },

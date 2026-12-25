@@ -10,6 +10,7 @@ import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
 import { loadSettings, updateSettings } from './lib/settings'
+import { keysOf, SHORTCUTS } from './lib/shortcuts'
 import { installFakeVault } from './test/fakeVault'
 import { FakeWorker } from './test/fakeWorker'
 
@@ -832,4 +833,387 @@ test("a settings notice doesn't replace the message about lost typing", async ()
   fireEvent.click(screen.getByRole('button', { name: /^Vim/ }))
   await waitFor(() => expect(screen.queryByText(/Couldn't save your settings/)).toBeNull())
   expect(screen.getByText(/recent typing was not kept/)).toBeTruthy()
+})
+
+const press = (key: string, target: Element | Window = window, over: Partial<KeyboardEventInit> = {}) =>
+  fireEvent.keyDown(target, { key, code: `Key${key.toUpperCase()}`, keyCode: key.toUpperCase().charCodeAt(0), ctrlKey: true, ...over })
+const pause = () => new Promise((r) => setTimeout(r, 50))
+const tabs = (pane = 'Left pane') => within(screen.getByRole('region', { name: pane })).queryAllByRole('tab').map((t) => t.textContent!.replace('×', ''))
+const openPalette = () => screen.queryByRole('dialog', { name: 'Command palette' })
+/** Opens these notes, in this order, in the pane that has the focus. */
+const openAll = async (...names: string[]) => {
+  if (!library().queryByText(names[0])) fireEvent.click(await library().findByText('Unfiled'))
+  for (const name of names) fireEvent.click(await library().findByText(name, { selector: 'button.row span' }))
+  await pause()
+}
+
+test("with Vim on, the editor keeps Vim's keys", async () => {
+  await updateSettings({ editor: { vim: true } })
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: 'two words' } })
+  for (const insert of [false, true]) {
+    if (insert) press('i', view.contentDOM, { ctrlKey: false })
+    view.dispatch({ selection: { anchor: 9 } })
+    expect(!!getCM(view)!.state.vim!.insertMode).toBe(insert)
+    for (const key of ['w', 'n', 'p']) expect(press(key, view.contentDOM), key).toBe(false)
+    await pause()
+    expect(tabs()).toHaveLength(1)
+    expect(calls('create_note')).toHaveLength(1)
+    expect(openPalette()).toBeNull()
+  }
+  expect(view.state.doc.toString()).toBe('two ') // Ctrl+W while inserting
+  // Vim has no use for this one.
+  press('k', view.contentDOM)
+  expect(openPalette()).toBeTruthy()
+  press('k')
+  expect(openPalette()).toBeNull()
+
+  press('p', title())
+  expect(openPalette()).toBeTruthy()
+  press('p')
+  press('n', title())
+  await waitFor(() => expect(tabs()).toHaveLength(2))
+  press('w', title())
+  expect(tabs()).toHaveLength(1)
+})
+
+test('on a Mac, ⌘ is ours also with Vim on', async () => {
+  await updateSettings({ editor: { vim: true } })
+  render(() => <App />)
+  const view = await newNote()
+  press('w', view.contentDOM, { ctrlKey: false, metaKey: true })
+  expect(tabs()).toHaveLength(0)
+})
+
+test('behind a dialog, Vim gets none of our keys', async () => {
+  await updateSettings({ editor: { vim: true } })
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: 'two words' }, selection: { anchor: 9 } })
+  press('i', view.contentDOM, { ctrlKey: false })
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  await screen.findByRole('dialog', { name: 'Sync' })
+  expect(press('w', view.contentDOM)).toBe(false)
+  expect(view.state.doc.toString()).toBe('two words')
+})
+
+test('one press does one thing', async () => {
+  seed('a', { title: 'One' })
+  seed('b', { title: 'Two' }, '    indented')
+  render(() => <App />)
+  await openAll('One', 'Two')
+  expect(tab().textContent).toBe('Two×')
+  editor().focus()
+  expect(press('[', editor().contentDOM, { code: 'BracketLeft', keyCode: 219 })).toBe(false)
+  expect(tab().textContent).toBe('One×')
+  await pause()
+  expect(vault.notes.get('b')!.body).toBe('    indented')
+  // And round again, both ways.
+  press('[')
+  expect(tab().textContent).toBe('Two×')
+  press(']')
+  expect(tab().textContent).toBe('One×')
+})
+
+test('Ctrl+S saves typing at once', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: 'typed' } })
+  expect(press('s', view.contentDOM)).toBe(false)
+  for (let i = 0; i < 20; i++) await null // no timer runs between these
+  expect([...vault.notes.values()][0].body).toBe('typed')
+})
+
+test("Ctrl+1 and Ctrl+2 move the focus; Ctrl+E flips that pane's view", async () => {
+  render(() => <App />)
+  await newNote()
+  const digit = (n: string) => press(n, window, { code: `Digit${n}` })
+  const left = () => screen.getByRole('region', { name: 'Left pane' })
+  const right = () => screen.getByRole('region', { name: 'Right pane' })
+  digit('2') // no such pane yet
+  press('n')
+  await waitFor(() => expect(tabs()).toHaveLength(2))
+  press('\\', window, { code: 'Backslash' })
+  await waitFor(() => expect(right().querySelector('article')).toBeTruthy())
+  digit('1')
+  expect(document.activeElement).toBe(left().querySelector('.cm-content'))
+  digit('2')
+  expect(document.activeElement).toBe(right().querySelector('article'))
+
+  press('e')
+  expect(right().querySelector('article')).toBeNull()
+  expect(document.activeElement).toBe(right().querySelector('.cm-content'))
+  press('e')
+  // The arrow keys scroll it.
+  expect(document.activeElement).toBe(right().querySelector('article'))
+  expect(left().querySelector('article')).toBeNull()
+  digit('1')
+  press('e')
+  expect(document.activeElement).toBe(left().querySelector('article'))
+})
+
+test('Ctrl+1 to an empty pane takes the keyboard out of the other', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  press('\\', window, { code: 'Backslash' })
+  await newNote()
+  expect([tabs(), tabs('Right pane')]).toEqual([[], ['Untitled']])
+  title().focus()
+  press('1', title(), { code: 'Digit1' })
+  expect(document.activeElement).toBe(document.body)
+})
+
+test("unsplit keeps the right pane's tabs", async () => {
+  seed('a', { title: 'One' })
+  seed('b', { title: 'Two' })
+  seed('c', { title: 'Three' })
+  render(() => <App />)
+  const split = () => press('\\', window, { code: 'Backslash' })
+  await openAll('One', 'Two')
+  split()
+  await openAll('Three')
+  expect([tabs(), tabs('Right pane')]).toEqual([['One', 'Two'], ['Two', 'Three']])
+  split()
+  expect(screen.queryByRole('region', { name: 'Right pane' })).toBeNull()
+  expect(tabs()).toEqual(['One', 'Two', 'Three'])
+  expect(tab().textContent).toBe('Three×')
+
+  // From the left pane, its own note stays, and so does its editor.
+  split()
+  await openAll('One')
+  press('1', window, { code: 'Digit1' })
+  const view = editor()
+  split()
+  expect(tabs()).toEqual(['One', 'Two', 'Three'])
+  expect(tab().textContent).toBe('Three×')
+  expect(editor()).toBe(view)
+})
+
+test("labels name this system's keys", async () => {
+  render(() => <App />)
+  await screen.findByText('No notes yet. Create a notebook or press Ctrl+N.')
+  const check = () => {
+    expect(document.body.textContent).not.toMatch(/[⌘⇧⌥]/)
+    for (const el of document.querySelectorAll('[title], [aria-label]')) expect(`${el.getAttribute('title')} ${el.getAttribute('aria-label')}`).not.toMatch(/[⌘⇧⌥]/)
+  }
+  check()
+  expect(screen.getByText('New note (Ctrl+N)')).toBeTruthy()
+  expect(screen.getByText('or press Ctrl+K to open one')).toBeTruthy()
+  expect(screen.getByLabelText('Search (Ctrl+K)')).toBeTruthy()
+  expect(library().getByText('Ctrl+K')).toBeTruthy()
+  expect(library().getByLabelText('New note, or from a template').title).toBe("New note, or from a template (Today's Note: Ctrl+Shift+D)")
+  await newNote()
+  expect(panel().getByText('Remind Me…').title).toBe('Remind Me… (Ctrl+Shift+R)')
+  expect(panel().getByLabelText('Due date').title).toBe('Due Date… (Ctrl+Shift+Alt+D)')
+  press('k')
+  check()
+  expect(within(openPalette()!).getByText('New note').closest('li')!.textContent).toBe('New noteCtrl+N')
+})
+
+test("the palette has every key's command", async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  const shown = () => {
+    press('k')
+    const rows = within(openPalette()!).getAllByRole('option').map((o) => o.textContent)
+    press('k')
+    return rows
+  }
+  const row = (s: (typeof SHORTCUTS)[number]) => s.label + keysOf(s.id!)
+  const all = SHORTCUTS.filter((s) => s.id && s.id !== 'palette')
+  const without = shown()
+  expect(without).toEqual(expect.arrayContaining(all.filter((s) => !s.note).map(row)))
+  for (const s of all.filter((s) => s.note)) expect(without).not.toContain(row(s))
+  expect(without.filter((r) => r?.startsWith('Open the palette'))).toEqual([])
+  await newNote()
+  expect(shown().filter((r) => all.some((s) => row(s) === r))).toEqual(all.map(row))
+
+  // Chosen there, they do what the key does.
+  await palette('Source / preview')
+  expect(document.activeElement).toBe(document.querySelector('article'))
+  await palette('Remind Me…')
+  await screen.findByRole('dialog', { name: 'Remind Me' })
+})
+
+const splitKey = () => press('\\', window, { code: 'Backslash' })
+const inPane = (pane: string) => screen.getByRole('region', { name: pane })
+const viewIn = (pane: string) => EditorView.findFromDOM(inPane(pane).querySelector<HTMLElement>('.cm-editor')!)!
+/** The keyboard is in the editor of this pane, which shows this text. */
+const typingIn = (pane: string, text: string) => waitFor(() => {
+  expect(document.activeElement).toBe(inPane(pane).querySelector('.cm-content'))
+  expect(viewIn(pane).state.doc.toString()).toBe(text)
+})
+const threeNotes = () => {
+  localStorage.setItem('waymark.mode.p2', 'source')
+  seed('a', { title: 'One' }, 'text one')
+  seed('b', { title: 'Two' }, 'text two')
+  seed('c', { title: 'Three' }, 'text three')
+}
+
+test("from Vim's prompt, our keys act after it has closed", async () => {
+  await updateSettings({ editor: { vim: true } })
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await openAll('Two')
+  press('1', window, { code: 'Digit1' })
+  const prompt = () => inPane('Left pane').querySelector<HTMLInputElement>('.cm-vim-panel input')
+  const openPrompt = () => {
+    press(':', viewIn('Left pane').contentDOM, { code: 'Semicolon', shiftKey: true, ctrlKey: false })
+    expect(document.activeElement).toBe(prompt())
+  }
+  openPrompt()
+  expect(press('k', prompt()!)).toBe(false)
+  await pause()
+  expect(prompt()).toBeNull()
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+  press('k')
+
+  press('1', window, { code: 'Digit1' })
+  openPrompt()
+  press('2', prompt()!, { code: 'Digit2' })
+  await pause()
+  await typingIn('Right pane', 'text two')
+  press('w')
+  expect([tabs(), tabs('Right pane')]).toEqual([['One'], ['One']])
+})
+
+test('the keyboard goes with the tab', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two', 'Three')
+  editor().focus()
+  press('[', editor().contentDOM, { code: 'BracketLeft' })
+  await typingIn('Left pane', 'text two')
+  press(']', editor().contentDOM, { code: 'BracketRight' })
+  await typingIn('Left pane', 'text three')
+  press('w', editor().contentDOM)
+  await typingIn('Left pane', 'text two')
+
+  // The right pane's last tab: the keyboard goes to the left one, and the other way round.
+  splitKey()
+  await typingIn('Right pane', 'text two')
+  press('w', viewIn('Right pane').contentDOM)
+  expect(screen.queryByRole('region', { name: 'Right pane' })).toBeNull()
+  await typingIn('Left pane', 'text two')
+  splitKey()
+  await typingIn('Right pane', 'text two')
+  press('1', window, { code: 'Digit1' })
+  press('w')
+  await typingIn('Left pane', 'text one')
+  press('w')
+  expect(tabs()).toEqual([])
+  await typingIn('Right pane', 'text two')
+  press('w')
+  expect(screen.queryByRole('tab')).toBeNull()
+  expect(document.activeElement).toBe(document.body)
+})
+
+test('a note that loads late leaves the keyboard in the palette', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two')
+  press('[', window, { code: 'BracketLeft' })
+  press('k')
+  await pause()
+  expect(editor().state.doc.toString()).toBe('text one')
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+})
+
+test('the keyboard goes into a preview too, and a half-typed tag stays with its note', async () => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two')
+  const field = panel().getByPlaceholderText('+ tag')
+  field.focus()
+  fireEvent.input(field, { target: { value: 'mine' } })
+  press('[', field, { code: 'BracketLeft' })
+  await waitFor(() => expect(document.activeElement).toBe(document.querySelector('article')))
+  expect(document.querySelector('article')!.textContent).toContain('text one')
+  await waitFor(() => expect(vault.notes.get('b')!.meta.tags).toEqual(['mine']))
+  expect(vault.notes.get('a')!.meta.tags).toEqual([])
+})
+
+test("an unsplit from the left keeps that pane's cursor and undo", async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await openAll('Two')
+  press('1', window, { code: 'Digit1' })
+  const view = viewIn('Left pane')
+  view.dispatch({ changes: { from: 0, insert: 'more ' }, selection: { anchor: 3 }, userEvent: 'input.type' })
+  splitKey()
+  await pause()
+  expect(tabs()).toEqual(['One', 'Two'])
+  expect(tab().textContent).toBe('One×')
+  await typingIn('Left pane', 'more text one')
+  expect(viewIn('Left pane').state.selection.main.head).toBe(3)
+  press('z', viewIn('Left pane').contentDOM)
+  expect(viewIn('Left pane').state.doc.toString()).toBe('text one')
+})
+
+test("an unsplit from the right puts the keyboard in that pane's note", async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  await typingIn('Right pane', 'text one')
+  splitKey() // the same note in both
+  await typingIn('Left pane', 'text one')
+  splitKey()
+  await openAll('Two')
+  viewIn('Right pane').focus()
+  splitKey()
+  await typingIn('Left pane', 'text two')
+})
+
+test('a held key acts once, except for going through the tabs', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two', 'Three')
+  const held = (key: string, over: Partial<KeyboardEventInit> = {}) => {
+    press(key, window, over)
+    for (let i = 0; i < 3; i++) expect(press(key, window, { ...over, repeat: true })).toBe(false)
+  }
+  held('n')
+  await pause()
+  expect(calls('create_note')).toHaveLength(1)
+  held('w')
+  expect(tabs()).toEqual(['One', 'Two', 'Three'])
+  held('e')
+  expect(document.querySelector('article')).toBeTruthy()
+  held('\\', { code: 'Backslash' })
+  expect(screen.getByRole('region', { name: 'Right pane' })).toBeTruthy()
+  splitKey()
+  expect(tab().textContent).toBe('Three×')
+  held('[', { code: 'BracketLeft' }) // four steps through three tabs
+  expect(tab().textContent).toBe('Two×')
+})
+
+test('the palette has no Remind Me or Due Date for a template or a note in the Trash', async () => {
+  seed('t1', { title: 'Log', template: true })
+  seed('x', { title: 'Old', trashed: true })
+  render(() => <App />)
+  const shown = () => {
+    press('k')
+    const labels = within(openPalette()!).getAllByRole('option').map((o) => o.textContent!)
+    press('k')
+    return ['Remind Me…', 'Due Date…', 'Close tab'].filter((l) => labels.some((x) => x.startsWith(l)))
+  }
+  fireEvent.click(await library().findByRole('button', { name: /^Templates/ }))
+  fireEvent.click(await library().findByText('Log', { selector: 'button.row span' }))
+  await screen.findByRole('note')
+  await pause()
+  expect(shown()).toEqual(['Close tab'])
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old'))
+  await waitFor(() => expect(tabs()).toEqual(['Log', 'Old']))
+  await pause()
+  expect(shown()).toEqual(['Close tab'])
+  await newNote()
+  expect(shown()).toEqual(['Remind Me…', 'Due Date…', 'Close tab'])
 })
