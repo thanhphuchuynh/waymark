@@ -329,12 +329,12 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     let (gate, open) = AsyncStream.makeStream(of: Void.self)
     var shown: [String] = []
     let slow = Task { @MainActor in
-        await b.once("blank") { for await _ in gate {}; return "older" } show: { shown.append($0) }
+        await b.make("blank") { for await _ in gate {}; return "older" } show: { shown.append($0) }
     }
     await Task.yield()
-    await b.once("today") { "newer" } show: { shown.append($0) }
+    _ = await b.make("today") { "newer" } show: { shown.append($0) }
     open.finish()
-    #expect(await slow.value == "older")   // made all the same
+    #expect(await slow.value == nil)   // overtaken: nothing to show
     #expect(shown == ["newer"])
 }
 
@@ -421,4 +421,35 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     await b.createNote()
     await lib.refresh()
     #expect(noteCount(in: book, books: lib.notebooks, notes: lib.allNotes) == 2)
+}
+
+// A click on another note while the new one is still being made: the click wins, and the new
+// note's title doesn't take the keyboard whenever it is chosen later.
+@MainActor @Test func templatesANoteChosenMeanwhileStays() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let t = try await template(b, "T", "x {{cursor}}")
+    await b.createNote(); let other = try #require(b.selectedNoteId)
+    await b.select(.allNotes)
+    for op in [{ await lib.newNote(from: t, in: nil) }, { await lib.todaysNote(in: nil) }] as [@MainActor () async -> String?] {
+        await b.selectNote(t)
+        // The note is made, and its answer held back until another note has been chosen.
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        let (made, tell) = AsyncStream.makeStream(of: String.self)
+        let asked = Task { @MainActor in
+            await b.make("entry") {
+                let id = await op()
+                tell.yield(id ?? "")
+                for await _ in gate {}
+                return id
+            }
+        }
+        var answers = made.makeAsyncIterator()
+        let id = try #require(await answers.next())
+        #expect(lib.carets[id] != nil)
+        await b.selectNote(other)
+        open.finish()
+        #expect(await asked.value == nil)
+        #expect(b.selectedNoteId == other)
+        #expect(lib.carets[id] == nil && !lib.titleFocus.contains(id))
+    }
 }

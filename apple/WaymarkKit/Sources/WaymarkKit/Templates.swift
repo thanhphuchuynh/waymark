@@ -38,6 +38,12 @@ extension Library {
         }
     }
 
+    /// For a note that was made and not shown.
+    func dropCaret(_ id: String) {
+        carets[id] = nil
+        titleFocus.remove(id)
+    }
+
     /// Once, for the editor of a note just made. Nothing for one locked since.
     public func takeCaret(_ id: String) -> CaretStart? {
         let c = carets.removeValue(forKey: id)

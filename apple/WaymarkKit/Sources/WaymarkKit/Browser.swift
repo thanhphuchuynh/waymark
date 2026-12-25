@@ -78,9 +78,12 @@ public final class Browser {
     /// How often the core was searched (for tests).
     @ObservationIgnored private(set) var searches = 0
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
-    /// Notes being made: what was asked for, and when it was last asked.
-    @ObservationIgnored private var making: [String: Int] = [:]
-    @ObservationIgnored private var asks = 0
+    /// The entries of the new-note menu being made, and the one asked for last.
+    @ObservationIgnored private var making: Set<String> = []
+    @ObservationIgnored private var wanted = ""
+    /// Calls of `selectNote`, and the last one's note: counted as asked, before it waits for saves.
+    @ObservationIgnored private var picks = 0
+    @ObservationIgnored private var picked: String?
 
     /// The newest load of `links`, and it again while it hasn't started.
     @ObservationIgnored private(set) var linksTask: Task<Void, Never>?
@@ -170,6 +173,8 @@ public final class Browser {
     }
 
     public func selectNote(_ id: String?) async {
+        picks += 1
+        picked = id
         await flush()
         if id != selectedNoteId {
             (panel, links, linksStamp) = (nil, NoteLinks(), nil)
@@ -197,36 +202,22 @@ public final class Browser {
     public func createNote() async {
         let book = selectedNotebook
         let template = selection == .templates
-        await once(template ? "template" : "blank") {
-            await flush()
-            guard let m = try? await library.run({ s in
+        _ = await make(template ? "template" : "blank") {
+            await self.flush()
+            guard let m = try? await self.library.run({ s in
                 let m = try s.createNote(notebookId: book)
                 return template ? try s.setTemplate(id: m.id, on: true) : m
             }) else { return nil }
-            library.markStarted()
-            await library.refresh()
+            self.library.markStarted()
+            await self.library.refresh()
             return m.id
         } show: { id in
-            let ids = book.map { descendantIds(of: $0, in: library.notebooks) } ?? []
-            if let m = library.allNotes.first(where: { $0.meta.id == id })?.meta, !matches(m, selection, descendants: ids) {
-                selection = .allNotes
+            let ids = book.map { descendantIds(of: $0, in: self.library.notebooks) } ?? []
+            if let m = self.library.allNotes.first(where: { $0.meta.id == id })?.meta, !matches(m, self.selection, descendants: ids) {
+                self.selection = .allNotes
             }
-            await selectNote(id)
+            await self.selectNote(id)
         }
-    }
-
-    /// Makes a note and shows it. A second press of the same while it is being made adds none,
-    /// and with several under way only the one asked for last is shown.
-    @discardableResult
-    func once(_ what: String, make: @MainActor () async -> String?, show: @MainActor (String) async -> Void) async -> String? {
-        asks += 1
-        let again = making[what] != nil
-        making[what] = asks
-        if again { return nil }
-        defer { making[what] = nil }
-        guard let id = await make() else { return nil }
-        if making[what] == asks { await show(id) }
-        return id
     }
 
     // MARK: Templates
@@ -245,21 +236,40 @@ public final class Browser {
 
     private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
 
-    /// The new note's id; nil: it failed (and that is reported), or it is being made already.
+    /// The new note's id, once it shows. Nil: it failed (and that is reported), was asked for
+    /// already, or something else was asked for or chosen meanwhile.
     @discardableResult
     public func newNote(from templateId: String) async -> String? {
         let book = selectedNotebook
-        return await once("from " + templateId) {
-            await library.drain()   // the words just typed in the template are in the new note
-            return await library.newNote(from: templateId, in: book)
-        } show: { await show($0) }
+        return await make(templateId) {
+            await self.library.drain()   // the words just typed in the template are in the new note
+            return await self.library.newNote(from: templateId, in: book)
+        }
     }
 
-    /// Today's note's id; nil: as for `newNote(from:)`.
+    /// Today's note's id, as `newNote(from:)`.
     @discardableResult
     public func openTodaysNote() async -> String? {
         let book = selectedNotebook
-        return await once("today") { await library.todaysNote(in: book) } show: { await show($0) }
+        return await make("today") { await self.library.todaysNote(in: book) }
+    }
+
+    /// Two quick taps on an entry make one note, and the last entry tapped is the one shown,
+    /// unless another note was chosen meanwhile.
+    func make(_ key: String, _ op: () async -> String?, show: ((String) async -> Void)? = nil) async -> String? {
+        wanted = key
+        guard making.insert(key).inserted else { return nil }
+        defer { making.remove(key) }
+        let before = picks
+        guard let id = await op() else { return nil }
+        // Picking the new note itself (a window with nothing selected does) is no other choice.
+        guard wanted == key, picks == before || picked == id else {
+            // Or its title would take the keyboard whenever it is chosen later.
+            if picked != id { library.dropCaret(id) }
+            return nil
+        }
+        if let show { await show(id) } else { await self.show(id) }
+        return id
     }
 
     /// Makes the selected note a template, or stops using it as one.

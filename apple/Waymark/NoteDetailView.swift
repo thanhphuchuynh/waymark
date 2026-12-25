@@ -238,11 +238,14 @@ struct NoteToolbar: ToolbarContent {
                 Button(note.pinned ? "Unpin" : "Pin") { Task { await browser.setPinned(!note.pinned) } }
                 MoveMenu(browser: browser)
                 Button("Version History…") { browser.showHistory() }
+                // As the list has it: `note` is out of date once another window trashed or locked it.
+                let now = browser.library.allNotes.first { $0.meta.id == note.id }?.meta ?? note
                 if isTemplate {
                     Button("Stop Using as Template") { Task { await browser.setTemplate(false) } }
+                        .disabled(now.trashed)
                 } else {
                     Button("Make Template") { Task { await browser.setTemplate(true) } }
-                        .disabled(note.locked || note.trashed)
+                        .disabled(now.locked || now.trashed)
                 }
                 Divider()
                 if note.trashed { Button("Restore") { Task { await browser.restore() } } }
