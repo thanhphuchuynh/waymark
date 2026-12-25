@@ -525,8 +525,9 @@ fn a_failed_list_stops_the_round_and_prunes_nothing() {
     let (n, before) = (files(&devices), mtimes(&blobs));
     assert_eq!((n as u64, before.len()), (SNAPSHOT_EVERY + 6, 1));
     let own = format!("devices/{}", device_id(t._d[0].path()));
-    // The image listing (upload and download), then prune's two listings.
-    for (dir, skip) in [("blobs", 0), ("snapshots", 0), (&own, 0)] {
+    // The image listing (upload and download), then prune's two listings (the first listing of
+    // the snapshots is the receive loop's).
+    for (dir, skip) in [("blobs", 0), ("snapshots", 1), (&own, 0)] {
         *store.fail_list.lock().unwrap() = Some((dir.to_string(), skip));
         assert!(t.a.sync(&store, &t.key, "A").is_err(), "{dir} {skip}");
         assert_eq!(files(&devices), n, "{dir} {skip}");
@@ -634,6 +635,21 @@ fn move_sync_twice_copies_nothing_new() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     t.a.move_sync(&t.folder, &to, &t.key).unwrap();
     assert_eq!(mtimes(), before);
+}
+
+/// A's file went to another folder, so it is missing in this one and nothing follows it here.
+#[test]
+fn a_snapshot_newer_than_the_last_file_read_is_read() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    let elsewhere = tempfile::tempdir().unwrap();
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&FolderStore::new(elsewhere.path()), &t.key, "A")
+        .unwrap();
+    t.a.write_snapshot_now(&t.folder, &t.key).unwrap();
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
 }
 
 #[test]

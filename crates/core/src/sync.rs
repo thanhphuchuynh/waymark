@@ -474,6 +474,7 @@ impl Vault {
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
         let mut snapshots_read = false;
+        let snapshots = store.list("snapshots")?;
         for dev in store.devices()?.into_iter().filter(|d| *d != me) {
             let mut next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
             loop {
@@ -481,13 +482,20 @@ impl Vault {
                 let sealed = match store.read(&rel) {
                     Ok(sealed) => sealed,
                     Err(StoreError::NotFound) => {
-                        // Usually just "nothing new". It means "pruned" only for a device we've never read
-                        // or when later files exist: then catch up from snapshots, once per round.
+                        // Usually just "nothing new". It means "pruned", or sent to another folder,
+                        // only for a device we've never read or when a later file or snapshot of
+                        // it exists: then catch up from snapshots, once per round.
                         let pruned = !state.read_upto.contains_key(&dev)
                             || store.list(&format!("devices/{dev}"))?.iter().any(|n| {
                                 n.trim_end_matches(".bin")
                                     .parse::<u64>()
                                     .is_ok_and(|q| q > next)
+                            })
+                            || snapshots.iter().any(|n| {
+                                n.trim_end_matches(".bin")
+                                    .strip_prefix(&format!("{dev}-"))
+                                    .and_then(|q| q.parse::<u64>().ok())
+                                    .is_some_and(|q| q >= next)
                             });
                         if pruned && !snapshots_read {
                             snapshots_read = true;

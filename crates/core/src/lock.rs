@@ -221,8 +221,9 @@ impl Vault {
         Ok(resealed)
     }
 
-    /// Other devices get newly sealed copies from a snapshot.
-    fn want_snapshot(&self) -> Result<()> {
+    /// The next round that works writes a snapshot: other devices get newly sealed copies from
+    /// it, and a new sync folder every note. A vault that never synced sends it all anyway.
+    pub fn want_snapshot(&self) -> Result<()> {
         if let Some(mut state) = self.store.read_sync_state()? {
             state.snapshot_due = true;
             self.store.write_sync_state(&state)?;

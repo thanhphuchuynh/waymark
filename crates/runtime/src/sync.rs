@@ -493,8 +493,7 @@ impl Runtime {
         }
         let (vf, key, recovery) = VaultFile::create(passphrase, KdfParams::default());
         write_vault_json(folder, &vf)?;
-        self.sync.activate_folder(folder, key)?;
-        self.sync_now()?;
+        self.start_in_folder(folder, key)?;
         Ok(recovery)
     }
 
@@ -507,7 +506,15 @@ impl Runtime {
             .unlock(secret)
             .or_else(|_| vf.unlock_recovery(secret))
             .map_err(|_| "wrong passphrase or recovery key".to_string())?;
+        self.start_in_folder(folder, key)
+    }
+
+    /// Syncs through `folder` from now on. What went to an earlier folder isn't sent again, so
+    /// this one gets a snapshot, for new devices and for those behind: with the first round that
+    /// works, should this one fail.
+    fn start_in_folder(&self, folder: &str, key: Key) -> Res<()> {
         self.sync.activate_folder(folder, key)?;
+        self.lock_vault().want_snapshot().map_err(err)?;
         self.sync_now().map(|_| ())
     }
 
