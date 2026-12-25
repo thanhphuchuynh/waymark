@@ -140,7 +140,8 @@ public func noteBlocks(_ text: String) -> [NoteBlock] {
                 if !tex.isEmpty {
                     out.append(NoteBlock(range: NSRange(location: l.location, length: NSMaxRange(end) - l.location), kind: .math(tex: tex)))
                 }
-                inside = .none; blankSeen = false
+                if f.indent < 2 { inside = .none }   // an indented one stays in its list, as a fence does
+                blankSeen = false
                 continue
             }
         }

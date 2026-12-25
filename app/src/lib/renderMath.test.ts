@@ -120,6 +120,27 @@ describe("renderMath", () => {
     expect(html(defined)).toContain("katex");
   });
 
+  it("refuses what nests too deep", () => {
+    const nested = (open: string, close: string, levels: number) => open.repeat(levels) + "x" + close.repeat(levels);
+    for (const [open, close] of [
+      ["\\left(", "\\right)"],
+      ["\\frac{1}{", "}"],
+      ["\\sqrt{", "}"],
+      ["{", "}"],
+      ["x^{", "}"],
+      ["\\text{", "}"],
+      ["\\begin{matrix}", "\\end{matrix}"],
+      // These hold the rest of the formula.
+      ["\\color{red}", ""],
+      ["\\displaystyle ", ""],
+    ]) {
+      expect(error(nested(open, close, 101)), open).toBe(TOO_LARGE);
+      expect(html(nested(open, close, 25)), open).toContain("katex");
+    }
+    // Too deep to read at all.
+    expect(error(nested("{", "}", 9000))).toBe(TOO_LARGE);
+  });
+
   // patches/katex@0.19.1.patch: KaTeX makes two objects for each column asked for.
   it("takes at most 50 columns", () => {
     const asks = (n: number) => `\\begin{alignedat}{${n}}a&b\\end{alignedat}`;

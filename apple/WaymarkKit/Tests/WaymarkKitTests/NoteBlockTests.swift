@@ -78,3 +78,14 @@ private func found(_ name: String, _ text: String) -> Case {
     #expect(blocks.count == 100)
     #expect(took < 1)   // the target is 50 ms; the limit is this high so a busy Mac doesn't fail it
 }
+
+@Test func anIndentedFormulaBlockStaysInItsList() {
+    let inList = noteBlocks("- item\n\n  $$\n  x\n  $$\n\n  |a|b|\n  |-|-|")
+    #expect(inList.map(\.kind) == [.math(tex: "x")])
+    #expect(noteBlocks("- item\n\n$$\nx\n$$\n\n  |a|b|\n  |-|-|").count == 2)
+}
+
+@Test func onlyARealFenceHidesTheBlocksBelow() {
+    #expect(noteBlocks("```npm i``` installs it\n\n|a|\n|-|").count == 1)
+    #expect(noteBlocks("```\n```js\n|a|\n|-|\n```").isEmpty)
+}
