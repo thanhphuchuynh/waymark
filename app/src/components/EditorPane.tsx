@@ -80,8 +80,8 @@ export default function EditorPane(props: {
   /** Shows the banner and the placeholder chips. */
   template: boolean
   onNewFromThis?: () => void
-  /** For a note just made: where its cursor goes, and whether the title is typed first. */
-  takeStart?: (id: string) => { cursor: number | null; title: boolean } | undefined
+  /** For a note just made: where its cursor goes, and whether the title is typed first. Without a cursor it only takes the keyboard. */
+  takeStart?: (id: string) => { cursor?: number | null; title: boolean } | undefined
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
@@ -203,6 +203,7 @@ export default function EditorPane(props: {
     attachVim()
     const start = props.takeStart?.(id)
     if (!start || !view) return
+    if (start.cursor === undefined) return document.activeElement === document.body ? (mode() === 'source' ? view : article)?.focus() : undefined
     if (mode() !== 'source') pickMode('source')
     view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
     if (start.title) titleInput.focus()

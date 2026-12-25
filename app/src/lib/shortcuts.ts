@@ -70,6 +70,8 @@ const fits = (keys: string, e: KeyboardEvent) => {
 
 /** What a key press asks for. `vim`: Vim uses this key too. */
 export function matchShortcut(e: KeyboardEvent): { id: ShortcutId; vim: boolean } | undefined {
+  // An input method has used this key. Not `isComposing`: in the middle of a word it leaves some to us.
+  if (e.keyCode === 229) return
   // Exactly one of Ctrl and ⌘. AltGr types letters and signs, and some systems report it as Ctrl+Alt.
   if (e.ctrlKey === e.metaKey || e.getModifierState('AltGraph')) return
   for (const { id, keys, vim } of SHORTCUTS) {

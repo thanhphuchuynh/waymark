@@ -46,6 +46,12 @@ test('other keyboards work', () => {
   expect(idOf({ key: '\\', code: 'Minus', ctrlKey: true, shiftKey: true })).toBe('split')
 })
 
+test('a key that an input method has used is not ours', () => {
+  expect(idOf({ key: 'Process', code: 'KeyK', keyCode: 229, ctrlKey: true })).toBeUndefined()
+  // One it left alone is, also in the middle of a word.
+  expect(idOf({ key: 'k', code: 'KeyK', keyCode: 75, ctrlKey: true, isComposing: true })).toBe('palette')
+})
+
 test('no key is used twice', () => {
   const all = SHORTCUTS.flatMap((s) => s.keys)
   expect(all.filter((k, i) => all.indexOf(k) !== i)).toEqual([])
