@@ -51,8 +51,9 @@ private func replacement(_ a: ArraySlice<UInt16>, _ b: ArraySlice<UInt16>, _ p: 
 }
 
 /// The changed lines, compared one with one. `nil` when their number changed, or there is too much to compare.
-// ponytail: a real line diff if merges of long pastes turn out badly. Lines that have nothing in common
-// are the slow case (400 of 400 characters: seconds); budget the work or diff off the main actor then.
+// ponytail: the work is counted, not timed, so a busy Mac decides as a quiet one does. 450,000 units is
+// under 100 ms in the debug build: 5 for each character of a changed line, and the square of what `diff`
+// has to search. Past it the whole change is one edit; a real line diff, off the main actor, would lift that.
 private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [TextEdit]? {
     let first = a[..<p].lastIndex(of: 10).map { $0 + 1 } ?? 0
     let last = a[(a.count - s)...].firstIndex(of: 10) ?? a.count
@@ -61,12 +62,18 @@ private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [Tex
     guard old.count == new.count, old.count > 1 else { return nil }
     let changed = zip(old, new).filter { $0 != $1 }
     guard changed.count <= 400, changed.allSatisfy({ $0.count <= 2000 && $1.count <= 2000 }) else { return nil }
-    return changed.flatMap { characterEdits($0, $1) }
+    var work = 0, edits: [TextEdit] = []
+    for (x, y) in changed {
+        work += 5 * (x.count + y.count)
+        guard work <= 450_000, let line = characterEdits(x, y, &work) else { return nil }
+        edits += line
+    }
+    return edits
 }
 
 /// One line's edits. The characters that aren't padding are matched first, so that moving a cell's
 /// padding to its other side never takes the text out and puts it in again; then what is between them.
-private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>) -> [TextEdit] {
+private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>, _ work: inout Int) -> [TextEdit]? {
     // Code units, not Characters: two spellings of "é" are equal as Characters.
     func characters(_ line: ArraySlice<UInt16>) -> [[UInt16]] {
         String(decoding: line, as: UTF16.self).map { Array($0.utf16) }
@@ -74,18 +81,17 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
     let a = characters(old), b = characters(new)
     func isText(_ c: [UInt16]) -> Bool { c != [32] && c != [9] }
     let ia = a.indices.filter { isText(a[$0]) }, ib = b.indices.filter { isText(b[$0]) }
-    var removed = Set<Int>(), inserted = Set<Int>()
-    for change in ib.map({ b[$0] }).difference(from: ia.map({ a[$0] })) {
-        switch change {
-        case .remove(let i, _, _): removed.insert(ia[i])
-        case .insert(let i, _, _): inserted.insert(ib[i])
-        }
-    }
-    let kept = zip(ia.filter { !removed.contains($0) }, ib.filter { !inserted.contains($0) })
+    guard let pairs = matches(ia.map { a[$0] }, ib.map { b[$0] }, &work) else { return nil }
+    let kept = pairs.map { (ia[$0.0], ib[$0.1]) }
 
     var edits: [TextEdit] = []
     var i = 0, j = 0, at = old.startIndex   // `at`: the offset of a[i] in the old text
-    for (x, y) in Array(kept) + [(a.count, b.count)] {
+    for (x, y) in kept + [(a.count, b.count)] {
+        if i == x, j == y {   // nothing between them, as almost everywhere
+            if x < a.count { at += a[x].count }
+            (i, j) = (x + 1, y + 1)
+            continue
+        }
         let gap = Array(a[i..<x].joined()), into = Array(b[j..<y].joined())
         // Between two kept characters, leave what both sides start and end with.
         var head = 0, tail = 0
@@ -99,4 +105,33 @@ private func characterEdits(_ old: ArraySlice<UInt16>, _ new: ArraySlice<UInt16>
         (i, j) = (x + 1, y + 1)
     }
     return edits
+}
+
+/// The positions in `a` and `b` of the characters that stay, in order. `nil` over the limit of work.
+private func matches(_ a: [[UInt16]], _ b: [[UInt16]], _ work: inout Int) -> [(Int, Int)]? {
+    var p = 0, s = 0
+    while p < min(a.count, b.count), a[p] == b[p] { p += 1 }
+    while s < min(a.count, b.count) - p, a[a.count - 1 - s] == b[b.count - 1 - s] { s += 1 }
+    let x = a[p..<a.count - s], y = b[p..<b.count - s]
+    var middle: [(Int, Int)] = []
+    // Only added or only removed, as when a table is lined up or gets a column: no search needed.
+    var short = x.count <= y.count ? x.startIndex : y.startIndex
+    let (less, more) = x.count <= y.count ? (x, y) : (y, x)
+    for i in more.indices where short < less.endIndex && less[short] == more[i] {
+        middle.append(x.count <= y.count ? (short, i) : (i, short))
+        short += 1
+    }
+    if short < less.endIndex {
+        work += more.count * more.count   // the longer one: `difference` costs its square even beside a short one
+        guard work <= 450_000 else { return nil }
+        var removed = Set<Int>(), inserted = Set<Int>()
+        for change in y.difference(from: x) {
+            switch change {
+            case .remove(let i, _, _): removed.insert(p + i)
+            case .insert(let i, _, _): inserted.insert(p + i)
+            }
+        }
+        middle = Array(zip(x.indices.filter { !removed.contains($0) }, y.indices.filter { !inserted.contains($0) }))
+    }
+    return (0..<p).map { ($0, $0) } + middle + (0..<s).map { (a.count - s + $0, b.count - s + $0) }
 }

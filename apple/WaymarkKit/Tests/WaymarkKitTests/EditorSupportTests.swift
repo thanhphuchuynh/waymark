@@ -135,3 +135,33 @@ private struct SeededPairs: RandomNumberGenerator {
         #expect(touched(edits, of: text).joined().allSatisfy { $0 == " " || $0 == "-" }, "\(edits)")
     }
 }
+
+@Test func linesWithNothingInCommonAreOneEdit() {
+    // Comparing them would take seconds, on the main actor.
+    var random = SeededPairs(state: 9)
+    for (lines, width) in [(400, 400), (20, 2000)] {
+        func text() -> String {
+            (0..<lines).map { _ in String((0..<width).map { _ in "abcdefghij".randomElement(using: &random)! }) }.joined(separator: "\n")
+        }
+        #expect(smallEdits(from: text(), to: text()).count == 1, "\(lines) x \(width)")
+    }
+}
+
+@Test func wideTablesStaySmallEdits() throws {
+    let cell = String(repeating: "word ", count: 12)
+    let rows = (0..<200).map { "r\($0) \(cell)| \($0 % 7 == 0 ? cell : "x") | \(cell)z" }
+    // Without the outer pipes lining up writes them, which changes more than the padding.
+    for body in [rows, rows.map { "| \($0) |" }] {
+        let text = (["a | b | c", "--|---|--"] + body).joined(separator: "\n")
+        let new = apply(text, try #require(lineUp(text, tableAt: 0, keeping: NSRange(location: 0, length: 0))))
+        let edits = smallEdits(from: text, to: new)
+        #expect(edits.count > 200)
+        #expect(Array(applied(edits, to: text).utf16) == Array(new.utf16))
+        #expect(touched(edits, of: text).joined().allSatisfy { " -|".contains($0) })
+        // A column in the middle of every row.
+        let wider = new.split(separator: "\n").map { $0.replacingOccurrences(of: "z", with: "z | new") }.joined(separator: "\n")
+        let added = smallEdits(from: new, to: wider)
+        #expect(added.count == 200)
+        #expect(Array(applied(added, to: new).utf16) == Array(wider.utf16))
+    }
+}
