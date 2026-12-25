@@ -510,6 +510,12 @@ impl Vault {
         doc.doc().commit();
         let snapshot = doc.snapshot();
         let body = doc.body();
+        // Before the record goes: harmless if it then stays, and never missed if it goes. Sent
+        // again in full, so a device without the key can rebuild it; and its row is written
+        // again at the next open, should this be cut short.
+        self.forget_exported(id, false)?;
+        self.index.mark_unsent(id)?;
+        self.index.mark_dirty(id)?;
         // Plain files, then record, then the sealed files go: a crash in between leaves the note
         // locked (the next open deletes the plain files), or plain with a stray sealed file.
         self.mark_plain_media(id, self.locked_key(id)?, &body)?;
@@ -540,11 +546,9 @@ impl Vault {
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
         }
-        // Sent again in full, so a device without the key can rebuild it.
-        self.forget_exported(id, false)?;
-        self.index.mark_unsent(id)?;
         let doc = &self.notes[id];
         index_note(&self.index, doc)?;
+        self.index.clear_dirty(id)?;
         let meta = doc.meta();
         let _ = self.drop_marked_media(); // the note is plain: this only clears its mark
         Ok(meta)

@@ -922,6 +922,30 @@ fn change_state(t: &Two, i: usize, f: impl FnOnce(&mut serde_json::Value)) {
     std::fs::write(&path, state.to_string()).unwrap();
 }
 
+#[test]
+fn a_note_deleted_for_good_is_no_longer_on_the_list() {
+    let mut t = two();
+    both(&mut t);
+    let id = imported(&mut t.a, "Lisbon");
+    t.a.trash_note(&id).unwrap();
+    t.a.empty_trash().unwrap();
+    assert!(unsent(&t, 0).is_empty());
+}
+
+#[test]
+fn a_received_locked_note_is_neither_marked_nor_sent_back() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.sync(&t.folder, &t.key, "A").unwrap();
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().received, 1);
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
+    assert!(unsent(&t, 1).is_empty());
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+}
+
 /// Everything device `i` has is recorded as sent, though its last changes never went out: what
 /// builds before this record had a version could do.
 fn recorded_but_not_sent(t: &mut Two, i: usize) {

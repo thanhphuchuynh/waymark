@@ -414,8 +414,9 @@ impl Vault {
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
         let typed = self.dirty.remove(id);
         let locked = self.workspace.is_locked(id);
-        // Before the file, so a crash in between can't lose it. `updated_at` doesn't tell sync
-        // what to send: an import keeps a note's own date, and a clock can be set back.
+        // Before the file, so the app dying in between can't lose it. (A power cut can: the index
+        // isn't synced to disk at every write.) `updated_at` doesn't tell sync what to send: an
+        // import keeps a note's own date, and a clock can be set back.
         // A locked note is also saved for a new key or another device's text, with nothing to
         // send: what changes one here without `touch` marks it itself.
         if typed || !locked {
@@ -1090,6 +1091,7 @@ impl Vault {
         self.store.remove_pending(id)?;
         self.held_sealed.remove(id);
         self.index.remove(id)?;
+        self.index.sent(id)?; // not in `Index::remove`: locking uses that, and still has to send
         self.notes.remove(id);
         self.dirty.remove(id);
         Ok(())
