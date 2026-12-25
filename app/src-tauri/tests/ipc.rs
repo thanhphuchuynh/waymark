@@ -865,7 +865,8 @@ fn a_settings_file_that_cannot_be_read_is_left_alone() {
     assert_eq!(got["settings"], defaults());
     let notice = got["notice"].as_str().unwrap_or_default();
     let why = notice
-        .strip_prefix("Waymark couldn't read settings.json, so it uses the default settings: ");
+        .strip_prefix("Waymark couldn't read settings.json, so it uses the default settings: ")
+        .and_then(|w| w.strip_suffix('.')); // another notice may follow it
     assert!(why.is_some_and(|w| !w.is_empty()), "{got}");
     let patch = json!({ "patch": { "editor": { "vim": true } } });
     assert!(try_invoke(&w, "settings_set", patch).is_err());

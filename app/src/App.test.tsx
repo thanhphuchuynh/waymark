@@ -2158,7 +2158,11 @@ test("a picture in the preview has the web view's menu, a link and a locked note
   expect(fireEvent.contextMenu(alone)).toBe(true)
   // Open Link would replace the app.
   expect(fireEvent.contextMenu(linked)).toBe(false)
-  expect(fireEvent.contextMenu(within(article()).getByText('site'))).toBe(false)
+  const link = within(article()).getByText('site')
+  expect(fireEvent.contextMenu(link)).toBe(false)
+  getSelection()!.selectAllChildren(link)
+  expect(fireEvent.contextMenu(link)).toBe(false)
+  getSelection()!.removeAllRanges()
   await openAll('Two')
   await waitFor(() => expect(article().querySelectorAll('img')).toHaveLength(1))
   expect(fireEvent.contextMenu(article().querySelector('img')!)).toBe(false)
@@ -2287,17 +2291,42 @@ test.each<[string, () => unknown]>([
 
   await open()
   const dialog = await screen.findByRole('dialog', { name })
+  const had = document.activeElement as HTMLElement
+  const field = dialog.appendChild(document.createElement('input'))
   for (const type of ['historyUndo', 'historyRedo']) {
+    // The dialog's own fields keep theirs.
+    field.focus()
+    expect(history(type, field)).toBe(true)
+    for (const target of [editor().contentDOM, title()]) expect(history(type, target)).toBe(false)
+    // After a click beside its fields nobody has the keyboard.
+    field.blur()
+    nobody()
     for (const target of [editor().contentDOM, title()]) expect(history(type, target)).toBe(false)
     expect(text()).toBe('text typed')
-    // The dialog's own fields keep theirs.
-    const field = dialog.appendChild(document.createElement('input'))
-    expect(history(type, field)).toBe(true)
   }
+  had.focus()
   esc()
   expect(dialogs()).toEqual([])
   history('historyRedo', editor().contentDOM)
   expect(text()).toBe('text typed more')
+})
+
+test('undo in the title or the tag field does not go on in the text', async () => {
+  seed('a', { title: 'One' }, 'text')
+  render(() => <App />)
+  await openAll('One')
+  const text = () => editor().state.doc.toString()
+  editor().dispatch({ changes: { from: 4, insert: ' typed' }, userEvent: 'input.type' })
+  for (const field of [title(), panel().getByPlaceholderText('+ tag')]) {
+    field.focus()
+    expect(history('historyUndo', field)).toBe(true)
+    expect(history('historyUndo', editor().contentDOM)).toBe(false)
+    expect(text()).toBe('text typed')
+  }
+  // With the keyboard on nobody it is still the text's.
+  ;(document.activeElement as HTMLElement).blur()
+  history('historyUndo', editor().contentDOM)
+  expect(text()).toBe('text')
 })
 
 test("undo in a locked note's password field leaves the note beside it alone", async () => {
@@ -2581,4 +2610,30 @@ test('a picture that can no longer be put into its note is reported', async () =
   vault.away.push('a')
   answer.go()
   expect((await screen.findByRole('alert')).textContent).toContain("The picture wasn't added: the note is locked")
+})
+
+test.each(['source', 'preview'])('Ctrl+1 and Ctrl+2 load a note again that failed to load, in the %s', async (mode) => {
+  localStorage.setItem('waymark.mode.p1', mode)
+  localStorage.setItem('waymark.mode.p2', mode)
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  const failing = vi.spyOn(api, 'note').mockRejectedValueOnce('disk')
+  await openAll('One')
+  await screen.findByText('disk')
+  const has = (pane: string) => waitFor(() => {
+    expect(viewIn(pane).state.doc.toString()).toBe('text one')
+    expect(document.activeElement).toBe(inPane(pane).querySelector(mode === 'source' ? '.cm-content' : 'article'))
+  })
+  pressKeys('Mod-1')
+  await has('Left pane')
+  failing.mockRejectedValueOnce('disk again')
+  splitKey()
+  await screen.findByText('disk again')
+  pressKeys('Mod-2')
+  await has('Right pane')
+  // Loaded, it isn't asked for again.
+  const asked = failing.mock.calls.length
+  pressKeys('Mod-2')
+  await pause()
+  expect(failing.mock.calls.length).toBe(asked)
 })

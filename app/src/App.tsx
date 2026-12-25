@@ -481,13 +481,11 @@ export default function App() {
   }
   // After Vim. A key it left alone must not reach the web view: Ctrl+P would print.
   const onKeyLate = (e: KeyboardEvent) => { if (matchShortcut(e)) e.preventDefault() }
-  // The web view keeps one undo list for the whole page: with nothing left to undo in a dialog, it goes on in the note behind it.
-  // A locked note's password is typed beside another note.
+  // The web view keeps one undo list for the whole page: with nothing left to undo in a field, it goes on in another, also in the note behind a dialog.
   const onUndo = (e: InputEvent) => {
-    if (!e.inputType.startsWith('history')) return
-    const target = e.target as Element
-    const locked = document.activeElement?.closest('.locked-note')
-    if (((dialogOpen() || palette()) && !target.closest('[role="dialog"]')) || (locked && !locked.contains(target))) e.preventDefault()
+    const at = document.activeElement
+    const elsewhere = at === document.body ? dialogOpen() || palette() : !at?.contains(e.target as Element)
+    if (elsewhere && e.inputType.startsWith('history')) e.preventDefault()
   }
   // The web view opens a dropped file or link in place of the app. What takes a drop has had it by now; a field takes a link as text, but not a file.
   const onDrop = (e: DragEvent) => {
@@ -501,7 +499,7 @@ export default function App() {
     const picked = getSelection()
     // Its own text, not what lies somewhere inside it: the backdrop is around everything.
     const onPicked = !!picked?.toString() && [...target.childNodes].some((n) => n instanceof Text && picked.getRangeAt(0).intersectsNode(n))
-    if (!onPicked && (!target.matches(':read-write, .preview img') || target.closest('a'))) e.preventDefault()
+    if (target.closest('a') || (!onPicked && !target.matches(':read-write, .preview img'))) e.preventDefault()
   }
   onMount(() => {
     api.recoveryKeyShown(false).catch(() => {}) // a reload took it off the screen
