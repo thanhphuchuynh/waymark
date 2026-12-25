@@ -433,7 +433,7 @@ fn a_new_index_version_scrubs_what_the_old_one_held() {
 }
 
 fn assert_gone(index: &Path, word: &str) {
-    for ext in ["", "-wal"] {
+    for ext in ["", "-wal", "-shm"] {
         if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
             assert!(!has(&bytes, word.as_bytes()), "index{ext}");
         }
@@ -484,6 +484,50 @@ fn locking_after_an_update_from_v0_1_0_leaves_no_text() {
         .query_row("SELECT id FROM unsent WHERE id = 'kept'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kept, "kept");
+}
+
+/// v0.1.0's `waymark-mcp` can edit while the app is closed, and doesn't zero what it deletes.
+#[test]
+fn text_an_older_build_removed_leaves_the_index_at_the_next_open() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("a plain body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // Goes up whenever the whole file is written anew.
+    let rewrites = || -> i64 {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = rewrites();
+    let v = reopen(dir.path(), v);
+    assert_eq!(rewrites(), before, "the usual open doesn't pay for it");
+    drop(v);
+    // It wrote a word into the note and took it out again.
+    let long = "zanzibar ".repeat(5_000);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA secure_delete=OFF;
+             UPDATE notes SET fts = NULL, template = NULL;
+             DELETE FROM notes_fts;
+             INSERT INTO notes_fts(id, body) VALUES ('{id}', '{long}');
+             DELETE FROM notes_fts;
+             INSERT INTO notes_fts(id, body) VALUES ('{id}', 'a plain body');"
+        ))
+        .unwrap();
+    assert!(has(&std::fs::read(&path).unwrap(), b"zanzibar"));
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_gone(&path, "zanzibar");
+    let after = rewrites();
+    v.unlock(PW).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_gone(&path, "zanzibar");
+    let _v = reopen(dir.path(), v);
+    assert_eq!(rewrites(), after, "once is enough");
 }
 
 #[test]

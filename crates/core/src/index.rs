@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS links_target ON links(target);
 CREATE TRIGGER IF NOT EXISTS links_gone AFTER DELETE ON notes BEGIN DELETE FROM links WHERE src = old.id; END;
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY); -- 2: with a VACUUM
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, image_text, transcript, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
@@ -287,6 +287,16 @@ impl Index {
     pub fn scrub(&self) -> Result<()> {
         self.conn
             .execute_batch("INSERT INTO notes_fts(notes_fts) VALUES('optimize');")?;
+        let vacuum: bool =
+            self.conn
+                .query_row("SELECT count(*) FROM scrub_due WHERE x = 2", [], |r| {
+                    r.get(0)
+                })?;
+        // If it fails (a full disk), the rest is still worth doing.
+        let vacuumed = match vacuum {
+            true => self.conn.execute_batch("VACUUM"),
+            false => Ok(()),
+        };
         let busy: i64 = self
             .conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
@@ -295,6 +305,7 @@ impl Index {
                 "the index is in use; it is cleaned later".into(),
             ));
         }
+        vacuumed?;
         self.conn.execute("DELETE FROM scrub_due", [])?;
         Ok(())
     }
@@ -303,6 +314,16 @@ impl Index {
     pub fn mark_scrub(&self) -> Result<()> {
         self.conn
             .execute("INSERT OR IGNORE INTO scrub_due(x) VALUES (1)", [])?;
+        Ok(())
+    }
+
+    /// The same for rows an older build wrote: it didn't zero what it deleted, which only a
+    /// VACUUM clears. Before those rows are read again, as nothing tells of them after that.
+    pub(crate) fn mark_older_rows(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO scrub_due(x) SELECT 2 FROM notes WHERE template IS NULL LIMIT 1",
+            [],
+        )?;
         Ok(())
     }
 

@@ -275,6 +275,9 @@ impl Vault {
     /// Repairs what a crash between a file write and its index update can leave behind.
     fn reconcile_index(&mut self, ids: &[String]) -> Result<()> {
         let (indexed, dirty) = self.index.ids()?;
+        if !dirty.is_empty() {
+            self.index.mark_older_rows()?;
+        }
         let locked = self.workspace.locked_ids();
         let on_disk: std::collections::HashSet<&String> = ids.iter().chain(&locked).collect();
         for id in indexed.iter().filter(|id| !on_disk.contains(id)) {
