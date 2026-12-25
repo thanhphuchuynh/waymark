@@ -133,8 +133,9 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         #expect(made == nil)
     }
 
-    /// The editor holds the note a moment longer than the first drop, and may still ask.
-    @Test func aPictureAskedForAsTheNoteLocksIsDropped() async throws {
+    /// The editor holds the note a moment longer than the first drop, and may still ask. With
+    /// typing that can't be saved the note even stays open.
+    @Test(arguments: [false, true]) func aPictureAskedForAsTheNoteLocksIsDropped(unsaved: Bool) async throws {
         let lib = await lockLibrary()
         let (b, id) = try await lockedNote(lib, body: "$x^2$")
         await b.selectNote(id)
@@ -147,11 +148,12 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         lib.onRefresh = {
             guard let asking = caller, lib.lockedAway.contains(id) else { return }
             (caller, stillOpen) = (nil, b.openNote != nil)
+            if unsaved { b.type(text: "$x^2$, typed late", in: id) }
             lib.renderer.ask(key, asking)
         }
         await lib.lockNow()
         #expect(await editor.value == nil)
-        #expect(stillOpen && b.openNote == nil)
+        #expect(stillOpen && (b.openNote != nil) == unsaved)
         #expect(lib.renderer.cached(key) == nil && lib.renderer.drawn == 0)
     }
 

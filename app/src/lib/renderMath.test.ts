@@ -130,15 +130,49 @@ describe("renderMath", () => {
       ["x^{", "}"],
       ["\\text{", "}"],
       ["\\begin{matrix}", "\\end{matrix}"],
-      // These hold the rest of the formula.
-      ["\\color{red}", ""],
-      ["\\displaystyle ", ""],
     ]) {
       expect(error(nested(open, close, 101)), open).toBe(TOO_LARGE);
       expect(html(nested(open, close, 25)), open).toContain("katex");
     }
     // Too deep to read at all.
     expect(error(nested("{", "}", 9000))).toBe(TOO_LARGE);
+  });
+
+  it("refuses many brackets that stretch, however deep", () => {
+    const deep = "\\left(".repeat(99) + "x" + "\\right)".repeat(99);
+    expect(error(deep.repeat(15))).toBe(TOO_LARGE);
+    const macro = `\\def\\a{${"\\left(".repeat(5)}x${"\\right)".repeat(5)}}${"\\a".repeat(990)}`;
+    expect(macro.length).toBeLessThan(3000);
+    expect(error(macro)).toBe(TOO_LARGE);
+    expect(error(`\\left(${"\\middle|".repeat(500)}\\right)`)).toBe(TOO_LARGE);
+    expect(html(deep.repeat(5))).toContain("katex");
+    expect(html("\\left(x\\right)".repeat(400))).toContain("katex");
+  });
+
+  // The last one is moved too, but no class in the html says so.
+  it.each(["\\binom12", "\\int", "\\mathop{x}"])("refuses many symbols moved up or down: %s", (symbol) => {
+    const nested = `{${symbol}`.repeat(95) + "}".repeat(95);
+    const macro = `\\def\\a{${nested}}${"\\a".repeat(17)}`;
+    expect(macro.length).toBeLessThan(3000);
+    expect(error(macro)).toBe(TOO_LARGE);
+    expect(error(nested.repeat(14))).toBe(TOO_LARGE);
+    expect(html(nested.repeat(5))).toContain("katex");
+  });
+
+  it("draws a page of rows with brackets, sums and integrals", () => {
+    const row = "a&=\\left(\\frac12\\right)\\left(x\\right)\\left[y\\right]\\left|z\\right|+\\sum_i^n\\binom nk+\\int_0^1f\\\\";
+    expect(html(`\\begin{aligned}${row.repeat(80)}\\end{aligned}`, true)).toContain("katex");
+  });
+
+  it("a colour, size or font for the rest of a row is no nesting", () => {
+    for (const row of [
+      "\\color{red}a+\\color{blue}b+",
+      "\\displaystyle a+\\textstyle b+",
+      "\\Large a+\\small b+",
+    ]) {
+      expect(html(row.repeat(60) + "x"), row).toContain("katex");
+    }
+    expect(html("\\rm a+\\it b+".repeat(45) + "x")).toContain("katex");
   });
 
   // patches/katex@0.19.1.patch: KaTeX makes two objects for each column asked for.
