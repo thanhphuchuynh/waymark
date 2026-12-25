@@ -62,6 +62,19 @@ impl Vault {
         Ok((meta.template && !meta.trashed).then_some(meta))
     }
 
+    /// Where a daily or template note goes when no notebook was chosen: Inbox if the template
+    /// is here and isn't private, else its own notebook or the "Personal" one. One that isn't
+    /// here (purged, not received yet) counts as private.
+    fn template_home(&mut self, template: Option<&NoteMeta>) -> Result<Option<String>> {
+        if template.is_some_and(|m| !self.is_private(m)) {
+            return Ok(None);
+        }
+        match template.and_then(|m| m.notebook_id.as_deref()) {
+            Some(own) if self.workspace.exists(own) => Ok(Some(own.to_string())),
+            _ => self.personal_home().map(Some),
+        }
+    }
+
     /// With no `title`, the template's own; with no notebook, Inbox, but a Personal
     /// template's note stays Personal.
     #[allow(clippy::wrong_self_convention)] // "from a template", not a conversion
@@ -76,13 +89,9 @@ impl Vault {
         let meta = self
             .live_template(template_id)?
             .ok_or_else(not_a_template)?;
-        let notebook_id = match (notebook_id, &meta.notebook_id) {
-            (Some(chosen), _) => Some(chosen.to_string()),
-            (None, Some(own)) if self.is_private(&meta) => match self.workspace.exists(own) {
-                true => Some(own.clone()),
-                false => Some(self.personal_home()?),
-            },
-            _ => None,
+        let notebook_id = match notebook_id {
+            Some(chosen) => Some(chosen.to_string()),
+            None => self.template_home(Some(&meta))?,
         };
         let title = match title {
             Some(t) if !t.is_empty() => t.to_string(),
@@ -175,9 +184,21 @@ impl Vault {
         {
             return self.new_from_template(&id, Some(date), notebook_id, date, time);
         }
+        // Blank, but kept as private as the daily template that was set.
+        let notebook_id = match (notebook_id, self.daily_template()) {
+            (Some(chosen), _) => Some(chosen.to_string()),
+            (None, None) => None,
+            (None, Some(id)) => {
+                let meta = match self.meta_of(&id) {
+                    Err(Error::NotFound(_)) => None,
+                    meta => Some(meta?),
+                };
+                self.template_home(meta.as_ref())?
+            }
+        };
         let note = NewNote {
             title: date.into(),
-            notebook_id: notebook_id.map(String::from),
+            notebook_id,
             ..Default::default()
         };
         Ok(OpenedNote {
@@ -194,7 +215,7 @@ impl Vault {
             .list_notes(&NoteFilter::default())?
             .into_iter()
             .map(|s| s.meta)
-            .filter(|m| !m.template && m.title == date)
+            .filter(|m| !m.template && m.title.trim() == date)
             // Ties go to the larger id, so every device opens the same one.
             .max_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)))
             .map(|m| m.id))

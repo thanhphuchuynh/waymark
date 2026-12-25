@@ -397,28 +397,33 @@ fn the_last_created_of_several_opens() {
 #[test]
 fn without_a_usable_template_it_is_blank() {
     let (_d, mut v) = vault();
-    let blank = |v: &mut Vault, date: &str| {
+    let blank = |v: &mut Vault, date: &str, personal: bool| {
         let new = daily(v, date);
         assert!(new.created);
         assert_eq!(new.cursor, None);
         let (meta, body) = v.note(&new.id).unwrap();
         assert_eq!((meta.title.as_str(), body.as_str()), (date, ""));
-        assert_eq!(meta.notebook_id, None);
+        let home = meta.notebook_id.map(|nb| {
+            let books = v.notebooks();
+            let b = books.into_iter().find(|b| b.id == nb).unwrap();
+            (b.name, b.personal)
+        });
+        assert_eq!(home, personal.then(|| ("Personal".into(), true)), "{date}");
     };
     assert_eq!(v.daily_template(), None);
-    blank(&mut v, "2026-12-01");
+    blank(&mut v, "2026-12-01", false);
     let id = template(&mut v, None, "Day", "text");
     v.set_daily_template(Some(&id)).unwrap();
     v.trash_note(&id).unwrap();
-    blank(&mut v, "2026-12-02");
+    blank(&mut v, "2026-12-02", false);
     assert_eq!(v.daily_template(), Some(id.clone()));
     v.restore_note(&id).unwrap();
     v.set_template(&id, false).unwrap();
-    blank(&mut v, "2026-12-03");
+    blank(&mut v, "2026-12-03", false);
     assert_eq!(v.daily_template(), Some(id.clone()));
     v.trash_note(&id).unwrap();
     v.empty_trash().unwrap();
-    blank(&mut v, "2026-12-04");
+    blank(&mut v, "2026-12-04", true);
     assert_eq!(v.daily_template(), Some(id));
 }
 
@@ -494,4 +499,88 @@ fn only_a_template_can_be_the_daily_one() {
     v.set_daily_template(None).unwrap();
     drop(v);
     assert_eq!(Vault::open(d.path()).unwrap().daily_template(), None);
+}
+
+/// A daily note was made blank in the "Personal" notebook, and doesn't leave the vault.
+fn assert_blank_in_personal(v: &mut Vault, new: &OpenedNote) {
+    let (meta, body) = v.note(&new.id).unwrap();
+    assert_eq!(body, "");
+    let books = v.notebooks();
+    let home = books
+        .iter()
+        .find(|b| Some(&b.id) == meta.notebook_id.as_ref());
+    let home = home.expect("not in Inbox");
+    assert!(home.personal);
+    let out = tempfile::tempdir().unwrap();
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 0);
+}
+
+/// A vault with a daily template in the Personal notebook "Personal".
+fn personal_journal() -> (tempfile::TempDir, Vault, String, String) {
+    let (d, mut v) = vault();
+    let home = v.create_notebook("Personal", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let id = template(&mut v, Some(&home), "Day", "text");
+    v.set_daily_template(Some(&id)).unwrap();
+    (d, v, home, id)
+}
+
+#[test]
+fn an_unusable_personal_template_keeps_the_note_personal() {
+    type Spoil = fn(&mut Vault, &str);
+    let cases: [(&str, Spoil); 3] = [
+        ("trashed", |v, id| {
+            v.trash_note(id).unwrap();
+        }),
+        ("unflagged", |v, id| {
+            v.set_template(id, false).unwrap();
+        }),
+        ("purged", |v, id| {
+            v.trash_note(id).unwrap();
+            v.empty_trash().unwrap();
+        }),
+    ];
+    for (name, spoil) in cases {
+        let (_d, mut v, home, id) = personal_journal();
+        spoil(&mut v, &id);
+        let new = daily(&mut v, DATE);
+        assert_blank_in_personal(&mut v, &new);
+        assert_eq!(v.note(&new.id).unwrap().0.notebook_id, Some(home), "{name}");
+    }
+}
+
+#[test]
+fn a_template_this_device_never_got_counts_as_personal() {
+    let (from, mut a) = vault();
+    let id = template(&mut a, None, "Day", "text");
+    a.set_daily_template(Some(&id)).unwrap();
+    // The setting without the note, as when its file hasn't arrived.
+    let d = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        from.path().join("workspace.loro"),
+        d.path().join("workspace.loro"),
+    )
+    .unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.daily_template(), Some(id));
+    let new = daily(&mut v, DATE);
+    assert_blank_in_personal(&mut v, &new);
+}
+
+#[test]
+fn an_unusable_template_leaves_a_chosen_notebook_alone() {
+    let (_d, mut v, _, id) = personal_journal();
+    let work = v.create_notebook("Work", None).unwrap();
+    v.trash_note(&id).unwrap();
+    let new = v.daily_note(DATE, TIME, Some(&work)).unwrap();
+    assert_eq!(v.note(&new.id).unwrap().0.notebook_id, Some(work));
+}
+
+#[test]
+fn a_stray_space_in_the_title_makes_no_second_note() {
+    let (_d, mut v) = vault();
+    let id = daily(&mut v, DATE).id;
+    v.set_title(&id, " 2026-12-26 ").unwrap();
+    let again = daily(&mut v, DATE);
+    assert_eq!((again.id, again.created), (id, false));
 }
