@@ -16,7 +16,8 @@ beforeAll(() => {
 })
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(() => { localStorage.clear(); vault = installFakeVault() })
-afterEach(() => { cleanup(); clearMocks() })
+// The app unlistens through promises after it is removed; the mocks must outlive them.
+afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks() })
 
 const typeName = async (name: string) => {
   const input = await screen.findByLabelText('Notebook name')
