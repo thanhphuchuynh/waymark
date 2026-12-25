@@ -160,8 +160,11 @@ export default function App() {
     updatePane(where, () => ({ id: where, tabs, active }))
   }
   const closeEverywhere = (noteId: string) => panes().forEach((p) => { if (p.tabs.includes(noteId)) closeTab(p.id, noteId) })
-  // Notes that land in Trash (directly or with their notebook) lose their tabs.
-  createEffect(on(trash, (t) => t.forEach((n) => closeEverywhere(n.meta.id)), { defer: true }))
+  // Notes that land in Trash (directly or with their notebook) lose their tabs. One opened from there stays.
+  createEffect(on(trash, (t, before) => {
+    const old = new Set(before?.map((n) => n.meta.id))
+    t.forEach((n) => { if (!old.has(n.meta.id)) closeEverywhere(n.meta.id) })
+  }, { defer: true }))
   const split = () => {
     const current = activeId()
     if (!pane('p2')) setPanes((ps) => [...ps, { id: 'p2', tabs: [] }])

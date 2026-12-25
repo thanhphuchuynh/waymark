@@ -513,3 +513,17 @@ test('the daily template is chosen in the tree and read again after a sync', asy
   await emit('waymark://synced')
   await waitFor(() => expect(picker.value).toBe(''))
 })
+
+test('one click opens a note in the Trash and it stays open, also when another is restored', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  seed('b', { title: 'Old two', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Old one')
+  fireEvent.click(library().getByLabelText('Restore Old two'))
+  await screen.findByText('1 notes')
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Old one')
+})
