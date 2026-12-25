@@ -137,3 +137,4 @@ Where these differ from the text above, these win. The plan (`../plans/2026-12-2
 - In a folder, a forgotten device's undelivered files don't stop the deletion, so a lost device can always be forgotten. Cost: those changes can be lost.
 - Title, tags, notebook and Trash changes made beside adding or removing a lock are kept; Personal wins if either side moved the note there. Cost: a move out of Personal at that moment doesn't take.
 - A rename beside a lock shows the old title until Remove Lock. Cost: it looks undone while locked.
+- A note deleted for good whose files can't be removed on one device holds up no sync round there: the round's message names it, and every round, start and Empty Trash tries again. Until then it counts as in the Trash everywhere, and takes neither edits nor Restore. Cost: the message stays until someone frees the file; a locked one is listed but can't be opened, since its key went with it.

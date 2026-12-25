@@ -100,7 +100,7 @@ These win over the text above.
 - **Mac:** Pin, Restore, Move to Trash and Make Template in a row's menu act on that row's note.
 - **Mac, title:** an undone or redone title is saved as shown.
 - **Mac, errors:** when something you asked for fails, an alert says so.
-- **Windows and Linux, new-note menu, palette and keys:** they choose no notebook, so a note from a work template, and today's note, land in Unfiled.
+- **Windows and Linux, new-note menu, palette and keys:** a note from a template, and today's note, get no notebook: they land in Unfiled, or in Personal if the template is Personal. Ctrl+N and "New note" in the palette still use the open note's notebook.
 - **Windows and Linux, dialogs:** app shortcuts do nothing while Sync, Privacy, Remind Me or Version History is open.
 - **iPhone:** templates ship without the iPhone's screens for now; it reads the vault and keeps templates out of its lists, Trash aside.
 
