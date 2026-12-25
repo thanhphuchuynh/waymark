@@ -139,7 +139,8 @@ struct Picture {
 @MainActor private func marks(_ lines: Lines) -> [(BlockMark, NSRange)] {
     var out: [(BlockMark, NSRange)] = []
     lines.paragraph.enumerateAttribute(.wmBlock, in: NSRange(location: 0, length: lines.paragraph.length)) { value, r, _ in
-        if let mark = value as? BlockMark { out.append((mark, r)) }
+        // Letters just typed in a line have no mark yet, and part it: what the line draws is still drawn once.
+        if let mark = value as? BlockMark, mark.isFormula || !out.contains(where: { $0.0 === mark }) { out.append((mark, r)) }
     }
     return out
 }
@@ -149,6 +150,13 @@ struct Picture {
 @MainActor public func blockBounds(_ f: NSTextLayoutFragment) -> CGRect? {
     guard let lines = Lines(f) else { return nil }
     return marks(lines).flatMap { [lines.frame($0, $1), lines.frameBelow($0)] }.compactMap { $0 }.reduce(nil) { $0?.union($1) ?? $1 }
+}
+
+/// The table row, diagram or formula block that a fragment draws, for a mark of the app's own behind it.
+/// Nil: its line is an ordinary one.
+@MainActor public func blockArea(_ f: NSTextLayoutFragment) -> CGRect? {
+    guard let lines = Lines(f) else { return nil }
+    return marks(lines).first { !$0.0.isFormula }.flatMap { lines.frame($0, $1) }
 }
 
 /// What a fragment draws for its line. Call it after `super.draw`, with the same point.

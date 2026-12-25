@@ -1,8 +1,8 @@
 import AppKit
 import WaymarkKit
 
-/// Draws what text attributes can't: task boxes, the agent margin dot, and vault images
-/// (in the paragraph spacing the theme reserved under the reference).
+/// Draws what text attributes can't: task boxes, the agent margin dot, tables, diagrams and
+/// formulas, and vault images (in the paragraph spacing the theme reserved under the reference).
 final class MarkdownFragment: NSTextLayoutFragment {
     private var paragraph: NSAttributedString? { (textElement as? NSTextParagraph)?.attributedString }
 
@@ -40,6 +40,8 @@ final class MarkdownFragment: NSTextLayoutFragment {
         var b = super.renderingSurfaceBounds
         if let (_, r) = imageRect { b = b.union(r) }
         if hasAgentLine { b = b.union(CGRect(x: -16, y: 0, width: lineWidth + 16, height: layoutFragmentFrame.height)) }
+        nonisolated(unsafe) let me = self   // on the main thread
+        if let r = MainActor.assumeIsolated({ blockBounds(me) }) { b = b.union(r) }
         return b
     }
 
@@ -53,15 +55,21 @@ final class MarkdownFragment: NSTextLayoutFragment {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         defer { NSGraphicsContext.restoreGraphicsState() }
+        nonisolated(unsafe) let (me, context) = (self, context)   // on the main thread
         if hasAgentLine, let first = textLineFragments.first, let last = textLineFragments.last {
             // A faint tint across the whole line, under the text, and a dot in the margin.
+            let block = MainActor.assumeIsolated { blockArea(me) }
+            let area = block ?? CGRect(x: 0, y: first.typographicBounds.minY, width: lineWidth,
+                                       height: last.typographicBounds.maxY - first.typographicBounds.minY)
             agentDotColor.withAlphaComponent(0.10).setFill()
-            CGRect(x: point.x, y: point.y + first.typographicBounds.minY, width: lineWidth,
-                   height: last.typographicBounds.maxY - first.typographicBounds.minY).fill()
+            area.offsetBy(dx: point.x, dy: point.y).fill()
             agentDotColor.setFill()
-            NSBezierPath(ovalIn: CGRect(x: point.x - 14, y: point.y + baseline(first) - 7, width: 6, height: 6)).fill()
+            // Beside the first line of what a block shows: its own text is hidden, or not where the block is.
+            let y = block.map { $0.minY + min($0.height, 31) / 2 - 3 } ?? baseline(first) - 7
+            NSBezierPath(ovalIn: CGRect(x: point.x - 14, y: point.y + y, width: 6, height: 6)).fill()
         }
         super.draw(at: point, in: context)
+        MainActor.assumeIsolated { drawBlock(me, at: point, in: context) }
         p.enumerateAttribute(.wmCheckbox, in: NSRange(location: 0, length: p.length)) { v, r, _ in
             guard v != nil, let line = textLineFragments.first(where: { NSLocationInRange(r.location, $0.characterRange) }) else { return }
             let x0 = line.locationForCharacter(at: r.location).x, x1 = line.locationForCharacter(at: NSMaxRange(r)).x

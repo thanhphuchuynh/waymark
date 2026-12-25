@@ -261,6 +261,29 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(rows[rows.startIndex + 1].layoutFragmentFrame.height < 0.05)   // the delimiter row
     }
 
+    /// What an agent's tint covers.
+    @Test func theAreaOfALineIsItsRowItsBoxOrItsPicture() async throws {
+        let e = Editor("so $x$\n| a | b |\n|---|---|\n| c | d |\n\n\(diagram)\n") { _ in picture(300, 200) }
+        #expect(await soon { e.isClosed(e.find("```")) && e.isClosed(e.find("$x$")) })
+        let row = try #require(blockArea(e.fragment(at: e.find("| c")))), frame = e.fragment(at: e.find("| c")).layoutFragmentFrame
+        #expect(abs(row.width - 590) < 0.5 && row.minY == 0 && abs(row.height - frame.height) < 0.5)
+        #expect(try #require(blockArea(e.fragment(at: e.find("```")))).height > 200)
+        // The delimiter row draws nothing, and a line with a formula in it is an ordinary one.
+        #expect(blockArea(e.fragment(at: e.find("|---"))) == nil && blockArea(e.fragment(at: 0)) == nil)
+        e.select(e.end("| c"))
+        let line = try #require(blockArea(e.fragment(at: e.find("| c"))))
+        #expect(line.width == 590 && line == marks(e.fragment(at: e.find("| c")))[0].frame)
+    }
+
+    /// What an input method composes has no mark until it is styled: the row around it is still one.
+    @Test func aRowBeingComposedInDrawsItsBoxOnce() {
+        let e = Editor("| a | b |\n|---|---|\n| c | d |", caret: NSRange(location: 3, length: 0))
+        for word in ["| a", "| c"] {
+            e.storage.replaceCharacters(in: NSRange(location: e.end(word), length: 0), with: NSAttributedString(string: "đỏ", attributes: [.font: Editor.mono]))
+            #expect(marks(e.fragment(at: e.find(word))).count == 1)
+        }
+    }
+
     /// Where the letter after the formula starts, against where the one before it ends.
     @Test func aClosedFormulaLeavesRoomForItsPicture() async {
         func x(_ e: Editor, _ offset: Int) -> CGFloat { e.fragments[0].textLineFragments[0].locationForCharacter(at: offset).x }

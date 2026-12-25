@@ -11,6 +11,12 @@ final class MarkdownTextView: NSTextView {
 
     /// Positions the recording cards.
     var onLayout: (() -> Void)?
+    /// Before the text is laid out, so that it never shows with an old width or appearance.
+    var onLook: (() -> Void)?
+    /// The text got the focus, or a click ended: the selection counts, also if it is the same. Shows at once.
+    var onSelect: (() -> Void)?
+    /// Where a click on a closed table, diagram or formula puts the caret. Nil: there is none at the point.
+    var closedCaret: ((NSPoint) -> Int?)?
 
     /// Shown under the text, but no part of it: Select All, Find and copy don't see it.
     /// As tall as its `intrinsicContentSize`.
@@ -34,7 +40,11 @@ final class MarkdownTextView: NSTextView {
         }
         if let footer, let container = textContainer, let layout = textLayoutManager {
             let height = footer.intrinsicContentSize.height, pad = container.lineFragmentPadding
-            let top = textContainerOrigin.y + layout.usageBoundsForTextContainer.maxY + room + footerGap
+            // Under where the last line is. The usage bounds can stay too tall after lines further up closed.
+            let last = layout.textContentManager?.location(layout.documentRange.endLocation, offsetBy: -1)
+            if let last { layout.ensureLayout(for: NSTextRange(location: last)) }
+            let bottom = last.flatMap(layout.textLayoutFragment(for:))?.layoutFragmentFrame.maxY ?? layout.usageBoundsForTextContainer.maxY
+            let top = textContainerOrigin.y + bottom + room + footerGap
             let frame = NSRect(x: textContainerOrigin.x + pad, y: top, width: max(40, container.size.width - 2 * pad), height: height)
             if footer.frame != frame { footer.frame = frame }
             // A section that shrinks leaves its room while it is on screen: less room would scroll
@@ -72,14 +82,105 @@ final class MarkdownTextView: NSTextView {
     /// opened has no width yet.
     private func fitSides() {
         let side = lineWidth.map { max(28, (bounds.width - $0) / 2) } ?? 28
-        if textContainerInset.width != side { textContainerInset.width = side }
+        if textContainerInset.width != side {
+            holdPlace()
+            textContainerInset.width = side
+        }
     }
 
     override func layout() {
         fitSides()
+        onLook?()
         super.layout()
         fitBottom()
         onLayout?()
+        restorePlace()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+    }
+
+    // MARK: Keeping the place
+
+    /// A line that stays where it is in the window while lines above it get another height.
+    private var place: (line: Int, y: CGFloat)?
+
+    /// Call it before lines change their height: the next layout scrolls so that one line keeps its
+    /// place. That is the line at `offset`, else the caret's while the text has the focus, else the first in sight.
+    func holdPlace(at offset: Int? = nil) {
+        guard place == nil, window != nil else { return }
+        needsLayout = true
+        let seen = visibleRect, focused = window?.firstResponder === self
+        for at in [offset, focused ? selectedRange().location : nil, focused ? NSMaxRange(selectedRange()) : nil].compactMap({ $0 }) {
+            guard let y = top(of: at), seen.minY <= y, y < seen.maxY else { continue }
+            place = (at, y - seen.minY)
+            return
+        }
+        if let first = paragraph(at: seen.minY), let y = top(of: first) { place = (first, y - seen.minY) }
+    }
+
+    /// The start of the paragraph at a height of the view.
+    private func paragraph(at y: CGFloat) -> Int? {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+              let f = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(0, y - textContainerOrigin.y))) else { return nil }
+        return content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
+    }
+
+    private func restorePlace() {
+        guard let (line, y) = place else { return }
+        place = nil
+        // Scrolling lays other lines out, which can move this one again.
+        for _ in 0..<3 {
+            guard let now = top(of: line), abs(now - y - visibleRect.minY) >= 0.5 else { return }
+            if now - y + visibleRect.height > frame.height { sizeToFit() }   // it hasn't grown yet
+            scroll(NSPoint(x: visibleRect.minX, y: now - y))
+            textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+    }
+
+    /// The top of the line at `offset`, in the view.
+    private func top(of offset: Int) -> CGFloat? {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+              let at = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
+        layout.ensureLayout(for: NSTextRange(location: at))
+        // The empty last line is in the paragraph before it.
+        guard let f = layout.textLayoutFragment(for: at) ?? content.location(at, offsetBy: -1).flatMap(layout.textLayoutFragment(for:)) else { return nil }
+        let i = offset - content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
+        let line = f.textLineFragments.last { $0.characterRange.location <= i }
+        return f.layoutFragmentFrame.minY + (line?.typographicBounds.minY ?? 0) + textContainerOrigin.y
+    }
+
+    // MARK: The selection
+
+    /// The mouse button is down: lines keep their height under the pointer until it is up.
+    private(set) var isSelecting = false
+
+    override func mouseDown(with event: NSEvent) {
+        let plain = event.clickCount == 1 && event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command])
+        let point = convert(event.locationInWindow, from: nil)
+        isSelecting = true
+        super.mouseDown(with: event)   // until the button is up
+        isSelecting = false
+        if plain, selectedRange().length == 0, let caret = closedCaret?(point) {
+            setSelectedRange(NSRange(location: caret, length: 0))
+            holdPlace(at: paragraph(at: point.y))   // what was clicked stays under the pointer
+        }
+        onSelect?()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        // Next turn: a click that gives the focus goes on to `mouseDown`, and moves the caret first.
+        DispatchQueue.main.async { [weak self] in self?.onSelect?() }
+        return true
+    }
+
+    /// Styling waits for an input method, and layout catches up with it.
+    override func unmarkText() {
+        super.unmarkText()
+        needsLayout = true
     }
 
     /// With the footer's room below the text, a new line at the window's bottom edge would send a
@@ -110,6 +211,7 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func setFrameSize(_ size: NSSize) {
+        if size.width != frame.width { holdPlace() }
         super.setFrameSize(size)
         needsLayout = true
     }
