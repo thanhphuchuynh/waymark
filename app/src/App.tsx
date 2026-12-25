@@ -20,6 +20,7 @@ import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
 import { clearDrawings } from './lib/diagrams'
 import type { TableAction } from './lib/tables'
+import type { VimCommand } from './lib/vimCommands'
 
 const TABLE_COMMANDS: [string, TableAction][] = [
   ['Insert Table', 'insertTable'], ['Add Table Row Above', 'rowAbove'], ['Add Table Row Below', 'rowBelow'],
@@ -148,6 +149,8 @@ export default function App() {
   const changedAt = (id: string) => Math.max(metas()[id]?.updatedAt ?? 0, summaryOf(id)?.meta.updatedAt ?? 0)
 
   const updatePane = (id: PaneId, f: (p: Pane) => Pane) => setPanes((ps) => ps.map((p) => (p.id === id ? f(p) : p)))
+  // The title `:e` found no note for, until the next note opens.
+  const [missing, setMissing] = createSignal('')
   // Goes up when the person opens a note or a list: an answer still on its way then stays shut.
   let ticket = 0
   const goTo = (m: SideMode) => { ticket++; setMode(m) }
@@ -161,6 +164,7 @@ export default function App() {
   }
   const open = (noteId: string, where: PaneId = focused()) => {
     ticket++
+    setMissing('')
     if (start?.id !== noteId) start = undefined
     updatePane(where, (p) => ({ ...p, tabs: p.tabs.includes(noteId) ? p.tabs : [...p.tabs, noteId], active: noteId }))
     setFocused(where)
@@ -297,6 +301,38 @@ export default function App() {
     const hits = await api.search(`title:"${title.replace(/"/g, '')}"`).catch(() => [])
     const exact = hits.find((h) => h.meta.title.toLowerCase() === title.toLowerCase()) ?? hits[0]
     if (exact) open(exact.meta.id)
+  }
+
+  // As the core compares titles (links.rs).
+  const titleKey = (t: string) => t.trim().normalize('NFC').toLowerCase()
+  /** `:e` opens only the note with that very title: what is typed next goes into it. Of two, the pinned one, else the last changed. */
+  const editTitle = (title: string, where: PaneId) => {
+    const [hit] = notes().filter((n) => titleKey(n.meta.title) === titleKey(title))
+      .sort((a, b) => Number(b.meta.pinned) - Number(a.meta.pinned) || b.meta.updatedAt - a.meta.updatedAt)
+    if (!hit) return setMissing(title)
+    setMissing('')
+    enter(hit.meta.id, where)
+  }
+
+  /** A command of Vim's `:` line. It is about the pane it was typed in, also when another has the app's focus. */
+  const runVim = async (where: PaneId, noteId: string, command: VimCommand, arg?: string) => {
+    if (command === 'save') return saves.flushAll()
+    if (command === 'open') return arg ? editTitle(arg, where) : undefined
+    if (command === 'saveClose') {
+      const had = document.activeElement
+      let lost = false
+      const off = saves.onFailed((id) => { lost ||= id === noteId })
+      await saves.flush(noteId)
+      off()
+      // The failure is on screen already, and the tab stays.
+      if (lost) return
+      // Gone on to a dialog or the other pane: the tab closes, and the keyboard stays there.
+      if (document.activeElement !== had) return closeTab(where, noteId)
+    }
+    if (pane(where)?.active !== noteId || (command === 'split' && pane('p2'))) return
+    setFocused(where)
+    if (command === 'split') split()
+    else closeActive()
   }
 
   const actions: Record<ShortcutId, () => unknown> = {
@@ -451,6 +487,7 @@ export default function App() {
                 <Show when={!away().has(noteId)} fallback={<LockedNote onUnlocked={refreshLock} />}>
                 <EditorPane noteId={noteId} paneId={p().id} path={pathOf(noteId)} focused={focused() === p().id}
                   onFocus={() => setFocused(p().id)} onSaved={onSaved} onWikilink={openWikilink}
+                  onVim={(command, arg) => runVim(p().id, noteId, command, arg)}
                   onBody={(t) => setBodies((b) => ({ ...b, [noteId]: t }))}
                   onCursor={(c) => { if (focused() === p().id) setCursor(c) }}
                   onVimMode={(m) => { if (focused() === p().id) setVimMode(m) }}
@@ -475,6 +512,7 @@ export default function App() {
           <span aria-hidden="true" style={{ width: '6px', height: '6px', 'border-radius': '50%', background: syncLabel().color }} />{syncLabel().text}
         </button>
         <span>{listed().notes.length} notes</span>
+        <span role="status" title={missing() ? `No note called “${missing()}”` : undefined} style={{ 'min-width': 0, overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>{missing() && `No note called “${missing()}”`}</span>
         <div style={{ flex: 1 }} />
         <Show when={activeId()}>
           <span>{words()} words</span>

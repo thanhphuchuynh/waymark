@@ -13,6 +13,7 @@ import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
 import { settings } from '../lib/settings'
 import { Mirrored, runTable, tableEditing, type TableAction } from '../lib/tables'
+import { VIM_EVENT, type VimCommand } from '../lib/vimCommands'
 import { placeholderChips } from '../lib/templates'
 import { GOTO_EVENT } from './InfoPanel'
 import Preview from './Preview'
@@ -76,6 +77,8 @@ export default function EditorPane(props: {
   onVimMode: (mode: string | null) => void
   onWikilink: (title: string) => void
   onSplit?: () => void
+  /** A command of Vim's `:` line, typed in this pane's editor. */
+  onVim: (command: VimCommand, arg?: string) => void
   onError?: (e: unknown) => void
   /** Shows the banner and the placeholder chips. */
   template: boolean
@@ -246,6 +249,11 @@ export default function EditorPane(props: {
 
   onMount(() => {
     view = new EditorView({ parent: host, state: makeState('') })
+    host.addEventListener(VIM_EVENT, (e) => {
+      const { command, arg } = (e as CustomEvent).detail
+      // Vim goes on using the editor after the command returns, and `:q` destroys it.
+      queueMicrotask(() => props.onVim(command, arg))
+    })
     window.addEventListener(MIRROR_EVENT, onMirror)
     window.addEventListener(RELOAD_EVENT, onReload)
     window.addEventListener('waymark:title', onTitleMirror)
