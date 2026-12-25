@@ -2502,3 +2502,83 @@ test("the status bar's Vim button leaves the keyboard in the text", async () => 
   await screen.findByText(/^Vim · NORMAL/)
   expect(document.activeElement).toBe(editor().contentDOM)
 })
+
+const PICTURE = `![](wm-img://${'a'.repeat(64)})\n`
+const image = () => Object.assign(new File(['x'], 'x.png', { type: 'image/png' }), { arrayBuffer: async () => new ArrayBuffer(1) })
+const pasteImage = () => fireEvent(editor().contentDOM, Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { files: [image()], types: ['Files'], getData: () => '' } }))
+const typeIn = (text: string) => editor().dispatch(editor().state.replaceSelection(text))
+
+test('typing on while a picture is stored: it goes where it was put, and the caret stays with the typing', async () => {
+  seed('a', { title: 'One' }, 'first\nlast')
+  render(() => <App />)
+  await openAll('One')
+  const text = () => editor().state.doc.toString()
+  const answer = slow('addImage')
+  // Pasted over nothing and with nothing typed, the caret is after it.
+  editor().dispatch({ selection: { anchor: 6 } })
+  pasteImage()
+  await answer.asked()
+  typeIn('abc')
+  // A change before it moves it along, and not into a word.
+  editor().dispatch({ changes: { from: 0, insert: 'the ' } })
+  answer.go()
+  await waitFor(() => expect(text()).toBe(`the first\n${PICTURE}abclast`))
+  typeIn('def')
+  expect(text()).toBe(`the first\n${PICTURE}abcdeflast`)
+
+  editor().dispatch({ selection: { anchor: 0, head: 3 } })
+  pasteImage()
+  await answer.asked()
+  answer.go()
+  await waitFor(() => expect(text()).toBe(`the${PICTURE} first\n${PICTURE}abcdeflast`))
+  typeIn('X') // the words that were selected stay
+  expect(text()).toBe(`the${PICTURE}X first\n${PICTURE}abcdeflast`)
+
+  // Dropped, it goes to the place under the mouse, and the caret with it.
+  editor().dispatch({ changes: { from: 0, to: text().length, insert: 'end' }, selection: { anchor: 0 } })
+  vi.spyOn(editor(), 'posAtCoords').mockReturnValue(3)
+  dropFile(editor().contentDOM, image())
+  await answer.asked()
+  answer.go()
+  await waitFor(() => expect(text()).toBe(`end${PICTURE}`))
+  expect(editor().state.selection.main.head).toBe(text().length)
+})
+
+test('a picture still being stored when its note is left goes to the end of that note', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow('addImage')
+  editor().dispatch({ selection: { anchor: 0 } })
+  pasteImage()
+  await answer.asked()
+  typeIn('typed ')
+  await openAll('Two')
+  answer.go()
+  await waitFor(() => expect(vault.notes.get('a')!.body).toBe(`typed text one\n${PICTURE}`))
+  expect(vault.notes.get('b')!.body).toBe('text two')
+  expect(editor().state.doc.toString()).toBe('text two')
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  // Back in it before the answer: it shows there too, beside what is being typed.
+  pasteImage()
+  await answer.asked()
+  await openAll('One', 'Two')
+  typeIn('more ')
+  answer.go()
+  await waitFor(() => expect(editor().state.doc.toString()).toBe(`more text two\n${PICTURE}`))
+  await waitFor(() => expect(vault.notes.get('b')!.body).toBe(`more text two\n${PICTURE}`))
+})
+
+test('a picture that can no longer be put into its note is reported', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow('addImage')
+  pasteImage()
+  await answer.asked()
+  await openAll('Two')
+  vault.away.push('a')
+  answer.go()
+  expect((await screen.findByRole('alert')).textContent).toContain("The picture wasn't added: the note is locked")
+})
