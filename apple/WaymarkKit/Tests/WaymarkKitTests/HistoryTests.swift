@@ -83,6 +83,27 @@ private func version(_ token: String, at: Int64?, device: String? = nil, agent: 
     #expect(h.text == "old\nmore")
 }
 
+/// Each load restarts the lock's idle time, so other notes' changes must not cause one.
+@MainActor @Test func historyIsAskedOnlyWhenItsNoteChanged() async throws {
+    let (lib, b, id, _) = try await historySetup()
+    let h = try await history(b)
+    let a = Browser(library: lib)
+    await a.createNote(); let other = try #require(a.selectedNoteId)
+    func asks(_ event: () async -> Void) async throws -> Int {
+        try await Task.sleep(for: .milliseconds(150))
+        let asked = h.loads
+        await event()
+        try await Task.sleep(for: .milliseconds(150))
+        return h.loads - asked
+    }
+    #expect(try await asks { await a.edit(text: "elsewhere"); await lib.refresh() } == 0)
+    #expect(try await asks { lib.listener.noteChanged(id: other, source: .agent) } == 0)
+    #expect(try await asks { await a.selectNote(id); await a.edit(text: "old\nmore"); await lib.refresh() } == 1)
+    #expect(try await asks { lib.listener.noteChanged(id: id, source: .sync) } == 1)
+    #expect(try await asks { lib.listener.notesChanged() } == 1)
+    #expect(h.text == "old\nmore")
+}
+
 @Test func historyChosenVersionThatGrewIsFollowed() {
     let new = [version("c", at: 300), version("b2", at: 250), version("a", at: 100), version("z", at: nil)]
     #expect(stillChosen(version("a", at: 100), in: new)?.version == "a")
@@ -152,7 +173,11 @@ private func version(_ token: String, at: Int64?, device: String? = nil, agent: 
     let (_, b, _, _) = try await historySetup()
     let h = try await history(b)
     await b.createNote()
-    #expect(b.history == nil && h.versions.isEmpty)
+    // The sheet still shows it while it closes; only late answers are ignored.
+    #expect(b.history == nil && h.versions.count == 1 && h.text == "old")
+    let asked = h.loads
+    await h.load()
+    #expect(h.loads == asked)
     b.showHistory()
     b.closeHistory()
     #expect(b.history == nil)

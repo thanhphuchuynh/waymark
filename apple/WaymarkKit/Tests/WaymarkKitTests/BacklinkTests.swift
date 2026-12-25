@@ -77,7 +77,7 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
     let (_, b, _, _) = try await linkSetup("[[Beta]]")
     let asked = b.linkLoads
     let first = b.reloadLinks()
-    await Task.yield()
+    while b.linkLoads == asked { try await Task.sleep(for: .milliseconds(1)) }   // under way
     for _ in 0..<5 { b.reloadLinks() }
     await first.value
     await linksSettled(b)
@@ -122,6 +122,56 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
     await linksSettled(b)
     await b.reloadLinks().value
     #expect(b.links.isEmpty)
+}
+
+@MainActor @Test func backlinksAreAskedOnceWhenGoingThroughAList() async throws {
+    let (_, b, other, beta) = try await linkSetup("[[Beta]]")
+    var ids = [other]
+    for _ in 0..<4 { await b.createNote(); ids.append(try #require(b.selectedNoteId)) }
+    await linksSettled(b)
+    let asked = b.linkLoads
+    for id in ids.dropFirst() + [beta] {
+        await b.selectNote(id)
+        try await Task.sleep(for: .milliseconds(30))   // an arrow key held down
+    }
+    await linksSettled(b)
+    #expect(b.linkLoads == asked + 1 && b.links.linked.map(\.id) == [other])
+}
+
+@MainActor @Test func backlinksLinkPressedTwiceLinksOnce() async throws {
+    let (lib, b, other, _) = try await linkSetup("Beta first, then Beta second")
+    async let one: Void = b.link(mentionIn: other)
+    async let two: Void = b.link(mentionIn: other)
+    _ = await (one, two)
+    await b.link(mentionIn: other)
+    #expect(try await body(lib, other) == "[[Beta]] first, then Beta second")
+    #expect(b.links.mentions.isEmpty && b.links.linked.map(\.id) == [other])
+}
+
+@MainActor @Test func backlinksStayWhenTheCoreFailsAndAreAskedAgain() async throws {
+    let (lib, b, other, beta) = try await linkSetup("[[Beta]]")
+    // Gone from the core, but the window's lists don't know yet: the question fails.
+    try await lib.run { _ = try $0.trashNote(id: beta); _ = try $0.emptyTrash() }
+    await b.reloadLinks().value
+    #expect(b.links.linked.map(\.id) == [other])
+    let asked = b.linkLoads
+    b.libraryRefreshed(justLocked: [])   // the same lists: only the failure asks again
+    await linksSettled(b)
+    #expect(b.linkLoads == asked + 1)
+}
+
+@MainActor @Test func backlinksAreAskedAgainAfterAChangeThatKeepsTheEditTime() async throws {
+    let (lib, b, other, beta) = try await linkSetup("[[Beta]]")
+    func asks(_ event: () -> Void) async throws -> Int {
+        let asked = b.linkLoads
+        event()
+        try await Task.sleep(for: .milliseconds(100))
+        await linksSettled(b)
+        return b.linkLoads - asked
+    }
+    #expect(try await asks { lib.listener.noteChanged(id: other, source: .sync) } == 1)
+    #expect(try await asks { lib.listener.notesChanged() } == 1)
+    #expect(try await asks { lib.listener.noteChanged(id: beta, source: .agent) } == 0)
 }
 
 @Test func backlinksTitlesCount() {

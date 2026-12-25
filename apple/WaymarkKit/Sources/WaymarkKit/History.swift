@@ -17,10 +17,12 @@ public final class HistoryModel {
     public private(set) var lines: [DiffLine] = []
     public private(set) var error: String?
     public var highlight = true
+    /// How often the core was asked for the list (for tests).
+    @ObservationIgnored private(set) var loads = 0
 
     @ObservationIgnored private let library: Library
     @ObservationIgnored private let flush: @MainActor () async -> Void
-    /// Closed, or the note locked: what was loaded is gone and late answers are ignored.
+    /// Closed, or the note locked: late answers are ignored.
     @ObservationIgnored private var dropped = false
     /// Loads of the list run one after another.
     @ObservationIgnored private var last: Task<Void, Never>?
@@ -56,8 +58,12 @@ public final class HistoryModel {
         await show()
     }
 
+    /// Late answers are ignored from now on.
+    func stop() { dropped = true }
+
+    /// `stop`, and what was loaded goes.
     func drop() {
-        dropped = true
+        stop()
         (versions, chosen, text, lines, hasOlder, error) = ([], nil, "", [], false, nil)
     }
 
@@ -76,6 +82,7 @@ public final class HistoryModel {
         guard !dropped else { return }
         await flush()
         let id = noteId, want = versions.count + more, held = chosen
+        loads += 1
         do {
             let (list, older) = try await library.run { s in
                 var list = try s.history(id: id, before: nil)
