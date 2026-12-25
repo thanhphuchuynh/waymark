@@ -242,11 +242,20 @@ public final class Browser {
 
     private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
 
+    /// As the core counts it: one that isn't here may be Personal. No notebook isn't.
+    func isPersonal(_ notebook: String?) -> Bool {
+        notebook.map { findNotebook($0, in: library.notebooks)?.personal ?? true } ?? false
+    }
+
     /// The new note's id, once it shows. Nil: it failed (and that is reported), was asked for
     /// already, or something else was asked for or chosen meanwhile.
     @discardableResult
-    public func newNote(from templateId: String) async -> String? {
-        let book = selectedNotebook
+    public func newNote(from templateId: String, fromBanner: Bool = false) async -> String? {
+        // The banner's button is on a note's page, not on a list: a Personal note doesn't leave
+        // Personal for whichever list is open. The core finds it the template's notebook.
+        let home = library.allNotes.first { $0.meta.id == templateId }?.meta.notebookId
+        let stays = fromBanner && isPersonal(home) && !isPersonal(selectedNotebook)
+        let book = stays ? nil : selectedNotebook
         return await make(templateId) {
             await self.library.drain()   // the words just typed in the template are in the new note
             return await self.library.newNote(from: templateId, in: book)

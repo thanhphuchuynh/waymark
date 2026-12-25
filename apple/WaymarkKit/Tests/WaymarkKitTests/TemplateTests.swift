@@ -606,3 +606,44 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
     await b.select(.inbox); b.searchAll = false; await b.setQuery("zz")
     #expect(b.noMatchTitle(in: "Inbox") == "No notes in Inbox match “zz”")
 }
+
+/// Work and the Personal Diary, each with a template; returns their ids.
+@MainActor private func workAndDiary(_ lib: Library, _ b: Browser) async throws -> (work: String, diary: String, mine: String, ours: String) {
+    await lib.createNotebook(name: "Work", parent: nil)
+    await lib.createNotebook(name: "Diary", parent: nil, personal: true)
+    let work = try #require(lib.notebooks.first { $0.name == "Work" }).id
+    let diary = try #require(lib.notebooks.first { $0.name == "Diary" }).id
+    await b.select(.notebook(diary))
+    let mine = try await template(b, "Mine")
+    await b.select(.notebook(work))
+    let ours = try await template(b, "Ours")
+    return (work, diary, mine, ours)
+}
+
+// The banner is on a note's page, where the list under it can't be seen.
+@MainActor @Test func templatesTheBannerKeepsAPersonalNoteOutOfAWorkList() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let v = try await workAndDiary(lib, b)
+    func book(_ template: String, in list: SidebarItem, banner: Bool) async throws -> String? {
+        await b.select(list)
+        let id = try #require(await b.newNote(from: template, fromBanner: banner))
+        #expect(b.selectedNoteId == id)
+        return try meta(lib, id).notebookId
+    }
+    #expect(try await book(v.mine, in: .notebook(v.work), banner: true) == v.diary)
+    // A Personal list open is a choice, and so is any list in the menu.
+    await lib.createNotebook(name: "Home", parent: nil, personal: true)
+    let home = try #require(lib.notebooks.first { $0.name == "Home" }).id
+    #expect(try await book(v.mine, in: .notebook(home), banner: true) == home)
+    #expect(try await book(v.mine, in: .notebook(v.work), banner: false) == v.work)
+    #expect(try await book(v.ours, in: .notebook(v.work), banner: true) == v.work)
+    #expect(try await book(v.mine, in: .templates, banner: true) == v.diary)
+    // A notebook inside a Personal one is Personal too.
+    await lib.createNotebook(name: "Dreams", parent: v.diary)
+    let dreams = try #require(lib.notebooks.first { $0.name == "Diary" }?.children.first).id
+    await b.select(.notebook(dreams))
+    let inner = try await template(b, "Inner")
+    #expect(try await book(inner, in: .notebook(v.work), banner: true) == dreams)
+    // One not received yet may be Personal.
+    #expect(b.isPersonal("0@9") && b.isPersonal(dreams) && !b.isPersonal(v.work) && !b.isPersonal(nil))
+}

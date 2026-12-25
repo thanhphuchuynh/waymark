@@ -95,6 +95,7 @@ These win over the text above.
 - **New notes:** the "Personal" notebook may be made before the note is saved, so a failed save can leave it empty.
 - **New notes:** if the text read from a template's images can't be saved with the note, the note stays and the text is read again.
 - **Today's Note:** with a daily template set and no notebook chosen, a blank note goes to Inbox only when that template is here and isn't Personal; a template deleted for good sends it to Personal.
+- **Mac, banner:** New Note from This keeps a note from a Personal template in the template's notebook, unless the selected notebook is Personal too. In the menus and with ⌥⌘1–9 a selected notebook wins.
 - **Mac, search:** a standing search runs again when you choose another list.
 - **Mac:** Pin, Restore, Move to Trash and Make Template in a row's menu act on that row's note.
 - **Mac, title:** an undone or redone title is saved as shown.

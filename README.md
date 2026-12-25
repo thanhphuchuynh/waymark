@@ -184,7 +184,7 @@ A **template** is an ordinary note that new notes can start from. You can make a
 - **Mac:** the arrow on the New Note button, **File › New Note from Template**, or ⌥⌘1 to ⌥⌘9 for the first nine templates in title order. The note goes into the notebook that's selected, otherwise into Inbox.
 - **Windows and Linux:** the ▾ beside **New note**, or "New Note from Template" in the Ctrl+K palette. The note goes to Unfiled.
 
-A note from a Personal template stays in Personal when no notebook is selected. **On the Mac, a selected notebook wins:** use a Personal template while a work notebook is selected and the new note, with the template's text, is a work note that agents can read and export writes.
+A note from a Personal template stays in Personal when no notebook is selected. On the Mac, **New Note from This** in the banner keeps it in Personal also when a work notebook is selected. **In the Mac's menus and with ⌥⌘1 to ⌥⌘9, a selected notebook wins:** use a Personal template there while a work notebook is selected and the new note, with the template's text, is a work note that agents can read and export writes.
 
 **What is copied:** the text (with its images and recordings), the tags and the status. **Not copied:** the notebook, the pin, the reminder, the due date and the version history. The new note takes the template's title (today's note takes the date).
 
