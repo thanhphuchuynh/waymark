@@ -16,6 +16,12 @@ func units(_ s: NSString) -> [unichar] {
     }
 }
 
+/// The same text in one piece.
+func flat(_ s: NSString) -> NSString {
+    let units = units(s)
+    return NSString(characters: units, length: units.count)
+}
+
 /// `old` to `new` as the edits a save sends, in order, with offsets in `old`; empty when equal.
 /// A change across lines is split, so that it merges with a change made somewhere else at the
 /// same time: one replacement over two devices' line-up of a table would leave it there twice.

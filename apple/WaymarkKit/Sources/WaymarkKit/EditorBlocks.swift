@@ -127,16 +127,10 @@ public struct BlockLook {
         return outdated()
     }
 
-    /// A copy, as what is given can be the text storage itself, which goes on changing; and in one piece, for every key.
-    private func flat(_ s: NSString) -> NSString {
-        let units = units(s)
-        return NSString(characters: units, length: units.count)
-    }
-
     /// Finds the blocks of a new text, and carries over what is known about the old ones.
     private func read(_ new: NSString) {
         // By code units: two spellings of "é" are equal as Strings.
-        guard !closed, case let new = flat(new), !text.isEqual(new) else { return }
+        guard !closed, case let new = flat(new), !text.isEqual(new) else { return }   // a copy: it can be the text storage, which goes on changing
         let delta = new.length - text.length, old = shown, oldText = text
         text = new
         let blocks: [NoteBlock]

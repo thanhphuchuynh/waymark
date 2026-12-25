@@ -63,7 +63,7 @@ public func noteBlocks(_ text: String) -> [NoteBlock] { scanBlocks(text).blocks 
 
 /// `fences`: every fenced code block, whole lines, whatever its language and also one that never ends.
 func scanBlocks(_ text: String) -> (blocks: [NoteBlock], fences: [NSRange]) {
-    let s = text as NSString
+    let s = flat(text as NSString), text = s as String
     var out: [NoteBlock] = [], fences: [NSRange] = []
 
     /// The contents of the line that starts at `pos`, and where the next one starts.
