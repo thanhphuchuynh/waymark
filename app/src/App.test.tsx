@@ -2039,10 +2039,11 @@ test('typing stays out of the note behind a dialog', async () => {
   esc()
   expect(behind()).toEqual([false, false])
   expect(document.activeElement).toBe(button)
+  // From the palette too: the place is the one from before it.
   await palette('Version History…')
   await screen.findByRole('dialog', { name: 'Version History' })
   esc()
-  expect(document.activeElement).toBe(editor().contentDOM)
+  expect(document.activeElement).toBe(button)
 })
 
 test('after a dialog the keyboard goes back to where it was', async () => {
@@ -2440,4 +2441,64 @@ test('a second Ctrl+N makes no second note while the first is on its way', async
   answer.go()
   await waitFor(() => expect(tabs()).toHaveLength(2))
   expect(calls('create_note')).toHaveLength(2)
+})
+
+test('after a choice in the palette the note has the keyboard', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().dispatch({ selection: { anchor: 3 } })
+  // A command leaves it where it was.
+  for (const place of [editor().contentDOM, title()]) {
+    for (const command of ['Toggle Vim', 'Toggle Vim', 'Save now', 'Lock Now', 'Show Statuses', 'Show Tags', 'Show Reminders', 'Show Trash', 'Previous tab', 'Show / hide info panel', 'Show / hide info panel']) {
+      place.focus()
+      await palette(command)
+      expect(document.activeElement, command).toBe(place)
+      await pause()
+      expect(document.activeElement, command).toBe(place)
+    }
+    // Its key, pressed in the open palette, does the same.
+    for (const keys of ['Mod-s', 'Mod-]']) {
+      place.focus()
+      press('k')
+      pressKeys(keys, screen.getByLabelText('Search notes and commands'))
+      expect(openPalette()).toBeNull()
+      expect(document.activeElement, keys).toBe(place)
+    }
+  }
+  expect(editor().state.selection.main.head).toBe(3)
+
+  // A note opened there is what the person types in next, also the one that is open.
+  fireEvent.click(screen.getByLabelText('Notes'))
+  for (const [name, text] of [['Two', 'text two'], ['Two', 'text two'], ['One', 'text one']]) {
+    title().focus()
+    press('k')
+    fireEvent.input(screen.getByLabelText('Search notes and commands'), { target: { value: name } })
+    fireEvent.click(await within(openPalette()!).findByText(name))
+    await typingIn('Left pane', text)
+  }
+  // Not the field of the panel beside it, which is about another note by then.
+  panel().getByPlaceholderText('+ tag').focus()
+  await palette('Next tab')
+  await typingIn('Left pane', 'text two')
+  // What has a field of its own keeps it, and a dialog gives it back to the place from before the palette.
+  await palette('Due Date…')
+  expect(document.activeElement).toBe(panel().getByLabelText('Due date'))
+  title().focus()
+  await palette('Remind Me…')
+  expect(inDialog()).toBe(true)
+  esc()
+  expect(document.activeElement).toBe(title())
+  await palette('Split / unsplit')
+  await typingIn('Right pane', 'text two')
+})
+
+test("the status bar's Vim button leaves the keyboard in the text", async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  click(screen.getByRole('button', { name: 'Vim off' }))
+  await screen.findByText(/^Vim · NORMAL/)
+  expect(document.activeElement).toBe(editor().contentDOM)
 })

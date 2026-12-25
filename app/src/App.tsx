@@ -224,8 +224,8 @@ export default function App() {
     keepKeyboard() // that place is gone, or was the text
   }
   createEffect(on(dialogOpen, (open) => { if (!open) goBack() }, { defer: true }))
-  /** What is chosen there decides by itself where the keyboard goes. */
-  const closePalette = (chosen?: boolean) => { setPalette(false); if (!chosen) goBack() }
+  /** Gives the keyboard back first: what was chosen then does what its key does. */
+  const closePalette = (run?: () => unknown) => { setPalette(false); goBack(); run?.() }
   const focusPane = (id: PaneId) => {
     if (!pane(id)) return
     letGo()
@@ -260,7 +260,7 @@ export default function App() {
     setPanes([{ ...left, tabs: [...new Set([...left.tabs, ...right.tabs])] }])
     setFocused('p1')
     if (!stays && next) enter(next)
-    else keepKeyboard() // the palette leaves it with nobody
+    else keepKeyboard()
   }
   const stepTab = (by: 1 | -1) => {
     const p = pane(focused())
@@ -472,10 +472,7 @@ export default function App() {
     e.preventDefault()
     // A held key acts once, but goes on through the tabs.
     if (e.repeat && hit.id !== 'prevTab' && hit.id !== 'nextTab') return
-    const run = () => {
-      if (hit.id !== 'palette') setPalette(false) // typing must not go on behind it
-      actions[hit.id]()
-    }
+    const run = () => (palette() && hit.id !== 'palette' ? closePalette(actions[hit.id]) : actions[hit.id]())
     // Vim's prompt closes a tick after it loses the keyboard, and hands it to its editor. Ours comes after that.
     const prompt = (e.target as Element).closest?.<HTMLElement>('.cm-vim-panel input')
     if (!prompt) return run()
@@ -688,7 +685,7 @@ export default function App() {
           <span>{words()} words</span>
           <Show when={cursor()}><span>Ln {cursor()!.line}, Col {cursor()!.col}</span></Show>
         </Show>
-        <button onClick={toggleVim} style={{ 'font-size': '11px', color: settings().editor.vim ? 'var(--accent)' : 'var(--muted)' }}>
+        <button onMouseDown={(e) => e.preventDefault()} onClick={toggleVim} style={{ 'font-size': '11px', color: settings().editor.vim ? 'var(--accent)' : 'var(--muted)' }}>
           {!settings().editor.vim ? 'Vim off' : vimMode() ? `Vim · ${vimMode()}` : 'Vim'}
         </button>
       </footer>
@@ -712,7 +709,7 @@ export default function App() {
         <ReminderPanel note={m} onClose={(saved) => { setReminding(undefined); if (saved) onSaved(saved) }} />
       )}</Show>
       <Show when={palette()}>
-        <Palette onClose={closePalette} onOpen={(id) => open(id)} commands={[
+        <Palette onClose={closePalette} onOpen={(id) => enter(id)} commands={[
           ...SHORTCUTS.flatMap(({ id, label, note, vim }) => (!id || id === 'palette' || (note && !activeId()) || ((id === 'remind' || id === 'due') && !canRemind(metas()[activeId()!])) ? [] : [
             // Not a key that is Vim's in the editor.
             { label, hint: vim && settings().editor.vim ? undefined : keysOf(id), run: actions[id] },

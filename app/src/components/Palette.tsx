@@ -5,7 +5,8 @@ import { api, type NoteSummary } from '../api'
 export type Command = { label: string; hint?: string; run: () => void }
 type Item = { kind: 'note'; note: NoteSummary } | { kind: 'cmd'; cmd: Command }
 
-export default function Palette(props: { commands: Command[]; onOpen: (id: string) => void; onClose: (chosen?: boolean) => void }) {
+/** `onClose` gets what was chosen, to be done once it is closed. */
+export default function Palette(props: { commands: Command[]; onOpen: (id: string) => void; onClose: (run?: () => unknown) => void }) {
   let input!: HTMLInputElement
   const [q, setQ] = createSignal('')
   const [hits, setHits] = createSignal<NoteSummary[]>([])
@@ -28,10 +29,7 @@ export default function Palette(props: { commands: Command[]; onOpen: (id: strin
     ...hits().map((note) => ({ kind: 'note' as const, note })),
   ]
   const choose = (it?: Item) => {
-    if (!it) return
-    props.onClose(true)
-    if (it.kind === 'cmd') it.cmd.run()
-    else props.onOpen(it.note.meta.id)
+    if (it) props.onClose(it.kind === 'cmd' ? it.cmd.run : () => props.onOpen(it.note.meta.id))
   }
   const onKey = (e: KeyboardEvent) => {
     const n = items().length
