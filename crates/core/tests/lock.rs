@@ -440,6 +440,77 @@ fn assert_gone(index: &Path, word: &str) {
     }
 }
 
+/// The search index once had several pages and has about one now: merging its segments then
+/// kept the words of deleted rows.
+#[test]
+fn locking_in_a_small_vault_leaves_no_words_in_the_index() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let write = |v: &mut Vault, body: &str| {
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins(body)).unwrap();
+        v.flush().unwrap();
+        id
+    };
+    for i in 0..3 {
+        write(&mut v, &format!("groceries{i} milk eggs"));
+    }
+    let long: Vec<String> = (0..3)
+        .map(|n| {
+            let words: Vec<_> = (0..1200).map(|i| format!("long{n}word{i}")).collect();
+            write(&mut v, &words.join(" "))
+        })
+        .collect();
+    for id in &long {
+        v.lock_note(id).unwrap();
+    }
+    let secrets = [
+        "hunter2password",
+        "resignation",
+        "zanzibar",
+        "quokka",
+        "xylophone",
+        "umbrella",
+    ];
+    for secret in secrets {
+        let id = write(&mut v, &format!("my {secret} stays here"));
+        v.lock_note(&id).unwrap();
+    }
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for word in secrets.into_iter().chain(["long0word", "long2word"]) {
+        assert_gone(&index, word);
+    }
+    // What isn't locked is still found.
+    let v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.search("groceries1").unwrap().len(), 1);
+}
+
+#[test]
+fn locking_every_note_leaves_no_words_in_the_index() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    // Different first letters: the index stores a word without what it shares with the last.
+    let word = |i: u8| format!("{}secret{i}", char::from(b'a' + i));
+    let ids: Vec<String> = (0..25)
+        .map(|i| {
+            let id = v.create_note(None).unwrap().id;
+            let filler: Vec<_> = (0..200).map(|n| format!("{}{n}", word(i))).collect();
+            v.apply_edit(&id, &ins(&filler.join(" "))).unwrap();
+            v.flush().unwrap();
+            id
+        })
+        .collect();
+    for id in &ids {
+        v.lock_note(id).unwrap();
+    }
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for i in 0..25 {
+        assert_gone(&index, &word(i));
+    }
+}
+
 #[test]
 fn locking_after_an_update_from_v0_1_0_leaves_no_text() {
     let (dir, mut v) = vault();
