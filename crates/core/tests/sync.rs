@@ -657,6 +657,174 @@ fn imported_sources_sync() {
     assert!(t.b.was_imported("applenotes:A1"));
 }
 
+/// The ids sync still has to send, whatever their dates say.
+fn unsent(t: &Two, i: usize) -> Vec<String> {
+    let index = Store::open(data(t, i)).unwrap().index_path();
+    Index::open(&index)
+        .unwrap()
+        .changed_since(i64::MAX)
+        .unwrap()
+}
+
+/// A note as an import makes it: with its own date, from before any round.
+fn imported(v: &mut Vault, title: &str) -> String {
+    v.create_complete_note(&NewNote {
+        title: title.into(),
+        body: "zanzibar".into(),
+        created_at: Some(1_000),
+        updated_at: Some(2_000),
+        source: Some(format!("applenotes:{title}")),
+        ..Default::default()
+    })
+    .unwrap()
+    .id
+}
+
+#[test]
+fn an_imported_note_with_an_old_date_reaches_the_other_device() {
+    let mut t = two();
+    both(&mut t);
+    let id = imported(&mut t.a, "Lisbon");
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 1);
+    t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!(titles(&t.b), ["Lisbon"]);
+    let (meta, body) = t.b.note(&id).unwrap();
+    assert_eq!((meta.updated_at, body.as_str()), (2_000, "zanzibar"));
+    // Once: neither device sends it again, or keeps it on its list.
+    both(&mut t);
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+    assert!(unsent(&t, 0).is_empty() && unsent(&t, 1).is_empty());
+}
+
+#[test]
+fn a_note_is_marked_unsent_before_its_file_is_written() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    assert!(unsent(&t, 0).is_empty());
+    t.a.apply_edit(&id, &ins(0, "x")).unwrap();
+    // The save stops at the file, as a crash there would.
+    std::fs::create_dir(data(&t, 0).join(format!("notes/{id}.loro.tmp"))).unwrap();
+    assert!(t.a.flush().is_err());
+    assert_eq!(unsent(&t, 0), [id]);
+}
+
+#[test]
+fn edits_after_the_clock_was_set_back_reach_the_other_device() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let locked = t.a.create_note(None).unwrap().id;
+    t.a.lock_note(&locked).unwrap();
+    both(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    t.a.set_now_for_tests(Some(1_000)); // long before the last round
+    t.a.apply_edit(&id, &ins(0, "early ")).unwrap();
+    t.a.apply_edit(&locked, &ins(0, "sealed")).unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "early zanzibar");
+    assert_eq!(t.b.note(&locked).unwrap().1, "sealed");
+}
+
+/// "zanzibar" with an agent's unreviewed "b" after it, on both devices and dated before any round.
+fn agent_edited_note(t: &mut Two) -> String {
+    t.a.set_up_lock(PW, None, None).unwrap();
+    let id = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&id, &ins(0, "anzibar")).unwrap();
+    let args = serde_json::json!({ "id": id, "body": "anzibar\nb" });
+    tools::call(&mut t.a, "update_note", &args).unwrap();
+    t.a.set_now_for_tests(Some(1_000));
+    t.a.apply_edit(&id, &ins(0, "z")).unwrap();
+    t.a.set_now_for_tests(None);
+    both(t);
+    assert_eq!(t.b.agent_edits(&id).unwrap().len(), 1);
+    id
+}
+
+#[test]
+fn keeping_an_agents_change_reaches_the_other_device() {
+    let mut t = two();
+    let id = agent_edited_note(&mut t);
+    t.a.keep_agent_edits(&id).unwrap();
+    // An edit from B, then one here: this one builds on the Keep, so B needs that too.
+    t.b.apply_edit(&id, &ins(0, "B ")).unwrap();
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "A ")).unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "A B zanzibar\nb");
+    assert!(t.b.agent_edits(&id).unwrap().is_empty());
+}
+
+#[test]
+fn reviewing_an_agents_change_in_a_locked_note_reaches_the_other_device() {
+    for keep in [true, false] {
+        let mut t = two();
+        let id = agent_edited_note(&mut t);
+        t.a.lock_note(&id).unwrap();
+        both(&mut t);
+        t.b.unlock(PW).unwrap();
+        both(&mut t);
+        if keep {
+            t.a.keep_agent_edits(&id).unwrap();
+        } else {
+            t.a.undo_agent_edit(&id).unwrap();
+        }
+        both(&mut t);
+        assert!(t.b.agent_edits(&id).unwrap().is_empty(), "keep: {keep}");
+        let want = if keep { "zanzibar\nb" } else { "zanzibar" };
+        assert_eq!(t.b.note(&id).unwrap().1, want);
+    }
+}
+
+#[test]
+fn a_trashed_note_whose_personal_notebook_goes_is_personal_on_the_other_device() {
+    let mut t = two();
+    let nb = t.a.create_notebook("Diary", None).unwrap();
+    let id = t.a.create_note(Some(&nb)).unwrap().id;
+    t.a.set_now_for_tests(Some(1_000));
+    t.a.trash_note(&id).unwrap();
+    t.a.set_notebook_personal(&nb, true).unwrap();
+    both(&mut t);
+    assert!(!t.b.note(&id).unwrap().0.personal_trash);
+    t.a.delete_notebook(&nb).unwrap();
+    both(&mut t);
+    assert!(t.b.note(&id).unwrap().0.personal_trash);
+}
+
+/// Imports of older versions weren't marked: the index rebuilt for this version finds them.
+#[test]
+fn a_rebuilt_index_sends_what_never_went_out_and_nothing_else() {
+    let mut t = two();
+    let known = shared_note(&mut t);
+    both(&mut t);
+    let missed = imported(&mut t.a, "Lisbon");
+    // As v0.1.0 left it. B has nothing to send, and its index is rebuilt too.
+    for i in 0..2 {
+        let index = Store::open(data(&t, i)).unwrap().index_path();
+        rusqlite::Connection::open(index)
+            .unwrap()
+            .execute_batch("DELETE FROM unsent; PRAGMA user_version = 2;")
+            .unwrap();
+    }
+    t.a = Vault::open(data(&t, 0)).unwrap();
+    t.b = Vault::open(data(&t, 1)).unwrap();
+    assert_eq!(unsent(&t, 0), [missed.clone()]);
+    assert!(unsent(&t, 1).is_empty());
+
+    let before = walk(t.folder.root());
+    both(&mut t);
+    let sent: Vec<_> = walk(t.folder.root())
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert_eq!(sent.len(), 1, "one change file, from A: {sent:?}");
+    let keys = entry_keys(&t, &sent[0]);
+    assert!(keys.contains(&format!("note:{missed}")), "{keys:?}");
+    assert!(!keys.contains(&format!("note:{known}")), "{keys:?}");
+    assert_eq!(t.b.note(&missed).unwrap().1, "zanzibar");
+}
+
 fn line(s: &str) -> MediaText {
     MediaText::Image {
         lines: vec![TextLine {

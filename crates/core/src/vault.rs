@@ -177,6 +177,19 @@ impl Vault {
         self.index.clear()?;
         // First: each one scans the search table, which is still nearly empty.
         self.index_locked_notes()?;
+        self.index_files(ids.iter())
+    }
+
+    /// Writes the rows of plain notes from their files. Marks unsent what sync neither sent nor
+    /// received: the mark can be gone with the row, and older versions made none for an import.
+    fn index_files<'a>(&mut self, ids: impl Iterator<Item = &'a String>) -> Result<()> {
+        let mut ids = ids.peekable();
+        if ids.peek().is_none() {
+            return Ok(()); // the usual open: no need to read the sync state
+        }
+        // An unreadable one fails the sync round, not the open.
+        let state = self.store.read_sync_state().ok().flatten();
+        let state = state.unwrap_or_default();
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
             match self
@@ -184,7 +197,12 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => index_note(&self.index, &doc)?,
+                Ok(doc) => {
+                    if state.lacks(id, &doc) {
+                        self.index.mark_unsent(id)?;
+                    }
+                    index_note(&self.index, &doc)?;
+                }
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
@@ -275,19 +293,10 @@ impl Vault {
             self.index.remove(id)?;
         }
         let indexed: std::collections::HashSet<String> = indexed.into_iter().collect();
-        for id in ids
-            .iter()
-            .filter(|id| !indexed.contains(*id) || dirty.contains(id))
-        {
-            match self
-                .store
-                .read_note(id)
-                .and_then(|b| NoteDoc::from_snapshot(&b))
-            {
-                Ok(doc) => index_note(&self.index, &doc)?,
-                Err(_) => self.unreadable.push(id.clone()),
-            }
-        }
+        self.index_files(
+            ids.iter()
+                .filter(|id| !indexed.contains(*id) || dirty.contains(id)),
+        )?;
         // Always: cheap, and a row left from before the note was locked may hold its text.
         self.index_locked_notes()
     }
@@ -397,8 +406,16 @@ impl Vault {
     /// Writes the note's snapshot and refreshes its index row.
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
-        self.dirty.remove(id);
-        if self.workspace.is_locked(id) {
+        let typed = self.dirty.remove(id);
+        let locked = self.workspace.is_locked(id);
+        // Before the file, so a crash in between can't lose it. `updated_at` doesn't tell sync
+        // what to send: an import keeps a note's own date, and a clock can be set back.
+        // A locked note is also saved for a new key or another device's text, with nothing to
+        // send: what changes one here without `touch` marks it itself.
+        if typed || !locked {
+            self.index.mark_unsent(id)?;
+        }
+        if locked {
             return self.save_locked(id);
         }
         let doc = self
@@ -705,8 +722,7 @@ impl Vault {
             return Ok(());
         }
         doc.set_media_text(hash, t);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)?;
         Ok(())
     }
@@ -776,6 +792,7 @@ impl Vault {
     /// Keep: accepts every unreviewed agent change to the note.
     pub fn keep_agent_edits(&mut self, id: &str) -> Result<NoteMeta> {
         self.doc(id)?.review_agent_edits();
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)
     }
 
@@ -924,8 +941,6 @@ impl Vault {
             return self.meta_of(id);
         }
         f.add_reminder_done(key);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
         self.save_fields(id)
     }
 
@@ -941,7 +956,6 @@ impl Vault {
             return self.meta_of(id);
         };
         f.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
-        self.index.mark_unsent(id)?;
         self.save_fields(id)
     }
 

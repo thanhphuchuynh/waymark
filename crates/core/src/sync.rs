@@ -142,6 +142,13 @@ pub struct SyncState {
     pub snapshot_due: bool,
 }
 
+impl SyncState {
+    /// Whether the plain note `id` holds changes this device neither sent nor received.
+    pub(crate) fn lacks(&self, id: &str, doc: &NoteDoc) -> bool {
+        !vv_of(self, &format!("note:{id}")).includes_vv(&doc.doc().oplog_vv())
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncReport {
@@ -395,7 +402,8 @@ impl Vault {
         if let Some(u) = updates_since(self.workspace.doc(), &vv_of(&state, "workspace")) {
             entries.push(("workspace".to_string(), u));
         }
-        // ponytail: a 1 s margin covers clock steps between rounds; a persisted outbox would be exact.
+        // Every save of something to send marks its note. The dates are for a first round, which
+        // sends every note, and for a mark lost with the index file (1 s margin: clock steps).
         for id in self.index.changed_since(state.last_round_ms - 1000)? {
             // A locked note goes sealed with its lock key; without the key, nothing goes (its
             // metadata rides in the workspace).
@@ -407,6 +415,7 @@ impl Vault {
             let sent = vv_of(&state, &k);
             let Ok(doc) = self.doc(&id) else { continue };
             let Some(u) = updates_since(doc.doc(), &sent) else {
+                self.index.sent(&id)?; // marked when it was received
                 continue;
             };
             if locked {
@@ -940,7 +949,6 @@ impl Vault {
         }
         if doc.doc().oplog_vv() != before {
             self.save(id)?;
-            self.index.mark_unsent(id)?;
         }
         Ok(())
     }
@@ -1044,7 +1052,6 @@ impl Vault {
             fs::remove_file(path)?;
         }
         let _ = fs::remove_dir(self.store.root().join("pending").join(id));
-        self.index.mark_unsent(id)?;
         Ok(())
     }
 
@@ -1104,13 +1111,13 @@ impl Vault {
                     .import(u)
                     .map_err(|e| Error::Loro(e.to_string()))?;
             }
+            self.index.mark_unsent(&id)?; // before the entries go: they may hold typing from here
             self.save(&id)?;
             for (path, _) in merge {
                 let _ = fs::remove_file(path); // merged; a leftover merges again
             }
             // Gone once empty, so the note has no pending files left here.
             let _ = fs::remove_dir(self.store.root().join("pending").join(&id));
-            self.index.mark_unsent(&id)?;
         }
         Ok(())
     }
