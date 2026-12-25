@@ -198,7 +198,7 @@ export default function EditorPane(props: {
     if (!start || !view) return
     if (mode() !== 'source') pickMode('source')
     view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
-    if (start.title) titleInput.focus()
+    if (start.title) { titleInput.focus(); titleInput.select() } // typing replaces the template's title
     else view.focus()
   }
 

@@ -694,3 +694,13 @@ test('an Empty Trash that fails for one note shows what is left, and closes the 
   await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
   expect(library().queryByText('Old b')).toBeNull()
 })
+
+test("a template's title is selected in the new note, so that typing replaces it; an ordinary note's isn't", async () => {
+  seed('t1', { title: 'Meeting', template: true }, 'Agenda')
+  render(() => <App />)
+  await palette('New Note from Template: Meeting')
+  await waitFor(() => expect(document.activeElement).toBe(title()))
+  expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(['Meeting', 0, 7])
+  await newNote()
+  expect(document.activeElement).not.toBe(title())
+})
