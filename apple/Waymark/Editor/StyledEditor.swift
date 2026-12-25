@@ -58,7 +58,7 @@ struct StyledEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = EditorScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         let tv = MarkdownTextView(usingTextLayoutManager: true)
@@ -87,11 +87,15 @@ struct StyledEditor: NSViewRepresentable {
         tv.onLayout = { [weak coordinator] in coordinator?.placeCards(); coordinator?.placeImages() }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }
+            let openWindow = context.environment.openWindow
+            tv.footer = BacklinksFooter(browser: browser) { id, inNewTab in
+                if inNewTab { openTab(openWindow, note: id) } else { Task { await browser.show(id) } }
+            }
         }
         scroll.documentView = tv
         controller?.textView = tv
         context.coordinator.attach(tv)
-        apply(tv, scroll, context.coordinator)
+        apply(tv, context.coordinator)
         context.coordinator.restyleAll()
         return scroll
     }
@@ -102,7 +106,7 @@ struct StyledEditor: NSViewRepresentable {
         let old = c.parent
         c.parent = self
         controller?.textView = tv
-        apply(tv, scroll, c)
+        apply(tv, c)
         // A pending reload restyles after it's taken: tints index the new text, not the shown one.
         let reloading = reload?.id == noteId && c.handled != reload
         if (old.agentLines != agentLines || old.fontSize != fontSize) && !reloading { c.restyleAll() }
@@ -118,12 +122,10 @@ struct StyledEditor: NSViewRepresentable {
         coordinator.removeOverlays()
     }
 
-    private func apply(_ tv: NSTextView, _ scroll: NSScrollView, _ c: Coordinator) {
+    private func apply(_ tv: MarkdownTextView, _ c: Coordinator) {
         if tv.isContinuousSpellCheckingEnabled != spellcheck { tv.isContinuousSpellCheckingEnabled = spellcheck }
         if !tv.hasMarkedText() { tv.typingAttributes = c.theme.base }
-        // Centre a column of at most `lineWidth` points; the margin leaves room for agent dots.
-        let side = lineWidth.map { max(28, (scroll.contentSize.width - $0) / 2) } ?? 28
-        if tv.textContainerInset.width != side { tv.textContainerInset = NSSize(width: side, height: max(8, tv.textContainerInset.height)) }
+        tv.lineWidth = lineWidth
     }
 
     @MainActor

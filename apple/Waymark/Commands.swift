@@ -13,7 +13,7 @@ struct WaymarkCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Note") { Task { await browser?.createNote() } }
                 .keyboardShortcut("n").disabled(browser == nil)
-            Button("New Tab") { newTab() }.keyboardShortcut("t")
+            Button("New Tab") { openTab(openWindow) }.keyboardShortcut("t")
             Button("New Window") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .shift])
             // The global shortcut is Carbon's, so it's shown in the title rather than as a key equivalent.
             Button("Quick Note (\(KeyCombo.load(.standard).display))") { QuickCaptureWindow.show() }
@@ -100,15 +100,16 @@ struct WaymarkCommands: Commands {
         settingsTab = tab.rawValue
         openSettings()
     }
+}
 
-    /// Opens a window and tabs it onto the current one.
-    private func newTab() {
-        let current = NSApp.keyWindow
-        openWindow(id: "main")
-        DispatchQueue.main.async {
-            guard let current, let new = NSApp.keyWindow, new !== current else { return }
-            current.addTabbedWindow(new, ordered: .above)
-            new.makeKeyAndOrderFront(nil)
-        }
+/// Opens a window, showing `note` if there is one, and tabs it onto the current one.
+@MainActor func openTab(_ openWindow: OpenWindowAction, note: String? = nil) {
+    library.tabRequest = note
+    let current = NSApp.keyWindow
+    openWindow(id: "main")
+    DispatchQueue.main.async {
+        guard let current, let new = NSApp.keyWindow, new !== current else { return }
+        current.addTabbedWindow(new, ordered: .above)
+        new.makeKeyAndOrderFront(nil)
     }
 }
