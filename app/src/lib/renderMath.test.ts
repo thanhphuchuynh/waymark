@@ -121,13 +121,13 @@ describe("renderMath", () => {
   });
 
   // patches/katex@0.19.1.patch: KaTeX makes two objects for each column asked for.
-  it("takes at most 1,000 columns", () => {
+  it("takes at most 50 columns", () => {
     const asks = (n: number) => `\\begin{alignedat}{${n}}a&b\\end{alignedat}`;
-    expect(error(asks(5000))).toContain("at most 1000");
-    expect(html(asks(1000), true)).toContain("katex");
+    expect(html(asks(50), true)).toContain("katex");
+    expect(error(asks(51))).toContain("at most 50");
     // The CommonJS build is patched too.
     const katex = createRequire(import.meta.url)("katex");
-    expect(() => katex.renderToString(asks(5000))).toThrow("at most 1000");
+    expect(() => katex.renderToString(asks(51))).toThrow("at most 50");
   });
 
   it("counts a name with @ as defining a macro", () => {

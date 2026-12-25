@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   katex@0.19.1:
-    hash: magoj7tda6g7fkfzbi6ekfsk6u
+    hash: 46jiwnzzyzvog6gynumap2czci
     path: patches/katex@0.19.1.patch
 
 importers:
@@ -57,7 +57,7 @@ importers:
         version: 3.5.1
       katex:
         specifier: 0.19.1
-        version: 0.19.1(patch_hash=magoj7tda6g7fkfzbi6ekfsk6u)
+        version: 0.19.1(patch_hash=46jiwnzzyzvog6gynumap2czci)
       marked:
         specifier: ^18.4.2
         version: 18.4.2
@@ -2431,7 +2431,7 @@ snapshots:
 
   json5@2.2.3: {}
 
-  katex@0.19.1(patch_hash=magoj7tda6g7fkfzbi6ekfsk6u):
+  katex@0.19.1(patch_hash=46jiwnzzyzvog6gynumap2czci):
     dependencies:
       commander: 15.1.0
 
