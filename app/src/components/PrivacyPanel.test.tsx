@@ -5,7 +5,7 @@ import { ChangeSet } from '@codemirror/state'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { saves } from '../lib/saves'
 import LockedNote from './LockedNote'
-import PrivacyPanel from './PrivacyPanel'
+import SettingsPanel from './SettingsPanel'
 
 let calls: { cmd: string; args: any }[]
 let status: { set_up: boolean; unlocked: boolean; keys: { key_id: string; hint: string | null; unlocked: boolean; notes: number }[] }
@@ -31,7 +31,7 @@ const type = (label: string, value: string) => fireEvent.input(screen.getByLabel
 const set = () => screen.getByRole('button', { name: 'Set' }) as HTMLButtonElement
 
 test('set-up needs a matching Verify and shows the new recovery key once', async () => {
-  render(() => <PrivacyPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="general" onClose={() => {}} />)
   await screen.findByLabelText('Password')
   type('Password', 'password1'); type('Verify', 'password2')
   await waitFor(() => expect(calls.some((c) => c.cmd === 'sync_status')).toBe(true))
@@ -48,7 +48,7 @@ test('set-up needs a matching Verify and shows the new recovery key once', async
 
 test('with sync set up, the vault recovery key is asked for', async () => {
   folder = '/sync'
-  render(() => <PrivacyPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="general" onClose={() => {}} />)
   await screen.findByText("I don't have it")
   type('Password', 'password1'); type('Verify', 'password1')
   type('Enter your recovery key so it can also open locked notes', ' KEY ')
@@ -58,7 +58,7 @@ test('with sync set up, the vault recovery key is asked for', async () => {
 })
 
 test('the toggle lets agents see Personal notes', async () => {
-  render(() => <PrivacyPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="agents" onClose={() => {}} />)
   fireEvent.click(screen.getByLabelText('Let agents see Personal notes'))
   await waitFor(() => expect(called('set_agents_see_personal')).toEqual([{ on: true }]))
 })
@@ -66,7 +66,7 @@ test('the toggle lets agents see Personal notes', async () => {
 test('Merge keeps the older key, after warning about the recovery key', async () => {
   status = { set_up: true, unlocked: true, keys: ['old', 'new'].map((key_id) => ({ key_id, hint: null, unlocked: true, notes: 1 })) }
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-  render(() => <PrivacyPanel onClose={() => {}} />)
+  render(() => <SettingsPanel start="general" onClose={() => {}} />)
   fireEvent.click(await screen.findByText('Merge'))
   await waitFor(() => expect(called('merge_lock_keys')).toEqual([{ keep: 'old', gone: 'new' }]))
   expect(confirm.mock.calls[0][0]).toContain('recovery key')
