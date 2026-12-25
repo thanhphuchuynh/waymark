@@ -102,3 +102,38 @@ So:
 ## Left to the builder
 
 Snippet cutting details, exact FTS query form, how the index version bump triggers the rebuild, the Swift and Solid view structure, and test layout, within the rules above.
+
+## Calls made while building
+
+Where these differ from the text above, these win. The plan (`../plans/2026-12-25-backlinks-history-plan.md`, "Rulings") has the full list and reasons.
+
+### From the plan
+
+- Only text changes are dated and name a computer (in `peers`). A change is dated only if its time is above 0 and its peer is in `peers`, since an older Waymark's change can carry a borrowed time.
+- Loro's merge interval is 60 seconds, so times are exact to about a minute.
+- Undated changes join the next dated one; those before any date are "Earlier"; those after the last form their own version with no time or computer.
+- A version's author is agent, import source and computer name, not the peer. Agent edits carry `agent:<name>`.
+- A restore is committed as `restore` and always starts a new version. A restored note in the Trash stays there.
+- `Version` and `restore` are `NoteVersion` and `restore_version`; `restore_note` already means "out of the Trash".
+- A mention is a whole word or phrase, outside code, links and addresses. Titles with `[` or `]` have none. At most 200 mentions; the Mac shows "200+", the Windows and Linux app "200".
+- Two notes with one title both show its links.
+- Backlinks from Personal notes show in the apps. Agents and export get neither backlinks nor history.
+- A locked note's links leave the index with its text, so it is never a source, even while unlocked. It can still be a target. Its history needs the key.
+- The iPhone was added to the scope, but its screens are paused and not in this build.
+- The Windows and Linux app has no note menu: history opens from the info panel and the palette; backlinks sit on the Outline tab. ⌘-click for a new tab is Mac only.
+
+### Made during the build
+
+- Title keys are NFC-normalised, so a decomposed file name matches a typed link. Cost: none.
+- A long rewrite (restore, agent update) goes by character for 100 ms, then by line. Cost: another device's edit to the same paragraph can land on the wrong line.
+- The line diff uses the Myers walk above 4,000,000 table cells, and one removed-then-added block only past 1,000 edits. Cost: a little more code.
+- A second restore in the same second, and an older Waymark's text just before an agent's edit, stay versions of their own. Cost: one more "No date" version in mixed-version histories.
+- The index is version 4; each search row is found by its row number. Cost: rows written by an older build are slow until rewritten.
+- A locked note's old index text is not vacuumed away if a v0.1.0 `waymark-mcp` edits the new index. Cost: it can stay in freed pages; update `waymark-mcp` before locking.
+- The Mac keeps one undo history per open editor. Cost: ⌘Z no longer reaches back into a note after you leave it and return.
+- Every device sends everything once more after the update, because older builds could record unsent changes as sent. Cost: one large sync round, about 2.4 MB per 1,000 notes.
+- A change that waits for another device's change is kept on disk (`pending/`), with nothing said on screen. Cost: more files for locks and purges to clean; a note can be missing for a while.
+- Forgetting a device keeps its last changes first. A server device loses access at once even if that fails. Cost: its files can stay a while.
+- In a folder, a forgotten device's undelivered files don't stop the deletion, so a lost device can always be forgotten. Cost: those changes can be lost.
+- Title, tags, notebook and Trash changes made beside adding or removing a lock are kept; Personal wins if either side moved the note there. Cost: a move out of Personal at that moment doesn't take.
+- A rename beside a lock shows the old title until Remove Lock. Cost: it looks undone while locked.

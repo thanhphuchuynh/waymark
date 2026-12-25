@@ -12,6 +12,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
 - **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
+- **Links and history:** see [which notes link to a note](#links-between-notes), and bring back an [earlier version](#version-history) of its text.
 - **Personal and locked notes:** a [Personal](#personal) section that agents and export skip, and [locked notes](#locked-notes) encrypted with their own password.
 - **Images:** paste or drop screenshots. They're stored locally and synced encrypted.
 - **Sync:** choose a folder that another app already syncs between your computers. Waymark writes only encrypted files there (XChaCha20-Poly1305, key from your passphrase via Argon2id). Edits from different computers merge automatically (CRDTs, via [Loro](https://loro.dev)). If you lose both your passphrase and your recovery key, your synced notes can't be decrypted, by anyone.
@@ -123,6 +124,70 @@ The automated tests never post a real notification.
 - **Mac:** allow notifications, set a reminder a few minutes ahead, quit Waymark and wait: the banner appears. Try **Open**, **Done**, **Snooze 10 Minutes**, **Snooze 1 Hour** and **Tomorrow 09:00** from it.
 - **iPhone:** set a reminder, swipe Waymark away, then press **Done** (and, with another reminder, a Snooze) on the banner. Reopen Waymark: the change is there.
 - **Windows and Linux:** with Waymark running, click a reminder notification: the app comes forward with that note. On Windows this works only while the toast is on screen; on Linux it depends on your notification server.
+
+## Links between notes
+
+Write `[[Title]]` in a note to link to the note with that title. Each note shows what points at it:
+
+- **Linked from N notes:** notes with a `[[link]]` to it. Capital letters and spaces around the title don't matter. Links inside code don't count.
+- **Mentioned without a link · N:** notes that say the title in plain text, as a whole word or phrase, but don't link to it. **Link** turns the first such mention in that note into a link.
+
+Each card shows the note's title, notebook, date and the line with the link or mention. Click it to open the note. Notes in the Trash are left out.
+
+**Where to find it.** On the Mac it is under the note's text: you can fold it, and ⌘-click opens a card in a new tab. It is hidden when there is nothing to show. In the Windows and Linux app it is in the panel beside the note, on the **Outline** tab, under the headings, and says "No notes link here yet" when empty. The iPhone app doesn't have this list yet.
+
+**Renaming a note** doesn't update the links to it. Links with the old title stop counting.
+
+### Known limits of links
+
+- A title needs at least 3 characters to have mentions, and can't contain `[` or `]`.
+- Titles made only of emoji or signs never have mentions. Chinese and Japanese titles are found only between spaces or punctuation.
+- Text inside another link, a web address, a file name or code isn't counted as a mention.
+- At most 200 mentions are listed. The first 20 cards of each list show until you choose **Show all**.
+- Two notes with the same title both show the links to that title.
+- A locked note is never listed as a link or mention in other notes. Others can still link to it.
+
+## Version history
+
+Waymark keeps the earlier versions of a note's text, so you can read one, copy it or bring it back.
+
+**Opening it.** On the Mac: **Version History…** (⌥⌘Y) in the **Note** menu, or in the toolbar's **More** menu. In the Windows and Linux app: **Version History…** in the panel beside the note, or in the ⌘K / Ctrl+K palette; it isn't offered for a note in the Trash. The iPhone app doesn't have this screen yet.
+
+**Versions** are listed by day, newest first. Each shows its time, who made it ("You on <computer>", an agent, or "Imported from …") and how many lines changed. Edits close together make one version. A new one starts after a pause of more than 5 minutes, on a new day, when another computer or an agent takes over, and at a restore. An agent's versions have an amber mark.
+
+Pick a version to read it. **Highlight changes since this version** shows what has been added and removed from then to now. **Copy Text** copies it. 200 versions are listed at first; **Show older versions** gets more.
+
+**Restoring.** **Restore This Version** makes that text the note's text again. The text it replaces stays in the history, so nothing is lost: restore it the same way, or press ⌘Z (Ctrl+Z) in the note right away. Title, tags and status don't change.
+
+### Known limits of version history
+
+- Text written before this version of Waymark shows as one entry, "Earlier".
+- Edits from an older Waymark have no time or computer of their own. Update every device.
+- Times are exact to about a minute, and follow each computer's own clock.
+- Only the text has a history, not the title, tags or status.
+- A locked note's history opens only while it is unlocked.
+- Each note keeps the names of the computers that edited it. They sync encrypted with the note, and the export leaves them out.
+- Agents can't read the history.
+- If you restore or rewrite most of a long note while another device edits the same paragraph, that edit can land on the wrong line.
+
+### Before you update from v0.1.0
+
+This version also fixes ways that sync could lose changes.
+
+- **Update Waymark on every device before you turn syncing on again.** Each device has to run this version to repair its own record of what it has sent, above all the one that imported from Apple Notes. A v0.1.0 device can't join some sync folders at all.
+- **Update `waymark-mcp` before you lock notes.** An old one can leave removed text in the search index.
+- **Let every device finish syncing before you remove one.** In a sync folder, changes from the removed device that haven't arrived yet can be lost. With a sync server that hasn't been updated, the device is signed out only after its notes are saved.
+- A change can wait for a file from another device, so a note or notebook may be missing for a while. Waymark doesn't say so on screen.
+- If one device renames a note while another locks it, the old title shows until you **Remove Lock**.
+
+### Check links and history by hand
+
+The automated tests don't click through these screens.
+
+- **Mac, links:** look under an empty note, a one-line note, a long one and one ending with an image or a recording: the list sits below the text and never covers it. Press ⌘A then ⌘C: only the note's text is copied. Click a card, ⌘-click one, press **Link**, fold the list, switch notes and come back. Check the pointer over the list, VoiceOver, Find, Quick Note, light and dark, and each line width.
+- **Mac, history:** edit, let an agent edit through `waymark-mcp`, edit again: three versions, the agent's in amber. Restore the first, then press ⌘Z: the later text is back. Type and press ⌥⌘Y at once: the new text is in the newest version. Try the menus, **Done**, **Copy Text** and **Show older versions**, in light and dark. Lock the note, open its history and press ⌃⌘L: the sheet closes and "This note is locked" shows.
+- **Windows and Linux:** in the real app window, open the list on the **Outline** tab, press **Link**, then open **Version History…**, restore a version and undo it with Ctrl+Z. Repeat the lock check with **Lock Now**.
+- **iPhone, with the Vietnamese keyboard:** open a note, tap right after a word and type. The word must not be replaced.
 
 ## Personal
 
