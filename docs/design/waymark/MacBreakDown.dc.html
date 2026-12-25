@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Break Down</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25);position:relative">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="6">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{t.muted}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{t.muted}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="5">
+<a href="#" style="display:flex;align-items:center;gap:6px;padding:5px 8px 5px {{b.pad}};border-radius:6px;background:{{b.bg}};color:{{t.ink}};text-decoration:none"><span style="flex:1">{{b.name}}</span><span style="font-size:10.5px;color:{{t.violet}}">{{b.badge}}</span></a>
+</sc-for>
+</nav>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="font-size:12px;color:{{t.muted}}">{{crumb}}</span><b style="font-size:13.5px">{{heading}}</b>
+<span style="flex:1"></span>
+<span style="font-size:12px;color:{{t.muted}}">{{toolbarNote}}</span>
+<button style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">✦ Break Down… ⇧⌘J</button>
+</div>
+
+<sc-if value="{{pick}}" hint-placeholder-val="{{true}}">
+<div style="flex:1;min-height:0;display:flex;background:{{t.pdfBg}};position:relative">
+<div style="flex:1;display:flex;justify-content:center;padding:24px;gap:18px;opacity:.55">
+<sc-for list="{{pages}}" as="p" hint-placeholder-count="2">
+<div style="width:300px;height:400px;background:#fbfbf8;border-radius:3px;box-shadow:0 2px 10px rgba(0,0,0,.25);padding:26px 24px;box-sizing:border-box;color:#333;font-size:7.5px;line-height:1.55;display:flex;flex-direction:column;gap:5px">
+<b style="font-size:10px">{{p.h}}</b>
+<sc-for list="{{p.lines}}" as="l" hint-placeholder-count="12"><span style="background:{{l.bg}}">{{l.text}}</span></sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position:absolute;inset:0;background:rgba(0,0,0,.28)"></div>
+<div role="dialog" aria-label="Break Down" style="position:absolute;left:50%;top:22px;transform:translateX(-50%);width:600px;border-radius:12px;background:{{t.sheet}};border:1px solid {{t.line}};box-shadow:0 20px 60px rgba(0,0,0,.45);padding:20px 22px;display:flex;flex-direction:column;gap:14px">
+<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px;flex:1">✦ Break Down into cards</b><span style="font-size:11.5px;color:{{t.muted}}">Nothing is created until you press Create</span></div>
+<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;background:{{t.field}}">
+<span style="width:30px;height:38px;border-radius:3px;background:#fbfbf8;color:#c33;font-size:9px;font-weight:700;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;box-sizing:border-box">PDF</span>
+<span style="flex:1;display:flex;flex-direction:column;gap:2px"><b>Local-first software (Kleppmann et al., 2019)</b><span style="font-size:11.5px;color:{{t.muted}}">Waymark · 26 pages · 14 highlights (yours) · reading note</span></span>
+<button style="height:24px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Change…</button>
+</div>
+<div style="display:flex;gap:0;border:1px solid {{t.btnLine}};border-radius:7px;overflow:hidden;align-self:flex-start;font-size:12px">
+<span style="padding:4px 14px;background:{{t.blue}};color:#fff;font-weight:600">With AI</span><span style="padding:4px 14px">By hand · from your 14 highlights</span>
+</div>
+<label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:12px;color:{{t.muted}}">Focus question (optional)</span>
+<span style="padding:8px 10px;border-radius:8px;border:1px solid {{t.blue}};background:{{t.win}}">What should Waymark take from this for sync and offline, and what can wait?</span></label>
+<div style="display:flex;align-items:center;gap:12px"><span style="font-size:12px;color:{{t.muted}};width:120px">How many cards</span>
+<div style="display:flex;border:1px solid {{t.btnLine}};border-radius:7px;overflow:hidden;font-size:12px">
+<sc-for list="{{sizes}}" as="z" hint-placeholder-count="3"><span style="padding:4px 14px;background:{{z.bg}};color:{{z.fg}};font-weight:{{z.w}}">{{z.label}}</span></sc-for>
+</div></div>
+<div style="display:flex;flex-direction:column;gap:4px"><span style="font-size:12px;color:{{t.muted}}">Chapters (from the PDF's outline) · done one at a time</span>
+<div style="border:1px solid {{t.line}};border-radius:8px;overflow:hidden">
+<sc-for list="{{chapters}}" as="c" hint-placeholder-count="6">
+<div style="display:flex;align-items:center;gap:10px;padding:5px 10px;border-bottom:1px solid {{t.line}};font-size:12.5px;color:{{c.fg}}">
+<span aria-hidden="true" style="width:14px;height:14px;border-radius:4px;background:{{c.box}};border:1px solid {{c.boxLine}};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center">{{c.mark}}</span>
+<span style="flex:1">{{c.name}}</span><span style="color:{{t.muted}};font-size:11.5px">{{c.pages}}</span><span style="color:{{t.muted}};font-size:11.5px;width:70px;text-align:right">{{c.tok}}</span></div>
+</sc-for>
+</div></div>
+<div style="padding:10px 12px;border-radius:8px;background:{{t.violetBg}};display:flex;flex-direction:column;gap:4px;font-size:12px">
+<div style="display:flex;align-items:center;gap:8px"><b style="flex:1">≈ 41,000 tokens in · ≈ 6,000 out · about $0.14</b><span style="padding:2px 8px;border-radius:6px;background:{{t.field}}">Claude Sonnet 5.6 ▾</span></div>
+<span style="color:{{t.muted}}">Haiku 5.5 about $0.01 · Opus 5.6 about $0.28. Sent to Anthropic with your API key. <span style="color:{{t.link}}">What will be sent…</span></span>
+</div>
+<div style="display:flex;gap:8px;justify-content:flex-end"><button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}}">Cancel</button><button style="height:28px;padding:0 16px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Break Down</button></div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{review}}" hint-placeholder-val="{{false}}">
+<div style="flex:1;min-height:0;display:flex">
+<div style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="padding:12px 22px;border-bottom:1px solid {{t.line}};display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center;gap:10px"><b style="flex:1">Chapter 5 of 6 · Towards a better future · 17 cards so far</b><span style="font-size:12px;color:{{t.muted}}">$0.11 of about $0.14</span><button style="height:24px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Cancel</button></div>
+<div style="height:4px;border-radius:2px;background:{{t.field}}"><div style="width:76%;height:4px;border-radius:2px;background:{{t.violet}}"></div></div>
+<span style="font-size:12px;color:{{t.muted}}">Focus: “What should Waymark take from this for sync and offline, and what can wait?” · Keep, edit, merge or drop. Nothing is saved yet.</span>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:10px 22px;display:flex;flex-direction:column;gap:6px">
+<sc-for list="{{cards}}" as="c" hint-placeholder-count="7">
+<sc-if value="{{c.head}}" hint-placeholder-val="{{false}}"><div style="padding:8px 2px 2px;font-size:11px;font-weight:700;letter-spacing:.03em;color:{{t.muted}}">{{c.text}}</div></sc-if>
+<sc-if value="{{c.row}}" hint-placeholder-val="{{true}}">
+<div style="display:flex;gap:10px;padding:9px 12px;border-radius:9px;border:1px solid {{c.border}};background:{{c.bg}};opacity:{{c.op}}">
+<span aria-hidden="true" style="width:15px;height:15px;flex-shrink:0;margin-top:2px;border-radius:4px;background:{{c.box}};border:1px solid {{c.boxLine}};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center">{{c.mark}}</span>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
+<div style="display:flex;align-items:center;gap:8px"><b style="flex:1;text-decoration:{{c.strike}}">{{c.title}}</b><span style="font-size:11px;padding:1px 7px;border-radius:9px;background:{{c.citeBg}};color:{{c.citeFg}}">{{c.cite}}</span></div>
+<span style="color:{{c.bodyFg}};line-height:1.45;padding:{{c.editPad}};border-radius:6px;border:1px solid {{c.editLine}};background:{{c.editBg}}">{{c.body}}</span>
+<span style="font-size:11.5px;color:{{t.muted}};font-style:italic">{{c.quote}}</span>
+</div>
+<span style="display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:{{t.muted}};white-space:nowrap;text-align:right">{{c.actions}}</span>
+</div>
+</sc-if>
+</sc-for>
+</div>
+<div style="padding:12px 22px;border-top:1px solid {{t.line}};display:flex;align-items:center;gap:12px;font-size:12px">
+<span style="padding:4px 10px;border-radius:7px;background:{{t.violetBg}};color:{{t.ink}}">2 selected · <b>Merge</b> ⇧⌘M</span>
+<span style="color:{{t.muted}}">Put in: <span style="color:{{t.ink}};padding:2px 8px;border-radius:6px;background:{{t.field}}">New notebook “Local-first software — cards” in Waymark ▾</span></span>
+<span style="color:{{t.muted}}">☑ Whiteboard · 9 connections</span>
+<span style="flex:1"></span>
+<button style="height:28px;padding:0 16px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Create 13 Notes ⌘↩</button>
+</div>
+</div>
+<aside aria-label="Source" style="width:340px;flex-shrink:0;border-left:1px solid {{t.line}};background:{{t.pdfBg}};display:flex;flex-direction:column">
+<div style="padding:10px 14px;font-size:12px;color:{{t.muted}};border-bottom:1px solid {{t.line}}">Source · page 4 · ✦ AI highlight, made on Create</div>
+<div style="flex:1;padding:16px;display:flex;justify-content:center">
+<div style="width:300px;height:420px;background:#fbfbf8;border-radius:3px;box-shadow:0 2px 10px rgba(0,0,0,.25);padding:24px 22px;box-sizing:border-box;color:#333;font-size:8px;line-height:1.6;display:flex;flex-direction:column;gap:5px">
+<b style="font-size:10px">3.1 No spinners: your work at your fingertips</b>
+<sc-for list="{{srcLines}}" as="l" hint-placeholder-count="14"><span style="background:{{l.bg}};outline:{{l.out}};border-radius:2px">{{l.text}}</span></sc-for>
+</div>
+</div>
+<div style="padding:10px 14px;border-top:1px solid {{t.line}};font-size:11.5px;color:{{t.muted}};line-height:1.45">Yellow: your highlight. Dashed violet: the span this card cites; it becomes an AI highlight only if you keep the card.</div>
+</aside>
+</div>
+</sc-if>
+
+<sc-if value="{{board}}" hint-placeholder-val="{{false}}">
+<div style="flex:1;min-height:0;display:flex;flex-direction:column">
+<div style="padding:8px 20px;display:flex;align-items:center;gap:10px;background:{{t.amberBg}};border-bottom:1px solid {{t.line}};font-size:12.5px">
+<span style="color:{{t.amber}};font-weight:700">✦ Made by Break Down · Claude Sonnet 5.6</span>
+<span style="flex:1">13 notes, this whiteboard and 9 AI highlights in “Local-first software”. Cost $0.13.</span>
+<button style="height:24px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Show Changes</button>
+<button style="height:24px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Keep All</button>
+<button style="height:24px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Undo Break Down</button>
+</div>
+<div style="flex:1;min-height:0;position:relative;overflow:hidden;background-color:{{t.canvas}};background-image:radial-gradient({{t.dot}} 1px,transparent 1px);background-size:22px 22px">
+<sc-for list="{{sections}}" as="s" hint-placeholder-count="4">
+<div style="position:absolute;left:{{s.x}}px;top:{{s.y}}px;width:{{s.w}}px;height:{{s.h}}px;border-radius:12px;border:1px solid {{s.line}};background:{{s.bg}}"><div style="padding:8px 12px;font-size:12px;font-weight:700;color:{{s.fg}}">{{s.title}}</div></div>
+</sc-for>
+<svg width="1240" height="780" style="position:absolute;left:0;top:0;pointer-events:none">
+<sc-for list="{{edges}}" as="e" hint-placeholder-count="6"><path d="{{e.d}}" fill="none" stroke="{{t.edge}}" stroke-width="1.5" marker-end="url(#ah)"></path></sc-for>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="{{t.edge}}"></path></marker></defs>
+</svg>
+<sc-for list="{{edges}}" as="e" hint-placeholder-count="6">
+<span style="position:absolute;left:{{e.lx}}px;top:{{e.ly}}px;transform:translate(-50%,-50%);padding:1px 7px;border-radius:9px;background:{{t.win}};border:1px solid {{t.line}};font-size:10.5px;color:{{t.muted}};white-space:nowrap">{{e.label}}</span>
+</sc-for>
+<sc-for list="{{nodes}}" as="n" hint-placeholder-count="10">
+<div style="position:absolute;left:{{n.x}}px;top:{{n.y}}px;width:{{n.w}}px;box-sizing:border-box;padding:9px 11px;border-radius:9px;background:{{n.bg}};border:1px solid {{n.line}};box-shadow:0 2px 6px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:3px">
+<div style="display:flex;align-items:center;gap:6px"><b style="flex:1;font-size:12.5px">{{n.title}}</b><span style="font-size:10px;color:{{t.amber}}">{{n.agent}}</span></div>
+<span style="font-size:11.5px;color:{{t.muted}};line-height:1.4">{{n.body}}</span>
+<span style="font-size:10.5px;color:{{t.link}}">{{n.cite}}</span>
+</div>
+</sc-for>
+<div style="position:absolute;right:16px;bottom:14px;width:150px;height:92px;border-radius:8px;background:{{t.win}};border:1px solid {{t.line}};opacity:.9"></div>
+<div style="position:absolute;left:16px;bottom:14px;display:flex;gap:6px;font-size:12px"><span style="padding:3px 9px;border-radius:6px;background:{{t.win}};border:1px solid {{t.line}}">− 64% +</span><span style="padding:3px 9px;border-radius:6px;background:{{t.win}};border:1px solid {{t.line}}">Fit ⇧1</span></div>
+</div>
+</div>
+</sc-if>
+
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Pick a source","Review cards","Whiteboard result"],"default":"Pick a source"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', sheet:'#2a2a2d', field:'#323235', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e',
+      blue:'#3d8bff', link:'#8fb4ff', amber:'#f2b84b', amberBg:'#f2b84b1a', violet:'#b48cff', violetBg:'#b48cff1f', card:'#2c2c2f', pdfBg:'#161618',
+      canvas:'#1a1a1c', dot:'#ffffff14', edge:'#7a7a82', yellow:'#ffe36b', okFg:'#5fd880',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', sheet:'#ffffff', field:'#ecebe7', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db',
+      blue:'#0a63d6', link:'#2f63d9', amber:'#a86a00', amberBg:'#f2b84b26', violet:'#7a45d6', violetBg:'#7a45d614', card:'#ffffff', pdfBg:'#e9e8e4',
+      canvas:'#f7f6f3', dot:'#0000001a', edge:'#9a9aa0', yellow:'#ffe36b', okFg:'#1f7a3a',
+    };
+    const st = this.props.state ?? 'Pick a source';
+    const pick = st === 'Pick a source', review = st === 'Review cards', board = st === 'Whiteboard result';
+
+    const S = (icon, name, count, sel) => ({ icon, name, count, bg: sel ? t.sel : 'transparent' });
+    const side = [S('☀', 'Journal', ''), S('▤', 'All Notes', '231'), S('▦', 'Whiteboards', board ? '4' : '3', board), S('▣', 'PDFs', '12', !board), S('◆', 'Edited by agents', board ? '16' : '2'), S('⌫', 'Trash', '')];
+    const Bk = (name, pad, sel, badge) => ({ name, pad: pad + 'px', bg: sel ? t.sel : 'transparent', badge: badge || '' });
+    const books = [Bk('Client work', 32), Bk('Waymark', 32), ...(board ? [Bk('Local-first software — cards', 46, false, '✦ 13')] : []), Bk('English practice', 32), Bk('Readwise', 32), Bk('Personal', 32)];
+
+    const lorem = ['Cloud apps like Google Docs and Trello are popular because', 'they enable real-time collaboration with colleagues, and they', 'make it easy to access work from all of our devices. However,', 'by centralizing data storage on servers, cloud apps also take', 'away ownership and agency from users. If a service shuts down,', 'the software stops functioning, and data created with that', 'software is lost. In this article we propose local-first', 'software, a set of principles for software that enables both', 'collaboration and ownership for users. Local-first ideals', 'include the ability to work offline and collaborate across', 'multiple devices, while also improving the security, privacy,', 'long-term preservation, and user control of data.'];
+    const pages = [
+      { h: 'Local-first software: You own your data, in spite of the cloud', lines: lorem.map((text, i) => ({ text, bg: i === 6 || i === 7 ? '#ffe36b88' : 'transparent' })) },
+      { h: '2 Motivation: collaboration and ownership', lines: lorem.slice().reverse().map(text => ({ text, bg: 'transparent' })) },
+    ];
+
+    const Z = (label, on) => ({ label, bg: on ? t.blue : 'transparent', fg: on ? '#fff' : t.ink, w: on ? 600 : 400 });
+    const sizes = [Z('About 10', false), Z('About 20', true), Z('About 30', false)];
+    const C = (name, pages, tok, on) => ({ name, pages, tok, box: on ? t.blue : 'transparent', boxLine: on ? t.blue : t.btnLine, mark: on ? '✓' : '', fg: on ? t.ink : t.muted });
+    const chapters = [
+      C('1 Introduction', 'pp. 1–2', '2.9k', true), C('2 Motivation: collaboration and ownership', 'pp. 2–3', '3.4k', true),
+      C('3 Seven ideals for local-first software', 'pp. 3–8', '11.8k', true), C('4 Existing data storage and sharing models', 'pp. 8–14', '12.6k', true),
+      C('5 Towards a better future (CRDTs, our prototypes)', 'pp. 14–21', '10.3k', true), C('6 Conclusions · References', 'pp. 21–26', 'skipped', false),
+    ];
+
+    const H = text => ({ head: true, row: false, text });
+    const K = (title, body, cite, mine, o = {}) => {
+      const dropped = !!o.drop, editing = !!o.edit, selected = !!o.sel;
+      return { head: false, row: true, title, body, cite, quote: o.quote || '',
+        citeBg: mine ? '#ffe36b33' : t.violetBg, citeFg: mine ? t.amber : t.violet,
+        border: editing ? t.blue : selected ? t.violet : t.line, bg: selected ? t.violetBg : t.card, op: dropped ? .45 : 1, strike: dropped ? 'line-through' : 'none',
+        box: dropped ? 'transparent' : t.blue, boxLine: dropped ? t.btnLine : t.blue, mark: dropped ? '' : '✓',
+        bodyFg: dropped ? t.muted : t.ink, editPad: editing ? '5px 7px' : '0', editLine: editing ? t.btnLine : 'transparent', editBg: editing ? t.win : 'transparent',
+        actions: dropped ? 'Dropped · Restore' : editing ? 'Editing · ↩ Done' : 'Edit · Merge · Drop' };
+    };
+    const cards = [
+      H('3 SEVEN IDEALS · 6 CARDS'),
+      K('Local is the primary copy', 'The copy on the device is the real one; the server is a backup and a relay. That is how Waymark stores notes already.', 'p. 3 · your highlight', true, { quote: '“…the availability of another computer should never prevent you from working.”' }),
+      K('No spinners', 'Reads and writes should never wait for the network. Waymark must keep saving locally even when sync is stuck.', 'p. 4 · ✦ new AI highlight', false, { edit: true, quote: '“…you can access your work instantly, without waiting for a network round-trip…”' }),
+      K('The network is optional', 'Offline is the normal case, not an error. The iPhone should never show a blocking sync banner.', 'p. 5 · ✦ new AI highlight', false, { sel: true, quote: '“…the ability to read and write data anytime, even while offline…”' }),
+      K('Offline editing must merge cleanly', 'When two offline devices edit, both edits survive. A per-note CRDT gives that without asking the user.', 'p. 5 · ✦ new AI highlight', false, { sel: true, quote: '“…changes made offline can be merged when connectivity returns.”' }),
+      K('The Long Now', 'Data should outlive the app. Plain Markdown files in the export folder are Waymark’s answer.', 'p. 7 · your highlight', true, { drop: true, quote: '“…you can keep using it… even after the software vendor has gone out of business.”' }),
+      H('4 EXISTING MODELS · 4 CARDS'),
+      K('Dropbox-style sync conflicts', 'File sync can’t merge edits inside a file, so it makes “conflicted copy” files. Folder sync in Waymark has to avoid that.', 'p. 10 · ✦ new AI highlight', false, { quote: '“…the result is a conflict, which the user must resolve manually.”' }),
+    ];
+    const src = lorem.concat(lorem.slice(0, 2));
+    const srcLines = src.map((text, i) => ({ text, bg: i === 2 || i === 3 ? '#ffe36b88' : 'transparent', out: i >= 6 && i <= 8 ? '1.5px dashed ' + t.violet : 'none' }));
+
+    const Sec = (title, x, y, w, h, tone) => ({ title, x, y, w, h, line: t.line, bg: tone, fg: t.muted });
+    const sections = [
+      Sec('3 · Seven ideals', 28, 24, 560, 390, dark ? '#ffffff08' : '#00000006'),
+      Sec('4 · Existing models', 616, 24, 300, 390, dark ? '#ffffff08' : '#00000006'),
+      Sec('5 · CRDTs and prototypes', 28, 440, 888, 290, dark ? '#ffffff08' : '#00000006'),
+      Sec('What Waymark does next (focus)', 944, 24, 270, 706, dark ? '#b48cff10' : '#7a45d60a'),
+    ];
+    const N = (id, title, body, cite, x, y, w = 250) => ({ id, title, body, cite, x, y, w, bg: t.card, line: t.line, agent: '✦' });
+    const nodes = [
+      N('a', 'Local is the primary copy', 'The device copy is the real one; the server relays.', 'p. 3 ↗', 46, 64),
+      N('b', 'No spinners', 'Never wait for the network to read or write.', 'p. 4 ↗', 318, 64),
+      N('c', 'The network is optional', 'Offline is normal. Merge edits when back online.', 'p. 5 ↗ (merged)', 46, 200),
+      N('d', 'Security by default', 'End-to-end encryption, so the server sees nothing.', 'p. 6 ↗', 318, 200),
+      N('e', 'You keep control', 'Export and delete without asking anyone.', 'p. 8 ↗', 182, 318),
+      N('f', 'Dropbox-style conflicts', 'File sync can’t merge inside a file.', 'p. 10 ↗', 634, 64, 264),
+      N('g', 'Web apps own the data', 'If the service shuts down, the data goes too.', 'p. 11 ↗', 634, 220, 264),
+      N('h', 'CRDTs merge without a server', 'Any two replicas converge in any order.', 'p. 15 ↗', 46, 482),
+      N('i', 'Performance is the open problem', 'Automerge docs grew large; history costs memory.', 'p. 18 ↗', 318, 482),
+      N('j', 'Prototypes: Trellis, Pixelpusher', 'Offline Kanban and pixel art worked well.', 'p. 17 ↗', 600, 482, 280),
+      N('k', 'Snapshot and trim history', 'Keep Loro snapshots small on the iPhone.', 'p. 18 ↗', 962, 64, 234),
+      N('l', 'Never block on sync', 'Remove the blocking banner; queue and retry.', 'p. 4 ↗', 962, 200, 234),
+      N('m', 'Later: live collaboration', 'Sharing between people can wait.', 'p. 19 ↗', 962, 336, 234),
+    ];
+    const at = Object.fromEntries(nodes.map(n => [n.id, n]));
+    const E = (a, b, label) => {
+      const A = at[a], B = at[b];
+      const ax = A.x + A.w / 2, ay = A.y + 46, bx = B.x + B.w / 2, by = B.y + 46;
+      const sx = ax < bx ? A.x + A.w : ax > bx + 40 ? A.x : ax, sy = Math.abs(ax - bx) < 40 ? A.y + 92 : ay;
+      const ex = ax < bx ? B.x : ax > bx + 40 ? B.x + B.w : bx, ey = Math.abs(ax - bx) < 40 ? B.y : by;
+      const mx = (sx + ex) / 2, my = (sy + ey) / 2;
+      return { d: `M${sx},${sy} C${mx},${sy} ${mx},${ey} ${ex},${ey}`, label, lx: mx, ly: my };
+    };
+    const edges = [E('a', 'c', 'so you can'), E('c', 'h', 'needs'), E('f', 'h', 'solved by'), E('h', 'i', 'costs'), E('i', 'k', 'answer'), E('b', 'l', 'so'), E('g', 'e', 'opposite of')];
+
+    return {
+      t, pick, review, board, side, books, pages, sizes, chapters, cards, srcLines, sections, nodes, edges,
+      crumb: board ? 'Waymark › Local-first software — cards ›' : 'Waymark ›',
+      heading: board ? 'Local-first software — board' : review ? 'Break Down · Local-first software' : 'Local-first software (Kleppmann et al., 2019)',
+      toolbarNote: board ? '13 notes · 7 connections · 4 sections' : review ? 'Reviewing · not saved' : 'p. 1 of 26 · 14 highlights',
+    };
+  }
+}
+</script>
+</body>
+</html>

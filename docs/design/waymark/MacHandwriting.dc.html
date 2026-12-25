@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Handwriting and drawing</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.hand{font-family:'Bradley Hand','Noteworthy','Marker Felt','Segoe Print',cursive}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:24px 40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}};display:flex;flex-direction:column;gap:14px">
+
+<div style="display:flex;align-items:baseline;gap:12px;color:{{t.stageInk}}"><b style="font-size:15px">Handwriting and drawing</b><span style="font-size:12.5px;opacity:.75">{{headline}}</span></div>
+
+<div style="flex:1;display:flex;gap:28px;align-items:flex-start">
+
+<!-- ============ MAC ============ -->
+<div style="width:480px;display:flex;flex-direction:column;gap:8px">
+<div style="height:700px;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+<div style="height:40px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 14px;background:{{t.side}};border-bottom:1px solid {{t.line}}">
+<span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+<span style="flex:1;text-align:center;font-size:12px;color:{{t.muted}}">English practice › ETS test 3 · Part 3</span>
+</div>
+<div style="flex:1;min-height:0;display:flex">
+
+<section aria-label="{{macListTitle}}" style="width:170px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<sc-if value="{{isSearch}}" hint-placeholder-val="{{false}}">
+<div style="padding:10px 10px 4px"><div style="height:26px;border-radius:6px;border:1px solid {{t.blue}};display:flex;align-items:center;gap:6px;padding:0 8px;font-size:12px"><span aria-hidden="true" style="color:{{t.muted}}">⌕</span>listen numbers</div></div>
+</sc-if>
+<div style="padding:10px 12px 6px;display:flex"><b style="flex:1;font-size:12.5px">{{macListTitle}}</b><span style="font-size:11.5px;color:{{t.muted}}">{{macListCount}}</span></div>
+<div style="flex:1;overflow:hidden;padding:0 6px">
+<sc-for list="{{macRows}}" as="n" hint-placeholder-count="4">
+<a href="#" style="display:flex;flex-direction:column;gap:3px;padding:8px;border-radius:7px;background:{{n.bg}};color:{{t.ink}};text-decoration:none">
+<b style="font-weight:600;font-size:12.5px">{{n.title}}</b>
+<sc-if value="{{n.found}}" hint-placeholder-val="{{false}}"><span style="align-self:flex-start;padding:1px 6px;border-radius:4px;background:{{t.chip}};color:{{t.chipFg}};font-size:10.5px;font-weight:600">✎ Found in drawing</span></sc-if>
+<span style="font-size:11.5px;color:{{t.muted}};line-height:1.35">{{n.sub}}</span>
+</a>
+</sc-for>
+</div>
+</section>
+
+<main style="flex:1;min-width:0;padding:18px 18px;font-size:13.5px;line-height:1.55;overflow:hidden">
+<h1 style="margin:0 0 8px;font-size:19px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>ETS test 3 · Part 3</h1>
+<p style="margin:0 0 10px">Conversations 32–46. Hai người nói nhanh, chú ý số.</p>
+
+<sc-if value="{{macEdit}}" hint-placeholder-val="{{false}}">
+<div role="toolbar" aria-label="Drawing tools" style="display:flex;align-items:center;gap:4px;padding:4px;margin-bottom:6px;border-radius:8px;background:{{t.menu}};border:1px solid {{t.line}}">
+<sc-for list="{{macTools}}" as="m" hint-placeholder-count="3"><button aria-label="{{m.name}}" title="{{m.name}}" style="width:28px;height:24px;border-radius:5px;background:{{m.bg}};color:{{m.fg}}">{{m.icon}}</button></sc-for>
+<span style="width:1px;height:16px;background:{{t.line}};margin:0 3px"></span>
+<sc-for list="{{inks}}" as="c" hint-placeholder-count="4"><span aria-hidden="true" style="width:14px;height:14px;border-radius:50%;background:{{c.c}};box-shadow:0 0 0 2px {{c.ring}}"></span></sc-for>
+<span style="flex:1"></span>
+<button aria-label="Undo (⌘Z)" style="width:24px;height:24px;border-radius:5px">↶</button>
+<button style="height:24px;padding:0 10px;border-radius:5px;background:{{t.blue}};color:#fff;font-weight:600;font-size:12px">Done</button>
+</div>
+</sc-if>
+
+<figure aria-label="Drawing" style="margin:0 0 6px;border-radius:8px;border:1px solid {{macFigLine}};background:{{t.paper}};position:relative;color:{{t.ink}}">
+<sc-if value="{{macView}}" hint-placeholder-val="{{true}}"><button style="position:absolute;right:6px;top:6px;height:22px;padding:0 8px;border-radius:5px;background:{{t.btn}};font-size:11px">Edit Drawing</button></sc-if>
+<svg viewBox="0 0 320 180" width="100%" style="display:block" role="img" aria-label="Handwritten: Part 3, listen for numbers first. Q41, ask about price? look into = investigate">
+<rect x="10" y="16" width="{{hlW}}" height="22" rx="4" fill="#f2d24b" opacity="{{hlOp}}"></rect>
+<text class="hand" x="14" y="34" font-size="19" fill="currentColor">listen for numbers first</text>
+<path d="M14 42 C 80 46, 150 39, 222 44" stroke="#e5484d" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
+<path d="M18 62 C 14 76, 16 92, 22 98 C 40 104, 66 102, 74 96 C 80 84, 78 66, 72 60 C 56 56, 30 57, 18 62 Z" stroke="currentColor" stroke-width="1.8" fill="none"></path>
+<text class="hand" x="28" y="86" font-size="18" fill="currentColor">Q41</text>
+<path d="M82 80 C 100 78, 112 79, 126 80 M118 73 L127 80 L118 87" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+<text class="hand" x="134" y="86" font-size="18" fill="currentColor">ask about price?</text>
+<text class="hand" x="14" y="140" font-size="18" fill="#3d8bff">look into = investigate</text>
+<path d="M14 150 C 60 154, 120 149, 172 152" stroke="#3d8bff" stroke-width="1.6" fill="none" stroke-linecap="round" opacity=".7"></path>
+<sc-if value="{{macEdit}}" hint-placeholder-val="{{false}}"><text class="hand" x="200" y="140" font-size="18" fill="#e5484d">= tìm hiểu</text><circle cx="276" cy="134" r="4" fill="none" stroke="{{t.muted}}" stroke-width="1"></circle></sc-if>
+</svg>
+</figure>
+<sc-if value="{{macEdit}}" hint-placeholder-val="{{false}}"><p style="margin:0 0 10px;font-size:11.5px;color:{{t.muted}}">Light edits on the Mac: pen, marker, eraser. Pressure, pencil and lasso: iPad.</p></sc-if>
+<sc-if value="{{macView}}" hint-placeholder-val="{{true}}"><p style="margin:0 0 10px;font-size:11.5px;color:{{t.muted}}">Drawn on iPad · synced 2 min ago</p></sc-if>
+<p style="margin:0 0 8px">Score: 10 / 13. Missed 41 and 44 (both prices).</p>
+<p style="margin:0;color:{{t.muted}}">- [ ] Redo 41–46 with the script hidden<br>- [ ] Add “look into” to phrasal verbs</p>
+</main>
+</div>
+</div>
+<span style="font-size:12px;color:{{t.stageInk}};opacity:.8">{{macCap}}</span>
+</div>
+
+<!-- ============ iPAD ============ -->
+<div style="width:540px;display:flex;flex-direction:column;gap:8px">
+<div style="height:700px;box-sizing:border-box;padding:14px;border-radius:30px;background:#0c0c0e;box-shadow:0 18px 50px rgba(0,0,0,.3)">
+<div style="height:100%;border-radius:18px;overflow:hidden;background:{{t.win}};display:flex;flex-direction:column;position:relative">
+<div style="height:22px;flex-shrink:0;display:flex;align-items:center;padding:0 16px;font-size:11px;font-weight:600"><span style="flex:1">9:41</span><span>Wed 24 Dec</span><span style="flex:1;text-align:right">100%</span></div>
+<div style="flex:1;min-height:0;display:flex">
+
+<section aria-label="Notes" style="width:170px;flex-shrink:0;border-right:1px solid {{t.line}};background:{{t.side}};display:flex;flex-direction:column">
+<div style="padding:8px 12px 4px;display:flex;align-items:center"><span style="color:{{t.blue}};font-size:12px">‹ Library</span></div>
+<b style="padding:2px 12px 6px;font-size:17px">{{padListTitle}}</b>
+<div style="padding:0 10px 6px"><div style="height:26px;border-radius:8px;background:{{t.btn}};display:flex;align-items:center;gap:6px;padding:0 8px;font-size:12px;color:{{padSearchFg}}"><span aria-hidden="true">⌕</span>{{padSearch}}</div></div>
+<div style="flex:1;overflow:hidden;padding:0 6px">
+<sc-for list="{{padRows}}" as="n" hint-placeholder-count="4">
+<a href="#" style="display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:9px;background:{{n.bg}};color:{{n.fg}};text-decoration:none">
+<b style="font-weight:600;font-size:12.5px">{{n.title}}</b>
+<sc-if value="{{n.found}}" hint-placeholder-val="{{false}}"><span style="font-size:10.5px;font-weight:600;color:{{n.chipFg}}">✎ Found in drawing</span></sc-if>
+<span style="font-size:11px;color:{{n.subFg}};line-height:1.35">{{n.sub}}</span>
+</a>
+</sc-for>
+</div>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column;position:relative">
+<div style="height:40px;flex-shrink:0;display:flex;align-items:center;gap:14px;padding:0 14px;color:{{t.blue}}">
+<span aria-hidden="true" style="font-size:15px">⇤</span><span style="flex:1"></span>
+<sc-if value="{{isPad}}" hint-placeholder-val="{{true}}"><span aria-label="Undo">↶</span><span aria-label="Redo" style="opacity:.4">↷</span><b>Done</b></sc-if>
+<sc-if value="{{padNotEdit}}" hint-placeholder-val="{{false}}"><span aria-label="Insert drawing">✎</span><span aria-label="Share">⇪</span><span>⋯</span></sc-if>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:4px 22px;font-size:14px;line-height:1.55">
+<h1 style="margin:0 0 6px;font-size:21px;font-weight:700">ETS test 3 · Part 3</h1>
+<p style="margin:0 0 10px">Conversations 32–46. Hai người nói nhanh, chú ý số.</p>
+<figure aria-label="Drawing" style="margin:0 0 10px;border-radius:10px;border:{{padFigBorder}};background:{{t.paper}};position:relative;color:{{t.ink}}">
+<svg viewBox="0 0 320 210" width="100%" style="display:block" role="img" aria-label="Handwritten notes, being drawn">
+<rect x="10" y="16" width="{{hlW}}" height="22" rx="4" fill="#f2d24b" opacity="{{hlOp}}"></rect>
+<text class="hand" x="14" y="34" font-size="19" fill="currentColor">listen for numbers first</text>
+<path d="M14 42 C 80 46, 150 39, 222 44" stroke="#e5484d" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
+<path d="M18 62 C 14 76, 16 92, 22 98 C 40 104, 66 102, 74 96 C 80 84, 78 66, 72 60 C 56 56, 30 57, 18 62 Z" stroke="currentColor" stroke-width="1.8" fill="none"></path>
+<text class="hand" x="28" y="86" font-size="18" fill="currentColor">Q41</text>
+<path d="M82 80 C 100 78, 112 79, 126 80 M118 73 L127 80 L118 87" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+<text class="hand" x="134" y="86" font-size="18" fill="currentColor">ask about price?</text>
+<text class="hand" x="14" y="140" font-size="18" fill="#3d8bff">look into = investigate</text>
+<path d="M14 150 C 60 154, 120 149, 172 152" stroke="#3d8bff" stroke-width="1.6" fill="none" stroke-linecap="round" opacity=".7"></path>
+<sc-if value="{{isPad}}" hint-placeholder-val="{{true}}">
+<text class="hand" x="14" y="188" font-size="18" fill="currentColor">Q44 → $</text>
+<path d="M92 182 C 100 170, 110 196, 118 180" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"></path>
+<g transform="translate(118 180) rotate(35)"><rect x="-3" y="-44" width="6" height="40" rx="2" fill="#d9d9de" stroke="#8a8a90" stroke-width=".6"></rect><path d="M-3 -4 L0 4 L3 -4 Z" fill="#3a3a3e"></path></g>
+</sc-if>
+</svg>
+<sc-if value="{{isPad}}" hint-placeholder-val="{{true}}"><span aria-label="Drag to make the drawing taller" style="position:absolute;left:50%;bottom:-7px;width:34px;height:5px;margin-left:-17px;border-radius:3px;background:{{t.blue}}"></span></sc-if>
+</figure>
+<sc-if value="{{isSearch}}" hint-placeholder-val="{{false}}"><p style="margin:0 0 10px;font-size:11.5px;color:{{t.muted}}">Matched in the drawing: “listen for numbers first”</p></sc-if>
+<p style="margin:0 0 8px">Score: 10 / 13. Missed 41 and 44 (both prices).</p>
+<p style="margin:0;color:{{t.muted}}">☐ Redo 41–46 with the script hidden<br>☐ Add “look into” to phrasal verbs</p>
+</div>
+
+<sc-if value="{{isPad}}" hint-placeholder-val="{{true}}">
+<div role="toolbar" aria-label="Tool picker" style="position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:flex-end;gap:6px;padding:8px 12px;border-radius:16px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 10px 30px rgba(0,0,0,.35)">
+<sc-for list="{{pkTools}}" as="p" hint-placeholder-count="6">
+<button aria-label="{{p.name}}" title="{{p.name}}" style="width:24px;height:{{p.h}};border-radius:5px 5px 2px 2px;background:{{p.bg}};color:{{p.fg}};font-size:12px;display:flex;align-items:flex-start;justify-content:center;padding-top:3px;box-sizing:border-box">{{p.icon}}</button>
+</sc-for>
+<span style="width:1px;height:26px;background:{{t.line}};margin:0 2px"></span>
+<sc-for list="{{inks}}" as="c" hint-placeholder-count="4"><span aria-hidden="true" style="width:16px;height:16px;border-radius:50%;background:{{c.c}};box-shadow:0 0 0 2px {{c.ring}};margin-bottom:6px"></span></sc-for>
+<span aria-label="More" style="margin:0 0 4px 4px;color:{{t.muted}}">⋯</span>
+</div>
+</sc-if>
+</main>
+</div>
+</div>
+</div>
+<span style="font-size:12px;color:{{t.stageInk}};opacity:.8">{{padCap}}</span>
+</div>
+
+<!-- ============ iPHONE ============ -->
+<div style="width:250px;display:flex;flex-direction:column;gap:8px">
+<div style="height:540px;box-sizing:border-box;padding:9px;border-radius:38px;background:#0c0c0e;box-shadow:0 18px 50px rgba(0,0,0,.3)">
+<div style="height:100%;border-radius:30px;overflow:hidden;background:{{t.win}};display:flex;flex-direction:column;position:relative">
+<div style="height:30px;flex-shrink:0;display:flex;align-items:center;padding:0 22px;font-size:11px;font-weight:600"><span style="flex:1">9:41</span><span aria-hidden="true" style="width:62px;height:18px;border-radius:10px;background:#000"></span><span style="flex:1;text-align:right">●●</span></div>
+
+<sc-if value="{{phoneNote}}" hint-placeholder-val="{{true}}">
+<div style="height:30px;flex-shrink:0;display:flex;align-items:center;gap:12px;padding:0 12px;color:{{t.blue}};font-size:12.5px"><span style="flex:1">‹ English practice</span><span>⋯</span><b>{{phoneDone}}</b></div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:2px 14px;font-size:12.5px;line-height:1.5">
+<b style="display:block;font-size:17px;margin-bottom:4px">ETS test 3 · Part 3</b>
+<p style="margin:0 0 6px">Conversations 32–46. Hai người nói nhanh, chú ý số.</p>
+<figure aria-label="Drawing" style="margin:0 0 6px;border-radius:8px;border:1px solid {{t.line}};background:{{t.paper}};color:{{t.ink}}">
+<svg viewBox="0 0 320 180" width="100%" style="display:block" role="img" aria-label="Handwritten notes">
+<text class="hand" x="14" y="34" font-size="19" fill="currentColor">listen for numbers first</text>
+<path d="M14 42 C 80 46, 150 39, 222 44" stroke="#e5484d" stroke-width="2.4" fill="none" stroke-linecap="round"></path>
+<path d="M18 62 C 14 76, 16 92, 22 98 C 40 104, 66 102, 74 96 C 80 84, 78 66, 72 60 C 56 56, 30 57, 18 62 Z" stroke="currentColor" stroke-width="1.8" fill="none"></path>
+<text class="hand" x="28" y="86" font-size="18" fill="currentColor">Q41</text>
+<path d="M82 80 C 100 78, 112 79, 126 80 M118 73 L127 80 L118 87" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"></path>
+<text class="hand" x="134" y="86" font-size="18" fill="currentColor">ask about price?</text>
+<text class="hand" x="14" y="140" font-size="18" fill="#3d8bff">look into = investigate</text>
+</svg>
+</figure>
+<p style="margin:0 0 6px">Score: 10 / 13. Missed 41 and 44.</p>
+<p style="margin:0">Next: <span style="display:inline-block;width:1.5px;height:14px;vertical-align:-2px;background:{{t.blue}}"></span></p>
+</div>
+<sc-if value="{{isPhone}}" hint-placeholder-val="{{false}}">
+<div role="tooltip" style="position:absolute;right:12px;bottom:208px;padding:5px 9px;border-radius:8px;background:{{t.menu}};border:1px solid {{t.line}};font-size:11px;box-shadow:0 6px 18px rgba(0,0,0,.3)">Insert Drawing</div>
+<div role="toolbar" aria-label="Formatting" style="height:36px;flex-shrink:0;display:flex;align-items:center;gap:2px;padding:0 6px;background:{{t.side}};border-top:1px solid {{t.line}}">
+<sc-for list="{{fmt}}" as="f" hint-placeholder-count="6"><button aria-label="{{f.name}}" style="flex:1;height:28px;border-radius:7px;background:{{f.bg}};color:{{f.fg}};font-weight:{{f.w}};font-size:13px">{{f.icon}}</button></sc-for>
+</div>
+<div aria-hidden="true" style="height:168px;flex-shrink:0;background:{{t.kb}};padding:8px 4px;box-sizing:border-box;display:flex;flex-direction:column;gap:7px">
+<sc-for list="{{keys}}" as="r" hint-placeholder-count="3"><div style="display:flex;gap:4px;justify-content:center;padding:0 {{r.pad}}"><sc-for list="{{r.k}}" as="k" hint-placeholder-count="10"><span style="flex:1;height:30px;border-radius:5px;background:{{t.key}};font-size:12px;display:flex;align-items:center;justify-content:center">{{k}}</span></sc-for></div></sc-for>
+<div style="display:flex;gap:4px"><span style="width:56px;height:30px;border-radius:5px;background:{{t.keyDim}};font-size:11px;display:flex;align-items:center;justify-content:center">123</span><span style="flex:1;height:30px;border-radius:5px;background:{{t.key}};font-size:11px;display:flex;align-items:center;justify-content:center">space</span><span style="width:56px;height:30px;border-radius:5px;background:{{t.keyDim}};font-size:11px;display:flex;align-items:center;justify-content:center">return</span></div>
+</div>
+</sc-if>
+</sc-if>
+
+<sc-if value="{{isSearch}}" hint-placeholder-val="{{false}}">
+<div style="padding:4px 14px 6px"><b style="font-size:20px">Search</b></div>
+<div style="padding:0 12px 8px"><div style="height:30px;border-radius:9px;background:{{t.btn}};display:flex;align-items:center;gap:6px;padding:0 9px;font-size:12.5px"><span aria-hidden="true" style="color:{{t.muted}}">⌕</span>listen numbers</div></div>
+<div style="flex:1;overflow:hidden;padding:0 8px">
+<sc-for list="{{phoneRows}}" as="n" hint-placeholder-count="3">
+<a href="#" style="display:flex;flex-direction:column;gap:3px;padding:10px 8px;border-bottom:1px solid {{t.line}};color:{{t.ink}};text-decoration:none">
+<b style="font-weight:600;font-size:13px">{{n.title}}</b>
+<sc-if value="{{n.found}}" hint-placeholder-val="{{false}}"><span style="align-self:flex-start;padding:1px 6px;border-radius:4px;background:{{t.chip}};color:{{t.chipFg}};font-size:10.5px;font-weight:600">✎ Found in drawing</span></sc-if>
+<span style="font-size:11.5px;color:{{t.muted}};line-height:1.35">{{n.sub}}</span>
+</a>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</div>
+<span style="font-size:12px;color:{{t.stageInk}};opacity:.8">{{phoneCap}}</span>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["iPad drawing","iPhone","Search"],"default":"iPad drawing"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', stageInk:'#e6e9f0', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', btn:'#3e3e43', line:'#38383c', ink:'#ececee', muted:'#9a9aa0',
+      blue:'#3d8bff', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', red:'#ff6b60', chip:'#3d8bff26', chipFg:'#8fb4ff', paper:'#232326',
+      kb:'#2a2a2d', key:'#5a5a5f', keyDim:'#3e3e43',
+    } : {
+      stage:'#c9d1de', stageInk:'#1d2433', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', btn:'#e4e4e2', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73',
+      blue:'#0a63d6', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba', red:'#d70015', chip:'#0a63d61a', chipFg:'#0a63d6', paper:'#fbfbfa',
+      kb:'#d1d3d9', key:'#ffffff', keyDim:'#abb0bc',
+    };
+    const st = this.props.state ?? 'iPad drawing';
+    const isPad = st === 'iPad drawing', isPhone = st === 'iPhone', isSearch = st === 'Search';
+    const R = (title, sub, sel, found) => ({ title, sub, found: !!found, bg: sel ? t.sel : 'transparent' });
+    const macRows = isSearch ? [
+      R('ETS test 3 · Part 3', '…listen for numbers first…', true, true),
+      R('ETS test 2', 'Part 4 again. Listen twice, numbers in the table…', false),
+      R('Shadowing log', 'Numbers and dates: say them out loud…', false),
+    ] : [
+      R('ETS test 3 · Part 3', 'Conversations 32–46. Hai người…', true),
+      R('ETS test 2', 'Part 4 again. Hide the transcript…'),
+      R('Phrasal verbs review', 'carry out, look into, set up'),
+      R('Shadowing log', '20 min · BBC 6 Minute English'),
+    ];
+    const padRows = (isSearch ? [
+      R('ETS test 3 · Part 3', '…listen for numbers first…', true, true),
+      R('ETS test 2', 'Part 4 again. Listen twice…'),
+    ] : [
+      R('ETS test 3 · Part 3', 'Drawing · Conversations 32–46', true),
+      R('ETS test 2', 'Part 4 again. Hide the transcript…'),
+      R('Phrasal verbs review', 'carry out, look into, set up'),
+    ]).map(r => ({ ...r, bg: r.bg === 'transparent' ? 'transparent' : t.blue, fg: r.bg === 'transparent' ? t.ink : '#fff', subFg: r.bg === 'transparent' ? t.muted : '#ffffffcc', chipFg: r.bg === 'transparent' ? t.chipFg : '#fff' }));
+    const phoneRows = [
+      R('ETS test 3 · Part 3', '…listen for numbers first…', false, true),
+      R('ETS test 2', 'Part 4 again. Listen twice, numbers in the table…'),
+      R('Shadowing log', 'Numbers and dates: say them out loud…'),
+    ];
+    const P = (icon, name, sel) => ({ icon, name, h: sel ? '40px' : '30px', bg: sel ? t.blue : t.btn, fg: sel ? '#fff' : t.ink });
+    const pkTools = [P('✒', 'Pen', true), P('▮', 'Marker'), P('✎', 'Pencil'), P('⌫', 'Eraser'), P('◌', 'Lasso'), P('▭', 'Ruler')];
+    const I = (c, sel) => ({ c, ring: sel ? t.blue : 'transparent' });
+    const inks = [I(t.ink, true), I('#3d8bff'), I('#e5484d'), I('#f2b84b')];
+    const M = (icon, name, sel) => ({ icon, name, bg: sel ? t.chip : 'transparent', fg: sel ? t.chipFg : t.ink });
+    const macTools = [M('✒', 'Pen', true), M('▮', 'Marker'), M('⌫', 'Eraser')];
+    const F = (icon, name, hot, w) => ({ icon, name, bg: hot ? t.chip : 'transparent', fg: hot ? t.chipFg : t.ink, w: w || 400 });
+    const fmt = [F('Aa', 'Text style', false, 600), F('☐', 'Checklist'), F('⌗', 'Table'), F('▧', 'Photo'), F('✎', 'Insert Drawing', true, 700), F('●', 'Record'), F('⌄', 'Hide keyboard')];
+    const keys = [
+      { pad: '0', k: ['q','w','e','r','t','y','u','i','o','p'] },
+      { pad: '10px', k: ['a','s','d','f','g','h','j','k','l'] },
+      { pad: '30px', k: ['z','x','c','v','b','n','m'] },
+    ];
+    return {
+      t, isPad, isPhone, isSearch, padNotEdit: !isPad, phoneNote: !isSearch,
+      macEdit: isPhone, macView: !isPhone,
+      headline: isPad ? 'State: iPad drawing — Pencil draws inside the block, a finger scrolls the note'
+        : isPhone ? 'State: iPhone — a drawing block in a note, and the pen button in the keyboard toolbar'
+        : 'State: Search — “listen numbers” matches handwriting read by Vision',
+      macListTitle: isSearch ? 'Results' : 'English practice', macListCount: isSearch ? '3' : '4 notes',
+      macRows, padRows, phoneRows, pkTools, inks, macTools, fmt, keys,
+      macFigLine: isPhone ? t.blue : t.line,
+      padFigBorder: isPad ? '1.5px dashed ' + t.blue : '1px solid ' + t.line,
+      padListTitle: isSearch ? 'Search' : 'English practice',
+      padSearch: isSearch ? 'listen numbers' : 'Search', padSearchFg: isSearch ? t.ink : t.muted,
+      hlW: isSearch ? 214 : 0, hlOp: isSearch ? 0.45 : 0,
+      phoneDone: isPhone ? 'Done' : '',
+      macCap: isPhone ? 'Mac · editing (double-click a drawing, or ⌥⌘P Insert Drawing)' : isSearch ? 'Mac · search result labelled “Found in drawing”' : 'Mac · the same drawing, synced, shown from the PKDrawing',
+      padCap: isPad ? 'iPad · split view, drawing block in edit mode, PKToolPicker' : isSearch ? 'iPad · the match is boxed in the drawing' : 'iPad · not editing: the drawing is a block like an image',
+      phoneCap: isPhone ? 'iPhone · keyboard toolbar with the pen button' : isSearch ? 'iPhone · Search' : 'iPhone · the drawing in the note',
+    };
+  }
+}
+</script>
+</body>
+</html>

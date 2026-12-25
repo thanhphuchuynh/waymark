@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reminders on notes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}};position:relative">
+
+<sc-if value="{{showBanner}}" hint-placeholder-val="{{false}}">
+<div role="alert" style="position:absolute;right:56px;top:20px;width:360px;z-index:5;padding:12px 14px;border-radius:14px;background:{{t.banner}};border:1px solid {{t.line}};box-shadow:0 12px 34px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;gap:10px;align-items:flex-start">
+<span aria-hidden="true" style="width:32px;height:32px;border-radius:8px;background:#111418;display:flex;align-items:center;justify-content:center;color:#f2b84b;font-weight:700;flex-shrink:0">W</span>
+<span style="flex:1;display:flex;flex-direction:column;gap:1px"><span style="display:flex"><b style="flex:1;font-size:13px">ETS 2026 test 2</b><span style="font-size:11px;color:{{t.muted}}">now</span></span><span style="font-size:12.5px;color:{{t.ink}}">Retry Part 4 with the transcript hidden</span><span style="font-size:11.5px;color:{{t.muted}}">English practice · repeats every Friday</span></span>
+</div>
+<div style="display:flex;gap:6px"><button style="flex:1;height:26px;border-radius:7px;background:{{t.btn}};font-size:12px">Open</button><button style="flex:1;height:26px;border-radius:7px;background:{{t.btn}};font-size:12px">Snooze ▾</button><button style="flex:1;height:26px;border-radius:7px;background:{{t.btn}};font-size:12px">Done</button></div>
+</div>
+</sc-if>
+
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="5">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{s.countFg}};font-weight:{{s.countW}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="3">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;color:{{t.ink}};text-decoration:none">{{b}}</a>
+</sc-for>
+</nav>
+
+<section aria-label="{{listTitle}}" style="width:300px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid {{t.line}}"><b style="font-size:14px;flex:1">{{listTitle}}</b><span style="font-size:12px;color:{{t.muted}}">{{listCount}}</span></div>
+<div style="flex:1;overflow:hidden;padding:6px 8px">
+<sc-for list="{{rows}}" as="n" hint-placeholder-count="5">
+<sc-if value="{{n.head}}" hint-placeholder-val="{{false}}"><div style="padding:10px 8px 4px;font-size:11px;font-weight:700;letter-spacing:.02em;color:{{n.fg}}">{{n.name}}</div></sc-if>
+<sc-if value="{{n.item}}" hint-placeholder-val="{{true}}">
+<a href="#" style="display:flex;flex-direction:column;gap:3px;padding:9px 10px;border-radius:7px;background:{{n.bg}};color:{{t.ink}};text-decoration:none">
+<b style="font-weight:600">{{n.title}}</b>
+<span style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="padding:1px 6px;border-radius:4px;background:{{n.chipBg}};color:{{n.chipFg}};font-weight:600">⏰ {{n.when}}</span><span style="color:{{t.muted}}">{{n.repeat}}</span></span>
+<span style="font-size:12px;color:{{t.muted}}">{{n.book}}</span>
+</a>
+</sc-if>
+</sc-for>
+</div>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column;position:relative">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">English practice › ETS 2026 test 2</span>
+<button aria-label="Set reminder (⌥⌘D)" title="Set reminder (⌥⌘D)" style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{bellLine}};background:{{bellBg}};font-size:12px">⏰ Remind Me</button>
+</div>
+
+<sc-if value="{{showPop}}" hint-placeholder-val="{{false}}">
+<div role="dialog" aria-label="Set reminder" style="position:absolute;right:16px;top:58px;width:300px;z-index:3;padding:12px;border-radius:12px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 14px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:4px">
+<b style="font-size:13px;padding:2px 6px 6px">Remind me about this note</b>
+<sc-for list="{{quick}}" as="q" hint-placeholder-count="4">
+<div style="display:flex;padding:6px 8px;border-radius:6px;background:{{q.bg}};color:{{q.fg}}"><span style="flex:1">{{q.label}}</span><span style="color:{{q.sub}}">{{q.when}}</span></div>
+</sc-for>
+<div style="height:1px;background:{{t.line}};margin:6px 0"></div>
+<div style="display:flex;gap:6px;padding:0 4px"><span style="flex:1;height:28px;border-radius:6px;border:1px solid {{t.btnLine}};display:flex;align-items:center;padding:0 8px">Fri 26 Dec 2026</span><span style="width:70px;height:28px;border-radius:6px;border:1px solid {{t.btnLine}};display:flex;align-items:center;padding:0 8px">18:00</span></div>
+<div style="display:flex;align-items:center;gap:8px;padding:6px 4px 0"><span style="flex:1;color:{{t.muted}}">Repeat</span><span style="height:26px;border-radius:6px;border:1px solid {{t.btnLine}};display:flex;align-items:center;padding:0 8px">Every week ▾</span></div>
+<div style="display:flex;align-items:center;gap:8px;padding:6px 4px 0"><span style="flex:1;color:{{t.muted}}">Message</span><span style="width:170px;height:26px;border-radius:6px;border:1px solid {{t.btnLine}};display:flex;align-items:center;padding:0 8px;font-size:12px;overflow:hidden;white-space:nowrap">Retry Part 4 with the tran…</span></div>
+<div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px"><button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}}">Cancel</button><button style="height:26px;padding:0 12px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Set Reminder</button></div>
+</div>
+</sc-if>
+
+<article style="flex:1;min-height:0;overflow:hidden;padding:24px 40px;font-size:14.5px;line-height:1.6">
+<h1 style="margin:0 0 6px;font-size:24px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>ETS 2026 test 2</h1>
+<sc-if value="{{hasChip}}" hint-placeholder-val="{{true}}">
+<div style="display:inline-flex;align-items:center;gap:8px;margin:0 0 14px;padding:3px 4px 3px 10px;border-radius:7px;background:{{chipBg}};color:{{chipFg}};font-size:12.5px;font-weight:600">⏰ {{chipText}}<span style="font-weight:400;opacity:.8">{{chipRepeat}}</span><button aria-label="Remove reminder" style="width:18px;height:18px;border-radius:4px;opacity:.7">×</button></div>
+</sc-if>
+<p style="margin:0 0 12px">Part 4 again. Hide the transcript, listen twice, then check.</p>
+<p style="margin:0 0 12px">Last score: 7 / 10 on Part 4. Missed the table questions.</p>
+<p style="margin:0;color:{{t.muted}}">- [ ] Questions 92–94<br>- [ ] Questions 95–97<br>- [ ] Questions 98–100</p>
+</article>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Set reminder","Reminders list","Notification"],"default":"Set reminder"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', banner:'#2f2f33', btn:'#3e3e43', line:'#38383c', ink:'#ececee', muted:'#9a9aa0',
+      blue:'#3d8bff', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', red:'#ff6b60', redBg:'#ff453a26', amber:'#f2b84b', amberBg:'#f2b84b26', chip:'#3d8bff26', chipFg:'#8fb4ff',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', banner:'#f6f6f6', btn:'#e4e4e2', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73',
+      blue:'#0a63d6', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba', red:'#d70015', redBg:'#d7001514', amber:'#a86a00', amberBg:'#f2b84b33', chip:'#0a63d61a', chipFg:'#0a63d6',
+    };
+    const st = this.props.state ?? 'Set reminder';
+    const listMode = st === 'Reminders list', pop = st === 'Set reminder', banner = st === 'Notification';
+    const S = (icon, name, count, sel, ic, hot) => ({ icon, name, count, bg: sel ? t.sel : 'transparent', ic: ic || t.muted, countFg: hot ? t.red : t.muted, countW: hot ? 700 : 400 });
+    const side = [S('▤', 'All Notes', '214', !listMode), S('⇣', 'Inbox', '6'), S('⏰', 'Reminders', '4', listMode, t.amber, true), S('◆', 'Edited by agents', '2'), S('⌫', 'Trash', '')];
+    const N = (title, when, repeat, book, kind, sel) => ({ title, when, repeat, book, bg: sel ? t.sel : 'transparent',
+      chipBg: kind === 'over' ? t.redBg : kind === 'today' ? t.amberBg : t.chip, chipFg: kind === 'over' ? t.red : kind === 'today' ? t.amber : t.chipFg });
+    const groups = listMode ? [
+      { name: 'OVERDUE', fg: t.red, items: [N('Renew passport photos', 'Yesterday, 17:00', '', 'Personal › Errands', 'over')] },
+      { name: 'TODAY', fg: t.amber, items: [N('Sync server: TLS renew check', 'Today, 20:00', '', 'Waymark', 'today')] },
+      { name: 'UPCOMING', fg: t.muted, items: [N('ETS 2026 test 2', 'Fri 26 Dec, 18:00', 'Every week', 'English practice', 'up', true), N('Phrasal verbs review', 'Mon 29 Dec, 09:00', 'Every Monday', 'English practice', 'up')] },
+    ] : [
+      { name: 'ENGLISH PRACTICE', fg: t.muted, items: [N('ETS 2026 test 2', 'Fri 26 Dec, 18:00', 'Every week', 'Part 4 again. Hide the transcript…', 'up', true), N('Phrasal verbs review', 'Mon 29 Dec, 09:00', 'Every Monday', 'carry out, look into', 'up')] },
+    ];
+    const Q = (label, when, active) => ({ label, when, bg: active ? t.blue : 'transparent', fg: active ? '#fff' : t.ink, sub: active ? '#ffffffcc' : t.muted });
+    const quick = [Q('Later today', '18:00'), Q('Tomorrow', 'Tue 09:00'), Q('This weekend', 'Sat 09:00'), Q('Friday evening', 'Fri 18:00', true)];
+    return {
+      t, side, quick, rows: groups.flatMap(g => [{ head: true, item: false, name: g.name, fg: g.fg }, ...g.items.map(i => ({ ...i, head: false, item: true }))]),
+      showPop: pop, showBanner: banner,
+      listTitle: listMode ? 'Reminders' : 'English practice', listCount: listMode ? '4' : '2 notes',
+      bellBg: pop ? t.chip : 'transparent', bellLine: pop ? t.blue : t.btnLine,
+      hasChip: !pop,
+      chipText: banner ? 'Now' : 'Fri 26 Dec, 18:00', chipRepeat: '· every week',
+      chipBg: banner ? t.amberBg : t.chip, chipFg: banner ? t.amber : t.chipFg,
+    };
+  }
+}
+</script>
+</body>
+</html>

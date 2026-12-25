@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PDFs with highlights</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="6">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{s.countFg}};font-weight:{{s.countW}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="4">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;background:{{b.bg}};color:{{t.ink}};text-decoration:none">{{b.name}}</a>
+</sc-for>
+</nav>
+
+<section aria-label="English practice" style="width:260px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid {{t.line}}"><b style="font-size:14px;flex:1">English practice</b><span style="font-size:12px;color:{{t.muted}}">2 PDFs · 9 notes</span></div>
+<div style="flex:1;overflow:hidden;padding:6px 8px;display:flex;flex-direction:column;gap:2px">
+<sc-for list="{{rows}}" as="n" hint-placeholder-count="5">
+<a href="#" style="display:flex;gap:10px;padding:9px 10px;border-radius:7px;background:{{n.bg}};color:{{t.ink}};text-decoration:none">
+<sc-if value="{{n.pdf}}" hint-placeholder-val="{{false}}"><span aria-hidden="true" style="width:28px;height:36px;flex-shrink:0;border-radius:3px;background:{{t.thumb}};border:1px solid {{t.line}};display:flex;align-items:flex-end;justify-content:center;padding-bottom:3px;box-sizing:border-box;font-size:8px;font-weight:700;color:{{t.red}}">PDF</span></sc-if>
+<span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
+<b style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{n.title}}</b>
+<span style="font-size:12px;color:{{t.muted}};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{n.sub}}</span>
+</span>
+</a>
+</sc-for>
+</div>
+</section>
+
+<sc-if value="{{showPdf}}" hint-placeholder-val="{{true}}">
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">ETS 2026 Test 3, Reading</b><span style="font-size:11.5px;color:{{t.muted}}">English practice · 24 pages · 6.8 MB · on this Mac</span></span>
+<span style="height:26px;display:flex;align-items:center;gap:6px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">‹ <b>3</b> / 24 ›</span>
+<span style="height:26px;display:flex;align-items:center;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">− 110% +</span>
+<button aria-label="Highlight selection (⌃⌘H)" title="Highlight selection (⌃⌘H)" style="height:26px;display:flex;align-items:center;gap:6px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:3px;background:{{t.hlYellow}}"></span>Highlight</button>
+<button aria-label="Highlights panel (⌃⌘P)" title="Highlights panel (⌃⌘P)" style="height:26px;padding:0 9px;border-radius:6px;background:{{t.chip}};color:{{t.chipFg}};border:1px solid {{t.blue}};font-size:12px;font-weight:600">Highlights 5</button>
+</div>
+<div style="flex:1;min-height:0;display:flex">
+<div style="flex:1;min-width:0;background:{{t.pdfBg}};overflow:hidden;display:flex;justify-content:center;padding-top:24px;position:relative">
+<div style="width:520px;height:720px;flex-shrink:0;background:#fdfdfb;box-shadow:0 2px 10px rgba(0,0,0,.25);padding:44px 52px;box-sizing:border-box;color:#1d1d1f;font-family:'Times New Roman',Georgia,serif;font-size:13.5px;line-height:1.62;position:relative">
+<div style="display:flex;font-family:-apple-system,system-ui,sans-serif;font-size:10px;color:#777;margin-bottom:14px"><span style="flex:1">ETS 2026 · Test 3</span><span>Part 7 · Reading comprehension</span></div>
+<div style="font-family:-apple-system,system-ui,sans-serif;font-size:11.5px;font-weight:700;margin-bottom:8px">Questions 147–149 refer to the following e-mail.</div>
+<div style="border:1px solid #bbb;padding:12px 14px;font-size:12px;font-family:-apple-system,system-ui,sans-serif;line-height:1.5;margin-bottom:12px;color:#333">To: All staff, Halvorsen Logistics<br>From: Dana Whitcombe, Operations<br>Subject: Move to the Riverside office</div>
+<sc-for list="{{paras}}" as="p" hint-placeholder-count="3">
+<p style="margin:0 0 10px;text-align:justify"><sc-for list="{{p.segs}}" as="g" hint-placeholder-count="3"><span style="background:{{g.bg}};border-radius:2px;box-shadow:{{g.ring}}">{{g.text}}</span></sc-for></p>
+</sc-for>
+<div style="font-family:-apple-system,system-ui,sans-serif;font-size:12px;line-height:1.7;margin-top:14px">147. What is the main purpose of the e-mail?<br>(A) To announce a change of location<br>(B) To request feedback on a floor plan<br>(C) To introduce a new manager<br>(D) To explain a delay in shipping</div>
+<sc-if value="{{showComment}}" hint-placeholder-val="{{true}}"><span title="Has a comment" aria-label="Has a comment" style="position:absolute;right:16px;top:258px;width:18px;height:16px;border-radius:3px;background:{{t.hlGreenSolid}};color:#fff;font-family:-apple-system,system-ui,sans-serif;font-size:10px;display:flex;align-items:center;justify-content:center">✎</span></sc-if>
+<span style="position:absolute;left:0;right:0;bottom:16px;text-align:center;font-family:-apple-system,system-ui,sans-serif;font-size:10px;color:#888">3</span>
+</div>
+
+<sc-if value="{{showMenu}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="Highlight" style="position:absolute;left:calc(50% - 150px);top:322px;width:300px;z-index:3;padding:6px;border-radius:10px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 14px 40px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:2px;font-family:-apple-system,system-ui,sans-serif">
+<div style="display:flex;align-items:center;gap:8px;padding:6px 8px 8px;border-bottom:1px solid {{t.line}}">
+<sc-for list="{{swatches}}" as="c" hint-placeholder-count="5"><span role="menuitemradio" aria-label="{{c.name}}" title="{{c.name}}" style="width:22px;height:22px;border-radius:50%;background:{{c.fill}};box-shadow:{{c.ring}}"></span></sc-for>
+<span style="flex:1"></span><span style="font-size:11px;color:{{t.muted}}">⌃⌘H</span>
+</div>
+<sc-for list="{{menu}}" as="m" hint-placeholder-count="4">
+<div role="menuitem" style="display:flex;padding:6px 10px;border-radius:6px;background:{{m.bg}};color:{{m.fg}}"><span style="flex:1">{{m.label}}</span><span style="color:{{m.sub}};font-size:12px">{{m.key}}</span></div>
+</sc-for>
+</div>
+</sc-if>
+</div>
+
+<aside aria-label="Highlights" style="width:300px;flex-shrink:0;border-left:1px solid {{t.line}};display:flex;flex-direction:column;background:{{t.win}}">
+<div style="padding:14px 16px 10px;display:flex;flex-direction:column;gap:10px;border-bottom:1px solid {{t.line}}">
+<div style="display:flex;align-items:center"><b style="flex:1;font-size:13px">Highlights</b><span style="font-size:12px;color:{{t.muted}}">5 · 2 notes link here</span></div>
+<div style="display:flex;gap:6px;align-items:center">
+<span style="height:22px;padding:0 8px;border-radius:11px;background:{{t.sel}};font-size:11.5px;display:flex;align-items:center">All</span>
+<span style="height:22px;padding:0 8px;border-radius:11px;border:1px solid {{t.btnLine}};font-size:11.5px;display:flex;align-items:center;gap:5px"><span style="width:9px;height:9px;border-radius:50%;background:{{t.hlYellowSolid}}"></span>3</span>
+<span style="height:22px;padding:0 8px;border-radius:11px;border:1px solid {{t.btnLine}};font-size:11.5px;display:flex;align-items:center;gap:5px"><span style="width:9px;height:9px;border-radius:50%;background:{{t.hlGreenSolid}}"></span>2</span>
+</div>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:6px 8px;display:flex;flex-direction:column;gap:2px">
+<sc-for list="{{hls}}" as="h" hint-placeholder-count="4">
+<sc-if value="{{h.head}}" hint-placeholder-val="{{false}}"><div style="padding:10px 8px 4px;font-size:11px;font-weight:700;color:{{t.muted}}">{{h.page}}</div></sc-if>
+<sc-if value="{{h.item}}" hint-placeholder-val="{{true}}">
+<div style="display:flex;gap:9px;padding:8px;border-radius:7px;background:{{h.bg}}">
+<span aria-hidden="true" style="width:3px;flex-shrink:0;border-radius:2px;background:{{h.bar}}"></span>
+<span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+<span style="font-size:12.5px;line-height:1.45">“{{h.quote}}”</span>
+<sc-if value="{{h.hasComment}}" hint-placeholder-val="{{false}}"><span style="font-size:12px;color:{{t.muted}};line-height:1.4">✎ {{h.comment}}</span></sc-if>
+<sc-if value="{{h.hasNote}}" hint-placeholder-val="{{false}}"><span style="font-size:11.5px;color:{{t.chipFg}}">↗ {{h.note}}</span></sc-if>
+</span>
+</div>
+</sc-if>
+</sc-for>
+</div>
+<div style="padding:10px 12px;border-top:1px solid {{t.line}};display:flex;gap:8px">
+<button style="flex:1;height:28px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Copy all as Markdown</button>
+<button aria-label="More" style="width:32px;height:28px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">···</button>
+</div>
+</aside>
+</div>
+</main>
+</sc-if>
+
+<sc-if value="{{showNote}}" hint-placeholder-val="{{false}}">
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">English practice › Part 7: inference notes</span>
+<span style="font-size:12px;color:{{t.muted}}">Edited just now</span>
+</div>
+<article style="flex:1;min-height:0;overflow:hidden;padding:28px 0;display:flex;justify-content:center">
+<div style="width:640px;font-size:14.5px;line-height:1.6">
+<h1 style="margin:0 0 14px;font-size:24px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>Part 7: inference notes</h1>
+<p style="margin:0 0 14px">Câu 148 sai vì mình đọc lướt đoạn 2. The answer is in the second paragraph, not the first.</p>
+
+<figure aria-label="Quote from ETS 2026 Test 3, Reading, page 3" style="margin:0 0 6px;display:flex;border-radius:9px;background:{{t.card}};border:1px solid {{t.line}};overflow:hidden">
+<span aria-hidden="true" style="width:4px;flex-shrink:0;background:{{t.hlGreenSolid}}"></span>
+<span style="flex:1;padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+<blockquote style="margin:0;font-size:14.5px;line-height:1.55">Employees who currently park at the Elm Street garage will receive new passes for the Riverside lot by October 3.</blockquote>
+<span style="display:flex;align-items:center;gap:8px;font-size:12px"><span style="font-size:9px;font-weight:700;color:{{t.red}};border:1px solid {{t.line}};border-radius:3px;padding:0 3px">PDF</span><a href="#" style="color:{{t.chipFg}};text-decoration:none;font-weight:600">ETS 2026 Test 3, Reading · p. 3 ↗</a><span style="flex:1"></span><span style="color:{{t.muted}}">Q148 · answer is here</span></span>
+</span>
+</figure>
+<p style="margin:0 0 16px;font-size:12px;color:{{t.muted}};font-family:ui-monospace,Menlo,monospace">&gt; Employees who currently park… · [ETS 2026 Test 3, Reading, p. 3](waymark://pdf/7k2m…?page=3&amp;h=h4)</p>
+
+<p style="margin:0 0 14px">Pattern: “who currently…” questions want the detail sentence, not the summary.</p>
+<p style="margin:0 0 6px;color:{{t.muted}}">- [ ] Redo Q147–149 without looking @2026-12-26</p>
+<p style="margin:0 0 18px;color:{{t.muted}}">- [ ] Make 3 flashcards from the yellow words</p>
+
+<div style="display:flex;gap:14px;align-items:center;padding:12px;border-radius:10px;border:1px solid {{t.line}};background:{{t.card}}">
+<span aria-hidden="true" style="width:46px;height:60px;flex-shrink:0;border-radius:3px;background:#fdfdfb;border:1px solid {{t.line}};display:flex;flex-direction:column;gap:3px;padding:7px 6px;box-sizing:border-box"><span style="height:3px;background:#ccc"></span><span style="height:3px;background:#ccc"></span><span style="height:3px;background:{{t.hlYellowSolid}}"></span><span style="height:3px;background:#ccc"></span><span style="height:3px;background:{{t.hlGreenSolid}}"></span><span style="height:3px;background:#ccc"></span></span>
+<span style="flex:1;display:flex;flex-direction:column;gap:2px"><b>ETS 2026 Test 3, Reading</b><span style="font-size:12px;color:{{t.muted}}">PDF · 24 pages · 5 highlights</span></span>
+<button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Open</button>
+</div>
+</div>
+</article>
+</main>
+</sc-if>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Reading","Highlight menu","Highlight in a note"],"default":"Reading"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', card:'#252527', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70',
+      blue:'#3d8bff', red:'#ff6b60', chip:'#3d8bff26', chipFg:'#8fb4ff', pdfBg:'#161618', thumb:'#e9e7e2',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', card:'#f7f6f3', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba',
+      blue:'#0a63d6', red:'#d70015', chip:'#0a63d61a', chipFg:'#0a63d6', pdfBg:'#e6e5e1', thumb:'#ffffff',
+    };
+    // The five highlight colours: page tints are the same in both appearances (the page is always paper).
+    const HL = { Yellow:['#ffe066aa','#e8b400'], Green:['#8ce99a99','#2fb344'], Blue:['#74c0fc88','#2f86d6'], Pink:['#faa2c188','#e64980'], Purple:['#d0bfff99','#7950f2'] };
+    Object.assign(t, { hlYellow: HL.Yellow[0], hlYellowSolid: HL.Yellow[1], hlGreenSolid: HL.Green[1] });
+    const st = this.props.state ?? 'Reading';
+    const menuOn = st === 'Highlight menu', noteOn = st === 'Highlight in a note';
+    const S = (icon, name, count, sel, ic) => ({ icon, name, count, bg: sel ? t.sel : 'transparent', ic: ic || t.muted, countFg: t.muted, countW: 400 });
+    const side = [S('☀', 'Journal', ''), S('▤', 'All Notes', '214'), S('⇣', 'Inbox', '6'), S('▥', 'PDFs', '7', false, t.red), S('⏰', 'Reminders', '4'), S('⌫', 'Trash', '')];
+    const books = ['Client work', 'Waymark', 'English practice', 'Personal'].map(name => ({ name, bg: name === 'English practice' ? t.sel : 'transparent' }));
+    const N = (title, sub, pdf, sel) => ({ title, sub, pdf, bg: sel ? t.sel : 'transparent' });
+    const rows = [
+      N('ETS 2026 Test 3, Reading', '24 pages · 5 highlights', true, !noteOn),
+      N('Part 7: inference notes', 'Câu 148 sai vì mình đọc lướt…', false, noteOn),
+      N('ETS 2026 Test 3, Listening script', '38 pages · 2 highlights', true),
+      N('ETS 2026 test 2', 'Part 4 again. Hide the transcript…', false),
+      N('Phrasal verbs review', 'carry out, look into, set up', false),
+      N('Collocations: business e-mail', 'make arrangements, meet a deadline', false),
+    ];
+    // Page text, split into runs; a run with `c` is highlighted in that colour, `selected` is the live selection.
+    const G = (text, c, selected) => ({ text, bg: selected ? (dark ? '#3d8bff55' : '#0a63d640') : c ? HL[c][0] : 'transparent', ring: 'none' });
+    const paras = [
+      { segs: [G('Dear colleagues,')] },
+      { segs: [G('As announced at last month’s meeting, we will '), G('relocate', 'Yellow'), G(' our customer service team to the Riverside office on Monday, October 6. The new space is larger and is '), G('within walking distance of', 'Yellow'), G(' the central train station, which many of you requested in the staff survey.')] },
+      { segs: [G('Please pack your desk items in the boxes provided by Thursday afternoon. The IT department will '), G('disconnect and transport', null, menuOn), G(' all computers over the weekend. '), G('Employees who currently park at the Elm Street garage will receive new passes for the Riverside lot by October 3.', 'Green'), G(' Anyone who has not received a pass by then should contact the front desk.')] },
+      { segs: [G('We understand that moving can be '), G('disruptive', 'Yellow'), G(', and we appreciate your patience. '), G('A short orientation will be held at 9:00 A.M. on the first day.', 'Green')] },
+    ];
+    const swatches = Object.keys(HL).map(name => ({ name, fill: HL[name][1], ring: name === 'Yellow' ? `0 0 0 2px ${t.menu}, 0 0 0 4px ${t.blue}` : 'none' }));
+    const M = (label, key, on) => ({ label, key, bg: on ? t.blue : 'transparent', fg: on ? '#fff' : t.ink, sub: on ? '#ffffffcc' : t.muted });
+    const menu = [M('Add Comment…', ''), M('Make Note', '⌃⌘N', true), M('Copy Quote with Link', '⇧⌘C'), M('Look Up', '')];
+    const H = (quote, c, o = {}) => ({ head: false, item: true, quote, bar: HL[c][1], bg: o.sel ? t.sel : 'transparent',
+      hasComment: !!o.comment, comment: o.comment || '', hasNote: !!o.note, note: o.note || '' });
+    const hls = [
+      { head: true, item: false, page: 'PAGE 3' },
+      H('relocate', 'Yellow', { comment: 'relocate = move to a new place (Q147 keyword)' }),
+      H('within walking distance of', 'Yellow'),
+      H('Employees who currently park at the Elm Street garage will receive new passes for the Riverside lot by October 3.', 'Green', { comment: 'Q148: answer is here, not in paragraph 1', note: 'Part 7: inference notes', sel: true }),
+      H('disruptive', 'Yellow'),
+      H('A short orientation will be held at 9:00 A.M. on the first day.', 'Green', { note: 'Part 7: inference notes' }),
+    ];
+    return {
+      t, side, books, rows, paras, swatches, menu, hls,
+      showPdf: !noteOn, showNote: noteOn, showMenu: menuOn, showComment: !menuOn,
+    };
+  }
+}
+</script>
+</body>
+</html>

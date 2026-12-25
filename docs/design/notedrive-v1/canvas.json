@@ -1,0 +1,128 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-15T03:50:00Z"
+ },
+ "title": "notedrive UI/UX mockup",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 1360,
+   "y": 1220,
+   "w": 1280,
+   "h": 800,
+   "title": "Desktop: notes, editor and search (current layout)",
+   "is_interactive": true,
+   "radius": 12
+  },
+  "Welcome.dc.html": {
+   "x": 0,
+   "y": 1220,
+   "w": 1280,
+   "h": 800,
+   "title": "Desktop: first launch",
+   "is_interactive": true,
+   "radius": 12
+  },
+  "Settings.dc.html": {
+   "x": 2720,
+   "y": 1220,
+   "w": 1280,
+   "h": 800,
+   "title": "Desktop: settings, sync, and Layout under Appearance",
+   "is_interactive": true,
+   "radius": 12
+  },
+  "Mobile.dc.html": {
+   "x": 0,
+   "y": 2420,
+   "w": 390,
+   "h": 844,
+   "title": "Phone: light",
+   "radius": 36,
+   "is_interactive": true
+  },
+  "MobileDark.dc.html": {
+   "x": 470,
+   "y": 2420,
+   "w": 390,
+   "h": 844,
+   "title": "Phone: dark",
+   "radius": 36,
+   "is_interactive": true
+  },
+  "LayoutA.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Layout A: editor first, lists slide in",
+   "is_interactive": true,
+   "radius": 12
+  },
+  "LayoutB.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Layout B (default): two columns, one panel for notebooks and notes",
+   "is_interactive": true,
+   "radius": 12
+  },
+  "LayoutC.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Layout C: calmer three columns, more room to write",
+   "is_interactive": true,
+   "radius": 12
+  }
+ },
+ "order": [
+  "LayoutA.dc.html",
+  "LayoutB.dc.html",
+  "LayoutC.dc.html",
+  "Welcome.dc.html",
+  "Main.dc.html",
+  "Settings.dc.html",
+  "Mobile.dc.html",
+  "MobileDark.dc.html"
+ ],
+ "notes": {
+  "t1": {
+   "x": 0,
+   "y": 920,
+   "text": "Desktop: first launch, current layout, settings",
+   "kind": "title1",
+   "maxW": 4000
+  },
+  "t2": {
+   "x": 0,
+   "y": 2120,
+   "text": "Phone: iOS and Android",
+   "kind": "title1",
+   "maxW": 1800
+  },
+  "s1": {
+   "x": 940,
+   "y": 2420,
+   "w": 420,
+   "text": "How to try it: press Play on any artboard.\n\nFirst launch: pick a writing style and templates, then Start writing or Set up sync.\n\nLayouts: A starts with only the note open; use the two buttons at the top left for notebooks and the note list. B puts notebooks in the menu under the list title. C keeps three columns but shows less in each.\n\nNotes: click notebooks, statuses and tags; switch Write, Markdown, Split and Preview; try Outline, Focus and the back arrow in the editor header; press Search for the palette (try tag:research status:active); use the arrow next to New for templates; click the status pill to change it.\n\nSettings: walk the sync setup from choosing a place to the first sync.\n\nPhone: opens on the note list; tap a note to read it, Edit to type, the pencil button for a new note.",
+   "fill": "teal",
+   "size": "s"
+  },
+  "t3": {
+   "x": 0,
+   "y": -300,
+   "text": "Desktop layouts to compare",
+   "kind": "title1",
+   "maxW": 4000
+  }
+ },
+ "designSystems": []
+}

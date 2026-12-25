@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark for Mac Spotlight and Share</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;position:relative;overflow:hidden;border-radius:12px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:#1d1d1f;background:linear-gradient(160deg,#3d5a80 0%,#98c1d9 100%)">
+<div aria-hidden="true" style="position:absolute;left:-120px;bottom:-260px;width:900px;height:520px;border-radius:50%;background:#2b4263"></div>
+<div aria-hidden="true" style="position:absolute;right:-200px;bottom:-300px;width:1000px;height:560px;border-radius:50%;background:#355275"></div>
+
+<span style="position:absolute;left:60px;top:44px;font-size:13px;font-weight:600;color:#ffffff">Spotlight finds your notes <span style="font-weight:400;opacity:.85">· macOS draws this list; Waymark supplies the items</span></span>
+<div role="dialog" aria-label="Spotlight search" style="position:absolute;left:60px;top:72px;width:600px;box-sizing:border-box;border-radius:16px;background:#f6f5f2f2;border:1px solid #00000022;box-shadow:0 24px 60px #0006;overflow:hidden">
+<div style="height:56px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid #00000012">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#6e6e73" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+<label for="spot-q" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Search</label>
+<input id="spot-q" value="sync protocol" style="flex:1;min-width:0;background:none;border:0;outline:0;font:inherit;font-size:20px;color:#1d1d1f">
+</div>
+<div style="padding:8px">
+<div style="padding:6px 10px 4px;font-size:11px;font-weight:600;color:#6e6e73">Waymark</div>
+<sc-for list="{{hits}}" as="h" hint-placeholder-count="3">
+<button style="width:100%;display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:8px;text-align:left;background:{{h.bg}};color:{{h.fg}}">
+<svg width="30" height="30" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<span style="flex:1;display:flex;flex-direction:column;gap:2px;min-width:0"><span style="font-weight:600">{{h.title}}</span><span style="font-size:12px;color:{{h.sub}};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{h.snip}}</span></span>
+<span style="font-size:12px;color:{{h.sub}}">{{h.book}}</span>
+</button>
+</sc-for>
+
+</div>
+</div>
+
+<span style="position:absolute;left:740px;top:44px;font-size:13px;font-weight:600;color:#ffffff">Share → Waymark from any app</span>
+<div aria-hidden="true" style="position:absolute;left:740px;top:72px;width:640px;height:560px;border-radius:12px;background:#ffffff;border:1px solid #00000033;box-shadow:0 20px 50px #0005;overflow:hidden">
+<div style="height:44px;display:flex;align-items:center;gap:10px;padding:0 14px;background:#efeeeb;border-bottom:1px solid #00000014">
+<span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+<span style="flex:1;height:26px;margin:0 30px;border-radius:7px;background:#ffffff;display:flex;align-items:center;justify-content:center;font-size:12px;color:#6e6e73">loro.dev/docs/tutorial/text</span>
+</div>
+<div style="padding:28px 36px;display:flex;flex-direction:column;gap:12px">
+<span style="font-size:22px;font-weight:700">Text</span>
+<span style="font-size:14px;line-height:1.6;color:#3a3a3c">Loro's text type supports rich-text marks and merges concurrent edits without conflicts.</span>
+<span style="font-size:14px;line-height:1.6;color:#1d1d1f;background:#b3d4ff;align-self:flex-start;padding:0 2px">Positions are UTF-16 code units when used from JavaScript.</span>
+<span style="font-size:14px;line-height:1.6;color:#3a3a3c">Use cursors to keep a position stable while others edit.</span>
+</div>
+</div>
+
+<div role="dialog" aria-label="Save to Waymark" style="position:absolute;left:860px;top:300px;width:440px;box-sizing:border-box;border-radius:14px;background:#fbfaf8;border:1px solid #00000022;box-shadow:0 30px 70px #0007;overflow:hidden">
+<div style="display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid #00000012">
+<svg width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<span style="flex:1;font-weight:600;font-size:14px">Save to Waymark</span>
+</div>
+<div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">
+<label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;font-weight:600;color:#6e6e73">Title</span>
+<input id="share-title" value="Loro text: UTF-16 positions" style="height:30px;box-sizing:border-box;padding:0 9px;border-radius:7px;border:1px solid #00000022;background:#ffffff;font:inherit;color:#1d1d1f"></label>
+<div style="padding:10px 12px;border-radius:8px;background:#f1efeb;font-size:13px;line-height:1.55;color:#3a3a3c">Positions are UTF-16 code units when used from JavaScript.<div style="margin-top:6px;font-size:12px;color:#2f63d9">loro.dev/docs/tutorial/text</div></div>
+<div style="display:flex;gap:10px">
+<label style="flex:1;display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;font-weight:600;color:#6e6e73">Notebook</span>
+<select id="share-book" style="height:30px;border-radius:7px;border:1px solid #00000022;background:#ffffff;font:inherit;padding:0 6px"><option>Inbox</option><option>Work / waymark</option></select></label>
+<div style="flex:1;display:flex;flex-direction:column;gap:5px"><span id="share-tags-l" style="font-size:11px;font-weight:600;color:#6e6e73">Tags</span>
+<div role="group" aria-labelledby="share-tags-l" style="height:30px;box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:0 4px"><span style="height:22px;display:flex;align-items:center;padding:0 9px;border-radius:11px;background:#e9e8e4;font-size:12px">#crdt</span><button style="height:22px;padding:0 9px;border-radius:11px;border:1px dashed #b5b5ba;font-size:12px;color:#6e6e73">+ tag</button></div></div>
+</div>
+</div>
+<div style="display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid #00000012;background:#f1efeb">
+<button style="height:28px;padding:0 14px;border-radius:7px;background:#ffffff;border:1px solid #00000022">Cancel</button>
+<button style="height:28px;padding:0 14px;border-radius:7px;background:{{accent}};color:#111418;font-weight:600">Save</button>
+</div>
+</div>
+
+<div style="position:absolute;left:60px;top:470px;width:600px;box-sizing:border-box;padding:16px 18px;border-radius:14px;background:#ffffffd9;display:flex;flex-direction:column;gap:10px">
+<span style="font-weight:600">Drop onto a note or the note list</span>
+<div style="display:flex;gap:10px">
+<sc-for list="{{drops}}" as="d" hint-placeholder-count="3">
+<div style="flex:1;display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:10px;background:#f1efeb"><span style="font-weight:600;font-size:12px">{{d.what}}</span><span style="font-size:12px;line-height:1.45;color:#3a3a3c">{{d.result}}</span></div>
+</sc-for>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const hit = (title, snip, book, sel) => ({ title, snip, book, bg: sel ? '#2f63d9' : 'transparent', fg: sel ? '#ffffff' : '#1d1d1f', sub: sel ? '#dce6ff' : '#6e6e73' });
+    const hits = [
+      hit('Sync protocol v1', 'Each device appends encrypted change files to a folder you already sync.', 'Work / waymark', true),
+      hit('Encryption design', 'A random master key encrypts every sync file.', 'Work / waymark', false),
+      hit('Read: CRDT survey', 'Notes on sync protocols for local-first apps.', 'Inbox', false),
+    ];
+    const drops = [
+      { what: 'Image', result: 'Stored encrypted and shown in the note.' },
+      { what: '.md or .txt file', result: 'Becomes a new note in this notebook.' },
+      { what: 'Text or link', result: 'Inserted where you drop it.' },
+    ];
+    return { accent, hits, drops };
+  }
+}
+</script>
+</body>
+</html>
