@@ -190,8 +190,10 @@ impl Vault {
         let Some(f) = self.workspace.locked_fields(id) else {
             return Ok(());
         };
-        if self.index.row_locked(id)? == Some(false) {
-            self.index.mark_scrub()?; // the row being replaced held the note's text
+        if self.index.row_locked(id)? != Some(true) {
+            // What is replaced held the note's text, a search row without a note row included.
+            self.index.mark_scrub()?;
+            self.index.remove_search_rows(id)?;
         }
         let meta = NoteMeta {
             locked: true,

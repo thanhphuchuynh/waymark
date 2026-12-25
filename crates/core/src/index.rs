@@ -71,7 +71,8 @@ fn delete_rows(conn: &Connection, id: &str) -> Result<()> {
     let row: Option<Option<i64>> = conn
         .query_row("SELECT fts FROM notes WHERE id = ?", [id], |r| r.get(0))
         .optional()?;
-    // Without a note row there is no search row either: both are written and deleted together.
+    // Without a note row there is no search row to find: both are written and deleted together.
+    // An older build's `remove`, cut short, can leave one; `index_locked` drops it.
     match row {
         None => return Ok(()),
         Some(Some(fts)) => conn.execute("DELETE FROM notes_fts WHERE rowid = ?", [fts])?,
@@ -80,6 +81,23 @@ fn delete_rows(conn: &Connection, id: &str) -> Result<()> {
     };
     conn.execute("DELETE FROM notes WHERE id = ?", [id])?;
     conn.execute("DELETE FROM note_tags WHERE id = ?", [id])?;
+    Ok(())
+}
+
+/// Replaces an older version's tables with empty ones, for the vault to rebuild.
+fn upgrade(conn: &Connection) -> Result<()> {
+    // `unsent` stays: it can't be rebuilt from the notes.
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts; DROP TABLE IF EXISTS links;",
+    )?;
+    conn.execute_batch(SCHEMA)?;
+    // The dropped tables may hold text of a note whose lock was cut short.
+    conn.execute("INSERT OR IGNORE INTO scrub_due(x) VALUES (1)", [])?;
+    // v0.1.0 deleted without zeroing: its old text is in free pages, which only this clears.
+    // Not fatal (another writer, a full disk): the version stays old, so the next open tries again.
+    if conn.execute_batch("VACUUM").is_ok() {
+        conn.pragma_update(None, "user_version", VERSION)?;
+    }
     Ok(())
 }
 
@@ -166,14 +184,7 @@ impl Index {
         conn.execute_batch("PRAGMA secure_delete=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < VERSION {
-            // `unsent` stays: it can't be rebuilt from the notes.
-            conn.execute_batch(
-                "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts; DROP TABLE IF EXISTS links;",
-            )?;
-            conn.execute_batch(SCHEMA)?;
-            // The dropped tables may hold text of a note whose lock was cut short.
-            conn.execute("INSERT OR IGNORE INTO scrub_due(x) VALUES (1)", [])?;
-            conn.pragma_update(None, "user_version", VERSION)?;
+            upgrade(&conn)?;
         } else {
             conn.execute_batch(SCHEMA)?;
         }
@@ -384,6 +395,13 @@ impl Index {
             &self.conn,
             TransactionBehavior::Immediate,
         )?)
+    }
+
+    /// Deletes every search row of the note, by id: for one that has no note row to name it.
+    pub(crate) fn remove_search_rows(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM notes_fts WHERE id = ?", [id])?;
+        Ok(())
     }
 
     /// The live notes linking to the title key `target`, but not `not` itself, each with its
@@ -681,6 +699,27 @@ mod tests {
 
     fn count(index: &Index, sql: &str) -> i64 {
         index.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_vacuum_that_fails_still_opens_and_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        let version = |c: &Connection| -> i64 {
+            c.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        {
+            // SQLite refuses to VACUUM while a statement is under way.
+            let mut busy = conn.prepare("SELECT 1 UNION SELECT 2").unwrap();
+            let mut rows = busy.query([]).unwrap();
+            rows.next().unwrap();
+            upgrade(&conn).unwrap();
+        }
+        assert_eq!(version(&conn), 0);
+        drop(conn);
+        assert_eq!(version(&Index::open(&path).unwrap().conn), VERSION);
     }
 
     #[test]

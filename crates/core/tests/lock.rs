@@ -432,6 +432,78 @@ fn a_new_index_version_scrubs_what_the_old_one_held() {
     }
 }
 
+fn assert_gone(index: &Path, word: &str) {
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+            assert!(!has(&bytes, word.as_bytes()), "index{ext}");
+        }
+    }
+}
+
+#[test]
+fn locking_after_an_update_from_v0_1_0_leaves_no_text() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    drop(v);
+    let path = Store::open(dir.path()).unwrap().index_path();
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+    }
+    // The index as v0.1.0 left it: no secure delete, and a note's earlier text in free pages.
+    let long = "zanzibar ".repeat(5_000);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA secure_delete=OFF;
+             CREATE TABLE notes(
+               id TEXT PRIMARY KEY, meta_json TEXT NOT NULL, notebook_id TEXT, status TEXT,
+               pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               snippet TEXT NOT NULL);
+             CREATE TABLE note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
+             CREATE INDEX note_tags_id ON note_tags(id);
+             CREATE TABLE dirty(id TEXT PRIMARY KEY);
+             CREATE TABLE unsent(id TEXT PRIMARY KEY);
+             CREATE VIRTUAL TABLE notes_fts USING fts5(id UNINDEXED, title, body, image_text,
+               transcript, tokenize = 'unicode61 remove_diacritics 2');
+             INSERT INTO notes_fts(id, body) VALUES ('{id}', '{long}');
+             DELETE FROM notes_fts;
+             INSERT INTO unsent(id) VALUES ('kept');
+             PRAGMA user_version = 2;"
+        ))
+        .unwrap();
+    assert!(has(&std::fs::read(&path).unwrap(), b"zanzibar"));
+    let mut v = Vault::open(dir.path()).unwrap();
+    v.unlock(PW).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_gone(&path, "zanzibar");
+    let kept: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT id FROM unsent WHERE id = 'kept'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, "kept");
+}
+
+#[test]
+fn locking_drops_a_stray_search_row() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // As an older build's `remove`, cut short, leaves it: a search row and no note row.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM notes WHERE id = ?", [&id])
+        .unwrap();
+    v.lock_note(&id).unwrap();
+    assert!(v.search("zanzibar").unwrap().is_empty());
+    assert_gone(&path, "zanzibar");
+}
+
 #[test]
 fn a_locked_note_shows_its_backlinks_without_the_key() {
     let (dir, mut v, id) = locked_note();
