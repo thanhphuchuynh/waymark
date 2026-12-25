@@ -282,7 +282,8 @@ public final class Library {
     /// it reaches the core before the core writes to disk.
     public func saveNow() async {
         await drain()
-        if let e = try? await run({ $0.saveNow() }) { saveError = e }
+        do { saveError = try await run { $0.saveNow() } } catch { return }   // no vault open
+        keepUnsavedError()
     }
 
     /// Ends a round in flight: it holds the core's vault lock while it talks to the server,

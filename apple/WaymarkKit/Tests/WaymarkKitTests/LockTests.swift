@@ -252,6 +252,8 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         await lib.refresh()
         await b.flush()
         #expect(b.latestText(for: id) == "secret words, typed late" && lib.saveError != nil)
+        await lib.saveNow()   // the core has nothing left to save: this typing is still not
+        #expect(lib.saveError != nil)
         try await lib.unlock(password: password)
         await b.flush()
         #expect(try await body(lib, id) == "secret words, typed late")
