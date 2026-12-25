@@ -1089,6 +1089,7 @@ impl Vault {
             self.workspace.purge(&s.meta.id);
             self.workspace.remove_locked(&s.meta.id, None);
         }
+        self.workspace.drop_put_back();
         self.save_workspace()?;
         for s in &trash {
             self.purge_local(&s.meta.id)?;

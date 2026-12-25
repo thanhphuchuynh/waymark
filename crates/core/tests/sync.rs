@@ -3035,6 +3035,9 @@ fn typing_in_a_note_locked_on_two_devices_survives_one_removal() {
                 .collect();
             assert!(locked.iter().all(|l| *l == locked[0]), "{case}: {locked:?}");
             if !locked[0] {
+                // Both locks wrote it into their one record: it can show twice, until corrected.
+                t.v[PHONE].set_title(&id, "Plans").unwrap();
+                assert_eq!(t.settled(&case).title, "Plans", "{case}");
                 t.plain_on_phone("pad zanzibar x", &case);
             }
             plain.push(!locked[0]);
@@ -3923,40 +3926,52 @@ fn changes_beside_the_removal_of_two_locks_are_kept() {
     }
 }
 
-/// Two devices lock the note at once, so that its record holds the title and the tags twice. That
-/// is no change: what the phone changed, not knowing of any lock, is there after Remove Lock.
+/// Two devices locked the note at once, and one removed its lock. What the workspace then keeps for
+/// the plain note, like a reminder's message, goes when the note is deleted for good: also if a
+/// device notes it again before it hears of that.
 #[test]
-fn a_title_that_two_locks_doubled_is_no_change() {
+fn a_note_deleted_for_good_leaves_nothing_of_its_locks() {
+    let kept = |t: &Three, i: usize| {
+        let bytes = std::fs::read(t.data(i).join("workspace.loro")).unwrap();
+        let doc = loro::LoroDoc::from_snapshot(&bytes).unwrap();
+        doc.get_map("put_back").len()
+    };
     let base = Books::new(false);
-    for changed in [true, false] {
-        for order in ORDERS {
-            let case = format!("changed: {changed}, {order:?}");
-            let mut t = base.t.copy(true);
-            let id = t.id.clone();
-            let tags = MetaPatch {
-                tags: Some(vec!["first".into()]),
-                ..Default::default()
-            };
-            t.patch(MAC, &tags);
-            t.settled(&case);
-            if changed {
-                t.change_all(PHONE, &base.diary);
+    for races in [false, true] {
+        let case = format!("races: {races}");
+        let mut t = base.t.copy(true);
+        let id = t.id.clone();
+        t.v[MAC].lock_note(&id).unwrap();
+        t.v[PAD].lock_note(&id).unwrap();
+        t.change_all(PAD, &base.diary);
+        t.v[MAC].remove_lock(&id).unwrap();
+        let no_phone = t.without(PHONE, MAC);
+        if races {
+            // The Mac goes on alone, and hears of the iPad's lock only later.
+            t.sync(MAC);
+            for i in 0..20 {
+                t.v[MAC].create_notebook(&format!("{i}"), None).unwrap();
             }
-            t.v[MAC].lock_note(&id).unwrap();
-            t.v[PAD].lock_note(&id).unwrap();
-            t.edit(MAC, "later ");
-            for i in order {
-                t.sync(i);
-            }
+            t.sync(PAD);
+            t.sync(PHONE);
+        } else {
             t.settled(&case);
-            t.v[PAD].remove_lock(&id).unwrap();
-            let m = t.settled(&case);
-            let (title, tag) = match changed {
-                true => ("Renamed", "later"),
-                false => ("Plans", "first"),
-            };
-            assert_eq!((m.title.as_str(), m.locked), (title, false), "{case}");
-            assert_eq!(m.tags, [tag], "{case}");
+        }
+        t.v[PHONE].trash_note(&id).unwrap();
+        assert!(kept(&t, PHONE) > 0, "{case}");
+        assert_eq!(t.v[PHONE].empty_trash().unwrap(), 1, "{case}");
+        assert_eq!(kept(&t, PHONE), 0, "{case}");
+        t.sync(PHONE);
+        if races {
+            t.v[MAC].sync(&no_phone, &t.key, "device").unwrap();
+            assert!(kept(&t, MAC) > 0, "{case}");
+        }
+        for _ in 0..3 {
+            t.all();
+        }
+        for i in [MAC, PAD, PHONE] {
+            assert_eq!(kept(&t, i), 0, "{case}: device {i}");
+            assert_eq!(t.sync(i).sent, 0, "{case}: device {i} goes on sending");
         }
     }
 }

@@ -526,8 +526,7 @@ impl Vault {
         let record = self.workspace.locked_fields(id).expect("locked");
         let doc = &self.notes[id];
         let same_at = self.workspace.same_at(id);
-        let doubled = doc.doubled(&record, &same_at);
-        record.copy_back(&doc.fields(), doc.common(&same_at).as_ref(), &doubled);
+        record.copy_back(&doc.fields(), doc.common(&same_at).as_ref());
         doc.doc().commit();
         let version = doc.version();
         let snapshot = doc.snapshot();
@@ -597,10 +596,7 @@ impl Vault {
             let took = record.take_late(&fields, &none, was, &[], private);
             (took, ws.doc())
         } else {
-            let doubled = note.doubled(&record, &same_at);
-            let mut texts = TEXT_KEYS.to_vec();
-            texts.retain(|k| !doubled.contains(k));
-            let took = fields.take_late(&record, &ws.put_back_to(id), was, &texts, private);
+            let took = fields.take_late(&record, &ws.put_back_to(id), was, &TEXT_KEYS, private);
             (took, note.doc())
         };
         if took {
