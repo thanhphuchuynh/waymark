@@ -1107,11 +1107,16 @@ impl Vault {
             },
             None,
         )?;
+        let before = self.workspace.snapshot();
         for s in &trash {
             self.workspace.purge(&s.meta.id);
             self.workspace.remove_locked(&s.meta.id);
         }
-        self.save_workspace()?;
+        if let Err(e) = self.save_workspace() {
+            // As it was: without its record, a locked note's unsaved typing would be saved plain.
+            self.workspace = WorkspaceDoc::from_snapshot(&before)?;
+            return Err(e);
+        }
         for s in &trash {
             self.purge_local(&s.meta.id)?;
         }
@@ -1120,13 +1125,14 @@ impl Vault {
 
     /// Deletes the note's files, row and record here.
     pub(crate) fn purge_local(&mut self, id: &str) -> Result<()> {
+        // Memory first: cut short below, what is left must not be sent or saved again, and a
+        // locked note without its record would be saved plain.
+        self.notes.remove(id);
+        self.dirty.remove(id);
         if self.workspace.is_locked(id) {
             self.workspace.remove_locked(id);
             self.save_workspace()?;
         }
-        // Memory first: cut short below, what is left must not be sent or saved again.
-        self.notes.remove(id);
-        self.dirty.remove(id);
         self.store.delete_note(id)?;
         self.store.delete_locked(id)?;
         self.store.remove_pending(id)?;
@@ -1337,5 +1343,25 @@ mod tests {
         assert!(v.notes.is_empty());
         assert_eq!(v.missing_media_text().unwrap().len(), 1);
         assert!(v.notes.is_empty(), "read through, not kept");
+    }
+
+    #[test]
+    fn a_purge_cut_short_writes_no_locked_note_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.lock_note(&id).unwrap();
+        let typed = TextChange {
+            from: 0,
+            to: 0,
+            insert: "secret".into(),
+        };
+        v.apply_edit(&id, &[typed]).unwrap(); // not saved yet
+        // The workspace can't be saved without the note's record.
+        std::fs::create_dir(dir.path().join("workspace.loro.tmp")).unwrap();
+        assert!(v.purge_local(&id).is_err());
+        v.flush().unwrap();
+        assert!(v.store.read_note(&id).is_err(), "written back, and plain");
     }
 }

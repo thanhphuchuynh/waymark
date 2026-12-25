@@ -780,6 +780,24 @@ fn purge_removes_record_and_files() {
     assert!(v.list_notes(&trash).unwrap().is_empty());
 }
 
+/// Without its record, what is still in memory of a locked note would be saved plain.
+#[test]
+fn an_empty_trash_that_cannot_be_saved_leaves_a_locked_note_locked() {
+    let (dir, mut v, id) = locked_note();
+    v.apply_edit(&id, &ins("more ")).unwrap(); // not saved yet
+    v.trash_note(&id).unwrap();
+    let tmp = dir.path().join("workspace.loro.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(v.empty_trash().is_err());
+    std::fs::remove_dir(&tmp).unwrap();
+    v.flush().unwrap();
+    assert!(!dir.path().join(format!("notes/{id}.loro")).exists());
+    let (meta, body) = v.note(&id).unwrap();
+    assert!(meta.locked && meta.trashed);
+    assert_eq!(body, "more the zanzibar body");
+    assert_eq!(v.empty_trash().unwrap(), 1);
+}
+
 #[test]
 fn lock_without_unlocked_key_refused() {
     let (dir, mut v) = vault();
