@@ -413,6 +413,7 @@ public final class Browser {
 
     public func showHistory() {
         guard let id = selectedNoteId, openNote?.meta.id == id, !isAway(id) else { return }
+        guard history?.noteId != id else { return }   // open already: keep the chosen version
         closeHistory()
         historyAt = editedAt(id)
         let model = HistoryModel(noteId: id, library: library) { [weak self] in await self?.flush() }

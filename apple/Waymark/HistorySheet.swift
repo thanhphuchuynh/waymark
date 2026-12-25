@@ -2,8 +2,6 @@ import AppKit
 import SwiftUI
 import WaymarkKit
 
-extension HistoryModel: @retroactive Identifiable {}
-
 /// A note's Version History (MacHistory): the versions by day, and the chosen one's text or
 /// what changed from it to now. It shows only what the model holds, so a lock empties it.
 struct HistorySheet: View {
@@ -11,7 +9,8 @@ struct HistorySheet: View {
     let title: String
     let browser: Browser
     @Environment(\.dismiss) private var dismiss
-    @State private var loaded = false
+    /// A click on the list's empty part: the highlight goes back a moment later.
+    @State private var blank = false
     @FocusState private var listFocused: Bool
 
     var body: some View {
@@ -42,7 +41,7 @@ struct HistorySheet: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.text, forType: .string)
                 }
-                .disabled(model.chosen == nil || model.error != nil)
+                .disabled(!model.isLoaded || model.error != nil)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Restore This Version") {
                     if let v = model.chosen?.version { Task { await browser.restoreVersion(v) } }
@@ -55,10 +54,8 @@ struct HistorySheet: View {
         .frame(minWidth: 760, idealWidth: 1000, maxWidth: .infinity, minHeight: 480, idealHeight: 700, maxHeight: .infinity)
         .presentationSizing(.fitted)
         .defaultFocus($listFocused, true)
-        .task {
-            await model.load()
-            loaded = true
-        }
+        // SwiftUI holds on to a closed sheet's item: a later lock must find nothing in it.
+        .onDisappear { model.drop() }
     }
 
     private var subtitle: String {
@@ -69,8 +66,9 @@ struct HistorySheet: View {
     }
 
     private func list(_ days: [(String, [NoteVersion])]) -> some View {
-        List(selection: Binding(get: { model.chosen?.version }, set: { id in
+        List(selection: Binding(get: { blank ? nil : model.chosen?.version }, set: { id in
             if let v = model.versions.first(where: { $0.version == id }) { Task { await model.choose(v) } }
+            else { blank = true; Task { blank = false } }
         })) {
             ForEach(days, id: \.0) { day, versions in
                 Section(day) {
@@ -112,15 +110,17 @@ struct HistorySheet: View {
     @ViewBuilder private func detail(_ days: [(String, [NoteVersion])]) -> some View {
         if let error = model.error {
             Text(error).foregroundStyle(.secondary).textSelection(.enabled).padding(28)
-        } else if let v = model.chosen {
+        } else if let v = model.chosen, model.isLoaded {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     let day = days.first { $0.1.contains { $0.version == v.version } }?.0 ?? ""
                     Text([[day, time(v)].filter { !$0.isEmpty }.joined(separator: " "), versionWho(v)].joined(separator: " · "))
                     Spacer()
-                    let since = sinceLine(model.lines)
-                    Text(since.added)
-                    Text(since.removed)
+                    if model.lines.contains(where: { $0.kind != .same }) {
+                        let since = sinceLine(model.lines)
+                        Text(since.added)
+                        Text(since.removed)
+                    }
                 }
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 28).padding(.vertical, 12)
@@ -139,7 +139,7 @@ struct HistorySheet: View {
                 }
                 .id(v.version)   // another version starts at the top
             }
-        } else if loaded {
+        } else if model.isListed && model.versions.isEmpty {
             Text("No versions yet").foregroundStyle(.secondary)
         } else {
             ProgressView()
