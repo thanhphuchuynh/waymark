@@ -359,6 +359,10 @@ public final class Browser {
         }
     }
 
+    /// Whether the text of note `id`, open here, can still be read. Its editor is there a moment longer
+    /// than its key, or much longer with typing that couldn't be saved.
+    public func isReadable(_ id: String) -> Bool { openNote?.meta.id == id && !isAway(id) }
+
     /// Quick Look, Open in Preview, drag-out and Share write or hand over plain copies: only
     /// for an open note that isn't locked.
     public var openNotePreviewAllowed: Bool {

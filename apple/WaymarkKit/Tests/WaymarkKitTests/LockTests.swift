@@ -155,6 +155,18 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         #expect(lib.renderer.cached(key) == nil && lib.renderer.drawn == 0)
     }
 
+    /// What an editor looks at before it asks for a picture again: false before the note is closed.
+    @Test func aLockedNoteIsNotReadableAtOnce() async throws {
+        let lib = await lockLibrary()
+        let (b, id) = try await lockedNote(lib)
+        await b.selectNote(id)
+        #expect(b.isReadable(id) && !b.isReadable("another"))
+        var atTheLock: [Bool] = []
+        lib.onRefresh = { if lib.lockedAway.contains(id), b.openNote != nil { atTheLock.append(b.isReadable(id)) } }
+        await lib.lockNow()
+        #expect(atTheLock.first == false && !b.isReadable(id))
+    }
+
     @Test func idleLockArrivesThroughListener() async throws {
         let lib = await lockLibrary()
         _ = try await lockedNote(lib)
