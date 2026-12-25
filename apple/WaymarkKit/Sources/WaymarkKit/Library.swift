@@ -33,6 +33,8 @@ public final class Library {
     @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
+    /// The note a new tab should show; the tab clears it.
+    public var tabRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
     public var openReminders = false
     /// The user turned Waymark's notifications off: reminders still show in the list.
@@ -204,6 +206,7 @@ public final class Library {
                  s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
             }
             let wasAway = lockedAway
+            let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
             (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
             // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
             // what was decrypted of them for showing and playing goes too.
@@ -216,6 +219,9 @@ public final class Library {
                 if !lock.unlocked { audio.stopIfLocked() }
                 for w in browsers { w.browser?.dropLockedText() }
             }
+            // Before anything is awaited: what a lock takes away goes at once.
+            let justLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id)).subtracting(wasLocked)
+            for w in browsers { w.browser?.libraryRefreshed(justLocked: justLocked) }
             for w in browsers where !back.isEmpty { await w.browser?.keysBack(back) }
             keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
@@ -366,6 +372,7 @@ public final class Library {
     }
 
     fileprivate func changed(id: String?, source: ChangeSource) async {
+        for w in browsers { w.browser?.changedOutside(id) }
         await refresh()
         if source == .sync { mediaTextChanged() }
         for w in browsers { await w.browser?.externalChange(id) }
