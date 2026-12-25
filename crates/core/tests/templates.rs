@@ -455,6 +455,25 @@ fn any_day_works_and_a_bad_one_does_not() {
 }
 
 #[test]
+fn a_bad_time_makes_no_note() {
+    let (_d, mut v) = vault();
+    let id = template(&mut v, None, "Day", "{{time}}");
+    let before = count(&v);
+    for time in ["9:05", "24:00", "09:60", "0905", "09:05:00", " 09:05", ""] {
+        for made in [
+            v.daily_note(DATE, time, None),
+            v.new_from_template(&id, None, None, DATE, time),
+        ] {
+            assert!(matches!(made, Err(Error::Invalid(_))), "{time:?}");
+        }
+    }
+    assert_eq!(count(&v), before);
+    daily(&mut v, DATE);
+    let err = v.daily_note(DATE, "9:05", None).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "also with the note there");
+}
+
+#[test]
 fn a_locked_daily_note_is_opened_not_doubled() {
     let (_d, mut v) = vault();
     v.set_up_lock("open sesame", None, None).unwrap();
