@@ -486,7 +486,11 @@ public final class Browser {
     /// stays in the history. The editor gets it as one undoable reload.
     public func restoreVersion(_ version: String) async {
         guard let id = selectedNoteId else { return }
-        await update(id) { try $0.restoreVersion(id: $1, version: version) }
+        await update(id) {
+            let meta = try $0.restoreVersion(id: $1, version: version)
+            // The agent's lines can be gone: nothing is left to review.
+            return meta.agent ? try $0.keepAgentEdits(id: $1) : meta
+        }
         closeHistory()
         library.noteEdited(id, by: self)
         await offerReload(id)
