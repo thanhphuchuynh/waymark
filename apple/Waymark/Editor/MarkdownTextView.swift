@@ -12,12 +12,35 @@ final class MarkdownTextView: NSTextView {
     /// Positions the recording cards.
     var onLayout: (() -> Void)?
 
+    /// Shown under the text, but no part of it: Select All, Find and copy don't see it.
+    /// As tall as its `intrinsicContentSize`.
+    var footer: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let footer { addSubview(footer) }
+            needsLayout = true
+        }
+    }
+    /// Between the text and the footer; a click there is on the text.
+    private let footerGap: CGFloat = 34
+    private var footerRoom: CGFloat = 0
+
     /// TextKit leaves out `paragraphSpacing` after a last line with no newline, and with it the
-    /// room for that line's image or card: the text view adds it below the text.
+    /// room for that line's image or card: the text view adds it below the text, then the footer's.
     private func fitBottom() {
         var room: CGFloat = 0
         if let s = textStorage, s.length > 0, !s.string.hasSuffix("\n") {
             room = (s.attribute(.paragraphStyle, at: s.length - 1, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        }
+        if let footer, let container = textContainer, let layout = textLayoutManager {
+            let height = footer.intrinsicContentSize.height, pad = container.lineFragmentPadding
+            let top = textContainerOrigin.y + layout.usageBoundsForTextContainer.maxY + room + footerGap
+            let frame = NSRect(x: textContainerOrigin.x + pad, y: top, width: max(40, container.size.width - 2 * pad), height: height)
+            if footer.frame != frame { footer.frame = frame }
+            // A section that shrinks leaves its room while it is on screen: less room would scroll
+            // the line being typed.
+            footerRoom = max(height == 0 ? 0 : footerGap + height, min(footerRoom, footerGap + visibleRect.maxY - top))
+            room += footerRoom
         }
         // The inset is added above and below; the origin keeps the top at 8.
         guard textContainerInset.height != 8 + room / 2 else { return }
@@ -42,6 +65,31 @@ final class MarkdownTextView: NSTextView {
         super.layout()
         fitBottom()
         onLayout?()
+    }
+
+    /// With the footer's room below the text, a new line at the window's bottom edge would send the
+    /// caret at the end of the note to the middle: scroll by the line, as without a footer.
+    override func scrollRangeToVisible(_ range: NSRange) {
+        guard footerRoom > 0, range.length == 0, range.location == textStorage?.length, let layout = textLayoutManager else {
+            super.scrollRangeToVisible(range)
+            return
+        }
+        let end = NSTextRange(location: layout.documentRange.endLocation)
+        layout.ensureLayout(for: end)
+        var line: CGRect?
+        layout.enumerateTextSegments(in: end, type: .standard) { _, frame, _, _ in line = frame; return false }
+        guard let line = line?.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y),
+              line.minY < visibleRect.maxY + 2 * line.height, line.maxY > visibleRect.minY else {
+            super.scrollRangeToVisible(range)   // from further away the middle is fine
+            return
+        }
+        scrollToVisible(line.insetBy(dx: 0, dy: -8))
+    }
+
+    /// The footer moves with every change, also while an input method is composing.
+    override func didChangeText() {
+        super.didChangeText()
+        needsLayout = true
     }
 
     override func setFrameSize(_ size: NSSize) {
@@ -99,5 +147,13 @@ final class MarkdownTextView: NSTextView {
         let at = selectedRange().location, s = string as NSString
         if at + 2 > s.length || s.substring(with: NSRange(location: at, length: 2)) != "]]" { insertText("]]", replacementRange: selectedRange()) }
         else { setSelectedRange(NSRange(location: at + 2, length: 0)) }
+    }
+}
+
+/// A text view hides its subviews from VoiceOver: the footer comes after the text instead.
+final class EditorScrollView: NSScrollView {
+    override func accessibilityChildren() -> [Any]? {
+        let footer = (documentView as? MarkdownTextView)?.footer
+        return (super.accessibilityChildren() ?? []) + NSAccessibility.unignoredChildren(from: footer.map { [$0] } ?? [])
     }
 }

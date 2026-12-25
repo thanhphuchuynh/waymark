@@ -58,7 +58,7 @@ struct StyledEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = EditorScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         let tv = MarkdownTextView(usingTextLayoutManager: true)
@@ -87,6 +87,10 @@ struct StyledEditor: NSViewRepresentable {
         tv.onLayout = { [weak coordinator] in coordinator?.placeCards(); coordinator?.placeImages() }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }
+            let openWindow = context.environment.openWindow
+            tv.footer = BacklinksFooter(browser: browser) { id, inNewTab in
+                if inNewTab { openTab(openWindow, note: id) } else { Task { await browser.show(id) } }
+            }
         }
         scroll.documentView = tv
         controller?.textView = tv
