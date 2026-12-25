@@ -78,9 +78,11 @@ impl SyncStore for FolderStore {
         let path = self.0.join(rel);
         fs::create_dir_all(path.parent().expect("has parent"))?;
         let tmp = path.with_file_name(format!(".{}.tmp", new_id()));
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &path)?;
-        Ok(())
+        let done = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &path));
+        if done.is_err() {
+            let _ = fs::remove_file(&tmp); // on a full disk each round would leave one
+        }
+        Ok(done?)
     }
     fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
         Ok(fs::read(self.0.join(rel))?)
@@ -117,6 +119,20 @@ impl SyncStore for FolderStore {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_leaves_no_file_behind() {
+        let d = tempfile::tempdir().unwrap();
+        let names = || -> Vec<_> {
+            let all = fs::read_dir(d.path()).unwrap().flatten();
+            all.map(|e| e.file_name()).collect()
+        };
+        fs::create_dir(d.path().join("taken")).unwrap(); // no file can go there
+        assert!(FolderStore::new(d.path()).write("taken", b"x").is_err());
+        assert_eq!(names(), ["taken"]);
+        assert!(crate::store::write_atomic(&d.path().join("taken"), b"x").is_err());
+        assert_eq!(names(), ["taken"]);
+    }
 
     #[test]
     fn a_device_that_cannot_be_examined_is_an_error_not_absent() {

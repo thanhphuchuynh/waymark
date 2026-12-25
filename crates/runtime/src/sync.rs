@@ -510,11 +510,11 @@ impl Runtime {
     }
 
     /// Syncs through `folder` from now on. What went to an earlier folder isn't sent again, so
-    /// this one gets a snapshot, for new devices and for those behind: with the first round that
-    /// works, should this one fail.
+    /// this one gets a snapshot, and those there are read: with the first round that works,
+    /// should this one fail.
     fn start_in_folder(&self, folder: &str, key: Key) -> Res<()> {
         self.sync.activate_folder(folder, key)?;
-        self.lock_vault().want_snapshot().map_err(err)?;
+        self.lock_vault().enter_sync_folder().map_err(err)?;
         self.sync_now().map(|_| ())
     }
 

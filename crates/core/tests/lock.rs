@@ -839,7 +839,7 @@ fn a_remove_lock_cut_short_is_still_sent_and_listed_as_plain() {
     std::fs::create_dir(&sealed).unwrap();
     assert!(v.remove_lock(&id).is_err());
     let unsent = Index::open(&index).unwrap().changed_since(i64::MAX);
-    assert_eq!(unsent.unwrap(), [id.clone()]);
+    assert_eq!(unsent.unwrap(), std::slice::from_ref(&id));
     std::fs::remove_dir(&sealed).unwrap();
     let mut v = reopen(dir.path(), v);
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");

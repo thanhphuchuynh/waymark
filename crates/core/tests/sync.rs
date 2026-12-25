@@ -2568,3 +2568,48 @@ fn typing_while_a_change_waits_goes_out_alone() {
         assert_eq!([t.body(MAC), t.body(PAD)], [all.clone(), all]);
     }
 }
+
+/// A device in the folder that never sent anything, a snapshot that still has the locked note as
+/// a plain one, and a phone without the lock key.
+#[test]
+fn a_device_that_never_sent_anything_costs_nothing() {
+    let mut t = Three::new(false);
+    t.v[PAD].write_snapshot_now(&t.folder, &t.key).unwrap();
+    let id = t.id.clone();
+    t.v[MAC].lock_note(&id).unwrap();
+    t.sync(MAC);
+    t.folder.write("devices/quiet/state", b"").unwrap();
+    let late = t.without_pad();
+    let pending = |t: &Three| all_files(&t.data(PHONE).join("pending")).len();
+    t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+    let (kept, all) = (pending(&t), late.reads());
+    assert!(all.iter().any(|r| r.starts_with("snapshots/")), "{all:?}");
+    for _ in 0..3 {
+        t.reopen(PHONE);
+        t.v[PHONE].sync(&late, &t.key, "phone").unwrap();
+        let reads = late.reads();
+        assert!(
+            !reads.iter().any(|r| r.starts_with("snapshots/")),
+            "{reads:?}"
+        );
+        assert_eq!(pending(&t), kept);
+    }
+    t.v[PHONE].unlock(PW).unwrap();
+    assert_eq!(t.body(PHONE), "x");
+}
+
+/// Only the Mac got the iPad's last change. It and the phone move to a server, the iPad doesn't.
+#[test]
+fn a_move_brings_what_only_the_other_device_received() {
+    let mut t = Three::new(false);
+    t.edit(PAD, "pad ");
+    t.sync(PAD);
+    t.sync(MAC);
+    let server = tempfile::tempdir().unwrap();
+    let to = FolderStore::new(server.path());
+    for i in [MAC, PHONE] {
+        t.v[i].move_sync(&t.folder, &to, &t.key).unwrap();
+        t.v[i].sync(&to, &t.key, "device").unwrap();
+    }
+    assert_eq!(t.body(PHONE), "pad x");
+}

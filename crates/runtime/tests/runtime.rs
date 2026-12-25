@@ -159,6 +159,26 @@ fn a_folder_another_device_filled_meanwhile_is_read_whole() {
     assert_eq!(title(&rb, &mine).as_deref(), Some("From A"));
 }
 
+/// Only A got C's last change, which A doesn't send on. A and B go to another folder, C doesn't.
+#[test]
+fn a_new_folder_brings_what_only_the_other_device_received() {
+    let dirs: [_; 5] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, c, one, two] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let ((rb, _), (rc, _)) = (open(b.as_ref()), open(c.as_ref()));
+    rb.sync_unlock(one, "correct horse").unwrap();
+    rc.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rc, &id, "From C");
+    rc.sync_now().unwrap();
+    ra.sync_now().unwrap();
+    ra.sync_disconnect().unwrap();
+    ra.sync_setup(two, "correct horse").unwrap();
+    rb.sync_disconnect().unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("Old"));
+    rb.sync_unlock(two, "correct horse").unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
+}
+
 #[test]
 fn agent_call_through_the_endpoint_tells_the_listener() {
     let d = tempfile::tempdir().unwrap();

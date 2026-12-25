@@ -150,6 +150,9 @@ pub struct SyncState {
     /// file is read and the change kept, but a snapshot covers only what comes before.
     #[serde(default)]
     pub waiting_from: BTreeMap<String, u64>,
+    /// The store is another one than before: the next round reads every snapshot there.
+    #[serde(default)]
+    pub read_snapshots: bool,
 }
 
 impl SyncState {
@@ -358,12 +361,25 @@ impl Vault {
         })
     }
 
+    /// For syncing through another folder from now on: the next round that works writes a
+    /// snapshot there, for new devices and for those behind, and reads every one. A device may
+    /// have received there what never came here, and doesn't send it on.
+    pub fn enter_sync_folder(&self) -> Result<()> {
+        if let Some(mut state) = self.store.read_sync_state()? {
+            state.snapshot_due = true;
+            state.read_snapshots = true;
+            self.store.write_sync_state(&state)?;
+        }
+        Ok(())
+    }
+
     /// Copies this device's unpruned change files and state to `to`, then writes a snapshot there.
+    /// The next round reads the others' (see `enter_sync_folder`).
     /// Idempotent: files already present on `to` with the same length are skipped.
     /// Sealed bytes are copied as they are: their AAD is the path, the same on both stores.
     pub fn move_sync(&mut self, from: &dyn SyncStore, to: &dyn SyncStore, key: &Key) -> Result<()> {
         self.flush()?;
-        let state = self.own_sync_state()?;
+        let mut state = self.own_sync_state()?;
         let dir = format!("devices/{}", state.device_id);
         for name in from.list(&dir)?.into_iter().chain(["state".to_string()]) {
             let rel = format!("{dir}/{name}");
@@ -383,7 +399,8 @@ impl Vault {
         if !to.list("snapshots")?.contains(&snap) {
             self.write_snapshot(to, key, &state.device_id, &state)?;
         }
-        Ok(())
+        state.read_snapshots = true;
+        self.store.write_sync_state(&state)
     }
 
     /// A snapshot of everything on `store` now, whatever the change-file number.
@@ -499,7 +516,13 @@ impl Vault {
         }
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
-        let mut snapshots_read = false;
+        let mut snapshots_read = state.read_snapshots;
+        if state.read_snapshots {
+            self.snapshots_read.clear(); // those were another store's
+            self.import_snapshots(store, key, &me, &mut state)?;
+            state.read_snapshots = false;
+            self.store.write_sync_state(&state)?;
+        }
         let snapshots = store.list("snapshots")?;
         for dev in store.devices()?.into_iter().filter(|d| *d != me) {
             let mut next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
@@ -530,6 +553,8 @@ impl Vault {
                                 continue;
                             }
                         }
+                        // One that never sent anything isn't "never read" the next time.
+                        state.read_upto.entry(dev.clone()).or_insert(0);
                         break;
                     }
                     Err(e) => return Err(e.into()),
