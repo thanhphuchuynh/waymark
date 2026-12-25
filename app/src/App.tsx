@@ -166,7 +166,7 @@ export default function App() {
     if (start?.id !== id) return
     const s = start
     start = undefined
-    return dialogOpen() ? undefined : s // what is typed there next must not go into the note
+    return dialogOpen() || palette() ? undefined : s // what is typed there next must not go into the note
   }
   const open = (noteId: string, where: PaneId = focused()) => {
     ticket++
@@ -324,8 +324,10 @@ export default function App() {
       if (mine !== ticket) return
       setMode('notes')
       // Gone on to the palette or a dialog meanwhile, the person keeps the keyboard there.
-      if (document.activeElement === had) enter(m.id)
-      else show(m.id)
+      if (document.activeElement !== had) return show(m.id)
+      letGo()
+      start = { id: m.id, cursor: null, title: false } // with a cursor, so that a preview turns to the source
+      open(m.id)
     } catch (e) { fail(e) }
   }
   const openMade = async (make: () => Promise<OpenedNote>, title: boolean) => {
@@ -337,7 +339,8 @@ export default function App() {
       // Gone to another note, list or pane meanwhile: it must not take the focus.
       if (mine !== ticket || focused() !== where) return
       setMode('notes')
-      if (r.created) start = { id: r.id, cursor: r.cursor, title }
+      if (!r.created) return show(r.id)
+      start = { id: r.id, cursor: r.cursor, title }
       open(r.id, where)
     } catch (e) { fail(e) }
   }

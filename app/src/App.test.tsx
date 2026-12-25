@@ -1883,3 +1883,58 @@ test('the rail marks no list while the sidebar is hidden', () => {
     expect(pressed()).toEqual([])
   }
 })
+
+test('Ctrl+N in a pane that shows the preview is ready to type in', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  splitKey()
+  const right = () => inPane('Right pane').querySelector('article')
+  await waitFor(() => expect(document.activeElement).toBe(right()))
+  // Gone on to the palette meanwhile: the note only shows, as that pane shows notes.
+  press('n', right()!)
+  press('k')
+  await pause()
+  expect(tabs('Right pane')).toEqual(['One', 'Untitled'])
+  expect(right()).toBeTruthy()
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+  press('k')
+
+  press('n')
+  await waitFor(() => expect(tabs('Right pane')).toHaveLength(3))
+  await typingIn('Right pane', '')
+  expect(right()).toBeNull()
+})
+
+test("today's note that exists already gets the keyboard, if nothing else has it", async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  today()
+  await typingIn('Left pane', '')
+  await openAll('One')
+  editor().focus()
+  today({}, editor().contentDOM)
+  await typingIn('Left pane', '')
+  expect(calls('daily_note')).toHaveLength(2)
+  expect(tabs()).toHaveLength(2)
+
+  await openAll('One')
+  const button = library().getByLabelText('New notebook')
+  button.focus()
+  today({}, button)
+  await waitFor(() => expect(tab().textContent).not.toBe('One×'))
+  await pause()
+  expect(document.activeElement).toBe(button)
+})
+
+test('a note from a template leaves the keyboard in a palette opened meanwhile', async () => {
+  seed('t1', { title: 'Log', template: true }, 'one')
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await palette('New Note from Template: Log')
+  press('k')
+  await waitFor(() => expect(editor().state.doc.toString()).toBe('one'))
+  await pause()
+  expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+})
