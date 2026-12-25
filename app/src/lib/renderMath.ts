@@ -36,7 +36,9 @@ export function renderMath(tex: string, display: boolean): { html: string } | { 
     // __parse isn't in KaTeX's types; the version is pinned.
     const { __parse } = katex as unknown as { __parse(tex: string, options: object): unknown };
     if (tooLarge(__parse(tex, options()))) return { error: TOO_LARGE };
-    return { html: katex.renderToString(tex, options()) };
+    const html = katex.renderToString(tex, options());
+    if ((html.match(MOVED)?.length ?? 0) > 1_000) return { error: TOO_LARGE };
+    return { html };
   } catch (e) {
     // Nested so deep that reading it ran out of stack.
     if (e instanceof RangeError) return { error: TOO_LARGE };
@@ -44,6 +46,10 @@ export function renderMath(tex: string, display: boolean): { html: string } | { 
     return { error: message.replace(/[\s\p{Cc}]+/gu, " ").slice(0, 300) };
   }
 }
+
+// A symbol moved up or down in its row: a bracket, \binom, \int, \mathop. WebKit paints a few
+// thousand of them in nested braces for many seconds, and nothing can stop a window that paints.
+const MOVED = /<[^>]*(delimcenter|op-symbol|position:relative)/g;
 
 // They hold the rest of their group, but no box is made for that.
 const NO_LEVEL: unknown[] = ["color", "styling", "sizing", "font"];
@@ -61,8 +67,7 @@ function tooLarge(tree: unknown): boolean {
       body?: string;
       color?: unknown;
     };
-    // Painting takes far longer with each bracket that stretches, side by side or nested, and
-    // nothing can stop a window that paints. This allows 500 pairs, under half a second.
+    // A tall bracket isn't moved, but is built of many boxes.
     if (type) nodes += type === "leftright" || type === "middle" ? 20 : 1;
     const depth = type && !NO_LEVEL.includes(type) ? above + 1 : above;
     if (depth > 100) return true;
