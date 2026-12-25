@@ -5,7 +5,8 @@ import { getCM, Vim } from '@replit/codemirror-vim'
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, render, screen, waitFor } from '@solidjs/testing-library'
 import { createSignal, For } from 'solid-js'
-import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { api } from '../api'
 import { loadSettings, updateSettings } from '../lib/settings'
 import { installFakeVault } from '../test/fakeVault'
 import EditorPane, { PANE_EVENT } from './EditorPane'
@@ -17,18 +18,21 @@ beforeAll(() => {
 })
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(async () => { localStorage.clear(); vault = installFakeVault(); await loadSettings() })
-afterEach(async () => { cleanup(); await new Promise((r) => setTimeout(r)); clearMocks() })
+afterEach(async () => { vi.restoreAllMocks(); cleanup(); await new Promise((r) => setTimeout(r)); clearMocks() })
 
 const seed = (id: string, body: string) => vault.notes.set(id, {
   body,
   meta: { id, title: id, notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 1, updatedAt: 1, template: false, due: null, reminder: null },
 })
-const open = async (first: string) => {
+const show = (first: string) => {
   const [id, setId] = createSignal(first)
   const none = () => {}
   render(() => <EditorPane noteId={id()} paneId="p1" path="" focused template={false}
     onFocus={none} onSaved={none} onBody={none} onCursor={none} onVimMode={none} onWikilink={none} />)
-  const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
+  return { view: EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!, setId }
+}
+const open = async (first: string) => {
+  const { view, setId } = show(first)
   await waitFor(() => expect(view.state.doc.toString()).toBe(vault.notes.get(first)!.body))
   return { view, setId }
 }
@@ -105,4 +109,118 @@ test('the editor that gets the focus reports its own Vim mode and caret', async 
   expect(footer).toEqual({ mode: 'NORMAL', line: 1 })
   go('p1')
   expect(footer).toEqual({ mode: 'INSERT', line: 2 })
+})
+
+describe('until the note is loaded', () => {
+  /** Holds the answer to the next load back until `go()`. */
+  const slowly = () => {
+    let go = () => {}
+    const real = api.note, gate = new Promise<void>((r) => { go = r })
+    vi.spyOn(api, 'note').mockImplementation(async (id) => { const n = await real(id); await gate; return n })
+    return () => go()
+  }
+  const wait = (ms = 20) => new Promise((r) => setTimeout(r, ms))
+  const typeInto = async (view: EditorView, text: string) => {
+    view.dispatch({ changes: { from: 0, insert: text }, userEvent: 'input.type' })
+    view.contentDOM.querySelector('.cm-line')!.append(text) // as the browser does it
+    await wait()
+  }
+  const send = (view: EditorView, type: string, data: object) => {
+    const transfer = { getData: () => 'XYZ', types: ['text/plain'], files: [], ...data }
+    view.contentDOM.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { clipboardData: transfer, dataTransfer: transfer, clientX: 0, clientY: 0 }))
+  }
+  const sent = () => vault.sync.calls.filter((c) => ['apply_edit', 'add_image', 'set_title'].includes(c.cmd))
+  /** Nothing from before the load was sent, and typing now goes where it is typed. */
+  const thenAllIsWell = async (view: EditorView, body: string) => {
+    await waitFor(() => expect(view.state.doc.toString()).toBe(body))
+    await wait()
+    expect(sent()).toEqual([])
+    expect(vault.notes.get('one')!.body).toBe(body)
+    view.dispatch({ changes: { from: body.length, insert: 'END' }, userEvent: 'input.type' })
+    await waitFor(() => expect(vault.notes.get('one')!.body).toBe(body + 'END'))
+    expect(view.state.doc.toString()).toBe(body + 'END')
+  }
+
+  test.each<[string, (view: EditorView) => unknown]>([
+    ['a click and typing', (view) => { view.focus(); return typeInto(view, 'XYZ') }],
+    ['Ctrl+1 and typing', (view) => { window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail: 'focus' })); return typeInto(view, 'XYZ') }],
+    ['a paste', (view) => send(view, 'paste', {})],
+    ['a pasted picture', (view) => send(view, 'paste', { files: [new File(['x'], 'x.png', { type: 'image/png' })] })],
+    ['a drop', (view) => send(view, 'drop', {})],
+    ['a toolbar button', () => screen.getByLabelText('Heading 1').click()],
+  ])('%s changes nothing', async (_, act) => {
+    seed('one', 'text one')
+    const go = slowly()
+    const { view } = show('one')
+    await wait()
+    await act(view)
+    expect(view.state.doc.toString()).toBe('')
+    go()
+    await thenAllIsWell(view, 'text one')
+  })
+
+  test('a Vim command changes nothing', async () => {
+    seed('one', 'text one')
+    await updateSettings({ editor: { vim: true } })
+    Vim.getRegisterController().pushText('"', 'yank', 'XYZ', false, false)
+    const go = slowly()
+    const { view } = show('one')
+    await wait()
+    for (const key of ['p', 'P', 'o', '<Esc>', 'i']) Vim.handleKey(getCM(view)!, key, 'user')
+    getCM(view)!.replaceSelection('XYZ')
+    await typeInto(view, 'XYZ')
+    expect(view.state.doc.toString()).toBe('')
+    go()
+    await thenAllIsWell(view, 'text one')
+  })
+
+  test('undo and typing in the note shown before change neither note', async () => {
+    seed('one', 'text one')
+    seed('two', 'text two')
+    const { view, setId } = await open('two')
+    view.dispatch({ changes: { from: 0, insert: 'my ' }, userEvent: 'input.type' })
+    await waitFor(() => expect(vault.notes.get('two')!.body).toBe('my text two'))
+    vault.sync.calls.length = 0
+    const go = slowly()
+    setId('one')
+    await wait()
+    undo(view)
+    await typeInto(view, 'XYZ')
+    expect(view.state.doc.toString()).toBe('my text two')
+    go()
+    await thenAllIsWell(view, 'text one')
+    expect(vault.notes.get('two')!.body).toBe('my text two')
+  })
+
+  test('what the other pane types meanwhile is there after the load, once', async () => {
+    seed('one', 'text one')
+    const { view } = await open('one')
+    const go = slowly()
+    const none = () => {}
+    render(() => <EditorPane noteId="one" paneId="p3" path="" focused={false} template={false}
+      onFocus={none} onSaved={none} onBody={none} onCursor={none} onVimMode={none} onWikilink={none} />)
+    const other = EditorView.findFromDOM(document.querySelectorAll<HTMLElement>('.cm-editor')[1])!
+    await wait()
+    view.dispatch({ changes: { from: 8, insert: ' more' }, userEvent: 'input.type' })
+    await wait()
+    go()
+    await waitFor(() => expect(other.state.doc.toString()).toBe('text one more'))
+    await wait()
+    expect(other.state.doc.toString()).toBe('text one more')
+    expect(vault.notes.get('one')!.body).toBe('text one more')
+  })
+
+  test('the title waits too, and the keyboard comes with the note', async () => {
+    seed('one', 'text one')
+    const go = slowly()
+    const { view } = show('one')
+    const title = screen.getByPlaceholderText<HTMLInputElement>('Untitled')
+    title.focus()
+    expect(title.readOnly).toBe(true)
+    window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail: 'focus' }))
+    expect(document.activeElement).toBe(document.body)
+    go()
+    await waitFor(() => expect(view.hasFocus).toBe(true))
+    expect(title.readOnly).toBe(false)
+  })
 })

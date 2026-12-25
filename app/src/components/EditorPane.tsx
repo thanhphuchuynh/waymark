@@ -65,6 +65,9 @@ const theme = EditorView.theme({
   '.cm-placeholder span': { color: 'inherit' },
 }, { dark: true })
 
+/** An editor whose note isn't there yet. The filter is for Vim, which looks at `readOnly` only here and there. */
+const loading = [EditorState.readOnly.of(true), EditorState.changeFilter.of(() => false)]
+
 export default function EditorPane(props: {
   noteId: string
   paneId: string
@@ -92,9 +95,11 @@ export default function EditorPane(props: {
   const vimSlot = new Compartment()
   const chipSlot = new Compartment()
   const lookSlot = new Compartment()
+  const loadSlot = new Compartment()
   const [text, setText] = createSignal('')
   const [locked, setLocked] = createSignal(false)
   const [shownId, setShownId] = createSignal('') // the note `text` belongs to
+  const [ready, setReady] = createSignal(false) // the editor holds `props.noteId`, and not the note before or none
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
   const vimOn = createMemo(() => settings().editor.vim)
   // Made again only for a change of the editor's settings: each new theme adds its rules to the page for good.
@@ -132,10 +137,18 @@ export default function EditorPane(props: {
     props.onCursor({ line: line.number, col: head - line.from + 1 })
   }
 
+  let wantsFocus = false
+  /** Gives the text the keyboard, once it is there. Until then nothing has it, so that no letter ends up in another note. */
+  const focusText = () => {
+    if (ready()) return view?.focus()
+    wantsFocus = true
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  }
+
   /** Stores pasted/dropped image files in the vault and inserts their links at `pos`. */
   const insertImages = (v: EditorView, files: FileList | File[] | undefined, pos: number) => {
     const images = [...(files ?? [])].filter((f) => f.type.startsWith('image/'))
-    if (!images.length) return false
+    if (!images.length || v.state.readOnly) return false
     const id = props.noteId
     Promise.all(images.map(async (f) => api.addImage(id, new Uint8Array(await f.arrayBuffer()))))
       .then((hashes) => {
@@ -150,6 +163,7 @@ export default function EditorPane(props: {
   const makeState = (doc: string) => EditorState.create({
     doc,
     extensions: [
+      loadSlot.of(ready() ? [] : loading),
       vimSlot.of(vimOn() ? vim() : []),
       basicSetup,
       // Before markdown(), whose own ↩ has the same precedence.
@@ -199,7 +213,7 @@ export default function EditorPane(props: {
     batch(() => { setShownId(id); setText(body) })
     props.onSaved(n.meta)
     props.onBody(body)
-    if (reload && view) {
+    if (ready() && view) {
       // Same note, new content from elsewhere: apply just the difference so cursor and undo survive.
       const old = view.state.doc.toString()
       if (old === body) return
@@ -210,8 +224,11 @@ export default function EditorPane(props: {
       view.dispatch({ changes: { from: a, to: old.length - b, insert: body.slice(a, body.length - b) }, annotations: Mirrored.of(true) })
       return
     }
+    setReady(true)
     view?.setState(makeState(body))
     attachVim()
+    if (wantsFocus && document.activeElement === document.body && mode() === 'source') view?.focus()
+    wantsFocus = false
     const start = props.takeStart?.(id)
     if (!start || !view) return
     if (mode() !== 'source') pickMode('source')
@@ -224,8 +241,8 @@ export default function EditorPane(props: {
     const { id, origin, changes } = (e as CustomEvent).detail
     if (id !== props.noteId || origin === props.paneId || !view) return
     const cs = ChangeSet.fromJSON(changes)
-    if (cs.length === view.state.doc.length) view.dispatch({ changes: cs, annotations: Mirrored.of(true) })
-    else load(id, true) // this copy drifted: resync from the Vault, keeping cursor and undo
+    if (ready() && cs.length === view.state.doc.length) view.dispatch({ changes: cs, annotations: Mirrored.of(true) })
+    else load(id, true) // this copy drifted, or is still loading: resync from the Vault, keeping cursor and undo
   }
   const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId, true) }
   const onTitleMirror = (e: Event) => {
@@ -238,19 +255,19 @@ export default function EditorPane(props: {
     if (mode() !== 'source') pickMode('source')
     const pos = view.state.doc.line(Math.min(line, view.state.doc.lines)).from
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
-    view.focus()
+    focusText()
   }
   // The palette's table commands go to the focused pane, in the source.
   const onTable = (e: Event) => {
     if (!props.focused || !view) return
     if (mode() !== 'source') pickMode('source')
     runTable(view, (e as CustomEvent<TableAction>).detail)
-    view.focus()
+    focusText()
   }
   const onPane = (e: Event) => {
     if (!props.focused) return
     if ((e as CustomEvent<'preview' | 'focus'>).detail === 'preview') pickMode(mode() === 'source' ? 'preview' : 'source')
-    else if (mode() === 'source') view?.focus()
+    else if (mode() === 'source') focusText()
     else article?.focus()
   }
 
@@ -263,7 +280,11 @@ export default function EditorPane(props: {
     window.addEventListener('waymark:table', onTable)
     window.addEventListener(PANE_EVENT, onPane)
   })
-  createEffect(on(() => props.noteId, (id) => { load(id) }))
+  createEffect(on(() => props.noteId, (id) => {
+    setReady(false)
+    view?.dispatch({ effects: loadSlot.reconfigure(loading) })
+    load(id)
+  }))
   createEffect(on(vimOn, (v) => { view?.dispatch({ effects: vimSlot.reconfigure(v ? vim() : []) }); attachVim() }, { defer: true }))
   createEffect(on(look, (l) => view?.dispatch({ effects: lookSlot.reconfigure(l) }), { defer: true }))
   createEffect(on(() => props.template, (t) => view?.dispatch({ effects: chipSlot.reconfigure(t ? placeholderChips : []) }), { defer: true }))
@@ -279,12 +300,12 @@ export default function EditorPane(props: {
     view?.destroy()
   })
 
-  const pickMode = (m: Mode) => { setMode(m); localStorage.setItem(`waymark.mode.${props.paneId}`, m); if (m === 'source') view?.focus() }
+  const pickMode = (m: Mode) => { setMode(m); localStorage.setItem(`waymark.mode.${props.paneId}`, m); if (m === 'source') focusText() }
   const applyFormat = (k: FormatKind) => {
     if (!view) return
     if (mode() !== 'source') pickMode('source')
     view.dispatch(formatChange(view.state, k))
-    view.focus()
+    focusText()
   }
 
   const onTitle = (v: string) => {
@@ -330,7 +351,7 @@ export default function EditorPane(props: {
       </Show>
       <label style={{ display: 'flex', padding: '14px 22px 4px' }}>
         <span class="sr-only">Title</span>
-        <input ref={titleInput} value={titleDraft()} placeholder="Untitled" onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
+        <input ref={titleInput} value={titleDraft()} placeholder="Untitled" readOnly={!ready()} onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
           style={{ flex: 1, height: '34px', background: 'none', border: 0, outline: 'none', 'font-size': '20px', 'font-weight': 600, 'letter-spacing': '-0.01em', color: 'var(--text-strong)' }} />
       </label>
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>

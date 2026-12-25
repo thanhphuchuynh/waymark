@@ -809,7 +809,7 @@ test('the pane events act on the focused pane only', async () => {
   expect(article(left)).toBeNull()
   ;(document.activeElement as HTMLElement).blur()
   send('focus')
-  expect(right.contains(document.activeElement)).toBe(true)
+  await waitFor(() => expect(right.contains(document.activeElement)).toBe(true)) // once its note is loaded
   expect(document.activeElement?.classList.contains('cm-content')).toBe(true)
 
   fireEvent.mouseDown(left)
