@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { PANE_EVENT } from './components/EditorPane'
 import { api, type NoteMeta } from './api'
+import { isolateHistory } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
@@ -2198,4 +2199,57 @@ test('a notification and Ctrl+] leave a preview a preview', async () => {
   await stays('One')
   await pause()
   await stays('One')
+})
+
+/** What the browser sends to the text its page-wide undo list comes to next. */
+const history = (inputType: string, target: Element) =>
+  fireEvent(target, new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }))
+
+test.each<[string, () => unknown]>([
+  ['Settings', () => pressKeys('Mod-,')],
+  ['Keyboard shortcuts', () => pressKeys('Mod-/')],
+  ['Remind Me', () => pressKeys('Mod-Shift-r')],
+  ['Version History', () => palette('Version History…')],
+  ['Command palette', () => pressKeys('Mod-k')],
+])('undo and redo behind %s leave the note alone', async (name, open) => {
+  seed('a', { title: 'One' }, 'text')
+  render(() => <App />)
+  await openAll('One')
+  const text = () => editor().state.doc.toString()
+  // One step to undo and one to redo.
+  for (const insert of [' typed', ' more']) editor().dispatch({ changes: { from: text().length, insert }, annotations: isolateHistory.of('full') })
+  history('historyUndo', editor().contentDOM)
+  expect(text()).toBe('text typed')
+
+  await open()
+  const dialog = await screen.findByRole('dialog', { name })
+  for (const type of ['historyUndo', 'historyRedo']) {
+    for (const target of [editor().contentDOM, title()]) expect(history(type, target)).toBe(false)
+    expect(text()).toBe('text typed')
+    // The dialog's own fields keep theirs.
+    const field = dialog.appendChild(document.createElement('input'))
+    expect(history(type, field)).toBe(true)
+  }
+  esc()
+  expect(dialogs()).toEqual([])
+  history('historyRedo', editor().contentDOM)
+  expect(text()).toBe('text typed more')
+})
+
+test("undo in a locked note's password field leaves the note beside it alone", async () => {
+  threeNotes()
+  vault.away.push('b')
+  render(() => <App />)
+  await openAll('One')
+  editor().dispatch({ changes: { from: 0, insert: 'typed ' }, userEvent: 'input.type' })
+  splitKey()
+  await openAll('Two')
+  const field = await screen.findByLabelText('Password')
+  field.focus()
+  expect(history('historyUndo', field)).toBe(true)
+  expect(history('historyUndo', editor().contentDOM)).toBe(false)
+  expect(editor().state.doc.toString()).toBe('typed text one')
+  editor().focus()
+  history('historyUndo', editor().contentDOM)
+  expect(editor().state.doc.toString()).toBe('text one')
 })

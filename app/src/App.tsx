@@ -472,10 +472,18 @@ export default function App() {
   }
   // After Vim. A key it left alone must not reach the web view: Ctrl+P would print.
   const onKeyLate = (e: KeyboardEvent) => { if (matchShortcut(e)) e.preventDefault() }
+  // The web view keeps one undo list for the whole page: with nothing left to undo in a dialog, it goes on in the note behind it.
+  // A locked note's password is typed beside another note.
+  const onUndo = (e: InputEvent) => {
+    if (!e.inputType.startsWith('history')) return
+    const target = e.target as Element
+    const locked = document.activeElement?.closest('.locked-note')
+    if (((dialogOpen() || palette()) && !target.closest('[role="dialog"]')) || (locked && !locked.contains(target))) e.preventDefault()
+  }
   // The web view's own menu has Refresh, which would take a recovery key off the screen. It stays where it has Copy or Paste instead.
   const onMenu = (e: Event) => { if (!(e.target as Element).matches(':read-write') && !getSelection()?.toString()) e.preventDefault() }
-  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate); window.addEventListener('contextmenu', onMenu) })
-  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate); window.removeEventListener('contextmenu', onMenu) })
+  onMount(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('keydown', onKeyLate); window.addEventListener('beforeinput', onUndo, true); window.addEventListener('contextmenu', onMenu) })
+  onCleanup(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keydown', onKeyLate); window.removeEventListener('beforeinput', onUndo, true); window.removeEventListener('contextmenu', onMenu) })
   onCleanup(saves.onSaved(onSaved))
   // Other devices' changes arrived: refresh lists and reload open notes (pending edits are kept).
   const offSynced = listen('waymark://synced', async () => {
