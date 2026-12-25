@@ -1108,6 +1108,7 @@ fn a_template_shows_no_reminder_or_due_date() {
     assert_cant_have(v.set_reminder(&id, "2099-02-01T09:00", "UTC", Repeat::None, None));
     assert_cant_have(v.set_due(&id, Some("2099-02-01"), None));
     assert_cant_have(v.set_due(&id, None, None));
+    assert_cant_have(v.clear_reminder(&id));
 
     let meta = v.set_template(&id, false).unwrap();
     assert_eq!(meta.due.as_deref(), Some("2099-01-05"));

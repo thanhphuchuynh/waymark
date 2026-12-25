@@ -55,6 +55,10 @@ fn open_index(store: &Store) -> Result<Index> {
     }
 }
 
+fn template_has_none() -> Error {
+    Error::Invalid("A template can't have a reminder or a due date".into())
+}
+
 /// Writes the note's index row, with the text of the images and recordings its body still references.
 // ponytail: parses the note's media JSON on every keystroke; cache per note if long transcripts lag typing.
 pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
@@ -861,9 +865,7 @@ impl Vault {
             return Err(Error::Invalid("the note is in Trash".into()));
         }
         if meta.template {
-            return Err(Error::Invalid(
-                "A template can't have a reminder or a due date".into(),
-            ));
+            return Err(template_has_none());
         }
         Ok(f)
     }
@@ -936,6 +938,10 @@ impl Vault {
 
     pub fn clear_reminder(&mut self, id: &str) -> Result<NoteMeta> {
         let now = self.clock().0;
+        // A template's stored reminder waits: refused, as setting one is.
+        if self.meta_of(id)?.template {
+            return Err(template_has_none());
+        }
         let f = self.fields(id)?;
         if f.meta(id).reminder.is_none() {
             return self.meta_of(id);

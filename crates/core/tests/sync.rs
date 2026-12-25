@@ -1534,14 +1534,25 @@ fn a_reminder_set_elsewhere_on_a_new_template_never_fires() {
 
 #[test]
 fn a_note_locked_here_and_made_a_template_there_is_only_locked() {
+    // Unlocked, B seals its change into the note; without the key it waits in `pending/`.
+    for b_unlocked in [true, false] {
+        locked_here_template_there(b_unlocked);
+    }
+}
+
+fn locked_here_template_there(b_unlocked: bool) {
     let mut t = two();
     let id = shared_note(&mut t);
-    t.b.unlock(PW).unwrap();
+    if b_unlocked {
+        t.b.unlock(PW).unwrap();
+    }
     t.b.set_template(&id, true).unwrap();
     t.a.lock_note(&id).unwrap();
     both(&mut t);
+    assert_eq!(pending_files(data(&t, 1), &id).is_empty(), b_unlocked);
     for v in [&mut t.a, &mut t.b] {
-        let meta = v.note(&id).unwrap().0;
+        // Its row: B may hold no key, and `note` would want one.
+        let meta = v.list_notes(&NoteFilter::default()).unwrap().remove(0).meta;
         assert!(meta.locked && !meta.template);
     }
     t.a.remove_lock(&id).unwrap();
