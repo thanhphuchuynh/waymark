@@ -103,3 +103,43 @@ func settle(_ b: Browser, _ editor: inout String) async throws {
     await b.setQuery("sync")
     #expect(b.visibleNotes.map(\.meta.title) == ["plan"])
 }
+
+private let loose = "| Item | Who |\n|---|---|\n| apples and pears | Ana |\n| tea | Bo |"
+private let cellTexts = ["Item", "Who", "apples and pears", "Ana", "tea", "Bo"]
+
+private func linedUp(_ text: String) throws -> String {
+    let c = try #require(lineUp(text, tableAt: 0, keeping: NSRange(location: 0, length: 0)))
+    return apply(text, c)
+}
+
+private func count(_ part: String, in text: String) -> Int { text.components(separatedBy: part).count - 1 }
+
+@MainActor @Test func twoDevicesLineUpTheSameTable() async throws {
+    let lib = await openLibrary()
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: loose)
+    let base = try await lib.run { try $0.note(id: id).version }
+    let edits = smallEdits(from: loose, to: try linedUp(loose))
+    for _ in 0..<2 { _ = try await lib.run { try $0.applyEdit(id: id, edits: edits, baseVersion: base) } }
+    let merged = try await body(lib, id)
+    for cell in cellTexts { #expect(count(cell, in: merged) == 1, "\(cell): \(merged)") }
+    #expect(merged.split(separator: "\n").filter { $0.hasPrefix("|") }.count == 4, "\(merged)")
+}
+
+@MainActor @Test func anAgentEditsACellWhileColumnsLineUp() async throws {
+    let dir = tempVault(); let lib = await openLibrary(dir)
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: loose)
+    let new = try linedUp(loose)
+    // The agent's change is not shown yet when the line-up is saved, so it goes against the version from before.
+    _ = try await agentCall(dir, agent: "Claude Code", tool: "update_note",
+                            args: ["id": id, "body": loose.replacingOccurrences(of: "| Bo |", with: "| Cy |")])
+    await b.edit(text: new)
+    let merged = try await body(lib, id)
+    for cell in cellTexts.dropLast() + ["Cy"] { #expect(count(cell, in: merged) == 1, "\(cell): \(merged)") }
+    #expect(count("Bo", in: merged) == 0, "\(merged)")
+}

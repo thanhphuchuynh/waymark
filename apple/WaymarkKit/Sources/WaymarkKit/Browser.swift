@@ -227,9 +227,10 @@ public final class Browser {
                 let n = try await library.run { try $0.note(id: id) }
                 (from, base) = (n.body, n.version)
             }
-            guard let e = singleEdit(from: from ?? "", to: text) else { sent[id] = text; return }
+            let edits = smallEdits(from: from ?? "", to: text)
+            if edits.isEmpty { sent[id] = text; return }
             let base = base
-            let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            let v = try await library.run { try $0.applyEdit(id: id, edits: edits, baseVersion: base) }
             versions[id] = v
             sent[id] = text
             // Keep the open note current: a view built again from it (the phone reopening it) shows what was saved.
