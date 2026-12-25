@@ -230,6 +230,26 @@ fn agent_endpoint_is_on_by_default() {
 }
 
 #[test]
+fn agent_running_says_whether_the_endpoint_started() {
+    let d = tempfile::tempdir().unwrap();
+    let with = |agent_endpoint| {
+        let opts = Options {
+            agent_endpoint,
+            ..opts()
+        };
+        Runtime::open(d.path(), opts, Arc::new(Rec::default()))
+            .unwrap()
+            .agent_running()
+    };
+    assert!(with(true));
+    assert!(!with(false));
+    // A folder where the endpoint file goes: it can't start.
+    std::fs::remove_file(d.path().join("app-endpoint.json")).unwrap();
+    std::fs::create_dir(d.path().join("app-endpoint.json")).unwrap();
+    assert!(!with(true));
+}
+
+#[test]
 fn idle_lock_notifies_listener() {
     let d = tempfile::tempdir().unwrap();
     let (rt, rec) = open(d.path());

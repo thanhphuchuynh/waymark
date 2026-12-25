@@ -1,6 +1,7 @@
 mod commands;
 pub mod export;
 mod reminders;
+mod settings;
 mod sync;
 
 use std::path::PathBuf;
@@ -133,6 +134,18 @@ fn save_status(rt: tauri::State<Rt>) -> Option<String> {
     rt.save_error()
 }
 
+#[derive(serde::Serialize)]
+struct AgentStatus {
+    running: bool,
+}
+
+#[tauri::command]
+fn agent_status(rt: tauri::State<Rt>) -> AgentStatus {
+    AgentStatus {
+        running: rt.agent_running(),
+    }
+}
+
 /// Answers `wm-img://localhost/<hash>`: images stored in the vault, nothing else.
 pub fn serve_image<R: Runtime>(app: &AppHandle<R>, path: &str) -> tauri::http::Response<Vec<u8>> {
     let hash = path.trim_start_matches('/');
@@ -173,6 +186,8 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
                 )?);
                 let vault: commands::VaultState = rt.vault();
                 app.manage(vault);
+                // After the runtime, which holds the vault lock: one process writes the file.
+                app.manage(settings::SettingsCtl::load(&dir));
                 app.manage(rt);
                 Ok(())
             })
@@ -194,6 +209,9 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         save_status,
         quit_ready,
         vault_problems,
+        agent_status,
+        settings::settings_get,
+        settings::settings_set,
         export::export_markdown,
         export::export_status,
         export::export_stop_mirror,
