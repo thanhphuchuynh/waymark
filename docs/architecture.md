@@ -21,7 +21,7 @@ app/ (Tauri 2 shell + SolidJS UI)        crates/mcp (waymark-mcp, stdio)
 - **One writer per vault.** The app holds `vault.lock` while it runs. `waymark-mcp` sends tool calls to the app if it's running, and otherwise takes the lock itself.
 - **Every note is a CRDT document.** Edits from several devices, or an agent and the user, merge instead of overwriting each other. The SQLite index is a cache and is rebuilt from the documents whenever it doesn't match.
 - **History is read from the note's own changes, with no snapshots.** The CRDT document already holds every edit. Text edits are stamped with a time, and the document keeps a `peers` map of which computer made them; versions are grouped when the history is read. Links, by contrast, are a table in the index, rebuilt like the rest of it.
-- **Sync needs no server.** Each device appends sealed change files under `devices/<id>/` in a shared folder and reads everyone else's. Snapshots let new devices catch up quickly, and pruning keeps the folder small.
+- **Sync needs no server.** Each device appends sealed change files under `devices/<id>/` in a shared folder and reads everyone else's. Snapshots let new devices catch up quickly, and pruning keeps the folder small. In the vault, a change that builds on one not here yet, or that needs a lock key, waits in `pending/<note id>/` (for the workspace, in `workspace.pending`); a locked note is `notes/<id>.locked`, sealed, instead of `notes/<id>.loro`.
 - **Edits are saved in batches.** They land in memory and the index right away, and are written to disk every 500 ms and on quit. Crash marks in the index repair any drift on the next start.
 
 The full design and its reasoning are in [the design doc](superpowers/specs/2026-12-18-waymark-design.md).
