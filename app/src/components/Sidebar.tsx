@@ -29,6 +29,13 @@ const Plus = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" s
 
 const dotFor = (s: Status | null) => STATUS_ROWS.find((r) => r.status === s)
 
+// In Chromium on Windows an arrow or a letter on a closed select picks at once, and these selects act on a pick.
+const openList = (e: KeyboardEvent & { currentTarget: HTMLSelectElement }) => {
+  if (e.ctrlKey || e.altKey || e.metaKey || !/^(Arrow\w+|Home|End|Page\w+|[^ ])$/.test(e.key)) return
+  e.preventDefault()
+  e.currentTarget.showPicker?.()
+}
+
 const loadExpanded = () => new Set<string>(JSON.parse(localStorage.getItem('waymark.expanded') ?? '[]'))
 
 export default function Sidebar(props: {
@@ -52,6 +59,14 @@ export default function Sidebar(props: {
   onMeta: (m: NoteMeta) => void
   onRemind: (m: NoteMeta) => void
   onError: (e: unknown) => void
+  /** By title. `notes` and `byBook` hold none of them. */
+  templates: NoteSummary[]
+  /** The daily note template's id, as chosen, also when it is no longer a template. */
+  dailyTemplate: string | null
+  onDailyTemplate: (id: string | null) => void
+  onNewFrom: (id: string) => void
+  onNewTemplate: () => void
+  onToday: () => void
 }) {
   const [expanded, setExpanded] = createSignal(loadExpanded())
   const [adding, setAdding] = createSignal<string | null | undefined>(undefined) // parent id; null = root
@@ -73,6 +88,7 @@ export default function Sidebar(props: {
   // Reveal the active note: expand its notebook chain (or Unfiled) like an editor's file tree.
   createEffect(() => {
     const id = props.activeId
+    if (props.templates.some((n) => n.meta.id === id)) { if (!isOpen('templates')) toggle('templates', true); return }
     const note = id && props.notes.find((n) => n.meta.id === id)
     if (!note) return
     const parents = new Map<string, string | null>()
@@ -111,6 +127,10 @@ export default function Sidebar(props: {
     )
   }
 
+  // Notes and templates in a notebook and those inside it: all go to Trash with it.
+  const inside = (b: Notebook): number =>
+    (props.byBook.get(b.id)?.length ?? 0) + props.templates.filter((n) => n.meta.notebookId === b.id).length + b.children.reduce((sum, c) => sum + inside(c), 0)
+
   const bookName = (id: string | null, books = props.notebooks): string | undefined => {
     for (const b of books) {
       const name = b.id === id ? b.name : bookName(id, b.children)
@@ -140,7 +160,7 @@ export default function Sidebar(props: {
         </button>
         <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '4px', padding: '0 8px' }}>
           <button class="field" style={small} aria-label={`Done: ${title()}`} onClick={() => act(api.markReminderDone(p.n.meta.id, p.n.reminder!.dueKey ?? p.n.reminder!.nextKey!))}>Done</button>
-          <select class="field" style={small} aria-label={`Snooze ${title()}`} onChange={(e) => { const c = e.currentTarget.value; e.currentTarget.value = ''; if (c) snooze(p.n.meta.id, c) }}>
+          <select class="field" style={small} aria-label={`Snooze ${title()}`} onKeyDown={openList} onChange={(e) => { const c = e.currentTarget.value; e.currentTarget.value = ''; if (c) snooze(p.n.meta.id, c) }}>
             <option value="">Snooze ▾</option>
             <option value="10">10 Minutes</option>
             <option value="60">1 Hour</option>
@@ -209,7 +229,7 @@ export default function Sidebar(props: {
         </Show>
         <Show when={deleting() === b.id}>
           <div role="alertdialog" aria-label="Confirm delete" style={{ margin: '4px 8px', padding: '8px', 'border-radius': '6px', background: 'var(--bg-raise)', border: '1px solid var(--line)', 'font-size': '12px', display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-            <span>Delete “{b.name}”? Its notes move to Trash.</span>
+            <span>Delete “{b.name}”? {inside(b) === 1 ? 'Its 1 note moves to Trash.' : `Its ${inside(b)} notes move to Trash, including those in notebooks inside it.`}</span>
             <div style={{ display: 'flex', gap: '6px' }}>
               <button class="field" style={{ color: 'var(--coral)' }} onClick={() => { setDeleting(undefined); run(api.deleteNotebook(b.id)) }}>Delete</button>
               <button class="field" onClick={() => setDeleting(undefined)}>Cancel</button>
@@ -245,6 +265,62 @@ export default function Sidebar(props: {
             </>
           )}</For>
         </Show>
+      </Show>
+    </>
+  )
+
+  let templateRow: HTMLButtonElement | undefined
+  const pickNew = (value: string) => {
+    if (value === 'blank') props.onNewNote(null)
+    else if (value === 'today') props.onToday()
+    else if (value === 'manage') { toggle('templates', true); templateRow?.focus() }
+    else if (value) props.onNewFrom(value.slice('from:'.length))
+  }
+  const newMenu = () => (
+    <span style={{ position: 'relative', display: 'inline-flex' }}>
+    <select class="icon-btn new-menu" aria-label="New note, or from a template" title="New note, or from a template (Today's Note: Ctrl+Shift+D)"
+      onKeyDown={openList} onChange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; pickNew(v) }}>
+      <option value="">Choose…</option>
+      <option value="blank">Blank Note</option>
+      <Show when={props.templates.length}>
+        <optgroup label="From template">
+          <For each={props.templates}>{(n) => <option value={`from:${n.meta.id}`}>{n.meta.title || 'Untitled'}</option>}</For>
+        </optgroup>
+      </Show>
+      <option value="today">Today's Note</option>
+      <option value="manage">Manage Templates…</option>
+    </select>
+    {/* The closed control shows only this: its first option is there to be read out. */}
+    <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'font-size': '11px', color: 'var(--muted)', 'pointer-events': 'none' }}>▾</span>
+    </span>
+  )
+  const missing = () => !!props.dailyTemplate && !props.templates.some((n) => n.meta.id === props.dailyTemplate)
+  const Templates = () => (
+    <>
+      <div style={{ display: 'flex', 'align-items': 'center', gap: '2px', 'margin-top': '8px' }}>
+        <button ref={templateRow} class="row" aria-expanded={isOpen('templates')} onClick={() => toggle('templates')} style={{ flex: 1, 'font-weight': 500 }}>
+          <span aria-hidden="true" style={{ width: '10px', 'font-size': '10px', color: 'var(--faint)' }}>{isOpen('templates') ? '▾' : '▸'}</span>
+          <span style={{ flex: 1 }}>Templates</span>
+          <span class="label">{props.templates.length || ''}</span>
+        </button>
+        <button class="icon-btn" aria-label="New Template" title="New Template" onClick={() => { toggle('templates', true); props.onNewTemplate() }}><Plus /></button>
+      </div>
+      <Show when={isOpen('templates')}>
+        <For each={props.templates} fallback={<div style={{ color: 'var(--faint)', padding: '4px 8px', 'font-size': '12px' }}>
+          <div style={{ color: 'var(--muted)' }}>No templates</div>Make any note a template with Make Template in its Info panel
+        </div>}>
+          {(n) => <NoteRow n={n} depth={0} />}
+        </For>
+        <label style={{ display: 'flex', 'flex-direction': 'column', gap: '4px', padding: '6px 8px' }}>
+          <span class="label">Daily note template</span>
+          {/* Set again after the options change: one that comes while "missing" is selected loses to it. */}
+          <select ref={(el) => createEffect(() => { props.templates.length; el.value = props.dailyTemplate ?? '' })}
+            class="field" style={{ height: '24px', 'font-size': '12px' }} onChange={(e) => props.onDailyTemplate(e.currentTarget.value || null)}>
+            <option value="" selected={!props.dailyTemplate}>Blank</option>
+            <For each={props.templates}>{(n) => <option value={n.meta.id} selected={n.meta.id === props.dailyTemplate}>{n.meta.title || 'Untitled'}</option>}</For>
+            <Show when={missing()}><option value={props.dailyTemplate!} selected>Blank (template missing)</option></Show>
+          </select>
+        </label>
       </Show>
     </>
   )
@@ -290,6 +366,7 @@ export default function Sidebar(props: {
             {heading('Notebooks', <>
               <button class="icon-btn" aria-label="New notebook" onClick={() => setAdding(null)}><BookIcon /></button>
               <button class="icon-btn" aria-label="New note" onClick={() => props.onNewNote(null)}><Plus /></button>
+              {newMenu()}
             </>)}
           </div>
           <Show when={adding() === null}>
@@ -299,6 +376,7 @@ export default function Sidebar(props: {
           <Show when={props.byBook.get(null)?.length}>
             <Group key="unfiled" title={<>Unfiled</>} notes={props.byBook.get(null) ?? []} />
           </Show>
+          <Templates />
           <Show when={!props.notebooks.length && !props.notes.length && adding() === undefined}>
             <p style={{ color: 'var(--faint)', padding: '8px', margin: 0, 'font-size': '12px' }}>No notes yet. Create a notebook or press ⌘N.</p>
           </Show>

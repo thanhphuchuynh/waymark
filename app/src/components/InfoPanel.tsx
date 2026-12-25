@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from 'solid-js'
 import { api, type NoteMeta, type NoteSummary, type Status } from '../api'
 import { remindChoice, toggleStartsOn } from '../lib/reminders'
 import { Chips } from './ReminderPanel'
@@ -16,6 +16,10 @@ export default function InfoPanel(props: {
   onRemind: (m: NoteMeta) => void
   /** Lock Note, or Remove Lock on a locked one. */
   onLock?: (m: NoteMeta) => void
+  /** Version History…, when the note's text may be shown. */
+  onHistory?: (m: NoteMeta) => void
+  /** Backlinks, under the outline. */
+  links?: JSX.Element
   body: string
   books: { id: string; label: string }[]
   onSaved: (m: NoteMeta) => void
@@ -61,11 +65,13 @@ export default function InfoPanel(props: {
       <Show when={props.meta} fallback={<p class="label" style={{ padding: '14px', margin: 0 }}>No note open.</p>}>
         {(m) => (
           <div style={{ flex: 1, overflow: 'auto', padding: '14px', display: 'flex', 'flex-direction': 'column', gap: '16px', 'font-size': '12px' }}>
-            <Show when={tab() === 'info'} fallback={
+            <Show when={tab() === 'info'} fallback={<>
               <For each={outline(props.body)} fallback={<span class="label">No headings.</span>}>{(h) => (
                 <button style={{ 'text-align': 'left', 'padding-left': `${(h.level - 1) * 12}px`, color: h.level === 1 ? 'var(--text)' : 'var(--text-2)' }}
                   onClick={() => window.dispatchEvent(new CustomEvent(GOTO_EVENT, { detail: { id: m().id, line: h.line } }))}>{h.text}</button>
-              )}</For>}>
+              )}</For>
+              {props.links}
+            </>}>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
                 <span class="label" aria-hidden="true">Status</span>
                 <select class="field" aria-label="Status" value={m().status ?? ''} onChange={(e) => update({ status: (e.currentTarget.value || null) as Status | null })}>
@@ -74,10 +80,12 @@ export default function InfoPanel(props: {
                 </select>
               </div>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px', 'align-items': 'flex-start' }}>
-                <Chips note={{ ...props.summary, snippet: '', meta: m() }}
-                  onEdit={m().trashed ? undefined : () => props.onRemind(m())}
-                  onRemove={m().trashed ? undefined : () => api.clearReminder(m().id).then(props.onSaved).catch(props.onError)} />
-                <Show when={!m().trashed}>
+                <Show when={!m().template}>
+                  <Chips note={{ ...props.summary, snippet: '', meta: m() }}
+                    onEdit={m().trashed ? undefined : () => props.onRemind(m())}
+                    onRemove={m().trashed ? undefined : () => api.clearReminder(m().id).then(props.onSaved).catch(props.onError)} />
+                </Show>
+                <Show when={!m().trashed && !m().template}>
                   <button class="field" title="Remind Me… (⇧⌘R)" onClick={() => props.onRemind(m())}>Remind Me…</button>
                   <span class="label" aria-hidden="true">Due date</span>
                   <input ref={dueInput} type="date" class="field" aria-label="Due date" style={{ width: '100%' }} value={due()} onInput={(e) => setDue(e.currentTarget.value)} />
@@ -112,7 +120,17 @@ export default function InfoPanel(props: {
               <button class="field" aria-pressed={m().pinned} onClick={() => update({ pinned: !m().pinned })}
                 style={{ 'align-self': 'flex-start', color: m().pinned ? 'var(--accent)' : 'var(--text-2)' }}>{m().pinned ? 'Pinned' : 'Pin to top'}</button>
               <Show when={!m().trashed}>
-                <button class="field" style={{ 'align-self': 'flex-start' }} onClick={() => props.onLock?.(m())}>{m().locked ? 'Remove Lock' : 'Lock Note'}</button>
+                <Show when={!m().template}>
+                  <button class="field" style={{ 'align-self': 'flex-start' }} onClick={() => props.onLock?.(m())}>{m().locked ? 'Remove Lock' : 'Lock Note'}</button>
+                </Show>
+                <Show when={!m().locked}>
+                  <button class="field" style={{ 'align-self': 'flex-start' }} onClick={() => api.setTemplate(m().id, !m().template).then(props.onSaved).catch(props.onError)}>
+                    {m().template ? 'Stop Using as Template' : 'Make Template'}
+                  </button>
+                </Show>
+                <Show when={props.onHistory}>
+                  <button class="field" style={{ 'align-self': 'flex-start' }} onClick={() => props.onHistory!(m())}>Version History…</button>
+                </Show>
               </Show>
               <div style={{ display: 'flex', 'flex-direction': 'column', gap: '4px' }}>
                 <span class="label">Updated</span><span>{ago(m().updatedAt)}{ago(m().updatedAt).match(/^\d/) ? ' ago' : ''}</span>

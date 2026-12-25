@@ -1,8 +1,9 @@
 use serde::Serialize;
 
 use crate::{
-    Error, MediaText, NewNote, NoteFilter, NoteMeta, Result, Vault, images::references,
-    reminder::parse_date,
+    Error, MediaText, NewNote, NoteFilter, NoteMeta, Result, Vault,
+    images::references,
+    reminder::{check_local, parse_date},
 };
 
 /// A note to open in the editor.
@@ -47,6 +48,15 @@ pub(crate) struct Filled {
     pub(crate) media: Vec<(String, MediaText)>,
 }
 
+/// Refuses what isn't a day and a 24-hour time, before it gets into a title or a text.
+fn check_stamp(date: &str, time: &str) -> Result<()> {
+    // The length too: jiff also reads a year before 0, written with more digits.
+    if parse_date(date).is_none() || date.len() != 10 {
+        return Err(Error::Invalid(format!("`{date}` is not a YYYY-MM-DD date")));
+    }
+    check_local(&format!("{date}T{time}"), "UTC").map(drop)
+}
+
 fn not_a_template() -> Error {
     Error::Invalid("That note isn't a template".into())
 }
@@ -86,6 +96,7 @@ impl Vault {
         date: &str,
         time: &str,
     ) -> Result<Filled> {
+        check_stamp(date, time)?;
         let meta = self
             .live_template(template_id)?
             .ok_or_else(not_a_template)?;
@@ -168,10 +179,7 @@ impl Vault {
         time: &str,
         notebook_id: Option<&str>,
     ) -> Result<OpenedNote> {
-        // The length too: jiff also reads a year before 0, written with more digits.
-        if parse_date(date).is_none() || date.len() != 10 {
-            return Err(Error::Invalid(format!("`{date}` is not a YYYY-MM-DD date")));
-        }
+        check_stamp(date, time)?;
         if let Some(id) = self.find_daily(date)? {
             return Ok(OpenedNote {
                 id,
