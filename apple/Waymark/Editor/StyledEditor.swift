@@ -121,6 +121,7 @@ struct StyledEditor: NSViewRepresentable {
         coordinator.forgetUndo()   // ⌘Z never edits a hidden note, and a locked one's text goes
         coordinator.removeCards()
         coordinator.removeOverlays()
+        (scroll.documentView as? MarkdownTextView)?.footer = nil   // another note's lines go with it
     }
 
     private func apply(_ tv: MarkdownTextView, _ c: Coordinator) {

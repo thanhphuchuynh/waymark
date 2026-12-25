@@ -67,17 +67,19 @@ final class MarkdownTextView: NSTextView {
         onLayout?()
     }
 
-    /// With the footer's room below the text, a new line at the window's bottom edge would send the
-    /// caret at the end of the note to the middle: scroll by the line, as without a footer.
+    /// With the footer's room below the text, a new line at the window's bottom edge would send a
+    /// caret in the note's last paragraph to the middle: scroll by the line, as without a footer.
     override func scrollRangeToVisible(_ range: NSRange) {
-        guard footerRoom > 0, range.length == 0, range.location == textStorage?.length, let layout = textLayoutManager else {
+        guard footerRoom > 0, range.length == 0, let text = textStorage?.string as NSString?, range.location <= text.length,
+              NSMaxRange(text.paragraphRange(for: range)) == text.length, let layout = textLayoutManager,
+              let at = layout.textContentManager?.location(layout.documentRange.location, offsetBy: range.location) else {
             super.scrollRangeToVisible(range)
             return
         }
-        let end = NSTextRange(location: layout.documentRange.endLocation)
-        layout.ensureLayout(for: end)
+        let caret = NSTextRange(location: at)
+        layout.ensureLayout(for: caret)
         var line: CGRect?
-        layout.enumerateTextSegments(in: end, type: .standard) { _, frame, _, _ in line = frame; return false }
+        layout.enumerateTextSegments(in: caret, type: .standard) { _, frame, _, _ in line = frame; return false }
         guard let line = line?.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y),
               line.minY < visibleRect.maxY + 2 * line.height, line.maxY > visibleRect.minY else {
             super.scrollRangeToVisible(range)   // from further away the middle is fine
