@@ -41,3 +41,18 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
   .sidebar { width: 210px; }
   .info-panel { width: 184px; }
 }
+.links-row { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; background: var(--bg-raise); }
+.links-row.mention { border-style: dashed; background: none; }
+.links-card { display: flex; flex-direction: column; gap: 3px; text-align: left; line-height: 1.5; overflow-wrap: anywhere; }
+.links-card b { color: var(--text-strong); font-weight: 600; }
+.links-card mark { background: #7aa7ff22; color: var(--blue); border-radius: 4px; padding: 1px 3px; }
+.row.version { height: auto; padding: 5px 8px; }
+.version > [aria-hidden] { width: 12px; flex-shrink: 0; text-align: center; }
+.version .agent { color: var(--accent); }
+.df { min-height: 1.45em; display: grid; grid-template-columns: 14px 1fr; border-radius: 4px; padding: 0 4px; }
+.df i { font-style: normal; font-weight: 700; }
+.df.a { background: #5fc4a622; }
+.df.a i { color: var(--teal); }
+.df.d { background: #e07a5f22; color: var(--muted); }
+.df.d i { color: var(--coral); }
+.df.d span { text-decoration: line-through; }

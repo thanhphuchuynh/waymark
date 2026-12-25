@@ -10,6 +10,8 @@ export function installFakeVault() {
   const books: Book[] = []
   const tags: Record<string, string> = {}
   const away: string[] = []
+  /** An older text of a note, to give it a second version. */
+  const older = new Map<string, string>()
   const locks = { refuse: false }
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
@@ -67,6 +69,14 @@ export function installFakeVault() {
         const words = String(a.query).toLowerCase().replace(/["*()^]/g, ' ').split(/\s+/).filter((w) => w && !w.includes(':') && w !== '-')
         return [...notes.values()].filter((n) => !n.meta.trashed && words.length && words.every((w) => (n.meta.title + ' ' + n.body).toLowerCase().includes(w))).map((n) => summary(n.meta.id))
       }
+      // No links: tests that need them mock the calls themselves.
+      case 'backlinks':
+      case 'unlinked_mentions': return []
+      case 'link_mention': return false
+      case 'history': return a.before ? [] : ['v1', ...(older.has(a.id) ? ['v0'] : [])].map((version) => ({ version, at: get(a.id).meta.updatedAt, device: null, agent: null, import: null, added: 0, removed: 0 }))
+      case 'version_text': return a.version === 'v0' ? older.get(a.id) : get(a.id).body
+      case 'version_changes': return get(a.id).body.split('\n').map((text) => ({ kind: 'same', text }))
+      case 'restore_version': get(a.id).body = older.get(a.id)!; return touch(a.id)
       case 'notebooks': return tree(null)
       case 'create_notebook': { const id = `b${seq}`; books.push({ id, name: a.name, parent: a.parent }); return id }
       case 'rename_notebook': books.find((b) => b.id === a.id)!.name = a.name; return null
@@ -115,5 +125,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks }
+  return { notes, books, sync, away, locks, older }
 }
