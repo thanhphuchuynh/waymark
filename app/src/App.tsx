@@ -14,6 +14,14 @@ import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
 import { groupByNotebook } from './lib/tree'
 import { clearDrawings } from './lib/diagrams'
+import type { TableAction } from './lib/tables'
+
+const TABLE_COMMANDS: [string, TableAction][] = [
+  ['Insert Table', 'insertTable'], ['Add Table Row Above', 'rowAbove'], ['Add Table Row Below', 'rowBelow'],
+  ['Add Table Column Left', 'columnLeft'], ['Add Table Column Right', 'columnRight'], ['Align Table Column Left', 'alignLeft'],
+  ['Align Table Column Center', 'alignCenter'], ['Align Table Column Right', 'alignRight'], ['Delete Table Row', 'deleteRow'],
+  ['Delete Table Column', 'deleteColumn'], ['Line Up Columns', 'lineUp'],
+]
 
 type PaneId = 'p1' | 'p2'
 type Pane = { id: PaneId; tabs: string[]; active?: string }
@@ -322,6 +330,7 @@ export default function App() {
           { label: 'Lock Now', run: lockNow },
           { label: 'Privacy', run: () => setPrivacy(true) },
           { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
+          ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),
         ]} />
       </Show>
     </div>

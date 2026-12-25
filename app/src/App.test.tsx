@@ -284,3 +284,18 @@ test('a lock clears the pictures', async () => {
   expect(FakeWorker.all[0].terminated).toBe(true)
   vi.unstubAllGlobals()
 })
+
+test("the palette's Insert Table puts a table into the note, saved as one insertion", async () => {
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: 'intro' }, selection: { anchor: 5 } })
+  const note = [...vault.notes.values()][0]
+  await waitFor(() => expect(note.body).toBe('intro'))
+  vault.sync.calls.length = 0
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.click(await within(await screen.findByRole('dialog')).findByText('Insert Table'))
+  const table = '\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |'
+  await waitFor(() => expect(note.body).toBe('intro' + table))
+  expect(vault.sync.calls.filter((c) => c.cmd === 'apply_edit').map((c) => c.args.changes)).toEqual([[{ from: 5, to: 5, insert: table }]])
+  expect(view.state.selection.main.head).toBe(9) // in the first header cell
+})

@@ -874,5 +874,29 @@
   "action": "lineUp",
   "before": "‸|a|\r|-|\r|b|",
   "after": "‸| a   |\r| --- |\r| b   |"
+ },
+ {
+  "name": "keeps the caret inside right-aligned text",
+  "action": "lineUp",
+  "before": "| a | bbbbbb |\n|---|---:|\n| x | 1‸2 |",
+  "after": "| a   | bbbbbb |\n| --- | -----: |\n| x   |     1‸2 |"
+ },
+ {
+  "name": "keeps the caret inside centred text",
+  "action": "lineUp",
+  "before": "| abcde |\n|:-:|\n| c‸d |",
+  "after": "| abcde |\n| :---: |\n|  c‸d   |"
+ },
+ {
+  "name": "keeps the caret after a full row's trailing pipe",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 |‸",
+  "after": "| a   | b   |\n| --- | --- |\n| 1   | 2   |‸"
+ },
+ {
+  "name": "a space after a full row's trailing pipe goes, the caret stays at the end",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | ‸",
+  "after": "| a   | b   |\n| --- | --- |\n| 1   | 2   |‸"
  }
 ]
