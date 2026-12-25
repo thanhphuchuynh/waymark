@@ -135,28 +135,65 @@ public struct BlockLook {
         let blocks: [NoteBlock]
         (blocks, fences) = scanBlocks(text as String)
         let places = Dictionary(uniqueKeysWithValues: old.indices.map { (old[$0].block.range.location, $0) })
+        /// What was in the same place: it started here, or as much further back as the text grew.
+        func before(_ block: NoteBlock) -> [Int] {
+            [block.range.location, block.range.location - delta].compactMap { places[$0] }.filter { old[$0].block.kind.isLike(block.kind) }
+        }
+        let sources = blocks.map { text.substring(with: $0.range) }
+        var was = zip(blocks, sources).map { block, source in before(block).first { old[$0].source == source } }
+        // Many edits at once move a block by a part of that. It is still the same one.
+        var moved = Dictionary(grouping: Set(old.indices).subtracting(was.compactMap { $0 }).sorted(by: >)) { old[$0].source }
+        for i in was.indices where was[i] == nil { was[i] = moved[sources[i]]?.popLast() }
+        let stayed = Set(was.compactMap { $0 })
+        lazy var oldSources = Set(old.map(\.source))
+        lazy var changed = singleEdit(from: oldText as String, to: text as String)
+            .map { NSRange(location: Int($0.from), length: $0.insert.utf16.count) } ?? NSRange()
         var drawAgain = false
-        shown = blocks.map { block in
-            let source = text.substring(with: block.range)
-            // The same block before the change: it started here, or as much further back as the text grew.
-            let were = [block.range.location, block.range.location - delta].compactMap { places[$0] }.filter { old[$0].block.kind.isLike(block.kind) }
-            var now = Shown(block: block, source: source, closes: closes(block.range))
-            if let i = were.first(where: { old[$0].source == source }) {
+        shown = blocks.indices.map { i in
+            let block = blocks[i]
+            var now = Shown(block: block, source: sources[i], closes: closes(block.range))
+            if let i = was[i] {
                 (now.previous, now.before, now.last) = (old[i].previous, old[i].before, old[i].last)
-            } else if key(block) != nil {
+                return now
+            }
+            // One that is still there, only elsewhere, isn't what this was: this one is new.
+            let places = before(block), place = places.first { !stayed.contains($0) }
+            if key(block) != nil {
                 drawAgain = true
-                now.last = were.first.flatMap { i in key(old[i].block).flatMap { pictures[$0] } ?? old[i].last }
-            } else if let i = were.first {
-                (now.previous, now.before) = (old[i].previous ?? old[i].source, old[i].before)
-            } else if delta < block.range.length, ![0, delta].contains(where: { oldText.has(source, at: block.range.location - $0) }) {
-                // Typed bit by bit. One that was put in at once, or that a change beside it made a table, isn't.
-                now.previous = ""
+                now.last = place.flatMap { i in key(old[i].block).flatMap { pictures[$0] } ?? old[i].last }
+            } else if case .table(let table) = block.kind, place != nil || places.isEmpty,
+                      isTyped(changed, in: table, block.range, was: place.map { old[$0].block }, oldText) {
+                now.before = place.flatMap { old[$0].before }
+                // A copy of another table isn't typing.
+                if !oldSources.contains(sources[i]) { now.previous = place.map { old[$0].previous ?? old[$0].source } ?? "" }
             }
             return now
         }
         if drawAgain { wait() }
-        let sources = Set(shown.map(\.source))
-        layouts = layouts.filter { sources.contains($0.key) }
+        let used = Set(sources)
+        layouts = layouts.filter { used.contains($0.key) }
+    }
+
+    /// Whether the change of a table, or the change that made it one, can be the person's typing. A table that
+    /// was put in, or is between other edits, is left alone. `selection` is still the one before the change.
+    private func isTyped(_ changed: NSRange, in table: Table, _ range: NSRange, was old: NoteBlock?, _ oldText: NSString) -> Bool {
+        // With its line break: that of a row put in last counts as the one after the table.
+        let lines = text.lineRange(for: range)
+        guard NSUnionRange(changed, lines) == lines else { return false }
+        if let old, let selection, selection.length > 0, NSUnionRange(selection, old.range) == selection { return false }   // over all of it
+        if old == nil, changed.length == 0 { return false }   // what stood beside it is gone
+        // Through the delimiter row into other lines goes only a table put in at once, or a column.
+        // Rows put in further down are a change of the table.
+        let mark = table.delimiter
+        if NSIntersectionRange(changed, mark).length == 0 || NSUnionRange(changed, mark) == mark { return true }
+        return old.map { isOneColumnApart($0.kind, oldText, table) } == true
+    }
+
+    private func isOneColumnApart(_ old: NoteBlock.Kind, _ oldText: NSString, _ new: Table) -> Bool {
+        guard case .table(let old) = old, old.body.count == new.body.count else { return false }
+        let a = old.header.cells.map(oldText.substring(with:)), b = new.header.cells.map(text.substring(with:))
+        let (less, more) = a.count < b.count ? (a, b) : (b, a)
+        return more.count == less.count + 1 && more.indices.contains { Array(more[..<$0] + more[($0 + 1)...]) == less }
     }
 
     private func clamped(_ r: NSRange) -> NSRange {
@@ -659,13 +696,6 @@ public struct BlockLook {
             return start + r.location + mark.carets[0]
         }
         return nil
-    }
-}
-
-private extension NSString {
-    func has(_ s: String, at offset: Int) -> Bool {
-        let r = NSRange(location: offset, length: s.utf16.count)
-        return offset >= 0 && NSMaxRange(r) <= length && compare(s, options: .literal, range: r) == .orderedSame
     }
 }
 

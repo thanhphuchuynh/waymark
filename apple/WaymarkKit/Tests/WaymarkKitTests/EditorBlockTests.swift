@@ -834,6 +834,84 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(leave() != nil)
     }
 
+    /// One change with many edits, or text put in at once: a table the person didn't touch is never rewritten.
+    @Test func aTableThatWasOnlyMovedOrPutInDoesntLineUp() {
+        let other = "| p | q |\n|-|-|\n| 1 | long |", third = "| r |\n|-|\n| word |"
+        /// Every table that would be lined up after the change, now or later.
+        func linedUp(_ e: Editor) -> [String] {
+            var out: [String] = []
+            for at in [e.storage.length, 0] {
+                e.select(at)
+                while let c = e.blocks.lineUpAfterLeaving(e.text, selection: NSRange(location: at, length: 0)) { out.append(c.edit.insert); e.apply(c) }
+            }
+            return out
+        }
+        func paste(_ new: String, over old: String, in text: String) -> Editor {
+            let e = Editor(text), r = (text as NSString).range(of: old)
+            e.select(r.location, r.length)
+            e.edit(r, new)
+            return e
+        }
+        // Replace All above and below tables, to a longer, a shorter and an equally long word.
+        let text = "foo\n\n\(table)\n\nfoo\n\n\(other)\n\nand foo\n\n\(third)\n\nfoo foo"
+        for word in ["foobar", "f", "bar"] {
+            let e = Editor(text)
+            e.replaceAll("foo", with: word)
+            #expect(linedUp(e).isEmpty, "\(word)")
+            // In a cell too: the tables around it stay as they are.
+            let inside = Editor(text.replacingOccurrences(of: "long", with: "foo"))
+            inside.replaceAll("foo", with: word)
+            #expect(linedUp(inside).allSatisfy { $0.contains(word) } && inside.text.contains(table) && inside.text.contains(third), "\(word)")
+        }
+        // An edited copy over the whole note.
+        let copy = "FOO, and more\n\n\(table)\n\nfoo\n\n\(other)\n\n\(third)\n\nend"
+        #expect(linedUp(paste(copy, over: text, in: text)).isEmpty)
+        // Tables put in over something: words, a line that starts like it, a header without its delimiter
+        // row, another table, tables with the same columns.
+        for old in ["some words", "| Name", "| Name | Speed |\n| laptop | 1 |", other, "| Name | Speed |\n|:-|:-|\n| 1 | 2 |",
+                    "| Name | Speed |\n|---|--:|\n| watch | 7 ms |"] {
+            #expect(linedUp(paste(table, over: old, in: "a\n\n\(old)\n\nb")).isEmpty, "\(old)")
+        }
+        #expect(linedUp(paste("\(table)\n\n\(other)", over: "words", in: "a\n\nwords\n\n\(table)")).isEmpty)
+        // A copy of a table beside it, and one of two taken out.
+        #expect(linedUp(paste("\(other)\n\n\(other)", over: other, in: text)).isEmpty)
+        #expect(linedUp(paste("", over: "\(table)\n\n", in: "\(table)\n\n\(other)\n\n\(table)")).isEmpty)
+        // A table with the same columns put in above another, by the person or, while they were typing in that one, by sync.
+        let twin = "| Name | Speed |\n|---|--:|\n| watch | 7 ms |\n\n"
+        for byUser in [true, false] {
+            let e = Editor("\(table)\n\nb")
+            if !byUser { e.type("!", at: e.end("95 ms")) }
+            e.select(0)
+            e.edit(NSRange(location: 0, length: 0), twin, byUser: byUser)
+            #expect(linedUp(e).count == (byUser ? 0 : 1) && e.text.hasPrefix(twin), "\(byUser)")
+        }
+        // Edited copies of the note in which the table has other rows, or a column more.
+        #expect(linedUp(paste("a\n\n\(twin)more", over: "a\n\n\(table)\n\nb", in: "a\n\n\(table)\n\nb")).isEmpty)
+        let wider = "| Name | Speed | |\n|---|--:|---|\n| laptop | 40 ms | |\n| phone | 95 ms | |"
+        #expect(linedUp(paste("a\n\n\(wider)\n\nmore", over: "a\n\n\(table)\n\nb", in: "a\n\n\(table)\n\nb")).isEmpty)
+        // The one the person was typing in is still lined up, after Replace All above it too.
+        let e = Editor(text)
+        e.type("!", at: e.end("long"))
+        e.replaceAll("foo", with: "foobar")
+        let lined = linedUp(e)
+        #expect(lined.count == 1 && lined[0].contains("long!") && e.text.contains(table) && e.text.contains(third))
+        // Rows pasted into a table, a row taken out at its end, and a line joined to it are changes of that table.
+        let rows = Editor("a\n\n\(table)\n\nb")
+        rows.type("\n| tablet | 9 ms |\n| watch | 7 ms |", at: rows.end("95 ms |"))
+        #expect(linedUp(rows).count == 1)
+        #expect(linedUp(paste("", over: "\n| phone | 95 ms |", in: "a\n\n\(table)\n\nb")).count == 1)
+        #expect(linedUp(paste("", over: "\n\nb", in: "a\n\n\(table)\n\nb | c")).count == 1)
+        // So is a column more or less, though that changes every line.
+        for action in [TableAction.columnLeft, .columnRight, .deleteColumn] {
+            for cell in ["Name", "40 ms"] {
+                let e = Editor("a\n\n\(table)\n\nb"), at = NSRange(location: e.end(cell), length: 0)
+                e.select(at.location)
+                e.apply(tableCommand(e.text, selection: at, action)!)
+                #expect(linedUp(e).count == 1, "\(action) \(cell)")
+            }
+        }
+    }
+
     /// The iPhone's keyboard goes away: nothing is open, though the selection is where it was.
     @Test func losingTheSelectionIsLeaving() {
         let e = Editor("a\n\(table)\n\nb", phone: true)
