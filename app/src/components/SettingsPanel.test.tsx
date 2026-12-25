@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
+import { createSignal } from 'solid-js'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { api, type LockStatus } from '../api'
+import { api, type LockStatus, type NoteSummary } from '../api'
 import { loadSettings, settings, updateSettings } from '../lib/settings'
 import { installFakeVault } from '../test/fakeVault'
 import SettingsPanel, { type Section } from './SettingsPanel'
@@ -18,11 +19,13 @@ beforeEach(async () => {
 })
 afterEach(() => { cleanup(); clearMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-const show = (start: Section) => {
-  const seen = { closed: 0 }
-  render(() => <SettingsPanel start={start} onClose={() => seen.closed++} />)
+const show = (start: Section, templates: () => NoteSummary[] = () => [], dailyTemplate: string | null = null) => {
+  const seen = { closed: 0, daily: vi.fn() }
+  render(() => <SettingsPanel start={start} onClose={() => seen.closed++} templates={templates()} dailyTemplate={dailyTemplate} onDailyTemplate={seen.daily} />)
   return seen
 }
+const template = (id: string, title: string): NoteSummary =>
+  ({ meta: { id, title, notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 0, updatedAt: 0, template: true }, snippet: '' })
 const dialog = () => screen.getByRole('dialog', { name: 'Settings' })
 const nav = () => within(screen.getByRole('navigation', { name: 'Settings sections' }))
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement
@@ -47,8 +50,11 @@ test('it takes the focus, lists its sections and closes three ways', async () =>
   expect(nav().getAllByRole('button').filter((b) => b.hasAttribute('aria-current')).map((b) => b.textContent)).toEqual(['Editor'])
   expect(screen.getByText('settings.json').parentElement!.textContent).toBe('Saved on this computer in settings.json')
   // A press inside is no press on the backdrop.
-  fireEvent.mouseDown(dialog())
+  expect(fireEvent.mouseDown(dialog())).toBe(true)
   expect(seen.closed).toBe(0)
+  // After the press on the backdrop the browser would move the keyboard to what was pressed: nothing.
+  expect(fireEvent.mouseDown(dialog().parentElement!)).toBe(false)
+  seen.closed = 0
   ways.forEach((way) => way())
   expect(seen.closed).toBe(3)
 })
@@ -117,6 +123,39 @@ test('the accent changes the page', async () => {
   fireEvent.click(accents.getByLabelText('Teal'))
   expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#5fc4a6')
   await waitFor(() => expect(vault.settings.value.appearance.accent).toBe('teal'))
+})
+
+test('the daily picker sets Blank or a template', () => {
+  const { daily } = show('general', () => [template('t1', 'Daily log')])
+  const picker = screen.getByLabelText('Daily note template') as HTMLSelectElement
+  expect(document.getElementById(picker.getAttribute('aria-describedby')!)?.textContent).toBe("Used by Today's Note. It follows you to your other devices.")
+  expect([...picker.options].map((o) => o.textContent)).toEqual(['Blank', 'Daily log'])
+  expect(picker.value).toBe('')
+  fireEvent.change(picker, { target: { value: 't1' } })
+  expect(daily).toHaveBeenCalledWith('t1')
+  fireEvent.change(picker, { target: { value: '' } })
+  expect(daily).toHaveBeenLastCalledWith(null)
+})
+
+test('a daily template that is no longer one is shown as missing', () => {
+  const { daily } = show('general', () => [template('t1', 'Daily log')], 'gone')
+  const picker = screen.getByLabelText('Daily note template') as HTMLSelectElement
+  expect(within(picker).getByRole<HTMLOptionElement>('option', { name: 'Blank (template missing)' }).selected).toBe(true)
+  fireEvent.change(picker, { target: { value: '' } })
+  expect(daily).toHaveBeenCalledWith(null)
+})
+
+test('the daily picker follows a template that goes and comes back', () => {
+  const [templates, setTemplates] = createSignal<NoteSummary[]>([])
+  show('general', templates, 't1')
+  const shown = () => (screen.getByLabelText('Daily note template') as HTMLSelectElement).selectedOptions[0].textContent
+  expect(shown()).toBe('Blank (template missing)')
+  setTemplates([template('t1', 'Daily log')])
+  expect(shown()).toBe('Daily log')
+  setTemplates([template('t2', 'Bug')])
+  expect(shown()).toBe('Blank (template missing)')
+  setTemplates([template('t2', 'Bug'), template('t1', 'Daily log')])
+  expect(shown()).toBe('Daily log')
 })
 
 test('spelling is off on Linux', () => {
@@ -262,6 +301,8 @@ const free = (seen: { closed: number }) => {
   fireEvent.click(nav().getByText('About'))
   expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('About')
 }
+/** Whether closing the window would ask about a recovery key. */
+const asks = () => vault.sync.calls.filter((c) => c.cmd === 'recovery_key_shown').slice(-1)[0]?.args.on
 /** A call that answers when told to. */
 const held = <T,>() => { let answer!: (v: T) => void; let fail!: (e: unknown) => void; const promise = new Promise<T>((a, b) => { answer = a; fail = b }); return { promise, answer, fail } }
 
@@ -273,8 +314,11 @@ test("a key on screen can't be lost: the sync folder's", async () => {
   fireEvent.click(await screen.findByText('Choose folder…'))
   await screen.findByLabelText('Passphrase')
   type('Passphrase', 'correct horse'); type('Repeat passphrase', 'correct horse')
+  expect(asks()).toBe(false)
   fireEvent.click(button('Create encrypted vault'))
   stuck(seen) // the key is on its way
+  // Rust heard of it before it was asked to make the key.
+  expect(asks()).toBe(true)
   setup.answer('ABCD-EFGH')
   await screen.findByText('ABCD-EFGH')
   stuck(seen)
@@ -283,7 +327,9 @@ test("a key on screen can't be lost: the sync folder's", async () => {
   expect(screen.getByText('ABCD-EFGH')).toBeTruthy()
   fireEvent.click(screen.getByLabelText(/saved my recovery key/))
   stuck(seen)
+  expect(asks()).toBe(true)
   fireEvent.click(button('Done'))
+  expect(asks()).toBe(false)
   expect(screen.queryByText('ABCD-EFGH')).toBeNull()
   free(seen)
 })
@@ -295,15 +341,19 @@ test("a key on screen can't be lost: the server's", async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
   await screen.findByLabelText('Server')
   type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
+  type('Setup code', '1234'); type('Confirm password', 'correct horse battery')
   fireEvent.click(button('Sign In'))
   stuck(seen)
+  expect(asks()).toBe(true)
   signIn.answer('WXYZ-2345')
   await screen.findByText('WXYZ-2345')
   stuck(seen)
   await wait(20)
   stuck(seen)
+  expect(asks()).toBe(true)
   expect(screen.getByText('WXYZ-2345')).toBeTruthy()
   fireEvent.click(button('I’ve saved it'))
+  expect(asks()).toBe(false)
   free(seen)
 })
 
@@ -315,6 +365,7 @@ test('a sign-in or a set-up that fails lets go again', async () => {
   type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'nope')
   fireEvent.click(button('Sign In'))
   stuck(seen)
+  expect(asks()).toBe(false) // without a setup code no key can come
   await screen.findByRole('alert')
   await waitFor(() => expect(button('Close').disabled).toBe(false))
   fireEvent.click(button('Folder'))
@@ -324,6 +375,7 @@ test('a sign-in or a set-up that fails lets go again', async () => {
   type('Passphrase', 'correct horse'); type('Repeat passphrase', 'correct horse')
   fireEvent.click(button('Create encrypted vault'))
   await screen.findByText('no space')
+  expect(asks()).toBe(false)
   free(seen)
 })
 
@@ -337,14 +389,30 @@ test("a key on screen can't be lost: the lock's", async () => {
   await waitFor(() => expect(button('Set').disabled).toBe(false))
   fireEvent.click(button('Set'))
   stuck(seen)
+  expect(asks()).toBe(true)
   lock = { set_up: true, unlocked: true, keys: [] }
   setUp.answer('LOCK-KEY1')
   await screen.findByText('LOCK-KEY1')
   stuck(seen)
   await wait(20)
   stuck(seen)
+  expect(asks()).toBe(true)
   expect(screen.getByText('LOCK-KEY1')).toBeTruthy()
   fireEvent.click(button('Done'))
+  expect(asks()).toBe(false)
   expect(screen.queryByText('LOCK-KEY1')).toBeNull()
+  free(seen)
+})
+
+test('what makes no recovery key holds Settings, and the window closes without a question', async () => {
+  lock = { set_up: true, unlocked: true, keys: [] }
+  const locking = held<void>()
+  vi.spyOn(api, 'lockNow').mockImplementation(() => locking.promise)
+  const seen = show('general')
+  fireEvent.click(await screen.findByText('Lock Now'))
+  await waitFor(() => expect(button('Close').disabled).toBe(true))
+  expect(asks()).toBe(false)
+  locking.answer()
+  await waitFor(() => expect(button('Close').disabled).toBe(false))
   free(seen)
 })

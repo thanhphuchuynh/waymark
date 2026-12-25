@@ -118,7 +118,7 @@ test('the backdrop closes on press; a selection dragged out of the dialog does n
   fireEvent.mouseDown(dialog)
   fireEvent.click(backdrop)
   expect(seen.closed).toBe(0)
-  fireEvent.mouseDown(backdrop)
+  expect(fireEvent.mouseDown(backdrop)).toBe(false) // or the keyboard goes to nothing
   expect(seen.closed).toBe(1)
 })
 

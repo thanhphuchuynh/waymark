@@ -69,8 +69,9 @@ export default function ShortcutsPanel(props: { onClose: () => void }) {
   onCleanup(() => window.removeEventListener('keydown', onKey))
 
   // The backdrop closes on press: a text selection dragged out of the dialog must not close it.
+  // The browser would then move the keyboard to what was pressed, which is nothing.
   return (
-    <div onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}
+    <div onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); props.onClose() } }}
       style={{ position: 'fixed', inset: 0, background: '#0008', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': 10 }}>
       <div role="dialog" aria-modal="true" aria-label="Keyboard shortcuts"
         style={{ width: '1000px', 'max-width': '94vw', 'max-height': '90vh', display: 'flex', 'flex-direction': 'column', background: 'var(--bg-raise)', border: '1px solid var(--line-strong)', 'border-radius': '10px' }}>

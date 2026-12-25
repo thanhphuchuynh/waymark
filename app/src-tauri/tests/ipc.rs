@@ -922,3 +922,39 @@ fn agent_status_reports_the_endpoint() {
         json!({ "running": true })
     );
 }
+
+#[test]
+fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
+    use std::sync::{Arc, Mutex};
+    use tauri::Listener;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    // F5, Ctrl+R and Ctrl+P are the web view's own on Windows: a reload would lose the key too.
+    assert!(!app.config().app.windows[0].browser_accelerator_keys);
+
+    // The webview answers that all typing is saved.
+    let steps = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (webview, seen) = (w.clone(), steps.clone());
+    app.listen_any("waymark://quit", move |_| {
+        seen.lock().unwrap().push("saving".into());
+        invoke(&webview, "quit_ready", json!({ "lost": null }));
+    });
+    let close = |answer: bool| {
+        steps.lock().unwrap().clear();
+        let may = waymark_app_lib::may_close(app.handle(), |_, text, button| {
+            steps.lock().unwrap().push(format!("{text} {button}"));
+            answer
+        });
+        (may, steps.lock().unwrap().clone())
+    };
+    let question =
+        "Your recovery key is still on the screen. Close Waymark without saving it? Close";
+
+    assert_eq!(close(false), (true, vec!["saving".into()]));
+    invoke(&w, "recovery_key_shown", json!({ "on": true }));
+    // Saving ends the sync round that may be bringing the key, so it must not have begun.
+    assert_eq!(close(false), (false, vec![question.into()]));
+    assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
+    invoke(&w, "recovery_key_shown", json!({ "on": false }));
+    assert_eq!(close(false), (true, vec!["saving".into()]));
+}

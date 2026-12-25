@@ -74,36 +74,58 @@ fn flush_before_quit<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     unsaved_before_quit(&rt).or(held)
 }
 
-/// Closing the window quits, so it first asks when something couldn't be saved.
+/// Whether a new recovery key is on the screen or on its way. It is shown only once.
+#[derive(Default)]
+struct KeyShown(AtomicBool);
+
+#[tauri::command]
+fn recovery_key_shown(shown: tauri::State<KeyShown>, on: bool) {
+    shown.0.store(on, Ordering::SeqCst);
+}
+
+/// Whether the window may close. `ask` gets a title, what would be lost and the button that
+/// closes all the same. Blocks, so never on the main thread.
+pub fn may_close<R: Runtime>(app: &AppHandle<R>, ask: impl Fn(&str, &str, &str) -> bool) -> bool {
+    // First: saving ends the sync round that may be bringing the key, also for who then stays.
+    if app.state::<KeyShown>().0.load(Ordering::SeqCst)
+        && !ask(
+            "Save your recovery key",
+            "Your recovery key is still on the screen. Close Waymark without saving it?",
+            "Close",
+        )
+    {
+        return false;
+    }
+    flush_before_quit(app)
+        .is_none_or(|unsaved| ask("Quit without saving everything?", &unsaved, "Quit Anyway"))
+}
+
+/// Closing the window quits, so it first asks when something would be lost.
 fn close_when_saved<R: Runtime>(window: tauri::Window<R>) {
     static ASKING: AtomicBool = AtomicBool::new(false);
     if ASKING.swap(true, Ordering::SeqCst) {
         return;
     }
-    // Off the main thread: saving waits for the vault lock.
+    // Off the main thread: saving waits for the vault lock, and a question for its answer.
     std::thread::spawn(move || {
-        let close = |window: &tauri::Window<R>| {
-            if let Err(e) = window.destroy() {
-                eprintln!("waymark: could not close the window: {e}");
+        let ask = |title: &str, text: &str, close: &str| {
+            let buttons = MessageDialogButtons::OkCancelCustom(close.into(), "Cancel".into());
+            window
+                .dialog()
+                .message(text)
+                .title(title)
+                .kind(MessageDialogKind::Warning)
+                .buttons(buttons)
+                .parent(&window)
+                .blocking_show()
+        };
+        if may_close(window.app_handle(), ask) {
+            match window.destroy() {
+                Ok(()) => return,
+                Err(e) => eprintln!("waymark: could not close the window: {e}"),
             }
-        };
-        let Some(unsaved) = flush_before_quit(window.app_handle()) else {
-            return close(&window);
-        };
-        let ok_cancel = MessageDialogButtons::OkCancelCustom("Quit Anyway".into(), "Cancel".into());
-        window
-            .dialog()
-            .message(unsaved)
-            .title("Quit without saving everything?")
-            .kind(MessageDialogKind::Warning)
-            .buttons(ok_cancel)
-            .parent(&window)
-            .show(move |quit| {
-                ASKING.store(false, Ordering::SeqCst);
-                if quit {
-                    close(&window);
-                }
-            });
+        }
+        ASKING.store(false, Ordering::SeqCst);
     });
 }
 
@@ -193,7 +215,8 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
             })
             .build(),
     );
-    let b = b.manage(Flushed::default()).setup(move |app| {
+    let b = b.manage(Flushed::default()).manage(KeyShown::default());
+    let b = b.setup(move |app| {
         app.state::<Rt>().start();
         Ok(())
     });
@@ -208,6 +231,7 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         commands::add_image,
         save_status,
         quit_ready,
+        recovery_key_shown,
         vault_problems,
         agent_status,
         settings::settings_get,

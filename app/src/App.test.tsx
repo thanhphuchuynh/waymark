@@ -6,11 +6,12 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { PANE_EVENT } from './components/EditorPane'
 import { api, type NoteMeta } from './api'
+import { isolateHistory } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
 import { loadSettings, updateSettings } from './lib/settings'
-import { keysOf, SHORTCUTS } from './lib/shortcuts'
+import { formatKeys, keysOf, SHORTCUTS } from './lib/shortcuts'
 import { installFakeVault } from './test/fakeVault'
 import { FakeWorker } from './test/fakeWorker'
 
@@ -541,6 +542,27 @@ test("today's note from the daily template has the cursor in the text", async ()
   expect(editor().contentDOM.contains(document.activeElement)).toBe(true)
 })
 
+test.each([['a dialog', 'Mod-,', 'Settings'], ['the palette', 'Mod-k', 'Command palette']])('{{cursor}} keeps its place when %s is open while the note loads', async (_, keys, name) => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  vault.daily.template = 't1'
+  seed('t1', { title: 'Daily', template: true }, 'Done: {{cursor}}\nNext:')
+  render(() => <App />)
+  const button = await library().findByLabelText('New notebook')
+  button.focus()
+  today({}, button)
+  pressKeys(keys, button)
+  await waitFor(() => expect(editor()?.state.doc.toString()).toBe('Done: \nNext:'))
+  await pause()
+  expect(editor().state.selection.main.head).toBe(6)
+  // It takes nothing else: not the keyboard, and the preview stays one.
+  expect(dialogs()).toEqual([name])
+  expect(inDialog()).toBe(true)
+  expect(screen.getByLabelText('Markdown source').getAttribute('aria-pressed')).toBe('false')
+  // Made last, it has the keyboard afterwards, not the button from before.
+  esc()
+  expect(document.activeElement!.closest('section')?.getAttribute('aria-label')).toBe('Left pane')
+})
+
 test('an answer that comes after the person opened another note does not take over', async () => {
   seed('other', { title: 'Other' })
   render(() => <App />)
@@ -589,11 +611,11 @@ test('[[ with nothing typed offers no template', async () => {
   expect(offered).not.toContain('Bug report')
 })
 
-test('the daily template is chosen in the tree and read again after a sync', async () => {
+test('the daily template is chosen in Settings and read again after a sync', async () => {
   seed('t1', { title: 'Daily log', template: true })
   render(() => <App />)
-  fireEvent.click(await library().findByRole('button', { name: /^Templates/ }))
-  const picker = library().getByLabelText('Daily note template') as HTMLSelectElement
+  fireEvent.click(screen.getByLabelText('Settings'))
+  const picker = await screen.findByLabelText('Daily note template') as HTMLSelectElement
   await within(picker).findByText('Daily log')
   fireEvent.change(picker, { target: { value: 't1' } })
   await waitFor(() => expect(vault.daily.template).toBe('t1'))
@@ -714,39 +736,37 @@ test("Ctrl+Shift+D closes the palette, so that typing doesn't go on behind it", 
   expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
 })
 
-test('no global key acts behind an open dialog, and the dialog stays', async () => {
+/** Presses a shortcut as the table writes it. */
+const pressKeys = (keys: string, target: Element | Window = window) => {
+  const mods = keys.split('-')
+  const key = mods.pop()!
+  const code = /\d/.test(key) ? `Digit${key}` : /[a-z]/.test(key) ? `Key${key.toUpperCase()}` : ''
+  return fireEvent.keyDown(target, { key, code, ctrlKey: true, shiftKey: mods.includes('Shift'), altKey: mods.includes('Alt') })
+}
+const dialogs = () => screen.queryAllByRole('dialog').map((d) => d.getAttribute('aria-label'))
+const esc = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+test.each<[string, () => unknown]>([
+  ['Settings', () => pressKeys('Mod-,')],
+  ['Keyboard shortcuts', () => pressKeys('Mod-/')],
+  ['Remind Me', () => pressKeys('Mod-Shift-r')],
+  ['Version History', () => palette('Version History…')],
+])('no global key acts behind %s, and the dialog stays', async (name, open) => {
+  seed('a', { title: 'One' })
   render(() => <App />)
-  await newNote()
-  const made = () => calls('create_note').length + calls('daily_note').length
-  const before = made()
-  const keys = () => {
-    today()
-    today({ altKey: true })
-    for (const key of ['n', 'k', 'w', '\\']) expect(fireEvent.keyDown(window, { key, ctrlKey: true }), key).toBe(false)
-    fireEvent.keyDown(window, { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true })
-  }
-  const behind = async (name: string) => {
-    keys()
-    await new Promise((r) => setTimeout(r, 50))
-    expect(made()).toBe(before)
-    expect(screen.getAllByRole('dialog').map((d) => d.getAttribute('aria-label'))).toEqual([name])
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
-    // What the dialog's own fields do with a key is left alone.
-    expect(fireEvent.keyDown(window, { key: 'v', ctrlKey: true })).toBe(true)
-  }
-  fireEvent.click(screen.getByLabelText('Sync settings'))
-  await screen.findByRole('dialog', { name: 'Sync' })
-  await behind('Sync')
-  cleanup()
-  render(() => <App />)
-  await newNote()
-  fireEvent.keyDown(window, { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true })
-  await screen.findByRole('dialog', { name: 'Remind Me' })
-  const again = made()
-  keys()
-  await new Promise((r) => setTimeout(r, 50))
-  expect(made()).toBe(again)
-  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  await openAll('One')
+  splitKey()
+  await openAll('One')
+  await open()
+  await screen.findByRole('dialog', { name })
+  const all = () => [dialogs(), tabs(), tabs('Right pane'), panels(), document.querySelectorAll('article').length, calls('create_note').length + calls('daily_note').length]
+  const before = all()
+  for (const { id, keys } of SHORTCUTS) if (id) for (const k of keys) expect(pressKeys(k), k).toBe(false)
+  await pause()
+  expect(all()).toEqual(before)
+  expect(dialogs()).toEqual([name])
+  // What the dialog's own fields do with a key is left alone.
+  expect(press('v')).toBe(true)
 })
 
 test('a note opened from the Trash loses its tab when another device deletes it for good', async () => {
@@ -894,7 +914,7 @@ test('behind a dialog, Vim gets none of our keys', async () => {
   view.dispatch({ changes: { from: 0, insert: 'two words' }, selection: { anchor: 9 } })
   press('i', view.contentDOM, { ctrlKey: false })
   fireEvent.click(screen.getByLabelText('Sync settings'))
-  await screen.findByRole('dialog', { name: 'Sync' })
+  await screen.findByRole('dialog', { name: 'Settings' })
   expect(press('w', view.contentDOM)).toBe(false)
   expect(view.state.doc.toString()).toBe('two words')
 })
@@ -1470,7 +1490,7 @@ test('a window made narrow behind a dialog leaves the note without the keyboard'
   splitKey()
   await pause()
   fireEvent.click(screen.getByLabelText('Sync settings'))
-  await screen.findByRole('dialog', { name: 'Sync' })
+  await screen.findByRole('dialog', { name: 'Settings' })
   ;(document.activeElement as HTMLElement).blur()
   resizeTo(900)
   expect(panels()).toEqual(['Library'])
@@ -1726,7 +1746,7 @@ test('a slow :wq leaves the keyboard in a dialog opened meanwhile', async () => 
   ex(editor(), 'wq')
   await pause()
   fireEvent.click(screen.getByLabelText('Sync settings'))
-  const field = (await screen.findByRole('dialog', { name: 'Sync' })).querySelector<HTMLElement>('input, button')!
+  const field = (await screen.findByRole('dialog', { name: 'Settings' })).querySelector<HTMLElement>('input, button')!
   field.focus()
   release()
   await waitFor(() => expect(tabs()).toEqual(['One']))
@@ -1808,10 +1828,23 @@ test('Ctrl+N gives the new note the keyboard', async () => {
   press('k')
   press('n')
   fireEvent.click(screen.getByLabelText('Sync settings'))
-  await screen.findByRole('dialog', { name: 'Sync' })
+  await screen.findByRole('dialog', { name: 'Settings' })
   await pause()
   expect(calls('create_note')).toHaveLength(4)
-  expect(document.activeElement).toBe(document.body)
+  expect(inDialog()).toBe(true)
+  esc()
+  await typingIn('Left pane', '')
+
+  // Also when a button had it: the new note is what the person asked for last.
+  const other = library().getByLabelText('New notebook')
+  other.focus()
+  press('n', other)
+  pressKeys('Mod-,', other)
+  await waitFor(() => expect(calls('create_note')).toHaveLength(5))
+  await pause()
+  expect(inDialog()).toBe(true)
+  esc()
+  await typingIn('Left pane', '')
 })
 
 test('a note from a notification gets the keyboard only if nothing else has it', async () => {
@@ -1833,11 +1866,13 @@ test('a note from a notification gets the keyboard only if nothing else has it',
   expect(document.activeElement).toBe(button)
   button.blur()
   fireEvent.click(screen.getByLabelText('Sync settings'))
-  await screen.findByRole('dialog', { name: 'Sync' })
+  await screen.findByRole('dialog', { name: 'Settings' })
   await emit('waymark://open-note', 'a')
   await pause()
   expect(tab().textContent).toBe('One×')
-  expect(document.activeElement).toBe(document.body)
+  expect(inDialog()).toBe(true)
+  esc()
+  await typingIn('Left pane', 'text one')
 })
 
 test('a half-typed tag stays with its note when the other pane is pressed', async () => {
@@ -1937,4 +1972,392 @@ test('a note from a template leaves the keyboard in a palette opened meanwhile',
   await waitFor(() => expect(editor().state.doc.toString()).toBe('one'))
   await pause()
   expect(document.activeElement).toBe(screen.getByLabelText('Search notes and commands'))
+})
+
+/** The keyboard is in the open dialog. */
+const inDialog = () => !!document.activeElement?.closest('[role="dialog"]')
+const section = async () => within(await screen.findByRole('dialog', { name: 'Settings' })).getByRole('heading', { level: 2 }).textContent
+/** As a person does it: the press comes first, and takes the keyboard unless it is told not to. */
+const click = (el: HTMLElement) => { if (fireEvent.mouseDown(el)) el.focus(); fireEvent.click(el) }
+
+test.each<[string, string, () => unknown]>([
+  ['Ctrl+,', 'General', () => pressKeys('Mod-,')],
+  ["the rail's Settings", 'General', () => click(screen.getByLabelText('Settings'))],
+  ["the rail's Privacy", 'General', () => click(screen.getByLabelText('Privacy'))],
+  ["the rail's Sync settings", 'Sync', () => click(screen.getByLabelText('Sync settings'))],
+  ['the status bar', 'Sync', () => click(screen.getByText('Local only'))],
+  ['Lock Note with no password set', 'General', () => click(panel().getByText('Lock Note'))],
+  ["the palette's Settings", 'General', () => palette('Settings')],
+  ["the palette's Privacy", 'General', () => palette('Privacy')],
+  ["the palette's Sync settings", 'Sync', () => palette('Sync settings')],
+  ["the palette's Export to Markdown…", 'Export', () => palette('Export to Markdown…')],
+])('every way into Settings: %s', async (_, name, open) => {
+  render(() => <App />)
+  await newNote()
+  await screen.findByText('Local only')
+  await open()
+  expect(await section()).toBe(name)
+  expect(dialogs()).toEqual(['Settings'])
+  await pause() // what the section asks for has come
+})
+
+test.each([['Mod-,', 'Settings'], ['Mod-/', 'Keyboard shortcuts']])('%s from the palette closes it', async (keys, name) => {
+  render(() => <App />)
+  await newNote()
+  press('k')
+  expect(dialogs()).toEqual(['Command palette'])
+  expect(pressKeys(keys, screen.getByLabelText('Search notes and commands'))).toBe(false)
+  expect(dialogs()).toEqual([name])
+  expect(inDialog()).toBe(true)
+  await pause()
+})
+
+test('typing stays out of the note behind a dialog', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().focus()
+  editor().dispatch({ selection: { anchor: 3 } })
+  const behind = () => [inPane('Left pane').parentElement!.inert, document.querySelector('footer')!.inert]
+  expect(behind()).toEqual([false, false])
+  for (const keys of ['Mod-,', 'Mod-/', 'Mod-Shift-r']) {
+    pressKeys(keys, editor().contentDOM)
+    expect(inDialog(), keys).toBe(true)
+    expect(behind(), keys).toEqual([true, true])
+    esc()
+    expect(dialogs(), keys).toEqual([])
+    expect(behind(), keys).toEqual([false, false])
+    expect(document.activeElement, keys).toBe(editor().contentDOM)
+    expect(editor().state.selection.main.head).toBe(3)
+  }
+  await pause() // Settings had the lists read again
+
+  const button = panel().getByRole('button', { name: 'Version History…' })
+  click(button)
+  await screen.findByRole('dialog', { name: 'Version History' })
+  expect([inDialog(), ...behind()]).toEqual([true, true, true])
+  esc()
+  expect(behind()).toEqual([false, false])
+  expect(document.activeElement).toBe(button)
+  await palette('Version History…')
+  await screen.findByRole('dialog', { name: 'Version History' })
+  esc()
+  expect(document.activeElement).toBe(editor().contentDOM)
+})
+
+test('after a dialog the keyboard goes back to where it was', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  // A click that only opens the dialog doesn't count as a place, wherever the button is.
+  for (const opener of [screen.getByLabelText('Settings'), screen.getByLabelText('Privacy'), screen.getByLabelText('Sync settings'), await screen.findByText('Local only')]) {
+    editor().focus()
+    click(opener)
+    expect(inDialog()).toBe(true)
+    esc()
+    expect(document.activeElement).toBe(editor().contentDOM)
+  }
+  title().focus()
+  pressKeys('Mod-,', title())
+  esc()
+  expect(document.activeElement).toBe(title())
+  // From the keyboard the button is that place.
+  const rail = screen.getByLabelText('Settings')
+  rail.focus()
+  fireEvent.click(rail)
+  esc()
+  expect(document.activeElement).toBe(rail)
+  // A row of the list is drawn again with what closing Settings reads.
+  await pause()
+  const row = library().getByText('Two', { selector: 'button.row span' }).closest('button')!
+  row.focus()
+  pressKeys('Mod-,', row)
+  esc()
+  await waitFor(() => expect(row.isConnected).toBe(false))
+  await typingIn('Left pane', 'text one')
+
+  // The place is gone: the window got narrow, and the sidebar with it.
+  splitKey()
+  await typingIn('Right pane', 'text one')
+  const button = library().getByLabelText('New notebook')
+  button.focus()
+  toggleInfo(button)
+  toggleInfo(button) // asked for last, so the sidebar gives way
+  pressKeys('Mod-,', button)
+  resizeTo(900)
+  expect(panels()).toEqual(['Note details'])
+  expect(inDialog()).toBe(true)
+  esc()
+  await typingIn('Right pane', 'text one')
+})
+
+test('closing Settings refreshes what it can change', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  await screen.findByText('Local only')
+  const asked = calls('agents_see_personal').length
+  pressKeys('Mod-,')
+  await pause()
+  vault.sync.status = { ...vault.sync.status, folder: '/shared/Waymark' }
+  seed('b', { title: 'From the folder' })
+  vault.away.push('a')
+  expect(library().queryByText('From the folder')).toBeNull()
+  esc()
+  await library().findByText('From the folder')
+  await screen.findByText(/^Synced · Waymark/)
+  await screen.findByText('This note is locked')
+  expect(calls('agents_see_personal').length).toBe(asked + 1)
+})
+
+test('the settings notice shows once, in Settings while that is open', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  pressKeys('Mod-,')
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+  vault.settings.refuse = true
+  fireEvent.click(within(dialog).getByLabelText('Teal'))
+  expect(dialog.contains(await screen.findByRole('alert'))).toBe(true)
+  await pause()
+  esc()
+  expect(screen.getByRole('alert').textContent).toContain("Couldn't save your settings")
+})
+
+test("the web view's menu, which has Refresh, only comes where there is text to copy or paste", async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  pressKeys('Mod-,')
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+  await within(dialog).findByLabelText('Password')
+  const comes = (el: Element) => fireEvent.contextMenu(el)
+  // What is typed into, also inside the editor.
+  expect(comes(within(dialog).getByLabelText('Password'))).toBe(true)
+  expect(comes(title())).toBe(true)
+  expect(comes(editor().contentDOM.querySelector('.cm-line')!)).toBe(true)
+  // A tick box has the page's own menu.
+  for (const el of [within(dialog).getByLabelText('Teal'), within(dialog).getByText('Accent colour'), dialog.parentElement!, library().getByText('One'), document.body]) expect(comes(el)).toBe(false)
+  // Selected text has it, and nothing beside or around that text.
+  getSelection()!.selectAllChildren(within(dialog).getByText('Accent colour'))
+  expect(comes(within(dialog).getByText('Accent colour'))).toBe(true)
+  for (const el of [within(dialog).getByLabelText('Teal'), within(dialog).getByText('A light theme is planned.'), within(dialog).getByRole('button', { name: 'Editor' }), dialog, dialog.parentElement!, document.body]) expect(comes(el)).toBe(false)
+  getSelection()!.removeAllRanges()
+})
+
+test("a picture in the preview has the web view's menu, a link and a locked note's picture do not", async () => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  const picture = `![](wm-img://${'a'.repeat(64)})`
+  seed('a', { title: 'One' }, `${picture}\n\n[site](https://example.com)\n\n[${picture}](https://example.com)`)
+  seed('b', { title: 'Two', locked: true }, picture)
+  render(() => <App />)
+  await openAll('One')
+  const article = () => inPane('Left pane').querySelector('article')!
+  await waitFor(() => expect(article().querySelectorAll('img')).toHaveLength(2))
+  const [alone, linked] = article().querySelectorAll('img')
+  expect(fireEvent.contextMenu(alone)).toBe(true)
+  // Open Link would replace the app.
+  expect(fireEvent.contextMenu(linked)).toBe(false)
+  expect(fireEvent.contextMenu(within(article()).getByText('site'))).toBe(false)
+  await openAll('Two')
+  await waitFor(() => expect(article().querySelectorAll('img')).toHaveLength(1))
+  expect(fireEvent.contextMenu(article().querySelector('img')!)).toBe(false)
+})
+
+test('a page that starts has no recovery key on it', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  expect(calls('recovery_key_shown').map((c) => c.args.on)).toEqual([false])
+})
+
+test('leaving the palette without a choice gives the keyboard back', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  editor().dispatch({ selection: { anchor: 3 } })
+  const search = () => screen.getByLabelText('Search notes and commands')
+  for (const place of [editor().contentDOM, title(), library().getByLabelText('New notebook')]) {
+    for (const leave of [esc, () => pressKeys('Mod-k', search()), () => click(screen.getByRole('dialog').parentElement!)]) {
+      place.focus()
+      pressKeys('Mod-k', place)
+      expect(document.activeElement).toBe(search())
+      leave()
+      expect(dialogs()).toEqual([])
+      expect(document.activeElement).toBe(place)
+    }
+  }
+  expect(editor().state.selection.main.head).toBe(3)
+  // A click that only opens it doesn't count as a place.
+  for (const opener of [screen.getByLabelText(/^Search \(/), library().getByRole('button', { name: /^Search/ })]) {
+    editor().focus()
+    click(opener)
+    expect(document.activeElement).toBe(search())
+    esc()
+    expect(document.activeElement).toBe(editor().contentDOM)
+  }
+  // With nobody's place to go back to, the open note has it.
+  ;(document.activeElement as HTMLElement).blur()
+  press('k')
+  esc()
+  await typingIn('Left pane', 'text one')
+  // A choice goes where it goes.
+  title().focus()
+  await palette('Settings')
+  expect(inDialog()).toBe(true)
+  await pause()
+})
+
+test('Lock Note asks for Settings late: not over a dialog, and in place of the palette', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  let answer!: () => void
+  const status = vi.spyOn(api, 'lockStatus').mockImplementation(() => new Promise((r) => { answer = () => r({ set_up: false, unlocked: false, keys: [] }) }))
+  const lockNote = async () => {
+    status.mockClear()
+    fireEvent.click(panel().getByText('Lock Note'))
+    await waitFor(() => expect(status).toHaveBeenCalled())
+  }
+  await lockNote()
+  pressKeys('Mod-/')
+  answer()
+  await pause()
+  expect(dialogs()).toEqual(['Keyboard shortcuts'])
+  esc()
+  await lockNote()
+  press('k')
+  answer()
+  await pause()
+  expect(dialogs()).toEqual(['Settings'])
+  status.mockRestore()
+})
+
+test("with Vim on, the palette leaves out the keys that are Vim's", async () => {
+  render(() => <App />)
+  await newNote()
+  const row = async (label: string) => {
+    const list = within(await screen.findByRole('dialog', { name: 'Command palette' }))
+    return (await list.findByText(label)).closest('button')!.textContent
+  }
+  press('k')
+  for (const [label, keys] of [['New note', 'Mod-n'], ['Close tab', 'Mod-w'], ['Source / preview', 'Mod-e'], ['Settings', 'Mod-,']]) expect(await row(label)).toBe(label + formatKeys(keys))
+  await updateSettings({ editor: { vim: true } })
+  for (const label of ['New note', 'Close tab', 'Source / preview', 'Previous tab', 'Show / hide sidebar']) expect(await row(label)).toBe(label)
+  for (const [label, keys] of [['Settings', 'Mod-,'], ['Next tab', 'Mod-]']]) expect(await row(label)).toBe(label + formatKeys(keys))
+})
+
+test('a notification and Ctrl+] leave a preview a preview', async () => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two')
+  const stays = (name: string) => waitFor(() => {
+    expect(tab().textContent).toBe(`${name}×`)
+    const article = inPane('Left pane').querySelector('article')
+    expect(article).toBeTruthy()
+    expect(document.activeElement).toBe(article)
+  })
+  await emit('waymark://open-note', 'c')
+  await stays('Three')
+  pressKeys('Mod-]')
+  await stays('One')
+  await pause()
+  await stays('One')
+})
+
+/** What the browser sends to the text its page-wide undo list comes to next. */
+const history = (inputType: string, target: Element) =>
+  fireEvent(target, new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }))
+
+test.each<[string, () => unknown]>([
+  ['Settings', () => pressKeys('Mod-,')],
+  ['Keyboard shortcuts', () => pressKeys('Mod-/')],
+  ['Remind Me', () => pressKeys('Mod-Shift-r')],
+  ['Version History', () => palette('Version History…')],
+  ['Command palette', () => pressKeys('Mod-k')],
+])('undo and redo behind %s leave the note alone', async (name, open) => {
+  seed('a', { title: 'One' }, 'text')
+  render(() => <App />)
+  await openAll('One')
+  const text = () => editor().state.doc.toString()
+  // One step to undo and one to redo.
+  for (const insert of [' typed', ' more']) editor().dispatch({ changes: { from: text().length, insert }, annotations: isolateHistory.of('full') })
+  history('historyUndo', editor().contentDOM)
+  expect(text()).toBe('text typed')
+
+  await open()
+  const dialog = await screen.findByRole('dialog', { name })
+  for (const type of ['historyUndo', 'historyRedo']) {
+    for (const target of [editor().contentDOM, title()]) expect(history(type, target)).toBe(false)
+    expect(text()).toBe('text typed')
+    // The dialog's own fields keep theirs.
+    const field = dialog.appendChild(document.createElement('input'))
+    expect(history(type, field)).toBe(true)
+  }
+  esc()
+  expect(dialogs()).toEqual([])
+  history('historyRedo', editor().contentDOM)
+  expect(text()).toBe('text typed more')
+})
+
+test("undo in a locked note's password field leaves the note beside it alone", async () => {
+  threeNotes()
+  vault.away.push('b')
+  render(() => <App />)
+  await openAll('One')
+  editor().dispatch({ changes: { from: 0, insert: 'typed ' }, userEvent: 'input.type' })
+  splitKey()
+  await openAll('Two')
+  const field = await screen.findByLabelText('Password')
+  field.focus()
+  expect(history('historyUndo', field)).toBe(true)
+  expect(history('historyUndo', editor().contentDOM)).toBe(false)
+  expect(editor().state.doc.toString()).toBe('typed text one')
+  editor().focus()
+  history('historyUndo', editor().contentDOM)
+  expect(editor().state.doc.toString()).toBe('text one')
+})
+
+/** Drags this over an element and drops it there: whether the web view does what it does with it by itself, for each step. */
+const dropOn = (el: Element, types: string[], data: Record<string, string> = {}, files: File[] = []) => {
+  const dataTransfer = { types, files, getData: (type: string) => data[type] ?? '' }
+  return [fireEvent.dragOver(el, { dataTransfer }), fireEvent.drop(el, { dataTransfer })]
+}
+const dropFile = (el: Element, file = new File(['x'], 'x.pdf', { type: 'application/pdf' })) => dropOn(el, ['Files'], {}, [file])
+
+test('a file or a link dropped on the window opens nothing in its place', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  const inWindow = () => [title(), library().getByText('One'), panel().getByText('Version History…'), document.querySelector('footer')!, document.body]
+  const refused = (el: Element) => {
+    expect(dropFile(el)).toEqual([false, false])
+    // Some file managers send only the file's address.
+    if (el !== title()) expect(dropOn(el, ['text/uri-list', 'text/plain'])).toEqual([false, false])
+  }
+  inWindow().forEach(refused)
+  for (const [keys, name] of [['Mod-,', 'Settings'], ['Mod-/', 'Keyboard shortcuts'], ['Mod-Shift-r', 'Remind Me'], ['Mod-k', 'Command palette']]) {
+    pressKeys(keys)
+    const dialog = screen.getByRole('dialog', { name })
+    refused(dialog)
+    refused(dialog.parentElement!) // the backdrop
+    esc()
+  }
+  await pause()
+})
+
+test('what is dropped where it belongs still arrives', async () => {
+  seed('a', { title: 'One' }, 'text one')
+  render(() => <App />)
+  await openAll('One')
+  fireEvent.click(library().getByLabelText('New notebook'))
+  await typeName('Work')
+  // A picture into the text.
+  dropFile(editor().contentDOM, Object.assign(new File(['x'], 'x.png', { type: 'image/png' }), { arrayBuffer: async () => new ArrayBuffer(1) }))
+  await waitFor(() => expect(editor().state.doc.toString()).toContain(`![](wm-img://${'a'.repeat(64)})`))
+  // A note on a notebook.
+  dropOn(await library().findByText('Work'), ['waymark/note'], { 'waymark/note': 'a' })
+  await waitFor(() => expect(calls('update_meta').map((c) => c.args)).toEqual([{ id: 'a', patch: { notebookId: expect.any(String) } }]))
+  // Text, and a link's address, into a field: that is the web view's own doing.
+  expect(dropOn(title(), ['text/plain'])).toEqual([true, true])
+  expect(dropOn(title(), ['text/uri-list', 'text/plain'])).toEqual([true, true])
 })
