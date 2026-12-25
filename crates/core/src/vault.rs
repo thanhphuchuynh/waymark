@@ -181,7 +181,8 @@ impl Vault {
     }
 
     /// Writes the rows of plain notes from their files. Marks unsent what sync neither sent nor
-    /// received: the mark can be gone with the row, and older versions made none for an import.
+    /// received, as the mark is gone with the row: `open_index` replaces an unreadable file, and
+    /// a power cut can take its last writes.
     fn index_files<'a>(&mut self, ids: impl Iterator<Item = &'a String>) -> Result<()> {
         let mut ids = ids.peekable();
         if ids.peek().is_none() {

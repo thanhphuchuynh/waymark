@@ -360,6 +360,13 @@ impl Index {
         Ok(())
     }
 
+    /// Every note in the index, trashed and locked ones too.
+    pub(crate) fn mark_all_unsent(&self) -> Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO unsent(id) SELECT id FROM notes", [])?;
+        Ok(())
+    }
+
     pub fn sent(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM unsent WHERE id = ?", [id])?;
         Ok(())

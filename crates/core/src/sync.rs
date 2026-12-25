@@ -19,6 +19,9 @@ use crate::{
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
 pub const SNAPSHOT_EVERY: u64 = 50;
 
+/// `SyncState::version`; `exported` of an older one can't be trusted.
+const STATE_VERSION: u32 = 1;
+
 /// The image blobs a round found to move. `run` moves them; it needs no vault lock, so a
 /// caller can let editing go on meanwhile.
 #[must_use]
@@ -130,6 +133,7 @@ pub struct SyncState {
     pub read_upto: BTreeMap<String, u64>,
     /// Doc key (`workspace`, `note:<id>`) → version already sent or received, encoded.
     pub exported: BTreeMap<String, Vec<u8>>,
+    /// Start of the last round that worked. Until one did, each round looks at every note.
     pub last_round_ms: i64,
     /// Image blobs already uploaded or downloaded (blob ids).
     #[serde(default)]
@@ -140,6 +144,8 @@ pub struct SyncState {
     /// A note was locked: the next round writes a snapshot, so the plain copy leaves the folder.
     #[serde(default)]
     pub snapshot_due: bool,
+    #[serde(default)]
+    pub version: u32,
 }
 
 impl SyncState {
@@ -400,6 +406,18 @@ impl Vault {
         self.flush()?;
         self.fold_pending(Some(key))?;
         let mut state = self.own_sync_state()?;
+        if state.version < STATE_VERSION {
+            // Older builds could record as sent what never went out, which nothing here shows:
+            // everything goes out once more. The number can be saved before a round has worked:
+            // from here on `exported` is right, and `last_round_ms` says there's more to do.
+            state.exported.clear();
+            state.last_round_ms = 0;
+            state.version = STATE_VERSION;
+        }
+        if state.last_round_ms == 0 {
+            // Not by date alone: a locked note without its key goes out later, by its mark.
+            self.index.mark_all_unsent()?;
+        }
         // Also once per round: a record that came in a round cut short is converted here.
         self.convert_plain_copies(key, &mut state)?;
         let me = state.device_id.clone();
@@ -411,8 +429,8 @@ impl Vault {
         if let Some(u) = updates_since(self.workspace.doc(), &vv_of(&state, "workspace")) {
             entries.push(("workspace".to_string(), u));
         }
-        // Every save of something to send marks its note. The dates are for a first round, which
-        // sends every note, and for a mark lost with the index file (1 s margin: clock steps).
+        // Every save of something to send marks its note. The dates are for a mark lost with the
+        // index file (1 s margin: clock steps).
         for id in self.index.changed_since(state.last_round_ms - 1000)? {
             // A locked note goes sealed with its lock key; without the key, nothing goes (its
             // metadata rides in the workspace).

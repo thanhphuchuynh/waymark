@@ -792,20 +792,18 @@ fn a_trashed_note_whose_personal_notebook_goes_is_personal_on_the_other_device()
     assert!(t.b.note(&id).unwrap().0.personal_trash);
 }
 
-/// Imports of older versions weren't marked: the index rebuilt for this version finds them.
+/// The marks go with an index file that is lost or can't be read.
 #[test]
 fn a_rebuilt_index_sends_what_never_went_out_and_nothing_else() {
     let mut t = two();
     let known = shared_note(&mut t);
     both(&mut t);
     let missed = imported(&mut t.a, "Lisbon");
-    // As v0.1.0 left it. B has nothing to send, and its index is rebuilt too.
+    // B has nothing to send, and its index is rebuilt too.
     for i in 0..2 {
-        let index = Store::open(data(&t, i)).unwrap().index_path();
-        rusqlite::Connection::open(index)
-            .unwrap()
-            .execute_batch("DELETE FROM unsent; PRAGMA user_version = 2;")
-            .unwrap();
+        for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+            let _ = std::fs::remove_file(data(&t, i).join(name));
+        }
     }
     t.a = Vault::open(data(&t, 0)).unwrap();
     t.b = Vault::open(data(&t, 1)).unwrap();
@@ -823,6 +821,133 @@ fn a_rebuilt_index_sends_what_never_went_out_and_nothing_else() {
     assert!(keys.contains(&format!("note:{missed}")), "{keys:?}");
     assert!(!keys.contains(&format!("note:{known}")), "{keys:?}");
     assert_eq!(t.b.note(&missed).unwrap().1, "zanzibar");
+}
+
+/// `sync.json` of device `i`, changed by `f`.
+fn change_state(t: &Two, i: usize, f: impl FnOnce(&mut serde_json::Value)) {
+    let path = data(t, i).join("sync.json");
+    let mut state = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    f(&mut state);
+    std::fs::write(&path, state.to_string()).unwrap();
+}
+
+/// Everything device `i` has is recorded as sent, though its last changes never went out: what
+/// builds before this record had a version could do.
+fn recorded_but_not_sent(t: &mut Two, i: usize) {
+    let path = data(t, i).join("sync.json");
+    let before = std::fs::read(&path).unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
+    let v = [&mut t.a, &mut t.b].into_iter().nth(i).unwrap();
+    v.sync(&FolderStore::new(nowhere.path()), &t.key, "x")
+        .unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, before).unwrap();
+    change_state(t, i, |s| {
+        s["exported"] = after["exported"].clone();
+        s.as_object_mut().unwrap().remove("version");
+    });
+}
+
+fn notebook_names(v: &Vault) -> Vec<String> {
+    let mut names: Vec<_> = v.notebooks().into_iter().map(|b| b.name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn what_older_builds_recorded_but_never_sent_goes_out_once() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    let other = t.b.create_note(None).unwrap().id;
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    t.a.create_notebook("Trips", None).unwrap();
+    recorded_but_not_sent(&mut t, 0);
+    t.b.apply_edit(&other, &ins(0, "phone")).unwrap();
+    t.b.create_notebook("Work", None).unwrap();
+    recorded_but_not_sent(&mut t, 1);
+    // These build on what the other device never got.
+    t.a.apply_edit(&id, &ins(0, "later ")).unwrap();
+    t.a.create_notebook("Later", None).unwrap();
+    both(&mut t);
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&id).unwrap().1, "later mac zanzibar");
+        assert_eq!(v.note(&other).unwrap().1, "phone");
+        assert_eq!(notebook_names(v), ["Later", "Trips", "Work"]);
+    }
+    let n = files(t.folder.root());
+    both(&mut t);
+    assert_eq!(files(t.folder.root()), n, "nothing more to send");
+}
+
+#[test]
+fn a_device_that_gets_everything_again_saves_and_sends_nothing() {
+    let mut t = two();
+    let ids = [shared_note(&mut t), imported(&mut t.a, "Lisbon")];
+    let locked = t.a.create_note(None).unwrap().id;
+    t.a.lock_note(&locked).unwrap();
+    both(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    recorded_but_not_sent(&mut t, 0);
+    let (sent, before) = (walk(t.folder.root()), mtimes(data(&t, 1)));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 1);
+    let again = walk(t.folder.root())
+        .into_iter()
+        .find(|p| !sent.contains(p));
+    let keys = entry_keys(&t, &again.unwrap());
+    for key in ids.map(|id| format!("note:{id}")) {
+        assert!(keys.contains(&key), "{keys:?}");
+    }
+    assert!(keys.contains(&format!("lnote:{locked}")), "{keys:?}");
+    let got = t.b.sync(&t.folder, &t.key, "B").unwrap();
+    assert_eq!((got.received, got.sent), (1, 0));
+    assert_eq!(mtimes(data(&t, 1)), before, "B saved nothing");
+    assert!(unsent(&t, 1).is_empty());
+    assert_eq!(t.b.sync(&t.folder, &t.key, "B").unwrap().sent, 0);
+    assert_eq!(t.a.sync(&t.folder, &t.key, "A").unwrap().sent, 0);
+}
+
+#[test]
+fn sending_everything_again_survives_broken_rounds() {
+    let mut t = two();
+    let id = shared_note(&mut t);
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    recorded_but_not_sent(&mut t, 0);
+    let n = change_files(&t.folder);
+    let store = Flaky::new(t.folder.root());
+    // Before the file is written, then after it.
+    store.fail_read.store(true, Relaxed);
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    store.fail_read.store(false, Relaxed);
+    *store.fail_list.lock().unwrap() = Some(("blobs".into(), 0));
+    assert!(t.a.sync(&store, &t.key, "A").is_err());
+    *store.fail_list.lock().unwrap() = None;
+    for _ in 0..2 {
+        t.a.sync(&store, &t.key, "A").unwrap();
+        t.b.sync(&store, &t.key, "B").unwrap();
+    }
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
+    assert_eq!(change_files(&t.folder), n + 1, "sent once");
+}
+
+#[test]
+fn a_locked_note_is_sent_again_once_its_key_is_there() {
+    let mut t = two();
+    let id = locked_note(&mut t);
+    t.b.unlock(PW).unwrap();
+    both(&mut t);
+    t.a.apply_edit(&id, &ins(0, "mac ")).unwrap();
+    recorded_but_not_sent(&mut t, 0);
+    t.a.lock_now().unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "zanzibar");
+    t.a.unlock(PW).unwrap();
+    both(&mut t);
+    assert_eq!(t.b.note(&id).unwrap().1, "mac zanzibar");
 }
 
 fn line(s: &str) -> MediaText {
