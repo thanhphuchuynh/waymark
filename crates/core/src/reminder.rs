@@ -175,7 +175,7 @@ fn occurrences(start: civil::DateTime, repeat: Repeat) -> impl Iterator<Item = c
         })
 }
 
-fn zoned(now: i64, zone: &str) -> Option<Zoned> {
+pub(crate) fn zoned(now: i64, zone: &str) -> Option<Zoned> {
     let tz = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
     Some(Timestamp::from_millisecond(now).ok()?.to_zoned(tz))
 }

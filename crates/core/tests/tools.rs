@@ -195,7 +195,7 @@ fn bad_arguments_are_errors_not_panics() {
     );
     assert!(call(&mut v, "no_such_tool", json!({})).is_err());
     assert!(call(&mut v, "search_notes", json!({ "query": "\"unclosed" })).is_ok());
-    assert_eq!(tools::definitions().as_array().unwrap().len(), 10);
+    assert_eq!(tools::definitions().as_array().unwrap().len(), 11);
 }
 
 #[test]
@@ -887,7 +887,7 @@ fn agents_get_no_history_links_or_computer_names() {
     let names: Vec<_> = (tools.as_array().unwrap().iter())
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
     for word in ["history", "version", "link"] {
         assert!(!names.iter().any(|n| n.contains(word)), "{names:?}");
     }
@@ -912,4 +912,234 @@ fn agents_get_no_history_links_or_computer_names() {
         assert!(!out.contains("Studio Mac"), "{tool}: {out}");
         assert!(!out.contains("Weekly review"), "{tool}: {out}");
     }
+}
+
+/// A template the user made, in Inbox or `notebook`.
+fn template(v: &mut Vault, title: &str, body: &str, notebook: Option<&str>) -> String {
+    let id = v.create_note(notebook).unwrap().id;
+    v.set_title(&id, title).unwrap();
+    let text = TextChange {
+        from: 0,
+        to: 0,
+        insert: body.into(),
+    };
+    v.apply_edit(&id, &[text]).unwrap();
+    v.set_template(&id, true).unwrap();
+    id
+}
+
+fn tagged(v: &mut Vault, id: &str, tags: &[&str], status: Option<Status>) {
+    let patch = MetaPatch {
+        tags: Some(tags.iter().map(|t| t.to_string()).collect()),
+        status: Some(status),
+        ..Default::default()
+    };
+    v.update_meta(id, &patch).unwrap();
+}
+
+/// The id of the note `create_note` made.
+fn made(v: &mut Vault, args: serde_json::Value) -> String {
+    let out = call(v, "create_note", args).unwrap();
+    out.strip_prefix("Created note ").unwrap().to_string()
+}
+
+#[test]
+fn an_agent_makes_a_note_from_a_template() {
+    let (_d, mut v) = vault();
+    v.set_time_zone("Asia/Tokyo").unwrap();
+    // 2026-12-25 23:30 UTC, the next morning in Tokyo.
+    v.set_now_for_tests(Some(1_798_241_400_000));
+    let text = "# {{title}}\n{{date}} {{time}}\n{{cursor}}";
+    let t = template(&mut v, "Bug report", text, None);
+    tagged(&mut v, &t, &["bug"], Some(Status::Active));
+    let args = json!({ "template": " bug REPORT ", "title": "Crash", "body": "It {{date}}.",
+        "tags": ["Ops", "bug"], "status": "on_hold" });
+    let out = tools::call_as(&mut v, "Claude Code", "create_note", &args).unwrap();
+    let id = out.strip_prefix("Created note ").unwrap().to_string();
+
+    let (m, body) = v.note(&id).unwrap();
+    assert_eq!(body, "# Crash\n2026-12-26 08:30\nIt {{date}}.");
+    assert_eq!(m.title, "Crash");
+    assert_eq!(m.tags, ["bug", "ops"]);
+    assert_eq!(m.status, Some(Status::OnHold));
+    assert!(m.agent && !m.template);
+    let versions = v.history(&id, None).unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].agent.as_deref(), Some("Claude Code"));
+    assert_eq!(v.agent_edits(&id).unwrap().len(), 1);
+    assert!(v.undo_agent_edit(&id).unwrap().trashed);
+    // The template is as it was.
+    assert_eq!(v.note(&t).unwrap().1, text);
+}
+
+#[test]
+fn a_body_starts_on_its_own_line() {
+    let (_d, mut v) = vault();
+    template(&mut v, "Log", "- one\n", None);
+    let id = made(
+        &mut v,
+        json!({ "template": "log", "title": "a", "body": "- two" }),
+    );
+    assert_eq!(v.note(&id).unwrap().1, "- one\n- two");
+    let id = made(
+        &mut v,
+        json!({ "template": "log", "title": "b", "body": "" }),
+    );
+    assert_eq!(v.note(&id).unwrap().1, "- one\n");
+}
+
+#[test]
+fn an_agent_keeps_the_templates_status_unless_told() {
+    let (_d, mut v) = vault();
+    let t = template(&mut v, "Task", "do", None);
+    tagged(&mut v, &t, &[], Some(Status::Active));
+    let kept = made(&mut v, json!({ "template": "Task", "title": "a" }));
+    assert_eq!(v.note(&kept).unwrap().0.status, Some(Status::Active));
+    let args = json!({ "template": "Task", "title": "b", "status": "none" });
+    let cleared = made(&mut v, args);
+    assert_eq!(v.note(&cleared).unwrap().0.status, None);
+}
+
+#[test]
+fn of_two_templates_with_one_title_the_one_edited_last_is_used() {
+    let (_d, mut v) = vault();
+    let first = template(&mut v, "Weekly", "first", None);
+    template(&mut v, "weekly", "second", None);
+    v.set_now_for_tests(Some(now_ms() + 60_000));
+    v.set_title(&first, "Weekly").unwrap();
+    let id = made(&mut v, json!({ "template": "WEEKLY", "title": "a" }));
+    assert_eq!(v.note(&id).unwrap().1, "first");
+}
+
+#[test]
+fn templates_are_listed_by_title_one_line_each() {
+    let (_d, mut v) = vault();
+    assert_eq!(
+        call(&mut v, "list_templates", json!({})).unwrap(),
+        "No templates."
+    );
+    let z = template(&mut v, "zeta", "", None);
+    let untitled = template(&mut v, "", "blank", None);
+    let a = template(&mut v, "Alpha\nbeta", "", None);
+    create(&mut v, "Not one", "");
+    let gone = template(&mut v, "Gone", "", None);
+    v.trash_note(&gone).unwrap();
+    assert_eq!(
+        call(&mut v, "list_templates", json!({})).unwrap(),
+        format!("- Alpha beta (id: {a})\n- Untitled (id: {untitled})\n- zeta (id: {z})")
+    );
+    // What is listed can be asked for.
+    let id = made(&mut v, json!({ "template": "untitled", "title": "u" }));
+    assert_eq!(v.note(&id).unwrap().1, "blank");
+    made(&mut v, json!({ "template": "alpha beta", "title": "a" }));
+}
+
+#[test]
+fn an_unknown_template_lists_the_others() {
+    let (_d, mut v) = vault();
+    let args = json!({ "template": " Nope ", "title": "t", "notebook": "A/B" });
+    let e = call(&mut v, "create_note", args.clone()).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "invalid: No template called “Nope”. There are no templates."
+    );
+    template(&mut v, "B", "", None);
+    template(&mut v, "a\r\nc", "", None);
+    let e = call(&mut v, "create_note", args).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "invalid: No template called “Nope”. Templates: a  c, B"
+    );
+    assert!(v.list_notes(&NoteFilter::default()).unwrap().len() == 2);
+    assert!(v.notebooks().is_empty());
+}
+
+#[test]
+fn personal_templates_are_hidden_from_agents() {
+    let (_d, mut v) = vault();
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let t = template(&mut v, "Diary", "secret", Some(&home));
+    let books = v.notebooks();
+
+    assert_invisible(&mut v, &t);
+    assert_eq!(
+        call(&mut v, "list_templates", json!({})).unwrap(),
+        "No templates."
+    );
+    let found = call(&mut v, "search_notes", json!({ "query": "template:yes" })).unwrap();
+    assert_eq!(found, "No notes match.");
+    let ask = |v: &mut Vault, name: &str| {
+        let args = json!({ "template": name, "title": "t", "notebook": "A" });
+        call(v, "create_note", args).unwrap_err().to_string()
+    };
+    assert_eq!(
+        ask(&mut v, "Diary"),
+        "invalid: No template called “Diary”. There are no templates."
+    );
+    template(&mut v, "Work", "", None);
+    assert_eq!(
+        ask(&mut v, "Diary"),
+        ask(&mut v, "Nope").replace("Nope", "Diary")
+    );
+    assert_eq!(v.notebooks(), books);
+
+    v.set_agents_see_personal(true).unwrap();
+    let listed = call(&mut v, "list_templates", json!({})).unwrap();
+    assert!(listed.contains(&format!("- Diary (id: {t})")), "{listed}");
+    let id = made(&mut v, json!({ "template": "Diary", "title": "today" }));
+    assert_eq!(v.note(&id).unwrap().0.notebook_id, Some(home));
+}
+
+#[test]
+fn searching_skips_templates_unless_asked() {
+    let (_d, mut v) = vault();
+    let t = template(&mut v, "Bug", "steps", None);
+    let n = create(&mut v, "Real bug", "steps");
+    let plain = call(&mut v, "search_notes", json!({ "query": "steps" })).unwrap();
+    assert!(plain.contains(&n) && !plain.contains(&t), "{plain}");
+    let asked = call(
+        &mut v,
+        "search_notes",
+        json!({ "query": "template:yes steps" }),
+    )
+    .unwrap();
+    assert!(asked.contains(&t) && !asked.contains(&n), "{asked}");
+    let tools = tools::definitions();
+    for name in ["search_notes", "create_note", "list_templates"] {
+        let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == name);
+        let text = tool.unwrap()["description"].as_str().unwrap();
+        assert!(text.to_lowercase().contains("template"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn reading_a_template_says_so() {
+    let (_d, mut v) = vault();
+    let t = template(&mut v, "Bug", "steps", None);
+    let n = create(&mut v, "Note", "");
+    let out = call(&mut v, "read_note", json!({ "id": t })).unwrap();
+    assert!(out.contains("\ntemplate: yes\n"), "{out}");
+    let out = call(&mut v, "read_note", json!({ "id": n })).unwrap();
+    assert!(!out.contains("template:"), "{out}");
+}
+
+#[test]
+fn an_agent_cannot_give_a_template_a_reminder_or_due_date() {
+    let (_d, mut v) = vault();
+    let t = template(&mut v, "Bug", "", None);
+    for (tool, args) in [
+        (
+            "set_reminder",
+            json!({ "id": t, "at": "2027-12-26T18:00Z" }),
+        ),
+        ("set_due", json!({ "id": t, "date": "2027-12-26" })),
+    ] {
+        let e = call(&mut v, tool, args).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "invalid: A template can't have a reminder or a due date"
+        );
+    }
+    assert!(v.agent_edits(&t).unwrap().is_empty());
 }
