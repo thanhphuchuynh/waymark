@@ -2,97 +2,186 @@
 // The first that wants Tab gets it: the browser just after Esc, Vim, the completion list, a table (tables.ts),
 // a list item, and else it is a plain indent.
 import { acceptCompletion } from '@codemirror/autocomplete'
-import { indentLess, indentMore } from '@codemirror/commands'
-import { ensureSyntaxTree, indentUnit, syntaxTree } from '@codemirror/language'
-import { countColumn, EditorState, Prec, type Extension, type Line } from '@codemirror/state'
+import { ensureSyntaxTree, getIndentUnit, indentString, indentUnit, syntaxTree } from '@codemirror/language'
+import { countColumn, EditorState, Prec, type Extension, type Line, type Text } from '@codemirror/state'
 import { EditorView, keymap, ViewPlugin, type Command } from '@codemirror/view'
-import { Vim } from '@replit/codemirror-vim'
+import { getCM, Vim } from '@replit/codemirror-vim'
 import type { EditorSettings, LineWidth } from './settings'
 
 // Tab and Ctrl+I are one key to Vim, but the library only knows Ctrl+I.
 Vim.map('<Tab>', '<C-i>', 'normal')
 
 type Tree = ReturnType<typeof syntaxTree>
-type Node = ReturnType<Tree['resolve']> | null
-/** `at` is the column of the marker, `text` that of what follows it: an item goes under this one from there on. */
-type Item = { line: Line; lead: string; at: number; text: number }
+type Node = ReturnType<Tree['resolve']>
+/** A list item from its marker to the end of its block, what stands before the marker, the marker, and the space behind it (null when the line ends there). */
+type Item = { from: number; to: number; lead: string; mark: string; gap: string | null }
 
 /** Columns as Markdown counts them: a tab ends at a multiple of 4, whatever the editor shows. */
 const columns = (s: string) => countColumn(s, 4)
+const leadOf = (line: Line) => /^[ \t]*/.exec(line.text)![0]
 
-function itemOn(tree: Tree, line: Line): Item | null {
-  const m = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|$)/.exec(line.text)
-  if (!m) return null
-  for (let n: Node = tree.resolve(line.from + m[1].length, 1); n; n = n.parent) {
-    if (/^(FencedCode|CodeBlock|HorizontalRule)$/.test(n.name)) return null
-  }
-  const marker = columns(m[1] + m[2]), text = columns(m[0])
-  // With nothing behind the marker, or more than 4 spaces, the text starts one space after it.
-  return { line, lead: m[1], at: columns(m[1]), text: m[0] === line.text || text > marker + 4 ? marker + 1 : text }
+function up(node: Node | null, name: RegExp): Node | null {
+  while (node && !name.test(node.name)) node = node.parent
+  return node
 }
 
-/** The item that `item` can go under: the nearest above that isn't further in, unless another block stands between them. */
-function itemAbove(state: EditorState, tree: Tree, item: Item): Item | null {
-  for (let n = item.line.number - 1; n > 0; n--) {
-    const other = itemOn(tree, state.doc.line(n))
-    if (!other || other.at > item.at) continue
-    let node: Node = tree.resolve(other.line.from + other.lead.length, 1)
-    while (node && node.name !== 'ListItem') node = node.parent
-    return node && !/\S/.test(state.sliceDoc(node.to, item.line.from)) ? other : null
-  }
-  return null
+/** Where the marker is: the node itself can start with the spaces before it. */
+const start = (item: Node) => item.getChild('ListMark')!.from
+
+function read(doc: Text, item: Node): Item {
+  const from = start(item), line = doc.lineAt(from), before = line.text.slice(0, from - line.from)
+  const [, mark, gap, rest] = /^([-*+]|\d+[.)])([ \t]*)(.*)/.exec(line.text.slice(before.length))!
+  // In `- - b` the second item has no indent of its own.
+  return { from, to: item.to, lead: /\S/.test(before) ? ' '.repeat(columns(before)) : before, mark, gap: rest ? gap : null }
 }
 
-/** Moves the selected list items one level in or out, all by the same step. false when a selected line isn't an item. */
-function moveItems(view: EditorView, out: boolean): boolean {
-  const { state } = view, { doc } = state
+/** The column an item's text starts at, and all it holds: one after the marker when there is no text, or more than 4 spaces. */
+function textColumn({ lead, mark, gap }: Item): number {
+  const marker = columns(lead + mark), text = columns(lead + mark + (gap ?? ''))
+  return gap === null || text > marker + 4 ? marker + 1 : text
+}
+
+/** The item right before this one, also when the kind of marker changes between them. */
+function itemBefore(item: Node): Node | null {
+  const list = item.parent!.prevSibling
+  return item.prevSibling ?? (list && /List$/.test(list.name) ? list.lastChild : null)
+}
+
+/** The marker of an item that comes right after `before` in a list: null for the first one there. */
+function markAfter(before: string | null, mark: string, out: boolean): string {
+  if (!/\d/.test(mark)) return mark
+  const kind = mark.slice(-1)
+  if (!before || !/\d/.test(before)) return out ? mark : `1${kind}`
+  return `${before.slice(-1) === kind ? Math.min(parseInt(before) + 1, 999_999_999) : 1}${kind}`
+}
+
+function selectedLines({ doc, selection }: EditorState): Line[] {
   const lines = new Map<number, Line>()
-  for (const { from, to, empty } of state.selection.ranges) {
+  for (const { from, to, empty } of selection.ranges) {
     for (let pos = from; pos <= to;) {
       const line = doc.lineAt(pos)
-      if (/\S/.test(line.text) && (empty || to > line.from)) lines.set(line.number, line)
+      if (empty || to > line.from) lines.set(line.number, line)
       pos = line.to + 1
     }
   }
-  if (!lines.size) return false
-  const tree = ensureSyntaxTree(state, Math.max(...[...lines.values()].map((l) => l.to)), 200) ?? syntaxTree(state)
-  const items: Item[] = []
-  for (const line of lines.values()) {
-    const item = itemOn(tree, line)
-    if (!item) return false
-    items.push(item)
+  return [...lines.values()]
+}
+
+/** The parsed text, down to where the block at `line` must have ended: a line at the margin after a blank one. */
+function parsed(state: EditorState, line: Line): Tree {
+  const { doc } = state
+  while (line.number < doc.lines) {
+    const next = doc.line(line.number + 1)
+    if (!/\S/.test(line.text) && /^\S/.test(next.text)) break
+    line = next
   }
-  // The outermost one says how far, and the others keep their place under it.
-  const top = items.reduce((a, b) => (b.at < a.at ? b : a))
-  let lead = top.lead
-  if (out) {
-    lead = ''
-    for (let n = top.line.number - 1; n > 0; n--) {
-      const other = itemOn(tree, doc.line(n))
-      if (other && other.at < top.at) { lead = other.lead; break }
+  return ensureSyntaxTree(state, line.to, 1000) ?? syntaxTree(state)
+}
+
+/** Another indent for a line, touching only what differs. */
+function indented(line: Line, next: string) {
+  const old = leadOf(line)
+  let same = 0
+  while (same < old.length && old[same] === next[same]) same++
+  return { from: line.from + same, to: line.from + old.length, insert: next.slice(same) }
+}
+
+/** Moves the selected list items one level in or out, each with all it holds. false when a selected line isn't in one of them. */
+function moveItems(view: EditorView, out: boolean): boolean {
+  const { state } = view, { doc } = state
+  const lines = selectedLines(state).filter((l) => /\S/.test(l.text))
+  if (!lines.length) return false
+  const tree = parsed(state, lines[lines.length - 1])
+  const nodes: Node[] = []
+  for (const line of lines) {
+    if (nodes.length && line.from < nodes[nodes.length - 1].to) continue // comes along
+    const mark = tree.resolve(line.from + leadOf(line).length, 1)
+    if (mark.name !== 'ListMark') return false
+    nodes.push(mark.parent!)
+  }
+
+  const unit = state.facet(indentUnit)
+  const pad = (n: number) => (unit === '\t' ? '\t'.repeat(n >> 2) + ' '.repeat(n & 3) : ' '.repeat(n))
+  // The items as they are after the move, by where they stood; moving out, the last one that came after each item.
+  const moved = new Map<number, Item>()
+  /** Where an item goes: its new indent, and the item it then comes right after. null when it can't go anywhere. */
+  const target = (node: Node, item: Item): { lead: string; before: Item | null } | null => {
+    if (out) {
+      const outer = up(node.parent, /^ListItem$/)
+      if (!outer) return item.lead ? { lead: '', before: null } : null
+      return { lead: read(doc, outer).lead, before: moved.get(start(outer)) ?? read(doc, outer) }
     }
-  } else {
-    const above = itemAbove(state, tree, top)
-    const unit = state.facet(indentUnit)
-    if (above && top.at < above.text) lead = above.lead + (unit === '\t' ? unit : unit.padEnd(above.text - above.at))
+    const above = itemBefore(node)
+    if (!above) return null
+    const beside = moved.get(start(above))
+    if (beside) return { lead: beside.lead, before: beside }
+    // Where the item above already holds a list at its end, the new one goes on with it.
+    const list = above.lastChild
+    let last = list && /List$/.test(list.name) ? list.lastChild : null
+    while (last && moved.has(start(last))) last = itemBefore(last)
+    if (last) return { lead: read(doc, last).lead, before: read(doc, last) }
+    const over = read(doc, above), text = textColumn(over)
+    let lead = over.lead + (unit === '\t' ? unit : unit.padEnd(text - columns(over.lead)))
+    while (columns(lead) < text) lead += unit
+    return { lead, before: null }
   }
-  if (lead === top.lead) return true
-  const changes = state.changes(items.map((item) => {
-    const old = item.lead
-    const next = lead + (old.startsWith(top.lead) ? old.slice(top.lead.length) : ' '.repeat(item.at - top.at))
-    let same = 0
-    while (same < old.length && old[same] === next[same]) same++
-    return { from: item.line.from + same, to: item.line.from + old.length, insert: next.slice(same) }
-  }))
-  view.dispatch({ changes, selection: state.selection.map(changes, 1), scrollIntoView: true, userEvent: out ? 'delete.dedent' : 'input.indent' })
+
+  const changes: { from: number; to: number; insert: string }[] = []
+  for (const node of nodes) {
+    const item = read(doc, node), to = target(node, item)
+    if (!to) continue
+    const now = { ...item, lead: to.lead, mark: markAfter(to.before && to.before.mark, item.mark, out) }
+    const outer = up(node.parent, /^ListItem$/)
+    if (!out) moved.set(item.from, now)
+    else if (outer) moved.set(start(outer), now)
+    const step = textColumn(now) - textColumn(item)
+    const first = doc.lineAt(item.from)
+    changes.push(indented(first, now.lead))
+    if (now.mark !== item.mark) changes.push({ from: item.from, to: item.from + item.mark.length, insert: now.mark })
+    for (let n = first.number + 1; n <= doc.lineAt(item.to).number; n++) {
+      const line = doc.line(n), lead = leadOf(line)
+      if (lead === line.text) continue
+      // What is in front of a line in a code block belongs to the code, from this column on: a tab there stays a tab.
+      let column = columns(lead)
+      const code = up(tree.resolve(line.from + lead.length, 1), /^(FencedCode|CodeBlock)$/)
+      if (code && (code.name === 'CodeBlock' || code.from < line.from)) {
+        column = Math.min(column, textColumn(read(doc, up(code, /^ListItem$/)!)) + (code.name === 'CodeBlock' ? 4 : 0))
+      }
+      let cut = 0
+      while (columns(lead.slice(0, cut)) < column) cut++
+      changes.push(indented(line, pad(Math.max(0, columns(lead.slice(0, cut)) + step)) + lead.slice(cut)))
+    }
+  }
+  if (changes.length) apply(view, changes, out)
   return true
 }
 
-const indent: Command = (view) => {
+/** The plain indent. The rows of a table keep theirs: 4 spaces would make them code. */
+function indentLines(view: EditorView, out: boolean) {
   const { state } = view
-  if (state.selection.ranges.some((r) => !r.empty)) return indentMore(view)
-  view.dispatch(state.replaceSelection(state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input.indent' })
-  return true
+  const unit = state.facet(indentUnit)
+  if (!out && state.selection.ranges.every((r) => r.empty)) {
+    return view.dispatch(state.replaceSelection(unit), { scrollIntoView: true, userEvent: 'input.indent' })
+  }
+  const lines = selectedLines(state)
+  const tree = parsed(state, lines[lines.length - 1])
+  apply(view, lines.filter((l) => !up(tree.resolve(l.from + leadOf(l).length, 1), /^Table$/)).map((line) => {
+    const lead = leadOf(line)
+    return indented(line, out ? indentString(state, Math.max(0, countColumn(lead, state.tabSize) - getIndentUnit(state))) : lead + unit)
+  }), out)
+}
+
+function apply(view: EditorView, specs: { from: number; to: number; insert: string }[], out: boolean) {
+  const changes = view.state.changes(specs)
+  // Vim records what changes while it inserts, for `.`: this isn't typing, so it looks away as it does while replaying.
+  const macro = Vim.getVimGlobalState_().macroModeState
+  const playing = macro.isPlaying
+  macro.isPlaying = true
+  try {
+    view.dispatch({ changes, selection: view.state.selection.map(changes, 1), scrollIntoView: true, userEvent: out ? 'delete.dedent' : 'input.indent' })
+  } finally {
+    macro.isPlaying = playing
+  }
 }
 
 /** Not `completionStatus`: while the list waits for new titles it is on screen, but not "active". */
@@ -129,26 +218,30 @@ export function tabKeys(typing: () => boolean): Extension {
   }
   // Always taken: only Esc, then Tab leaves the editor.
   const move = (out: boolean): Command => (view) => {
-    if (typing() && !view.compositionStarted && !moveItems(view, out)) (out ? indentLess : indent)(view)
+    if (view.state.readOnly) return false
+    if (typing() && !view.compositionStarted && !moveItems(view, out)) indentLines(view, out)
     return true
   }
   return [
-    // An observer, because Vim takes the Esc that CodeMirror waits for.
+    // CodeMirror counts an Esc that nothing else took. Vim takes them all, so with Vim this does it.
     EditorView.domEventObservers({
-      keydown: (e, view) => { if (e.keyCode === 27 && !listOpen(view)) view.setTabFocusMode(2000) },
+      keydown: (e, view) => { if (e.keyCode === 27 && getCM(view) && !listOpen(view)) view.setTabFocusMode(2000) },
     }),
     stayWhileComposing,
     Prec.highest(keymap.of([{ key: 'Tab', run: inList(true), shift: inList(false) }])),
+    // CodeMirror's switch that gives Tab to the browser until it is pressed again. Nothing on screen would say so.
+    Prec.high(keymap.of([{ key: 'Ctrl-m', mac: 'Shift-Alt-m', run: () => true }])),
     keymap.of([{ key: 'Tab', run: move(false), shift: move(true) }]),
   ]
 }
 
-const WIDTHS: Record<LineWidth, string> = { narrow: '72ch', wide: '100ch', full: 'none' }
+const WIDTHS: Record<LineWidth, string> = { narrow: '72ch', wide: '100ch', full: '100%' }
 
 export const editorLook = (e: EditorSettings): Extension => [
   EditorView.theme({
     '&': { fontSize: `${e.fontSize}px` },
-    '.cm-content': { maxWidth: WIDTHS[e.lineWidth] },
+    // The lines keep the full width, so that a click beside the text is still in the editor. 6px is their left padding.
+    '.cm-line': { paddingRight: `max(2px, calc(100% - 6px - ${WIDTHS[e.lineWidth]}))` },
     ...(!e.lineNumbers && { '.cm-gutters': { display: 'none' } }),
   }),
   EditorState.tabSize.of(e.tabSize),

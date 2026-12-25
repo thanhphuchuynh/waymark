@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
 import { undo } from '@codemirror/commands'
-import { markdown } from '@codemirror/lang-markdown'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
@@ -29,7 +29,7 @@ const editor = (marked: string, look: Partial<EditorSettings> = {}, extra: Exten
     state: EditorState.create({
       doc: marked.split('‸').join(''),
       selection: { anchor: a, head: a === b ? a : b - 1 },
-      extensions: [withVim ? vim() : [], basicSetup, tableEditing(typing), tabKeys(typing), markdown(), editorLook({ ...DEFAULTS.editor, ...look }), extra],
+      extensions: [withVim ? vim() : [], basicSetup, tableEditing(typing), tabKeys(typing), markdown({ base: markdownLanguage }), editorLook({ ...DEFAULTS.editor, ...look }), extra],
     }),
   })
   views.push(view)
@@ -51,17 +51,19 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 describe('list items', () => {
   test.each<[string, string, Partial<EditorSettings>?]>([
     ['- a\n- b', '- a\n  - b'],
-    ['1. a\n2. b', '1. a\n   2. b'],
+    ['1. a\n2. b', '1. a\n   1. b'],
     ['- [ ] a\n- [ ] b', '- [ ] a\n  - [ ] b'],
-    ['10) a\n11) b', '10) a\n    11) b'],
+    ['10) a\n11) b', '10) a\n    1) b'],
     ['- a\n- b', '- a\n    - b', { tabSize: 4 }],
-    ['1. a\n2. b', '1. a\n    2. b', { tabSize: 4 }],
+    ['1. a\n2. b', '1. a\n    1. b', { tabSize: 4 }],
     ['- a\n- b', '- a\n\t- b', { useSpaces: false }],
-    ['1. a\n2. b', '1. a\n\t2. b', { useSpaces: false }],
+    ['1. a\n2. b', '1. a\n\t1. b', { useSpaces: false }],
     ['- a\n  - x\n- b', '- a\n  - x\n  - b'],
+    ['- a\n  - x\n- b', '- a\n  - x\n  - b', { tabSize: 4 }], // beside x, not under it
     ['- a\n\t- x\n\t- b', '- a\n\t- x\n\t\t- b', { useSpaces: false }],
     ['- a\n\n  more\n\n- b', '- a\n\n  more\n\n  - b'],
     ['-   a\n- b', '-   a\n    - b'],
+    ['100. a\n101. b', '100. a\n\t\t1. b', { useSpaces: false }], // one tab isn't enough
   ])('Tab nests an item under the one above, Shift+Tab brings it back: %j', (flat, nested, look) => {
     const v = editor(flat + '‸', look)
     expect(tab(v)).toBe(true)
@@ -81,7 +83,13 @@ describe('list items', () => {
     expect(shown(v)).toBe(marked)
   })
 
-  test('Shift+Tab goes to the indent of the nearest item above that has less', () => {
+  test.each([[' - a\n- b‸', ' - a\n   - b‸'], [' 9. a\n10. b‸', ' 9. a\n    1. b‸']])('an item goes under one that starts further in: %j', (before, after) => {
+    const v = editor(before)
+    tab(v)
+    expect(shown(v)).toBe(after)
+  })
+
+  test('Shift+Tab goes to the indent of the item it is under', () => {
     const v = editor('- a\n   - b\n      - c‸')
     back(v)
     expect(shown(v)).toBe('- a\n   - b\n   - c‸')
@@ -89,6 +97,27 @@ describe('list items', () => {
     expect(shown(v)).toBe('- a\n   - b\n- c‸')
     expect(back(v)).toBe(true)
     expect(shown(v)).toBe('- a\n   - b\n- c‸')
+  })
+
+  test.each<[string, Partial<EditorSettings>]>([['spaces', { tabSize: 4 }], ['tabs', { useSpaces: false }]])('an item takes its whole block along, and nothing else moves: %s', (_, look) => {
+    const lines = (...l: [number, string][]) => l.map(([n, t]) => (t ? (look.useSpaces === false ? '\t' : '    ').repeat(n) + t : '')).join('\n')
+    const rest: [number, string][] = [[0, '- d'], [0, ''], [0, 'text']]
+    const flat = lines([0, '- a'], [0, '- b'], [1, 'wrapped'], [0, ''], [1, 'para'], [0, ''], [1, '- c'], [1, '```'], [2, 'code'], [1, '```'], ...rest)
+    const nested = lines([0, '- a'], [1, '- b'], [2, 'wrapped'], [0, ''], [2, 'para'], [0, ''], [2, '- c'], [2, '```'], [3, 'code'], [2, '```'], ...rest)
+    const v = editor(flat.replace('- b', '- b‸'), look)
+    tab(v)
+    expect(shown(v)).toBe(nested.replace('- b', '- b‸'))
+    undo(v)
+    expect(doc(v)).toBe(flat)
+    const w = editor(nested.replace('- b', '- b‸'), look)
+    back(w)
+    expect(shown(w)).toBe(flat.replace('- b', '- b‸'))
+  })
+
+  test('a tab in a code block stays a tab', () => {
+    const v = editor('- a\n- b‸\n  ```\n  all:\n  \tmake\n  ```\n')
+    tab(v)
+    expect(shown(v)).toBe('- a\n  - b‸\n    ```\n    all:\n    \tmake\n    ```\n')
   })
 
   test('several items move together', () => {
@@ -103,18 +132,128 @@ describe('list items', () => {
     expect(doc(v)).toBe('- a\n- b\n\n  - c\n- d\n- e')
   })
 
-  test('with a plain line among them, every line gets the plain indent', () => {
-    const v = editor('1. a\n‸2. b\ntext‸')
+  test('each selected item takes its own step: a sub-item that is as deep as it can go stays', () => {
+    const v = editor('- a\n    - ‸b\n- c‸', { tabSize: 4 })
     tab(v)
-    expect(doc(v)).toBe('1. a\n  2. b\n  text')
+    expect(doc(v)).toBe('- a\n    - b\n    - c')
     back(v)
-    expect(doc(v)).toBe('1. a\n2. b\ntext')
+    expect(doc(v)).toBe('- a\n- b\n- c')
+  })
+
+  test.each([
+    // Tab
+    ['tab', '1. a\n‸2. b\n3. c‸\n4. d', '1. a\n   1. b\n   2. c\n4. d'],
+    ['tab', '1. a\n   1. x\n2. b‸', '1. a\n   1. x\n   2. b'],
+    ['tab', '1. a\n   - x\n2. b‸', '1. a\n   - x\n   1. b'],
+    ['tab', '1. a\n   1) x\n2. b‸', '1. a\n   1) x\n   1. b'],
+    ['tab', '1. a\n   1. x\n\n   para\n2. b‸', '1. a\n   1. x\n\n   para\n   1. b'],
+    ['tab', '1. a\n‸2. b\n   1. x\n   2. y\n3. c‸', '1. a\n   1. b\n      1. x\n      2. y\n   2. c'],
+    ['tab', '1. a\n‸5. b\n2. c‸', '1. a\n   1. b\n   2. c'],
+    ['tab', '9. a\n10. b‸\n    - c', '9. a\n   1. b\n      - c'],
+    // Shift+Tab
+    ['back', '9. a\n   1. b‸\n      - c', '9. a\n10. b\n    - c'],
+    ['back', '1. a\n   ‸1. b\n   2. c‸\n5. d', '1. a\n2. b\n3. c\n5. d'],
+    ['back', '- a\n  1. x\n  2. b‸', '- a\n  1. x\n2. b'],
+    ['back', '1) a\n   1. x\n   2. b‸', '1) a\n   1. x\n1. b'],
+    ['back', '  5. a‸\n  6. b', '5. a\n  6. b'],
+  ])('numbers, %s: %j', (key, before, after) => {
+    const v = editor(before)
+    ;(key === 'tab' ? tab : back)(v)
+    expect(doc(v)).toBe(after)
+  })
+
+  test('with a line outside the list among them, every line gets the plain indent', () => {
+    const v = editor('1. a\n‸2. b\n\ntext‸')
+    tab(v)
+    expect(doc(v)).toBe('1. a\n  2. b\n  \n  text')
+    back(v)
+    expect(doc(v)).toBe('1. a\n2. b\n\ntext')
   })
 
   test('a dash in a code block is text', () => {
     const v = editor('```\n- a\n- b‸\n```')
     tab(v)
     expect(shown(v)).toBe('```\n- a\n- b  ‸\n```')
+  })
+
+  test.each([['He was born in\n1984. That was all‸', 'He was born in\n1984. That was all  ‸'], ['- a\n5) x‸', '- a\n5) x  ‸']])('so is a line that only looks like an item: %j', (before, after) => {
+    const v = editor(before)
+    expect(tab(v)).toBe(true)
+    expect(shown(v)).toBe(after)
+  })
+
+  /** Every word with what holds it: the kind of block, and the first words of the items around it, outermost first. */
+  const outline = (text: string) => {
+    const tree = markdownLanguage.parser.parse(text)
+    return [...text.matchAll(/[a-z]+\d+/g)].map((m) => {
+      const items: string[] = []
+      let kind = ''
+      for (let n: ReturnType<typeof tree.resolve> | null = tree.resolve(m.index, 1); n; n = n.parent) {
+        if (n.name === 'ListItem') items.unshift(/[a-z]+\d+/.exec(text.slice(n.from))![0])
+        else if (!items.length && /^(Paragraph|FencedCode|CodeBlock)$/.test(n.name)) kind = n.name
+      }
+      return { word: m[0], kind, items }
+    })
+  }
+
+  test('any item of any list moves one level with all it holds, and no text is lost', () => {
+    // Without the rest of the setup, and with each look made once: this makes hundreds of editors.
+    const looks = ([2, 4] as const).flatMap((tabSize) => [true, false].map((useSpaces) => {
+      const look = { tabSize, useSpaces }
+      return { look, extensions: [tabKeys(() => true), markdown({ base: markdownLanguage }), editorLook({ ...DEFAULTS.editor, ...look })] }
+    }))
+    let seed = 7
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    const wrong: string[] = []
+    let nested = 0, out = 0
+    for (let run = 0; run < 400; run++) {
+      const { look, extensions } = looks[random(4)]
+      let words = 0
+      const lines: string[] = []
+      const list = (lead: string, depth: number) => {
+        const kind = ['-', '*', '.', ')'][random(4)]
+        let number = 1 + random(11)
+        for (let i = 1 + random(3); i > 0; i--) {
+          const marker = kind < '.' && kind !== ')' ? kind : `${number++}${kind}`
+          lines.push(`${lead}${marker} item${words++}`)
+          const width = marker.length + 1
+          const inside = lead + (look.useSpaces ? ' '.repeat(Math.max(width, look.tabSize)) : '\t')
+          if (!random(4)) lines.push(`${inside}wrapped${words++}`)
+          if (!random(5)) lines.push('', `${inside}para${words++}`)
+          if (!random(6)) lines.push('', `${inside}\`\`\``, `${inside}\tcode${words++}`, `${inside}\`\`\``)
+          if (depth < 3 && random(5) < 2) { lines.push(''); list(inside, depth + 1) }
+          if (!random(5)) lines.push('')
+        }
+      }
+      list('', 0)
+      const text = lines.join('\n')
+      const before = outline(text)
+      const word = `item${random(words)}`
+      const me = before.find((w) => w.word === word)
+      if (!me) continue
+      const at = text.indexOf(word + '\n') < 0 ? text.length - word.length : text.indexOf(word + '\n')
+      const above = before.filter((w) => w.word.startsWith('item') && w.word !== word && w.items.length === me.items.length
+        && w.items.slice(0, -1).join() === me.items.slice(0, -1).join() && text.indexOf(w.word) < at).pop()
+      for (const key of [tab, back]) {
+        const v = new EditorView({ state: EditorState.create({ doc: text, selection: { anchor: at }, extensions }) })
+        key(v)
+        const after = outline(doc(v))
+        const bare = (s: string) => s.replace(/\d+(?=[.)] )/g, '').replace(/[ \t]/g, '')
+        const mine = (w: { items: string[] }) => w.items.includes(word)
+        // Where the item's own part starts: under the item above, or one level out.
+        const level = me.items.length - 1
+        const path = key === tab ? [...me.items.slice(0, level), ...(above && key === tab ? [above.word] : [])] : me.items.slice(0, Math.max(0, level - 1))
+        const want = before.map((w) => (mine(w) ? { ...w, items: [...path, ...w.items.slice(level)] } : w))
+        // Shift+Tab leaves what comes after the item where it stands, so it can end up under it.
+        const last = key === tab ? want.length : before.map(mine).lastIndexOf(true) + 1
+        const same = JSON.stringify(after.slice(0, last)) === JSON.stringify(want.slice(0, last))
+        if (!same || bare(doc(v)) !== bare(text)) wrong.push(`${key === tab ? 'Tab' : 'Shift+Tab'} on ${word}, ${JSON.stringify(look)}\n${text}\n=>\n${doc(v)}`)
+        if (doc(v) !== text) key === tab ? nested++ : out++
+        v.destroy()
+      }
+    }
+    expect(wrong.length, wrong[0]).toBe(0)
+    expect(Math.min(nested, out)).toBeGreaterThan(50)
   })
 })
 
@@ -141,6 +280,37 @@ describe('the plain indent', () => {
     expect(back(v)).toBe(true)
     expect(shown(v)).toBe('text‸')
   })
+})
+
+test('a selection that reaches into a table changes nothing in the table', () => {
+  const v = editor('‸text\n\n| a | b |\n|---|---|\n| 1‸ | 2 |', { tabSize: 4 })
+  tab(v)
+  expect(doc(v)).toBe('    text\n    \n| a | b |\n|---|---|\n| 1 | 2 |')
+})
+
+test('in a read-only editor Tab changes nothing and is not taken', () => {
+  const v = editor('- a\n- b‸', {}, EditorState.readOnly.of(true))
+  expect(tab(v)).toBe(false)
+  expect(back(v)).toBe(false)
+  expect(doc(v)).toBe('- a\n- b')
+})
+
+test("Ctrl+M doesn't hand Tab to the browser", () => {
+  const v = editor('text‸')
+  press(v, 'm', 77, { ctrlKey: true })
+  press(v, 'M', 77, { shiftKey: true, altKey: true }) // the same on a Mac
+  expect(tab(v)).toBe(true)
+})
+
+test("Vim's . repeats the typing, not the indent of a list item", () => {
+  const v = editor('- a\n- b‸\n- c', {}, [], true)
+  const vimKeys = (...keys: string[]) => keys.forEach((k) => Vim.handleKey(getCM(v)!, k, 'user'))
+  vimKeys('A')
+  tab(v)
+  const at = v.state.selection.main.head
+  v.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
+  vimKeys('<Esc>', 'j', '.')
+  expect(doc(v)).toBe('- a\n  - bx\n- cx')
 })
 
 describe('the completion list', () => {
@@ -217,6 +387,20 @@ describe('Esc, then Tab leaves', () => {
     esc(v)
     expect(tab(v)).toBe(false)
     expect(doc(v)).toBe('text')
+  })
+
+  test('not when the Esc had something else to do', () => {
+    const v = editor('one‸ one')
+    press(v, 'f', 70, { ctrlKey: true })
+    expect(v.dom.querySelector('.cm-search')).toBeTruthy()
+    esc(v)
+    expect(v.dom.querySelector('.cm-search')).toBeNull()
+    expect(tab(v)).toBe(true)
+    v.dispatch({ selection: { anchor: 0, head: 3 } })
+    esc(v)
+    expect(tab(v)).toBe(true)
+    esc(v)
+    expect(tab(v)).toBe(false)
   })
 
   test('for 2 seconds, or until another key', () => {

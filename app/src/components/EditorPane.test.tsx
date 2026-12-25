@@ -36,12 +36,18 @@ const open = async (first: string) => {
   await waitFor(() => expect(view.state.doc.toString()).toBe(vault.notes.get(first)!.body))
   return { view, setId }
 }
-// jsdom counts a `ch` as half the font size.
+/** How wide the text can get in an editor of 1600 px. Measured like this because jsdom has no layout; it counts a `ch` as half the font size. */
+const textWidth = (view: EditorView) => {
+  const { maxWidth } = getComputedStyle(view.contentDOM), line = getComputedStyle(view.contentDOM.querySelector('.cm-line')!)
+  const px = (s: string) => Function(`return ${s.replace(/calc/g, '').replace(/max\(/g, 'Math.max(').replace(/100%/g, '1600').replace(/px/g, '')}`)() as number
+  expect(maxWidth).toMatch(/^(none|)$/) // a click beside the text is still in the editor
+  return 1600 - px(line.paddingLeft) - px(line.paddingRight)
+}
 const look = (view: EditorView) => {
   const css = (selector: string) => getComputedStyle(view.dom.querySelector(selector)!)
   return {
     size: getComputedStyle(view.dom).fontSize,
-    width: css('.cm-content').maxWidth,
+    width: textWidth(view),
     gutters: css('.cm-gutters').display,
     spelling: view.contentDOM.getAttribute('spellcheck'),
     tab: view.state.tabSize,
@@ -52,11 +58,11 @@ test('settings apply to an open editor and to the next note', async () => {
   seed('one', 'first note')
   seed('two', 'second note')
   const { view, setId } = await open('one')
-  expect(look(view)).toEqual({ size: '13px', width: `${100 * 13 / 2}px`, gutters: 'none', spelling: 'false', tab: 2 })
+  expect(look(view)).toEqual({ size: '13px', width: 100 * 13 / 2, gutters: 'none', spelling: 'false', tab: 2 })
   view.dispatch({ changes: { from: 0, insert: 'my ' }, selection: { anchor: 3, head: 8 }, userEvent: 'input.type' })
 
   await updateSettings({ editor: { fontSize: 17, lineNumbers: true, spellCheck: true, lineWidth: 'narrow', tabSize: 4 } })
-  const wanted = { size: '17px', width: `${72 * 17 / 2}px`, gutters: 'flex', spelling: 'true', tab: 4 }
+  const wanted = { size: '17px', width: 72 * 17 / 2, gutters: 'flex', spelling: 'true', tab: 4 }
   expect(look(view)).toEqual(wanted)
   expect(view.state.doc.toString()).toBe('my first note')
   expect(view.state.selection.main.toJSON()).toEqual({ anchor: 3, head: 8 })
@@ -67,7 +73,7 @@ test('settings apply to an open editor and to the next note', async () => {
   await waitFor(() => expect(view.state.doc.toString()).toBe('second note'))
   expect(look(view)).toEqual(wanted)
   await updateSettings({ editor: { lineWidth: 'full' } })
-  expect(look(view).width).toBe('none')
+  expect(look(view).width).toBeGreaterThan(1590)
   const before = view.state
   await updateSettings({ layout: { sidebarWidth: 300 } })
   expect(view.state).toBe(before)
