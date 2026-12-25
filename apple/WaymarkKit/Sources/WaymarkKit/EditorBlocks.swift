@@ -291,7 +291,7 @@ public struct BlockLook {
         var out: [NSRange] = [], from = 0
         for i in shown.indices {
             let lines = text.lineRange(for: shown[i].block.range)
-            out += outdated(from: from, to: lines.location, storage, idle) + outdated(i, lines, storage)
+            out += outdated(from: from, to: lines.location, storage, idle, heading: heading(above: i)) + outdated(i, lines, storage)
             // One that was left before its new picture was drawn looks as before: it isn't styled again, so this asks.
             ask(for: shown[i])
             from = NSMaxRange(lines)
@@ -350,11 +350,14 @@ public struct BlockLook {
     }
 
     /// Of the lines between two blocks: formulas that opened, closed or got their picture, and lines that
-    /// were in a block. `idle`: nothing is in line, so a formula without a picture isn't either.
-    private func outdated(from: Int, to: Int, _ storage: NSTextStorage, _ idle: Bool) -> [NSRange] {
+    /// were in a block. `idle`: nothing is in line, so a formula without a picture isn't either. `heading`: the last line.
+    private func outdated(from: Int, to: Int, _ storage: NSTextStorage, _ idle: Bool, heading: NSRange? = nil) -> [NSRange] {
         guard from < to else { return [] }
-        return marked(storage, in: NSRange(location: from, length: to - from)).compactMap { mark, r in
-            guard let mark else { return nil }
+        let marks = marked(storage, in: NSRange(location: from, length: to - from))
+        let room = heading.map { _ in NSRange(location: to - 1, length: 1) }
+        let bare = heading.flatMap { marks.last?.mark?.isPlain == true ? nil : $0 }
+        return (bare.map { [$0] } ?? []) + marks.compactMap { mark, r in
+            guard let mark, !(mark.isPlain && r == room) else { return nil }
             // Half of a formula isn't one.
             if case .formula(let key, let picture, let failed) = mark.part, r.length == key.source.utf16.count + 2 {
                 let open = isOpen(r)
@@ -383,6 +386,23 @@ public struct BlockLook {
             return command
         }
         return nil
+    }
+
+    // MARK: Headings
+
+    /// The heading right above block `i`. It gets room under it, and a mark on its line break that says so.
+    private func heading(above i: Int) -> NSRange? {
+        let start = text.lineRange(for: shown[i].block.range).location
+        guard start > 0, shown[i].closes, case let line = text.lineRange(for: NSRange(location: start - 1, length: 0)), text.character(at: line.location) == 35,   // #
+              markdownRuns(text.substring(with: line)).contains(where: { if case .heading = $0.style { true } else { false } }) else { return nil }
+        return line
+    }
+
+    private func addRoom(under heading: NSRange, _ storage: NSTextStorage) {
+        let p = (storage.attribute(.paragraphStyle, at: heading.location, effectiveRange: nil) as? NSParagraphStyle ?? .default).mutableCopy() as! NSMutableParagraphStyle
+        p.paragraphSpacing += BlockMark.gap
+        storage.addAttribute(.paragraphStyle, value: p, range: heading)
+        storage.addAttribute(.wmBlock, value: BlockMark(.plain, look), range: NSRange(location: NSMaxRange(heading) - 1, length: 1))
     }
 
     // MARK: Pictures
@@ -477,6 +497,9 @@ public struct BlockLook {
             from = NSMaxRange(lines)
         }
         formulas(storage, from: from, to: NSMaxRange(range))
+        for i in shown.indices {
+            if let heading = heading(above: i), NSIntersectionRange(heading, range).length > 0 { addRoom(under: heading, storage) }
+        }
         // ponytail: pictures of formulas edited away stay until the whole note is restyled.
         if range.length == text.length { forgetPictures(storage) }
     }

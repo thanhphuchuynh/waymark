@@ -238,6 +238,41 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
 @MainActor @Suite struct EditorBlockTests {
     // MARK: The layout
 
+    /// As in the mockup. Only right above a block, open or closed: nothing jumps when it opens.
+    @Test func aHeadingRightAboveABlockHasRoomUnderIt() async {
+        for block in [table, diagram, "$$\nx^2\n$$"] {
+            let e = Editor("a\n## Cost $x$\n\(block)\n\n## Plain\nb"), heading = e.find("##")
+            /// Between a line's text and the line under it.
+            func under(_ offset: Int) -> CGFloat {
+                let f = e.fragment(at: offset)
+                return (f.layoutFragmentFrame.height - f.textLineFragments[0].typographicBounds.maxY).rounded()
+            }
+            #expect(await soon { e.color(e.end("## Cost $")) == .clear && (block == table || e.isClosed(e.find("```") < e.storage.length ? e.end("mermaid") : e.end("x^2"))) })
+            #expect(under(heading) == 8 && under(0) == 0 && under(e.find("## Plain")) == 0)
+            e.select(e.end(block))
+            #expect(under(heading) == 8)
+            // Typing in it, from a heading to none and back.
+            e.type("!", at: heading + 3)
+            #expect(under(heading) == 8)
+            e.edit(NSRange(location: heading, length: 3), "")
+            #expect(under(heading) == 0)
+            e.type("## ", at: heading)
+            #expect(under(heading) == 8)
+            // Without the block, and with it again; and with a line between them.
+            let first = NSMaxRange((e.text as NSString).lineRange(for: NSRange(location: heading, length: 0)))
+            e.type("\n", at: first)
+            #expect(under(heading) == 0)
+            e.edit(NSRange(location: first, length: 1), "")
+            #expect(under(heading) == 8)
+            e.edit(NSRange(location: first, length: block.utf16.count), "b")
+            #expect(under(heading) == 0)
+            e.edit(NSRange(location: first, length: 1), block)
+            #expect(under(heading) == 8)
+            // What is right isn't styled again.
+            #expect(e.blocks.select(e.selection, in: e.text) == [])
+        }
+    }
+
     @Test func closedCodeLinesTakeNoRoom() async {
         let code = (0..<100).map { "  a\($0)[Khởi động 你好 👨‍👩‍👧 \(String(repeating: "long ", count: 60))] --> a\($0 + 1)" }
         for eol in ["\n", "\r\n"] {
