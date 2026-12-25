@@ -386,6 +386,53 @@ fn locking_removes_a_notes_links() {
 }
 
 #[test]
+fn locking_scrubs_a_search_row_with_or_without_its_number() {
+    for older in [false, true] {
+        let (dir, mut v) = vault();
+        v.set_up_lock(PW, None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+        v.flush().unwrap();
+        let path = Store::open(dir.path()).unwrap().index_path();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        if older {
+            // As an older build leaves the row.
+            db.execute("UPDATE notes SET fts = NULL", []).unwrap();
+        }
+        drop(db);
+        v.lock_note(&id).unwrap();
+        for ext in ["", "-wal"] {
+            if let Ok(bytes) = std::fs::read(format!("{}{ext}", path.display())) {
+                assert!(!has(&bytes, b"zanzibar"), "older {older}: index{ext}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_index_version_scrubs_what_the_old_one_held() {
+    let (dir, v, id) = locked_note();
+    drop(v);
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // A version 3 index where a lock cut short left the note's text.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO notes_fts(id, title, body, image_text, transcript)
+             VALUES ('{id}', '', 'the zanzibar body', '', '');
+             PRAGMA user_version = 3;"
+        ))
+        .unwrap();
+    assert!(has(&std::fs::read(&path).unwrap(), b"zanzibar"));
+    let _v = Vault::open(dir.path()).unwrap();
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", path.display())) {
+            assert!(!has(&bytes, b"zanzibar"), "index{ext}");
+        }
+    }
+}
+
+#[test]
 fn a_locked_note_shows_its_backlinks_without_the_key() {
     let (dir, mut v, id) = locked_note();
     let src = v.create_note(None).unwrap().id;

@@ -135,6 +135,9 @@ mod tests {
             assert!(found(none).is_empty(), "{none:?}");
         }
         assert_eq!(found("```\nx\n```\n[[A]] `x`"), ["[[A]]"]);
+        // A fence closes only with as many marks, and starts within 3 spaces.
+        assert!(found("````\n```\n[[A]]\n````").is_empty());
+        assert_eq!(found("    ```\n[[A]]"), ["[[A]]"]);
     }
 
     #[test]
@@ -163,5 +166,11 @@ mod tests {
         let (before, _, after) = excerpt(&body, 0..5);
         assert_eq!(before, "");
         assert_eq!(after.chars().count(), EXCERPT - 5 + 1);
+
+        // What one side doesn't need goes to the other.
+        let body = format!("{side}[[A]]");
+        let (before, _, after) = excerpt(&body, wiki_links(&body)[0].clone());
+        assert_eq!(before.chars().count(), EXCERPT - 5 + 1);
+        assert_eq!(after, "");
     }
 }

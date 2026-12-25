@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use jiff::ToSpan;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+    types::Value,
+};
 
 use crate::links;
 use crate::query::Query;
@@ -24,12 +27,15 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notes(
   id TEXT PRIMARY KEY, meta_json TEXT NOT NULL, notebook_id TEXT, status TEXT,
   pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL, snippet TEXT NOT NULL,
-  due TEXT, reminder_json TEXT);
+  due TEXT, reminder_json TEXT,
+  fts INTEGER); -- the note's notes_fts rowid; NULL in a row an older build wrote
 CREATE TABLE IF NOT EXISTS note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS note_tags_id ON note_tags(id);
 CREATE TABLE IF NOT EXISTS links(src TEXT NOT NULL, target TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS links_src ON links(src);
 CREATE INDEX IF NOT EXISTS links_target ON links(target);
+-- In the file, so an older build that writes to it runs it too.
+CREATE TRIGGER IF NOT EXISTS links_gone AFTER DELETE ON notes BEGIN DELETE FROM links WHERE src = old.id; END;
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY);
@@ -50,12 +56,32 @@ fn snippet(body: &str) -> String {
         .collect()
 }
 
-/// `CROSS JOIN` keeps the search table outside, read once: the other way round it is scanned
-/// for every note found.
+/// The search row is read by its number. By id it is a read of the whole table, left for a row
+/// without one; older builds write no links, so a note found here has a number.
 const LINKING_TO: &str = "
-SELECT n.meta_json, f.body FROM notes_fts f CROSS JOIN notes n ON n.id = f.id
-WHERE f.id IN (SELECT src FROM links WHERE target = ?1) AND f.id <> ?2 AND n.trashed = 0
+SELECT n.meta_json, CASE WHEN n.fts IS NULL
+  THEN (SELECT body FROM notes_fts WHERE id = n.id)
+  ELSE (SELECT body FROM notes_fts WHERE rowid = n.fts) END
+FROM notes n
+WHERE n.id IN (SELECT src FROM links WHERE target = ?1) AND n.id <> ?2 AND n.trashed = 0
 ORDER BY n.updated_at DESC, n.id DESC";
+
+/// Deletes the note's rows; the `links_gone` trigger takes its links.
+fn delete_rows(conn: &Connection, id: &str) -> Result<()> {
+    let row: Option<Option<i64>> = conn
+        .query_row("SELECT fts FROM notes WHERE id = ?", [id], |r| r.get(0))
+        .optional()?;
+    // Without a note row there is no search row either: both are written and deleted together.
+    match row {
+        None => return Ok(()),
+        Some(Some(fts)) => conn.execute("DELETE FROM notes_fts WHERE rowid = ?", [fts])?,
+        // By id reads the whole search table.
+        Some(None) => conn.execute("DELETE FROM notes_fts WHERE id = ?", [id])?,
+    };
+    conn.execute("DELETE FROM notes WHERE id = ?", [id])?;
+    conn.execute("DELETE FROM note_tags WHERE id = ?", [id])?;
+    Ok(())
+}
 
 /// Builds `WHERE` conditions + params shared by search and list.
 struct Where {
@@ -145,6 +171,8 @@ impl Index {
                 "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts; DROP TABLE IF EXISTS links;",
             )?;
             conn.execute_batch(SCHEMA)?;
+            // The dropped tables may hold text of a note whose lock was cut short.
+            conn.execute("INSERT OR IGNORE INTO scrub_due(x) VALUES (1)", [])?;
             conn.pragma_update(None, "user_version", VERSION)?;
         } else {
             conn.execute_batch(SCHEMA)?;
@@ -161,7 +189,7 @@ impl Index {
 
     pub fn clear(&self) -> Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM links; DELETE FROM dirty;",
+            "DELETE FROM notes; DELETE FROM note_tags; DELETE FROM notes_fts; DELETE FROM dirty;",
         )?;
         Ok(())
     }
@@ -175,11 +203,14 @@ impl Index {
         reminder: Option<&ReminderState>,
         snippet_override: Option<&str>,
     ) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        for table in ["notes", "note_tags", "notes_fts"] {
-            tx.execute(&format!("DELETE FROM {table} WHERE id = ?"), [&meta.id])?;
-        }
-        tx.execute("DELETE FROM links WHERE src = ?", [&meta.id])?;
+        let tx = self.write()?;
+        delete_rows(&tx, &meta.id)?;
+        // First, so its number can go in the note's row.
+        tx.execute(
+            "INSERT INTO notes_fts(id, title, body, image_text, transcript) VALUES (?, ?, ?, ?, ?)",
+            params![meta.id, meta.title, body, image_text, transcript],
+        )?;
+        let fts = tx.last_insert_rowid();
         // A trashed note links to nothing.
         if !meta.trashed {
             let targets: HashSet<String> = links::wiki_links(body)
@@ -195,8 +226,8 @@ impl Index {
             }
         }
         tx.execute(
-            "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json, fts)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 meta.id,
                 serde_json::to_string(meta).expect("meta json"),
@@ -213,7 +244,8 @@ impl Index {
                 // Sync can merge a reminder into a trashed note: it doesn't count.
                 reminder
                     .filter(|_| !meta.trashed)
-                    .map(|r| serde_json::to_string(r).expect("reminder json"))
+                    .map(|r| serde_json::to_string(r).expect("reminder json")),
+                fts
             ],
         )?;
         for t in &meta.tags {
@@ -222,10 +254,6 @@ impl Index {
                 params![meta.id, t],
             )?;
         }
-        tx.execute(
-            "INSERT INTO notes_fts(id, title, body, image_text, transcript) VALUES (?, ?, ?, ?, ?)",
-            params![meta.id, meta.title, body, image_text, transcript],
-        )?;
         tx.commit()?;
         Ok(())
     }
@@ -342,14 +370,20 @@ impl Index {
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM notes WHERE id = ?", [id])?;
-        self.conn
-            .execute("DELETE FROM note_tags WHERE id = ?", [id])?;
-        self.conn
-            .execute("DELETE FROM notes_fts WHERE id = ?", [id])?;
-        self.conn.execute("DELETE FROM links WHERE src = ?", [id])?;
-        self.conn.execute("DELETE FROM dirty WHERE id = ?", [id])?;
+        let tx = self.write()?;
+        delete_rows(&tx, id)?;
+        tx.execute("DELETE FROM dirty WHERE id = ?", [id])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// A transaction that takes the write lock at once: one that reads first is refused, not
+    /// made to wait, when another process writes in between.
+    fn write(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(
+            &self.conn,
+            TransactionBehavior::Immediate,
+        )?)
     }
 
     /// The live notes linking to the title key `target`, but not `not` itself, each with its
@@ -357,12 +391,12 @@ impl Index {
     pub(crate) fn linking_to(&self, target: &str, not: &str) -> Result<Vec<(NoteMeta, String)>> {
         let mut st = self.conn.prepare(LINKING_TO)?;
         let rows = st.query_map([target, not], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         })?;
         let mut out = vec![];
         for row in rows {
             let (json, body) = row?;
-            if let Ok(meta) = serde_json::from_str(&json) {
+            if let (Ok(meta), Some(body)) = (serde_json::from_str(&json), body) {
                 out.push((meta, body));
             }
         }
@@ -574,8 +608,153 @@ impl Index {
 mod tests {
     use super::*;
 
+    fn index() -> (tempfile::TempDir, Index) {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(&dir.path().join("index.sqlite")).unwrap();
+        (dir, index)
+    }
+
+    fn put(index: &Index, id: &str, body: &str) {
+        let meta: NoteMeta = serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "notebookId": null, "tags": [], "status": null,
+            "pinned": false, "trashed": false, "createdAt": 0, "updatedAt": 0,
+        }))
+        .unwrap();
+        index.upsert(&meta, body, "", "", None, None).unwrap();
+    }
+
+    /// A row as a build from before `notes.fts` writes it: its statements, in its order.
+    fn older_put(index: &Index, id: &str, body: &str) {
+        for table in ["notes", "note_tags", "notes_fts"] {
+            index
+                .conn
+                .execute(&format!("DELETE FROM {table} WHERE id = ?"), [id])
+                .unwrap();
+        }
+        let json = format!(
+            r#"{{"id":"{id}","title":"{id}","notebookId":null,"tags":[],"status":null,"pinned":false,"trashed":false,"createdAt":0,"updatedAt":0}}"#
+        );
+        index
+            .conn
+            .execute(
+                "INSERT INTO notes(id, meta_json, notebook_id, status, pinned, trashed, updated_at, snippet, due, reminder_json)
+                 VALUES (?, ?, NULL, NULL, 0, 0, 0, '', NULL, NULL)",
+                [id, &json],
+            )
+            .unwrap();
+        index
+            .conn
+            .execute(
+                "INSERT INTO notes_fts(id, title, body, image_text, transcript) VALUES (?, ?, ?, '', '')",
+                [id, id, body],
+            )
+            .unwrap();
+    }
+
+    /// Every search row as (note, text), and that each note's row names its own.
+    fn search_rows(index: &Index) -> Vec<(String, String)> {
+        let wrong: i64 = index
+            .conn
+            .query_row(
+                "SELECT count(*) FROM notes n WHERE n.fts IS NOT NULL
+                 AND n.id IS NOT (SELECT id FROM notes_fts WHERE rowid = n.fts)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wrong, 0, "a note names another's search row");
+        let mut st = index
+            .conn
+            .prepare("SELECT id, body FROM notes_fts ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap()
+    }
+
+    fn rows(want: &[(&str, &str)]) -> Vec<(String, String)> {
+        want.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    fn count(index: &Index, sql: &str) -> i64 {
+        index.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
     #[test]
-    fn backlinks_use_the_links_index_and_read_the_search_table_once() {
+    fn every_note_keeps_exactly_one_search_row() {
+        let (_d, index) = index();
+        for id in ["a", "b", "c"] {
+            put(&index, id, id);
+        }
+        put(&index, "a", "a2");
+        index.remove("c").unwrap(); // the last row, whose number is free again
+        put(&index, "d", "d");
+        put(&index, "b", ""); // locked: its row is replaced with no text
+        index.remove("a").unwrap();
+        put(&index, "e", "e");
+        put(&index, "d", "d2");
+        index.remove("nobody").unwrap();
+        assert_eq!(
+            search_rows(&index),
+            rows(&[("b", ""), ("d", "d2"), ("e", "e")])
+        );
+        assert_eq!(
+            count(&index, "SELECT count(*) FROM notes WHERE fts IS NULL"),
+            0
+        );
+    }
+
+    #[test]
+    fn rows_from_an_older_build_are_found_replaced_and_removed() {
+        let (_d, index) = index();
+        put(&index, "a", "a");
+        put(&index, "b", "b");
+        older_put(&index, "a", "old a [[hub]]"); // replaces a row that had a number
+        older_put(&index, "c", "old c");
+        // Older builds write no links; a note that has one must still be found.
+        index
+            .conn
+            .execute("INSERT INTO links(src, target) VALUES ('a', 'hub')", [])
+            .unwrap();
+        let found = index.linking_to("hub", "").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].0.id.as_str(), found[0].1.as_str()),
+            ("a", "old a [[hub]]")
+        );
+        put(&index, "d", "d");
+        put(&index, "a", "new a");
+        index.remove("c").unwrap();
+        assert_eq!(
+            search_rows(&index),
+            rows(&[("a", "new a"), ("b", "b"), ("d", "d")])
+        );
+        assert_eq!(
+            count(&index, "SELECT count(*) FROM notes WHERE fts IS NULL"),
+            0
+        );
+    }
+
+    #[test]
+    fn a_note_row_takes_its_links_with_it() {
+        let (_d, index) = index();
+        let links = "SELECT count(*) FROM links";
+        put(&index, "a", "[[x]] [[y]]");
+        index.remove("a").unwrap();
+        assert_eq!(count(&index, links), 0, "remove");
+        put(&index, "a", "[[x]]");
+        index.clear().unwrap();
+        assert_eq!(count(&index, links), 0, "clear");
+        put(&index, "a", "[[x]]");
+        older_put(&index, "a", ""); // as an older build locks it
+        assert_eq!(count(&index, links), 0, "an older build");
+    }
+
+    #[test]
+    fn backlinks_look_each_search_row_up_by_number() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(&dir.path().join("index.sqlite")).unwrap();
         let mut st = index
@@ -587,10 +766,15 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<_, _>>()
             .unwrap();
-        // The first table listed is the outer loop.
-        assert!(plan[0].starts_with("SCAN f VIRTUAL TABLE"), "{plan:?}");
-        assert_eq!(plan.iter().filter(|p| p.contains("SCAN f")).count(), 1);
         assert!(plan.iter().any(|p| p.contains("links_target")), "{plan:?}");
         assert!(plan.iter().any(|p| p.starts_with("SEARCH n ")), "{plan:?}");
+        // FTS5 shows a lookup by row number as `0:=`; a read of the whole table lacks the `=`.
+        // The one read through is for a row with no number.
+        let fts: Vec<&String> = plan
+            .iter()
+            .filter(|p| p.contains("VIRTUAL TABLE"))
+            .collect();
+        assert!(fts.iter().any(|p| p.ends_with("0:=")), "{plan:?}");
+        assert_eq!(fts.len(), 2, "{plan:?}");
     }
 }
