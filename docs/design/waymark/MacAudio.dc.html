@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Audio recording with transcript</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<section aria-label="Notes" style="width:250px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="display:flex;gap:8px;padding:16px 16px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<b style="padding:0 16px 8px;font-size:14px">English practice</b>
+<sc-for list="{{notes}}" as="n" hint-placeholder-count="4">
+<a href="#" style="margin:0 8px;display:flex;flex-direction:column;gap:2px;padding:9px 10px;border-radius:7px;background:{{n.bg}};color:{{t.ink}};text-decoration:none">
+<span style="display:flex;align-items:center;gap:6px"><b style="flex:1;font-weight:600">{{n.title}}</b><sc-if value="{{n.audio}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.muted}}" stroke-width="2.2" role="img" aria-label="Has recordings"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></sc-if></span>
+<span style="font-size:12px;color:{{t.muted}}">{{n.when}} · {{n.snip}}</span>
+</a>
+</sc-for>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">English practice › ETS 2026 test 1</span>
+<button aria-label="Record audio (⌥⌘R)" title="Record audio (⌥⌘R)" style="height:28px;padding:0 10px;border-radius:6px;display:flex;align-items:center;gap:6px;border:1px solid {{t.btnLine}};font-size:12px"><span style="width:9px;height:9px;border-radius:50%;background:#ff3b30"></span>Record</button>
+</div>
+<article style="flex:1;min-height:0;overflow:hidden;padding:24px 40px;font-size:14.5px;line-height:1.6">
+<h1 style="margin:0 0 12px;font-size:24px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>ETS 2026 test 1</h1>
+<p style="margin:0 0 14px">Part 4 talks. Listen once, take notes, then check against the transcript.</p>
+
+<div style="width:380px;margin:0 0 16px;padding:12px 14px;border-radius:12px;background:{{t.card}};border:1px solid {{t.line}};display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center;gap:10px"><span style="flex:1;display:flex;flex-direction:column"><b style="font-size:13px">Questions 95–97</b><span style="font-size:11.5px;color:{{t.muted}}">21 Dec 2026, 15:02 · 1:04</span></span><button style="height:28px;padding:0 12px;border-radius:14px;background:{{t.ink}};color:{{t.win}};font-size:12px;font-weight:600">▶ Play</button></div>
+<span style="font-size:12px;line-height:1.45;color:{{t.muted}}">Transcript · In local news, the downtown Western Office Tower is completed, the most extraordinary…</span>
+</div>
+
+<p style="margin:0 0 14px">Office tower: garden in the lobby. CEO interview online.</p>
+
+<div style="width:380px;margin:0 0 16px;padding:12px 14px;border-radius:12px;background:{{t.card}};border:2px solid {{t.blue}};display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center;gap:10px"><span style="flex:1;display:flex;flex-direction:column"><b style="font-size:13px">Questions 98–100</b><span style="font-size:11.5px;color:{{t.muted}}">21 Dec 2026, 15:49 · {{pos}} / 1:35</span></span><button aria-label="{{playLabel}}" style="width:30px;height:30px;border-radius:50%;background:{{t.ink}};color:{{t.win}};font-size:12px">{{playIcon}}</button></div>
+<div aria-hidden="true" style="height:4px;border-radius:2px;background:{{t.line}}"><div style="width:{{pct}};height:4px;border-radius:2px;background:{{t.blue}}"></div></div>
+<span style="font-size:12px;line-height:1.45;color:{{t.muted}}">Transcript · Good morning, and thank you for attending this meeting for prospective investors…</span>
+</div>
+
+<p style="margin:0">390 g/ton site has the larger deposit → new mine there.</p>
+</article>
+</main>
+
+<aside aria-label="Recording" style="width:320px;flex-shrink:0;border-left:1px solid {{t.line}};background:{{t.panel}};display:flex;flex-direction:column">
+<div style="padding:16px 18px 10px;display:flex;flex-direction:column;gap:2px"><b style="font-size:14px">{{panelTitle}}</b><span style="font-size:11.5px;color:{{t.muted}}">{{panelSub}}</span></div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:6px 18px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5">
+<sc-for list="{{lines}}" as="l" hint-placeholder-count="7">
+<p style="margin:0;color:{{l.fg}}">{{l.before}}<b style="font-weight:700;color:{{t.ink}};background:{{l.hlBg}};border-radius:3px">{{l.hl}}</b>{{l.after}}</p>
+</sc-for>
+</div>
+<div style="padding:14px 18px 18px;display:flex;flex-direction:column;align-items:center;gap:12px;border-top:1px solid {{t.line}}">
+<span style="font-size:26px;font-weight:600;font-variant-numeric:tabular-nums">{{clock}}</span>
+<sc-if value="{{recording}}" hint-placeholder-val="{{false}}">
+<div aria-hidden="true" style="display:flex;align-items:center;gap:3px;height:28px"><sc-for list="{{bars}}" as="b" hint-placeholder-count="24"><span style="width:3px;height:{{b}}px;border-radius:2px;background:#ff3b30"></span></sc-for></div>
+<button aria-label="Stop recording" style="width:44px;height:44px;border-radius:50%;border:3px solid {{t.ink}};display:flex;align-items:center;justify-content:center"><span style="width:16px;height:16px;border-radius:3px;background:#ff3b30"></span></button>
+</sc-if>
+<sc-if value="{{playing}}" hint-placeholder-val="{{true}}">
+<div style="display:flex;align-items:center;gap:26px"><button aria-label="Back 15 seconds" style="font-size:13px">↺15</button><button aria-label="Pause" style="font-size:22px">❚❚</button><button aria-label="Forward 15 seconds" style="font-size:13px">15↻</button></div>
+<div style="display:flex;gap:16px;font-size:12px"><button style="color:{{t.link}}">1×</button><button style="color:{{t.link}}">Copy Transcript</button><button style="color:{{t.link}}">Insert into Note</button></div>
+</sc-if>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Playing","Recording"],"default":"Playing"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', panel:'#232325', card:'#2c2c2f', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', dim:'#6a6a70',
+      blue:'#3d8bff', link:'#8fb4ff', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', hl:'#3d8bff33',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', panel:'#fafaf9', card:'#f5f5f4', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', dim:'#b0b0b5',
+      blue:'#0a63d6', link:'#2f63d9', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba', hl:'#0a63d622',
+    };
+    const rec = (this.props.state ?? 'Playing') === 'Recording';
+    const n = (title, when, snip, audio, sel) => ({ title, when, snip, audio, bg: sel ? t.sel : 'transparent' });
+    const notes = [n('ETS 2026 test 1', '16:02', '2 recordings', true, true), n('Phrasal verbs', 'Mon', 'carry out, look into', false), n('ETS 2026 test 0', '15 Dec', '3 recordings', true), n('Pronunciation', '12 Dec', 'th in "throughout"', true)];
+    const L = (txt, state, hl) => {
+      if (hl) { const i = txt.indexOf(hl); return { before: txt.slice(0, i), hl, after: txt.slice(i + hl.length), fg: t.ink, hlBg: t.hl }; }
+      return { before: txt, hl: '', after: '', fg: state === 'past' ? t.muted : t.dim, hlBg: 'transparent' };
+    };
+    const playLines = [
+      L('Questions 98 through 100 refer to the following excerpt from a meeting and table.', 'past'),
+      L('Good morning, and thank you for attending this meeting for prospective investors.', 'past'),
+      L('ZZ Mining has been planning to expand our operations by opening an additional silver mine.', 'past'),
+      L('Let me show you the laboratory analysis of our exploratory drilling.', 'now', 'drilling'),
+      L('On the screen, you can see information about the ore extracted from different sites.', 'next'),
+      L('The highest grade site had 410 grams of silver per ton of ore.', 'next'),
+      L('However, the site with 390 grams per ton has a larger deposit.', 'next'),
+    ];
+    const recLines = [
+      L('Number 101. Questions 101 through 103 refer to the following telephone message.', 'past'),
+      L('Hi Maria, this is Tom from the facilities office, calling about the', 'now', 'the'),
+    ];
+    const bars = [6,10,16,22,14,8,18,26,20,12,7,15,24,18,10,6,12,20,26,16,9,14,22,11];
+    return {
+      t, notes, bars, recording: rec, playing: !rec,
+      lines: rec ? recLines : playLines,
+      panelTitle: rec ? 'Recording…' : 'Questions 98–100',
+      panelSub: rec ? 'Transcribing on this Mac · English' : 'Today, 15:49 · 1:35 · English',
+      clock: rec ? '00:07,40' : '00:22,76',
+      pos: '0:22', pct: '24%', playIcon: '❚❚', playLabel: 'Pause',
+    };
+  }
+}
+</script>
+</body>
+</html>

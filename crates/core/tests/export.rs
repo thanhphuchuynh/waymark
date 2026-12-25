@@ -326,3 +326,18 @@ fn export_skips_locked() {
     assert_eq!(v.export_markdown(out.path()).unwrap().written, 1);
     assert_eq!(files(out.path()), [".waymark-export.json", "work.md"]);
 }
+
+#[test]
+fn templates_are_not_exported() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut v = Vault::open(data.path()).unwrap();
+    for title in ["form", "work"] {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        if title == "form" {
+            v.set_template(&id, true).unwrap();
+        }
+    }
+    assert_eq!(v.export_markdown(out.path()).unwrap().written, 1);
+    assert_eq!(files(out.path()), [".waymark-export.json", "work.md"]);
+}

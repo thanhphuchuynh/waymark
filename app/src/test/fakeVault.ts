@@ -10,7 +10,10 @@ export function installFakeVault() {
   const books: Book[] = []
   const tags: Record<string, string> = {}
   const away: string[] = []
+  /** An older text of a note, to give it a second version. */
+  const older = new Map<string, string>()
   const locks = { refuse: false }
+  const daily = { template: null as string | null }
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
@@ -19,17 +22,44 @@ export function installFakeVault() {
     books.filter((b) => b.parent === parent).map((b) => ({ id: b.id, name: b.name, children: tree(b.id) }))
   const summary = (id: string) => ({ meta: notes.get(id)!.meta, snippet: notes.get(id)!.body.slice(0, 160) })
   const get = (id: string) => { const n = notes.get(id); if (!n) throw new Error(`not found: note ${id}`); return n }
+  const live = (id: string | null) => { const n = id ? notes.get(id) : undefined; return n?.meta.template && !n.meta.trashed ? n : undefined }
+  const add = (title: string, notebookId: string | null, body = '', over: Partial<NoteMeta> = {}) => {
+    const id = `n${seq++}`
+    notes.set(id, { body, meta: { id, title, notebookId, tags: [], status: null, pinned: false, trashed: false, createdAt: now(), updatedAt: now(), template: false, due: null, reminder: null, ...over } })
+    return id
+  }
+  const fromTemplate = (templateId: string | null, title: string | null, notebookId: string | null, date: string, time: string) => {
+    const t = live(templateId)
+    if (!t) throw "That note isn't a template"
+    const fill = (s: string, name: string) => s.replace(/\{\{(title|date|time)\}\}/g, (_, k) => ({ title: name, date, time })[k as 'title' | 'date' | 'time'])
+    const name = title ?? fill(t.meta.title, '').replace('{{cursor}}', '').trim()
+    const text = fill(t.body, name)
+    const at = text.indexOf('{{cursor}}')
+    const id = add(name, notebookId, text.split('{{cursor}}').join(''), { tags: t.meta.tags, status: t.meta.status })
+    return { id, cursor: at < 0 ? null : at, created: true }
+  }
   const touch = (id: string) => { get(id).meta = { ...get(id).meta, updatedAt: now() } ; return get(id).meta }
 
   mockIPC((cmd, a: any) => {
     seq++
     sync.calls.push({ cmd, args: a })
     switch (cmd) {
-      case 'create_note': {
-        const id = `n${seq}`
-        notes.set(id, { body: '', meta: { id, title: '', notebookId: a.notebookId, tags: [], status: null, pinned: false, trashed: false, createdAt: now(), updatedAt: now() } })
-        return notes.get(id)!.meta
+      case 'create_note': return notes.get(add('', a.notebookId))!.meta
+      case 'set_template': {
+        const n = get(a.id)
+        if (a.on && n.meta.locked) throw "A locked note can't be a template"
+        // As the core: a template shows no due date or reminder, and the time of the last edit stays.
+        n.meta = { ...n.meta, template: a.on, ...(a.on && { due: null, reminder: null }) }
+        return n.meta
       }
+      case 'new_from_template': return fromTemplate(a.templateId, a.title, a.notebookId, a.date, a.time)
+      case 'daily_note': {
+        const found = [...notes.values()].find((n) => !n.meta.trashed && !n.meta.template && n.meta.title === a.date)
+        if (found) return { id: found.meta.id, cursor: null, created: false }
+        return live(daily.template) ? fromTemplate(daily.template, a.date, a.notebookId, a.date, a.time) : { id: add(a.date, a.notebookId), cursor: null, created: true }
+      }
+      case 'daily_template': return daily.template
+      case 'set_daily_template': daily.template = a.id; return null
       case 'note':
         if (away.includes(a.id)) throw 'the note is locked'
         return { meta: get(a.id).meta, body: get(a.id).body, version: String(seq) }
@@ -65,8 +95,17 @@ export function installFakeVault() {
       }
       case 'search': {
         const words = String(a.query).toLowerCase().replace(/["*()^]/g, ' ').split(/\s+/).filter((w) => w && !w.includes(':') && w !== '-')
-        return [...notes.values()].filter((n) => !n.meta.trashed && words.length && words.every((w) => (n.meta.title + ' ' + n.body).toLowerCase().includes(w))).map((n) => summary(n.meta.id))
+        const templates = /\btemplate:yes\b/.test(a.query)
+        return [...notes.values()].filter((n) => !n.meta.trashed && !!n.meta.template === templates && (words.length || templates) && words.every((w) => (n.meta.title + ' ' + n.body).toLowerCase().includes(w))).map((n) => summary(n.meta.id))
       }
+      // No links: tests that need them mock the calls themselves.
+      case 'backlinks':
+      case 'unlinked_mentions': return []
+      case 'link_mention': return false
+      case 'history': return a.before ? [] : ['v1', ...(older.has(a.id) ? ['v0'] : [])].map((version) => ({ version, at: get(a.id).meta.updatedAt, device: null, agent: null, import: null, added: 0, removed: 0 }))
+      case 'version_text': return a.version === 'v0' ? older.get(a.id) : get(a.id).body
+      case 'version_changes': return get(a.id).body.split('\n').map((text) => ({ kind: 'same', text }))
+      case 'restore_version': get(a.id).body = older.get(a.id)!; return touch(a.id)
       case 'notebooks': return tree(null)
       case 'create_notebook': { const id = `b${seq}`; books.push({ id, name: a.name, parent: a.parent }); return id }
       case 'rename_notebook': books.find((b) => b.id === a.id)!.name = a.name; return null
@@ -112,5 +151,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks }
+  return { notes, books, sync, away, locks, older, daily }
 }

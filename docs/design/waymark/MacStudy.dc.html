@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Study mode</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="5">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{s.countFg}};font-weight:{{s.countW}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Decks</span>
+<sc-for list="{{decks}}" as="d" hint-placeholder-count="3">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;color:{{t.ink}};text-decoration:none;background:{{d.bg}}"><span style="flex:1">{{d.name}}</span><span style="font-size:11.5px;color:{{t.muted}}">{{d.due}}</span></a>
+</sc-for>
+</nav>
+
+<sc-if value="{{editMode}}" hint-placeholder-val="{{true}}">
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">English practice › Phrasal verbs</span>
+<span style="font-size:12px;color:{{t.muted}}">6 cards · 4 due</span>
+<button style="height:28px;padding:0 12px;border-radius:6px;background:{{t.blue}};color:#fff;font-size:12px;font-weight:600">Study 4 Cards</button>
+</div>
+<article style="flex:1;min-height:0;overflow:hidden;padding:24px 40px;font-size:14.5px;line-height:1.7">
+<h1 style="margin:0 0 10px;font-size:24px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>Phrasal verbs</h1>
+<p style="margin:0 0 14px;color:{{t.muted}}">From ETS 2026 tests. One card per line: front <span style="font-family:ui-monospace,Menlo,monospace">::</span> back.</p>
+<sc-for list="{{cards}}" as="c" hint-placeholder-count="6">
+<div style="display:flex;align-items:center;gap:10px;margin:0 0 4px;padding:2px 8px;border-radius:6px;background:{{c.bg}}">
+<span style="flex:1"><b style="font-weight:600">{{c.front}}</b><span style="color:{{t.mark}};font-family:ui-monospace,Menlo,monospace"> :: </span>{{c.back}}</span>
+<span style="font-size:11px;padding:1px 6px;border-radius:4px;background:{{c.chipBg}};color:{{c.chipFg}};font-weight:600">{{c.chip}}</span>
+</div>
+</sc-for>
+<p style="margin:16px 0 0;color:{{t.muted}}">Listening cards come from recordings: select a transcript line and choose Make Listening Card.</p>
+</article>
+</main>
+<aside aria-label="Recording" style="width:320px;flex-shrink:0;border-left:1px solid {{t.line}};background:{{t.panel}};display:flex;flex-direction:column">
+<div style="padding:16px 18px 10px;display:flex;flex-direction:column;gap:2px"><b style="font-size:14px">Questions 98–100</b><span style="font-size:11.5px;color:{{t.muted}}">ETS 2026 test 1 · 1:35</span></div>
+<div style="flex:1;padding:6px 18px;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5;position:relative">
+<p style="margin:0;color:{{t.muted}}">Good morning, and thank you for attending this meeting for prospective investors.</p>
+<p style="margin:0;color:{{t.ink}};background:{{t.selText}};border-radius:3px">Let me show you the laboratory analysis of our exploratory drilling.</p>
+<div role="menu" style="position:absolute;left:60px;top:118px;width:220px;padding:5px;border-radius:8px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 10px 30px rgba(0,0,0,.35)">
+<div role="menuitem" style="padding:4px 10px;border-radius:5px;background:{{t.blue}};color:#fff">Make Listening Card</div>
+<div role="menuitem" style="padding:4px 10px">Make Card from Selection</div>
+<div role="menuitem" style="padding:4px 10px">Copy</div>
+<div role="menuitem" style="padding:4px 10px">Play from Here</div>
+</div>
+<p style="margin:90px 0 0;color:{{t.muted}}">On the screen, you can see information about the ore extracted from different sites.</p>
+</div>
+</aside>
+</sc-if>
+
+<sc-if value="{{reviewMode}}" hint-placeholder-val="{{false}}">
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">Studying · English practice</span>
+<div aria-hidden="true" style="width:220px;height:4px;border-radius:2px;background:{{t.line}}"><div style="width:{{progress}};height:4px;border-radius:2px;background:{{t.blue}}"></div></div>
+<span style="font-size:12px;color:{{t.muted}}">{{countText}}</span>
+<button style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">End Session</button>
+</div>
+<div style="flex:1;display:flex;align-items:center;justify-content:center;padding:30px">
+<div style="width:640px;min-height:380px;border-radius:16px;background:{{t.card}};border:1px solid {{t.line}};box-shadow:0 10px 30px rgba(0,0,0,.2);display:flex;flex-direction:column;padding:34px 40px;gap:18px">
+<span style="font-size:11.5px;color:{{t.muted}};font-weight:600;letter-spacing:.03em">{{kind}}</span>
+<sc-if value="{{textCard}}" hint-placeholder-val="{{true}}">
+<div style="font-size:30px;font-weight:700;text-align:center;padding-top:20px">carry out</div>
+<div style="height:1px;background:{{t.line}}"></div>
+<div style="font-size:19px;text-align:center;line-height:1.5">to do or complete a task<br><span style="font-size:14px;color:{{t.muted}}">“The lab carried out the analysis last spring.”</span></div>
+</sc-if>
+<sc-if value="{{listenCard}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;align-items:center;gap:14px;justify-content:center;padding-top:6px"><button aria-label="Play again" style="width:46px;height:46px;border-radius:50%;background:{{t.ink}};color:{{t.win}};font-size:16px">▶</button><span style="display:flex;flex-direction:column"><b>Play the line</b><span style="font-size:12px;color:{{t.muted}}">0:04 · played 2 times · Space to replay</span></span><span style="font-size:12px;color:{{t.link}};margin-left:16px">0.75×</span></div>
+<div style="font-size:12px;color:{{t.muted}}">What you typed</div>
+<div style="padding:10px 12px;border-radius:8px;border:1px solid {{t.btnLine}};font-size:16px;line-height:1.5">Let me show you the <span style="background:{{t.goodBg}}">laboratory analysis</span> of our <s style="color:{{t.bad}}">exploratory</s> <span style="background:{{t.badBg}}">explorer</span> drilling.</div>
+<div style="font-size:12px;color:{{t.muted}}">What was said</div>
+<div style="font-size:16px;line-height:1.5">Let me show you the laboratory analysis of our <b style="background:{{t.goodBg}};border-radius:3px">exploratory</b> drilling.</div>
+<span style="font-size:12px;color:{{t.muted}}">11 of 12 words right · from Questions 98–100, ETS 2026 test 1</span>
+</sc-if>
+<div style="flex:1"></div>
+<div style="display:flex;gap:10px">
+<sc-for list="{{grades}}" as="g" hint-placeholder-count="4">
+<button style="flex:1;height:52px;border-radius:10px;background:{{g.bg}};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px"><b style="font-size:13px;color:{{g.fg}}">{{g.label}}</b><span style="font-size:11px;color:{{t.muted}}">{{g.when}} · {{g.key}}</span></button>
+</sc-for>
+</div>
+</div>
+</div>
+</main>
+</sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Cards in a note","Review","Listening card"],"default":"Cards in a note"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', panel:'#232325', card:'#262629', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', muted:'#9a9aa0',
+      blue:'#3d8bff', link:'#8fb4ff', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', selText:'#3d8bff40', amber:'#f2b84b', amberBg:'#f2b84b26', chip:'#3d8bff26', chipFg:'#8fb4ff', newBg:'#30d15826', newFg:'#5fd880',
+      goodBg:'#30d15833', badBg:'#ff453a33', bad:'#ff6b60', again:'#ff453a1f', hard:'#f2b84b1f', good:'#30d1581f', easy:'#3d8bff1f',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', panel:'#fafaf9', card:'#ffffff', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73',
+      blue:'#0a63d6', link:'#2f63d9', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba', selText:'#0a63d62e', amber:'#a86a00', amberBg:'#f2b84b33', chip:'#0a63d61a', chipFg:'#0a63d6', newBg:'#1f9d4a1a', newFg:'#1f7a3a',
+      goodBg:'#1f9d4a26', badBg:'#d7001522', bad:'#d70015', again:'#d7001512', hard:'#f2b84b26', good:'#1f9d4a1a', easy:'#0a63d614',
+    };
+    const st = this.props.state ?? 'Cards in a note';
+    const edit = st === 'Cards in a note', listen = st === 'Listening card';
+    const S = (icon, name, count, sel, ic, hot) => ({ icon, name, count, bg: sel ? t.sel : 'transparent', ic: ic || t.muted, countFg: hot ? t.blue : t.muted, countW: hot ? 700 : 400 });
+    const side = [S('▤', 'All Notes', '214'), S('⇣', 'Inbox', '6'), S('⏰', 'Reminders', '4'), S('❖', 'Study', '16 due', !edit, t.blue, true), S('⌫', 'Trash', '')];
+    const decks = [{ name: 'English practice', due: '16', bg: edit ? 'transparent' : t.sel }, { name: 'Rust', due: '3', bg: 'transparent' }, { name: 'Waymark', due: '', bg: 'transparent' }];
+    const C = (front, back, kind) => ({ front, back,
+      chip: kind === 'due' ? 'Due' : kind === 'new' ? 'New' : kind,
+      chipBg: kind === 'due' ? t.amberBg : kind === 'new' ? t.newBg : t.chip, chipFg: kind === 'due' ? t.amber : kind === 'new' ? t.newFg : t.chipFg,
+      bg: 'transparent' });
+    const cards = [C('carry out', 'to do or complete a task', 'due'), C('look into', 'to investigate', 'due'), C('set up', 'to establish, to arrange', 'in 4 days'), C('turn down', 'to refuse an offer', 'due'), C('fill in for', 'to replace someone for a while', 'new'), C('come up with', 'to think of an idea', 'in 12 days')];
+    const G = (label, when, key, bg, fg) => ({ label, when, key, bg, fg });
+    const grades = [G('Again', '1 min', '1', t.again, t.bad), G('Hard', '8 min', '2', t.hard, t.amber), G('Good', '3 days', '3', t.good, t.newFg), G('Easy', '9 days', '4', t.easy, t.blue)];
+    return {
+      t, side, decks, cards, grades,
+      editMode: edit, reviewMode: !edit, textCard: !listen, listenCard: listen,
+      kind: listen ? 'LISTENING CARD · TYPE WHAT YOU HEAR' : 'CARD · PHRASAL VERBS',
+      progress: listen ? '45%' : '20%', countText: listen ? '7 of 16' : '3 of 16',
+    };
+  }
+}
+</script>
+</body>
+</html>

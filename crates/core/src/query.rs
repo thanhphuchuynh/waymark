@@ -56,6 +56,8 @@ pub struct Query {
     pub status: Option<Status>,
     pub due: Option<DueFilter>,
     pub remind: Option<RemindFilter>,
+    /// `template:yes`: search the templates, which are otherwise left out.
+    pub template: bool,
 }
 
 /// Reads a quoted string starting after the opening quote; an unclosed quote runs to the end.
@@ -112,8 +114,10 @@ pub fn parse_query(input: &str) -> Query {
         let word = read_word(&chars, &mut i);
         let (key, val) = match word.split_once(':') {
             Some((k, v))
-                if ["book", "tag", "status", "title", "due", "remind"]
-                    .contains(&k.to_ascii_lowercase().as_str()) =>
+                if [
+                    "book", "tag", "status", "title", "due", "remind", "template",
+                ]
+                .contains(&k.to_ascii_lowercase().as_str()) =>
             {
                 (Some(k.to_ascii_lowercase()), v.trim().to_string())
             }
@@ -129,9 +133,26 @@ pub fn parse_query(input: &str) -> Query {
             Some("title") => q.title_terms.push(val),
             Some("due") => q.due = DueFilter::parse(&val.to_lowercase()).or(q.due),
             Some("remind") => q.remind = RemindFilter::parse(&val.to_lowercase()).or(q.remind),
+            Some("template") => q.template |= val.eq_ignore_ascii_case("yes"),
             _ if neg => q.excluded.push(val),
             _ => q.terms.push(val),
         }
     }
     q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_template_yes() {
+        let q = parse_query("template:yes bug");
+        assert!(q.template);
+        assert_eq!(q.terms, ["bug"]);
+        for s in ["template:no", "template:"] {
+            let q = parse_query(s);
+            assert!(!q.template && q.terms.is_empty(), "{s}");
+        }
+    }
 }

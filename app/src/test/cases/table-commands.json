@@ -1,0 +1,902 @@
+[
+ {
+  "name": "lines up columns, CJK and emoji counted as two wide",
+  "action": "lineUp",
+  "before": "‸| Op | p99 |\n|---|---:|\n| apply_update | 1.9 ms |\n| 日本 | 🙂 |",
+  "after": "‸| Op           |    p99 |\n| ------------ | -----: |\n| apply_update | 1.9 ms |\n| 日本         |     🙂 |"
+ },
+ {
+  "name": "moves the caret along with its cell",
+  "action": "lineUp",
+  "before": "| Op | p99 |\n|---|---:|\n| apply_update | 1.9‸ ms |\n| x | y |",
+  "after": "| Op           |    p99 |\n| ------------ | -----: |\n| apply_update | 1.9‸ ms |\n| x            |      y |"
+ },
+ {
+  "name": "writes the outer pipes",
+  "action": "lineUp",
+  "before": "a | bbbb\n--|--\nccccc | d‸",
+  "after": "| a     | bbbb |\n| ----- | ---- |\n| ccccc | d‸    |"
+ },
+ {
+  "name": "fills in missing cells",
+  "action": "lineUp",
+  "before": "| a | b | c |\n|---|---|---|\n| 1‸ |",
+  "after": "| a   | b   | c   |\n| --- | --- | --- |\n| 1‸   |     |     |"
+ },
+ {
+  "name": "keeps extra cells as typed",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | a much longer extra | x‸ |",
+  "after": "| a   | b   |\n| --- | --- |\n| 1   | 2   | a much longer extra | x‸ |"
+ },
+ {
+  "name": "keeps escaped pipes and code spans",
+  "action": "lineUp",
+  "before": "‸| a | b |\n|---|---|\n| x \\| y | `c \\| d` |\n| `e|f` |",
+  "after": "‸| a      | b        |\n| ------ | -------- |\n| x \\| y | `c \\| d` |\n| `e     | f`       |"
+ },
+ {
+  "name": "centres in a three wide column",
+  "action": "lineUp",
+  "before": "‸|a|\n|:-:|\n|b|",
+  "after": "‸|  a  |\n| :-: |\n|  b  |"
+ },
+ {
+  "name": "centres in a five wide column",
+  "action": "lineUp",
+  "before": "‸| abcde |\n| :-: |\n| b |\n| cd |",
+  "after": "‸| abcde |\n| :---: |\n|   b   |\n|  cd   |"
+ },
+ {
+  "name": "left aligned delimiter",
+  "action": "lineUp",
+  "before": "‸| abcd |\n|:--|\n| b |",
+  "after": "‸| abcd |\n| :--- |\n| b    |"
+ },
+ {
+  "name": "leaves a lined up table alone",
+  "action": "lineUp",
+  "before": "| a   | b   |\n| --- | --- |\n| 1‸   |     |",
+  "after": null
+ },
+ {
+  "name": "does not line up over 200 rows",
+  "action": "lineUp",
+  "before": "‸|a|b|\n|-|-|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|",
+  "after": null
+ },
+ {
+  "name": "lines up 200 rows",
+  "action": "lineUp",
+  "before": "‸|a|\n|-|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|\n|1|",
+  "after": "‸| a   |\n| --- |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |\n| 1   |"
+ },
+ {
+  "name": "outside a table there is nothing to line up",
+  "action": "lineUp",
+  "before": "plain ‸text",
+  "after": null
+ },
+ {
+  "name": "lines up only the table at the caret, keeping the rest",
+  "action": "lineUp",
+  "before": "# T\n\n|a|\n|-|\n|b‸|\n\nafter",
+  "after": "# T\n\n| a   |\n| --- |\n| b‸   |\n\nafter"
+ },
+ {
+  "name": "next cell, to the end of its text",
+  "action": "nextCell",
+  "before": "| a‸ | bee |\n|---|---|",
+  "after": "| a | bee‸ |\n|---|---|"
+ },
+ {
+  "name": "next cell over the delimiter row",
+  "action": "nextCell",
+  "before": "| a | b‸ |\n|---|---|\n| one | 2 |",
+  "after": "| a | b |\n|---|---|\n| one‸ | 2 |"
+ },
+ {
+  "name": "next cell from the delimiter row",
+  "action": "nextCell",
+  "before": "| a | b |\n|--‸-|---|\n| one | 2 |",
+  "after": "| a | b |\n|---|---|\n| one‸ | 2 |"
+ },
+ {
+  "name": "next cell from the last cell adds a row",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 |\n| ‸ |  |"
+ },
+ {
+  "name": "next cell from the header of a table with no rows adds one",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|‸",
+  "after": "| a | b |\n|---|---|\n| ‸ |  |"
+ },
+ {
+  "name": "next cell into an empty cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1‸ |  |",
+  "after": "| a | b |\n|---|---|\n| 1 | ‸ |"
+ },
+ {
+  "name": "next cell fills in a short row",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1‸ |",
+  "after": "| a | b |\n|---|---|\n| 1 | ‸ |"
+ },
+ {
+  "name": "next cell fills in a short row without outer pipes",
+  "action": "nextCell",
+  "before": "a | b\n--|--\n1‸",
+  "after": "a | b\n--|--\n1 | ‸ |"
+ },
+ {
+  "name": "next cell goes through extra cells",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ | 3 |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |"
+ },
+ {
+  "name": "next cell from the last extra cell goes to the next row",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |\n| 4 | 5 |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 | 3 |\n| 4‸ | 5 |"
+ },
+ {
+  "name": "next cell keeps an escaped pipe in one cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| x‸ | y \\| z |",
+  "after": "| a | b |\n|---|---|\n| x | y \\| z‸ |"
+ },
+ {
+  "name": "next cell outside a table",
+  "action": "nextCell",
+  "before": "a | b‸",
+  "after": null
+ },
+ {
+  "name": "previous cell",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| one | 2‸ |",
+  "after": "| a | b |\n|---|---|\n| one‸ | 2 |"
+ },
+ {
+  "name": "previous cell over the delimiter row",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 1‸ | 2 |",
+  "after": "| a | b‸ |\n|---|---|\n| 1 | 2 |"
+ },
+ {
+  "name": "previous cell goes to the last extra cell above",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | 3 |\n| ‸4 | 5 |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |\n| 4 | 5 |"
+ },
+ {
+  "name": "previous cell fills in a short row above",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 1 |\n| ‸4 | 5 |",
+  "after": "| a | b |\n|---|---|\n| 1 | ‸ |\n| 4 | 5 |"
+ },
+ {
+  "name": "previous cell in the first cell",
+  "action": "previousCell",
+  "before": "| a‸ | b |\n|---|---|",
+  "after": null
+ },
+ {
+  "name": "new row from a middle cell, same column",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |\n| 3 | 4 |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 |\n|  | ‸ |\n| 3 | 4 |"
+ },
+ {
+  "name": "new row in the header is the first body row",
+  "action": "newRow",
+  "before": "| a‸ | b |\n|---|---|\n| 1 | 2 |",
+  "after": "| a | b |\n|---|---|\n| ‸ |  |\n| 1 | 2 |"
+ },
+ {
+  "name": "new row in the delimiter row is the first body row",
+  "action": "newRow",
+  "before": "| a | b |\n|-‸--|---|",
+  "after": "| a | b |\n|---|---|\n| ‸ |  |"
+ },
+ {
+  "name": "new row in a short row",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n| 1‸ |",
+  "after": "| a | b |\n|---|---|\n| 1 |\n| ‸ |  |"
+ },
+ {
+  "name": "new row from an extra cell",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 | 3 |\n|  | ‸ |"
+ },
+ {
+  "name": "new row in an empty last row leaves the table",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 |\n| ‸ |  |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 |\n\n‸"
+ },
+ {
+  "name": "leaving the table keeps what follows",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n|‸  |\n\ntext",
+  "after": "| a | b |\n|---|---|\n\n‸\n\ntext"
+ },
+ {
+  "name": "leaving the table above a heading",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n|  | ‸ |\n# H",
+  "after": "| a | b |\n|---|---|\n\n‸\n# H"
+ },
+ {
+  "name": "new row in an empty row that is not the last",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n| ‸ |  |\n| 1 | 2 |",
+  "after": "| a | b |\n|---|---|\n|  |  |\n| ‸ |  |\n| 1 | 2 |"
+ },
+ {
+  "name": "new row at the very start of a table",
+  "action": "newRow",
+  "before": "x\n\n‸| a | b |\n|---|---|\n| 1 | 2 |",
+  "after": null
+ },
+ {
+  "name": "new row outside a table",
+  "action": "newRow",
+  "before": "plain‸",
+  "after": null
+ },
+ {
+  "name": "insert table in an empty note",
+  "action": "insertTable",
+  "before": "‸",
+  "after": "| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+ },
+ {
+  "name": "insert table below the line the caret is in",
+  "action": "insertTable",
+  "before": "some ‸text",
+  "after": "some text\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+ },
+ {
+  "name": "insert table before other text",
+  "action": "insertTable",
+  "before": "one‸\ntwo",
+  "after": "one\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\ntwo"
+ },
+ {
+  "name": "insert table on a blank line between text",
+  "action": "insertTable",
+  "before": "one\n‸\ntwo",
+  "after": "one\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\ntwo"
+ },
+ {
+  "name": "insert table on a blank line with room around it",
+  "action": "insertTable",
+  "before": "one\n\n‸\n\ntwo",
+  "after": "one\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\ntwo"
+ },
+ {
+  "name": "insert table after a list",
+  "action": "insertTable",
+  "before": "- item‸",
+  "after": "- item\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+ },
+ {
+  "name": "insert table inside a table",
+  "action": "insertTable",
+  "before": "| a | b |\n|---|---|\n| 1‸ | 2 |",
+  "after": null
+ },
+ {
+  "name": "insert table inside a code fence",
+  "action": "insertTable",
+  "before": "```\n‸\n```",
+  "after": null
+ },
+ {
+  "name": "row above",
+  "action": "rowAbove",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 |\n|3|4‸|",
+  "after": "| a | b |\n|---|---|\n| 1 | 2 |\n|  | ‸ |\n|3|4|"
+ },
+ {
+  "name": "row above in the header",
+  "action": "rowAbove",
+  "before": "| a‸ | b |\n|---|---|",
+  "after": null
+ },
+ {
+  "name": "row above in the delimiter row",
+  "action": "rowAbove",
+  "before": "| a | b |\n|-‸--|---|",
+  "after": null
+ },
+ {
+  "name": "row below",
+  "action": "rowBelow",
+  "before": "| a | b |\n|---|---|\n|1‸|2|\n|3|4|",
+  "after": "| a | b |\n|---|---|\n|1|2|\n| ‸ |  |\n|3|4|"
+ },
+ {
+  "name": "row below the header",
+  "action": "rowBelow",
+  "before": "a | b‸\n--|--\n1 | 2",
+  "after": "a | b\n--|--\n|  | ‸ |\n1 | 2"
+ },
+ {
+  "name": "row below an empty last row adds another",
+  "action": "rowBelow",
+  "before": "| a | b |\n|---|---|\n| ‸ |  |",
+  "after": "| a | b |\n|---|---|\n|  |  |\n| ‸ |  |"
+ },
+ {
+  "name": "row below outside a table",
+  "action": "rowBelow",
+  "before": "x‸",
+  "after": null
+ },
+ {
+  "name": "column left",
+  "action": "columnLeft",
+  "before": "| a | b‸ |\n|:--|--:|\n| 1 | 2 |",
+  "after": "| a | ‸ | b |\n| :-- | --- | --: |\n| 1 |  | 2 |"
+ },
+ {
+  "name": "column right",
+  "action": "columnRight",
+  "before": "| a‸ | b |\n|:--|--:|\n| 1 | 2 |",
+  "after": "| a | ‸ | b |\n| :-- | --- | --: |\n| 1 |  | 2 |"
+ },
+ {
+  "name": "column left of the first, without outer pipes",
+  "action": "columnLeft",
+  "before": "a | b\n--|--\n1‸ | `c \\| d`",
+  "after": "|  | a | b |\n| --- | -- | -- |\n| ‸ | 1 | `c \\| d` |"
+ },
+ {
+  "name": "column right with short and long rows",
+  "action": "columnRight",
+  "before": "| a | b |\n|---|---|\n| 1‸ |\n| 3 | 4 | 5 |",
+  "after": "| a |  | b |\n| --- | --- | --- |\n| 1 | ‸ |\n| 3 |  | 4 | 5 |"
+ },
+ {
+  "name": "column right of the last leaves a short row as it is",
+  "action": "columnRight",
+  "before": "| a | b‸ |\n|---|---|\n|1|\n|3|4|5|",
+  "after": "| a | b | ‸ |\n| --- | --- | --- |\n|1|\n| 3 | 4 |  | 5 |"
+ },
+ {
+  "name": "column from the delimiter row lands in the header",
+  "action": "columnRight",
+  "before": "| a | b |\n|---|-‸--|",
+  "after": "| a | b | ‸ |\n| --- | --- | --- |"
+ },
+ {
+  "name": "no column beside an extra cell",
+  "action": "columnRight",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |",
+  "after": null
+ },
+ {
+  "name": "column left outside a table",
+  "action": "columnLeft",
+  "before": "x‸",
+  "after": null
+ },
+ {
+  "name": "align left",
+  "action": "alignLeft",
+  "before": "| a‸ | b |\n|---|---|\n|1|2|",
+  "after": "| a‸ | b |\n|:--|---|\n|1|2|"
+ },
+ {
+  "name": "align centre",
+  "action": "alignCenter",
+  "before": "| a | b |\n| --- | ------ |\n| 1 | 2‸ |",
+  "after": "| a | b |\n| --- | :----: |\n| 1 | 2‸ |"
+ },
+ {
+  "name": "align right without outer pipes",
+  "action": "alignRight",
+  "before": "a | b\n:-|-\n1‸ | 2",
+  "after": "a | b\n--:|-\n1‸ | 2"
+ },
+ {
+  "name": "align keeps the caret behind a delimiter cell that grows",
+  "action": "alignLeft",
+  "before": "| a |\n| - ‸|",
+  "after": "| a |\n| :-- ‸|"
+ },
+ {
+  "name": "align a column that is already so",
+  "action": "alignLeft",
+  "before": "| a‸ |\n|:--|",
+  "after": "| a‸ |\n|:--|"
+ },
+ {
+  "name": "no alignment for an extra cell",
+  "action": "alignLeft",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |",
+  "after": null
+ },
+ {
+  "name": "align outside a table",
+  "action": "alignCenter",
+  "before": "x‸",
+  "after": null
+ },
+ {
+  "name": "delete row, the next one takes its place",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |\n| 3 | 4 |",
+  "after": "| a | b |\n|---|---|\n| 3 | 4‸ |"
+ },
+ {
+  "name": "delete the last row, caret goes up",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 |\n| ‸3 | 4 |",
+  "after": "| a | b |\n|---|---|\n| 1‸ | 2 |"
+ },
+ {
+  "name": "delete the only row, caret goes to the header",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |",
+  "after": "| a | b‸ |\n|---|---|"
+ },
+ {
+  "name": "delete row, the one below is short",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |\n| 3 |",
+  "after": "| a | b |\n|---|---|\n| 3‸ |"
+ },
+ {
+  "name": "delete the header row",
+  "action": "deleteRow",
+  "before": "| a‸ | b |\n|---|---|",
+  "after": null
+ },
+ {
+  "name": "delete column",
+  "action": "deleteColumn",
+  "before": "| a | b‸ | c |\n|:--|---|--:|\n| 1 | 2 | 3 |",
+  "after": "| a | c‸ |\n| :-- | --: |\n| 1 | 3 |"
+ },
+ {
+  "name": "delete the last column, caret goes left",
+  "action": "deleteColumn",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |",
+  "after": "| a |\n| --- |\n| 1‸ |"
+ },
+ {
+  "name": "delete column keeps a pipe to stay a table",
+  "action": "deleteColumn",
+  "before": "a‸ | - b\n--|--\n1 | # h",
+  "after": "| - b‸ |\n| -- |\n| # h |"
+ },
+ {
+  "name": "delete column with short and long rows",
+  "action": "deleteColumn",
+  "before": "| a‸ | b |\n|---|---|\n| 1 |\n|\n| 3 | 4 | 5 |",
+  "after": "| b‸ |\n| --- |\n|  |\n|\n| 4 | 5 |"
+ },
+ {
+  "name": "nothing that would make a header the delimiter row",
+  "action": "deleteColumn",
+  "before": "a |\n:-: | x‸\n--|--",
+  "after": null
+ },
+ {
+  "name": "delete the only column",
+  "action": "deleteColumn",
+  "before": "| a‸ |\n|---|",
+  "after": null
+ },
+ {
+  "name": "no column to delete at an extra cell",
+  "action": "deleteColumn",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | 3‸ |",
+  "after": null
+ },
+ {
+  "name": "CRLF: next cell adds a row",
+  "action": "nextCell",
+  "before": "| a | b |\r\n|---|---|\r\n| 1 | 2‸ |",
+  "after": "| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n| ‸ |  |"
+ },
+ {
+  "name": "CRLF: lines up",
+  "action": "lineUp",
+  "before": "‸|a|\r\n|-|\r\n|b|\r\n\r\ntail",
+  "after": "‸| a   |\r\n| --- |\r\n| b   |\r\n\r\ntail"
+ },
+ {
+  "name": "CRLF: inserts a table",
+  "action": "insertTable",
+  "before": "one‸\r\ntwo",
+  "after": "one\r\n\r\n| ‸ |  |  |\r\n| --- | --- | --- |\r\n|  |  |  |\r\n|  |  |  |\r\n\r\ntwo"
+ },
+ {
+  "name": "CRLF: leaves the table",
+  "action": "newRow",
+  "before": "| a | b |\r\n|---|---|\r\n| ‸ |  |",
+  "after": "| a | b |\r\n|---|---|\r\n\r\n‸"
+ },
+ {
+  "name": "short row, past the pipe: next cell",
+  "action": "nextCell",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|---|---|\n| 1 |  | ‸ |\n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: previous cell",
+  "action": "previousCell",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|---|---|\n| 1‸ | \n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: new row",
+  "action": "newRow",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|---|---|\n| 1 | \n|  | ‸ |  |\n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: row below",
+  "action": "rowBelow",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|---|---|\n| 1 | \n|  | ‸ |  |\n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: row above",
+  "action": "rowAbove",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|---|---|\n|  | ‸ |  |\n| 1 | \n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: column left",
+  "action": "columnLeft",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a |  | b | c |\n| --- | --- | --- | --- |\n| 1 | ‸ |\n| 4 |  | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: column right",
+  "action": "columnRight",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b |  | c |\n| --- | --- | --- | --- |\n| 1 |  | ‸ |\n| 4 | 5 |  | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: align left",
+  "action": "alignLeft",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|:--|---|\n| 1 | ‸\n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: align centre",
+  "action": "alignCenter",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|:-:|---|\n| 1 | ‸\n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: align right",
+  "action": "alignRight",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|--:|---|\n| 1 | ‸\n| 4 | 5 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: delete column",
+  "action": "deleteColumn",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | c |\n| --- | --- |\n| 1 | ‸\n| 4 | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: delete row",
+  "action": "deleteRow",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a | b | c |\n|---|---|---|\n| 4 | 5‸ | 6 |"
+ },
+ {
+  "name": "short row, past the pipe: lines up",
+  "action": "lineUp",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 | ‸\n| 4 | 5 | 6 |",
+  "after": "| a   | b   | c   |\n| --- | --- | --- |\n| 1   | ‸    |     |\n| 4   | 5   | 6   |"
+ },
+ {
+  "name": "short row, against the pipe: delete column",
+  "action": "deleteColumn",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 |‸",
+  "after": "| b | c |\n| --- | --- |\n| ‸ |"
+ },
+ {
+  "name": "short row, against the pipe: next cell",
+  "action": "nextCell",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 |‸",
+  "after": "| a | b | c |\n|---|---|---|\n| 1 | ‸ |  |"
+ },
+ {
+  "name": "short row, against the pipe: lines up",
+  "action": "lineUp",
+  "before": "| a | b | c |\n|---|---|---|\n| 1 |‸",
+  "after": "| a   | b   | c   |\n| --- | --- | --- |\n| 1‸   |     |     |"
+ },
+ {
+  "name": "short row without a leading pipe, past the pipe",
+  "action": "deleteColumn",
+  "before": "a | b | c\n--|--|--\n1 | ‸",
+  "after": "| a | c |\n| -- | -- |\n1 | ‸"
+ },
+ {
+  "name": "full row, past the pipe, is the last cell",
+  "action": "deleteColumn",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | ‸",
+  "after": "| a |\n| --- |\n| 1‸ |"
+ },
+ {
+  "name": "before the leading pipe is the first cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n‸| 1 | 2 |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2‸ |"
+ },
+ {
+  "name": "right before a pipe is the cell it closes",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1 ‸| 2 |",
+  "after": "| a | b |\n|---|---|\n| 1 | 2‸ |"
+ },
+ {
+  "name": "right after a pipe is the cell it opens",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 1 |‸ 2 |",
+  "after": "| a | b |\n|---|---|\n| 1‸ | 2 |"
+ },
+ {
+  "name": "after the trailing pipe is the last cell",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 |‸",
+  "after": "| a | b |\n|---|---|\n| 1‸ | 2 |"
+ },
+ {
+  "name": "after the trailing pipe and a space is the last cell of a full row",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | ‸",
+  "after": "| a | b |\n|---|---|\n| 1‸ | 2 | "
+ },
+ {
+  "name": "without outer pipes, the start of a line is the first cell",
+  "action": "nextCell",
+  "before": "a | b\n--|--\n‸1 | 2",
+  "after": "a | b\n--|--\n1 | 2‸"
+ },
+ {
+  "name": "without outer pipes, right before the pipe",
+  "action": "nextCell",
+  "before": "a | b\n--|--\n1 ‸| 2",
+  "after": "a | b\n--|--\n1 | 2‸"
+ },
+ {
+  "name": "without outer pipes, right after the pipe",
+  "action": "previousCell",
+  "before": "a | b\n--|--\n1 |‸ 2",
+  "after": "a | b\n--|--\n1‸ | 2"
+ },
+ {
+  "name": "display widths",
+  "action": "lineUp",
+  "before": "‸| width |\n|---|\n| ❤️ |\n| ❤ |\n| é |\n| Tiếng Việt |\n| 👨‍👩‍👧 |\n| 🇻🇳 |\n| ＡＢ |\n| 한글 |",
+  "after": "‸| width      |\n| ---------- |\n| ❤️         |\n| ❤          |\n| é          |\n| Tiếng Việt |\n| 👨‍👩‍👧         |\n| 🇻🇳         |\n| ＡＢ       |\n| 한글       |"
+ },
+ {
+  "name": "U+2028 in the table: nextCell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: previousCell",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: newRow",
+  "action": "newRow",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: insertTable",
+  "action": "insertTable",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: rowAbove",
+  "action": "rowAbove",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: rowBelow",
+  "action": "rowBelow",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: columnLeft",
+  "action": "columnLeft",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: columnRight",
+  "action": "columnRight",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: alignLeft",
+  "action": "alignLeft",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: alignCenter",
+  "action": "alignCenter",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: alignRight",
+  "action": "alignRight",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: deleteRow",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: deleteColumn",
+  "action": "deleteColumn",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 in the table: lineUp",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n| 3‸ | 4 |\n| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2029 in the table",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n‸| 1 z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+0085 in the table",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n‸| 1z | 2 |",
+  "after": null
+ },
+ {
+  "name": "U+2028 on the header's line, before the table",
+  "action": "lineUp",
+  "before": "x | a‸ |\n|---|",
+  "after": null
+ },
+ {
+  "name": "U+2028 elsewhere in the note",
+  "action": "lineUp",
+  "before": "x y\n\n|a‸|\n|-|",
+  "after": "x y\n\n| a‸   |\n| --- |"
+ },
+ {
+  "name": "previous cell from the delimiter row",
+  "action": "previousCell",
+  "before": "| a | b |\n|---|-‸--|\n| 1 | 2 |",
+  "after": "| a | b‸ |\n|---|---|\n| 1 | 2 |"
+ },
+ {
+  "name": "row below the delimiter row",
+  "action": "rowBelow",
+  "before": "| a | b |\n|---|-‸--|\n| 1 | 2 |",
+  "after": "| a | b |\n|---|---|\n|  | ‸ |\n| 1 | 2 |"
+ },
+ {
+  "name": "delete row in the delimiter row",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|-‸--|\n| 1 | 2 |",
+  "after": null
+ },
+ {
+  "name": "delete column from the delimiter row",
+  "action": "deleteColumn",
+  "before": "| a | b |\n|---|-‸--|\n| 1 | 2 |",
+  "after": "| a‸ |\n| --- |\n| 1 |"
+ },
+ {
+  "name": "over 200 rows: next cell",
+  "action": "nextCell",
+  "before": "|a|b|\n|-|-|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1‸|2|",
+  "after": "|a|b|\n|-|-|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2‸|"
+ },
+ {
+  "name": "over 200 rows: new row",
+  "action": "newRow",
+  "before": "|a|b|\n|-|-|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1‸|2|",
+  "after": "|a|b|\n|-|-|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n| ‸ |  |"
+ },
+ {
+  "name": "over 200 rows: row below",
+  "action": "rowBelow",
+  "before": "|a|b|\n|-|-|\n|1‸|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|",
+  "after": "|a|b|\n|-|-|\n|1|2|\n| ‸ |  |\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|"
+ },
+ {
+  "name": "over 200 rows: delete row",
+  "action": "deleteRow",
+  "before": "|a|b|\n|-|-|\n|3‸|4|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|",
+  "after": "|a|b|\n|-|-|\n|1‸|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|\n|1|2|"
+ },
+ {
+  "name": "delete the last row, the one above lacks the column",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 |\n| 3 | 4‸ |",
+  "after": "| a | b |\n|---|---|\n| 1‸ |"
+ },
+ {
+  "name": "delete row, the one below is short with a space after it",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |\n| 3 | ",
+  "after": "| a | b |\n|---|---|\n| 3 | ‸"
+ },
+ {
+  "name": "insert table inside a formula block",
+  "action": "insertTable",
+  "before": "$$\n‸\n$$",
+  "after": null
+ },
+ {
+  "name": "lining up trims every Unicode space",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|  1 ‸ | 　2\t|",
+  "after": "| a   | b   |\n| --- | --- |\n| 1‸   | 2   |"
+ },
+ {
+  "name": "lone CR ends a line",
+  "action": "lineUp",
+  "before": "‸|a|\r|-|\r|b|",
+  "after": "‸| a   |\r| --- |\r| b   |"
+ },
+ {
+  "name": "keeps the caret inside right-aligned text",
+  "action": "lineUp",
+  "before": "| a | bbbbbb |\n|---|---:|\n| x | 1‸2 |",
+  "after": "| a   | bbbbbb |\n| --- | -----: |\n| x   |     1‸2 |"
+ },
+ {
+  "name": "keeps the caret inside centred text",
+  "action": "lineUp",
+  "before": "| abcde |\n|:-:|\n| c‸d |",
+  "after": "| abcde |\n| :---: |\n|  c‸d   |"
+ },
+ {
+  "name": "keeps the caret after a full row's trailing pipe",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 |‸",
+  "after": "| a   | b   |\n| --- | --- |\n| 1   | 2   |‸"
+ },
+ {
+  "name": "a space after a full row's trailing pipe goes, the caret stays at the end",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n| 1 | 2 | ‸",
+  "after": "| a   | b   |\n| --- | --- |\n| 1   | 2   |‸"
+ }
+]

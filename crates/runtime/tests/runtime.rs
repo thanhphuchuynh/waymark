@@ -112,6 +112,40 @@ fn agent_call_through_the_endpoint_tells_the_listener() {
 }
 
 #[test]
+fn the_runtime_names_the_vaults_edits() {
+    let d = tempfile::tempdir().unwrap();
+    let named = Options {
+        device_name: Some("Mac A".into()),
+        ..opts()
+    };
+    let rt = Runtime::open(d.path(), named, Arc::new(Rec::default())).unwrap();
+    let vault = rt.vault();
+    let id = {
+        let mut v = vault.lock().unwrap();
+        let id = v.create_note(None).unwrap().id;
+        let typed = TextChange {
+            from: 0,
+            to: 0,
+            insert: "typed".into(),
+        };
+        v.apply_edit(&id, &[typed]).unwrap();
+        id
+    };
+    let args = json!({ "id": id, "append": "theirs" });
+    waymark_core::agent::call_app(d.path(), "Claude Code", "update_note", &args)
+        .unwrap()
+        .unwrap();
+    let all = vault.lock().unwrap().history(&id, None).unwrap();
+    let who: Vec<_> = (all.iter())
+        .map(|v| (v.device.as_deref(), v.agent.as_deref()))
+        .collect();
+    assert_eq!(
+        who,
+        [(Some("Mac A"), Some("Claude Code")), (Some("Mac A"), None)]
+    );
+}
+
+#[test]
 fn shutdown_writes_unsaved_edits() {
     let d = tempfile::tempdir().unwrap();
     let id = {
@@ -481,5 +515,21 @@ fn mirror_drops_notes_once_their_notebook_is_personal() {
             .iter()
             .any(|p| p.to_string_lossy().contains("Diary")),
         "the Personal notebook's notes left the mirror"
+    );
+}
+
+#[test]
+fn mirror_drops_a_note_once_it_is_a_template() {
+    let (d, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (rt, _) = open(d.path());
+    let id = mirrored_note(&rt, None, out.path());
+    rt.vault().lock().unwrap().set_template(&id, true).unwrap();
+    std::thread::sleep(Duration::from_millis(10_100)); // the mirror's settle time
+    rt.export_tick(false);
+    assert!(
+        !walk(out.path())
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Diary")),
+        "the template's .md left the mirror"
     );
 }

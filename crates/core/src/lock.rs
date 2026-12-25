@@ -454,6 +454,11 @@ impl Vault {
         if let Some(meta) = self.locked_meta(id) {
             return Ok(meta);
         }
+        if self.meta_of(id)?.template {
+            return Err(Error::Invalid(
+                "Stop using this note as a template before locking it".into(),
+            ));
+        }
         let key_id = self
             .workspace
             .lock_keys()
@@ -660,6 +665,27 @@ mod tests {
         v.unlock("open sesame").unwrap();
         v.flush().unwrap();
         assert_eq!(v.note(&id).unwrap().1, "kept");
+    }
+
+    #[test]
+    fn device_names_are_not_in_a_locked_notes_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_device_name("Mac A");
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        let typed = TextChange {
+            from: 0,
+            to: 0,
+            insert: "secret".into(),
+        };
+        v.apply_edit(&id, &[typed]).unwrap();
+        v.lock_note(&id).unwrap();
+        let record = format!("{:?}", v.workspace.doc().get_deep_value());
+        assert!(!record.contains("Mac A"), "{record}");
+        v.unlock("open sesame").unwrap();
+        let peers = v.doc(&id).unwrap().doc().get_map("peers").get_deep_value();
+        assert!(format!("{peers:?}").contains("Mac A"));
     }
 
     #[test]

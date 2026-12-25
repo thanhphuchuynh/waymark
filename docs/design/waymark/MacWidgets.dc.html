@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark for Mac widgets and Shortcuts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;display:flex;gap:40px;padding:40px;background:{{t.desk}};color:{{t.ink}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:12px">
+
+<section aria-labelledby="w-head" style="width:520px;flex-shrink:0;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;align-items:center;gap:10px"><h2 id="w-head" style="margin:0;font-size:15px;font-weight:600;color:{{t.deskInk}}">Desktop widgets</h2><span style="height:22px;padding:0 9px;border-radius:11px;display:flex;align-items:center;font-size:11.5px;font-weight:600;background:{{t.laterBg}};color:{{t.laterInk}}">Ships later · needs a developer account</span></div>
+<div style="display:flex;gap:16px">
+<a href="#" aria-label="Today's note widget" style="width:170px;height:170px;box-sizing:border-box;padding:14px;border-radius:22px;background:{{t.widget}};color:{{t.ink}};text-decoration:none;display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px rgba(0,0,0,.18)">
+<span style="font-size:11px;font-weight:600;color:{{t.muted}};letter-spacing:.03em">TODAY</span>
+<b style="font-size:17px;font-weight:700">2026-12-22</b>
+<span style="font-size:12px;line-height:1.45;color:{{t.muted}};flex:1;overflow:hidden">Done: importer design · Doing: Vim mode · Blocked: —</span>
+<span style="font-size:11px;color:{{t.faint}}">Edited 9:40</span>
+</a>
+<div style="width:170px;height:170px;box-sizing:border-box;padding:14px;border-radius:22px;background:{{t.widget}};display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 6px 20px rgba(0,0,0,.18)">
+<span style="font-size:11px;font-weight:600;color:{{t.muted}};letter-spacing:.03em">WAYMARK</span>
+<a href="#" style="height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:6px;background:{{t.field}};color:{{t.ink}};text-decoration:none;font-weight:600"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Quick note</a>
+<a href="#" style="height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:6px;background:{{t.field}};color:{{t.ink}};text-decoration:none;font-weight:600"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>Today</a>
+</div>
+</div>
+<div style="width:356px;box-sizing:border-box;padding:14px 16px;border-radius:22px;background:{{t.widget}};display:flex;flex-direction:column;gap:2px;box-shadow:0 6px 20px rgba(0,0,0,.18)">
+<span style="font-size:11px;font-weight:600;color:{{t.muted}};letter-spacing:.03em;margin-bottom:6px">RECENT NOTES</span>
+<sc-for list="{{recent}}" as="r" hint-placeholder-count="4">
+<a href="#" style="display:flex;gap:8px;align-items:baseline;padding:5px 0;border-top:1px solid {{r.sep}};text-decoration:none;color:{{t.ink}}"><span style="width:7px;height:7px;border-radius:50%;background:{{r.dot}};flex-shrink:0"></span><b style="font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{r.title}}</b><span style="font-size:11.5px;color:{{t.faint}}">{{r.when}}</span></a>
+</sc-for>
+</div>
+<div style="width:356px;box-sizing:border-box;padding:14px 16px;border-radius:22px;background:{{t.widget}};display:flex;flex-direction:column;gap:2px;box-shadow:0 6px 20px rgba(0,0,0,.18)">
+<span style="font-size:11px;font-weight:600;color:{{t.muted}};letter-spacing:.03em;margin-bottom:6px">ACTIVE · 12</span>
+<sc-for list="{{active}}" as="r" hint-placeholder-count="3">
+<a href="#" style="display:flex;gap:8px;align-items:baseline;padding:5px 0;text-decoration:none;color:{{t.ink}}"><span style="width:7px;height:7px;border-radius:50%;background:{{t.blue}};flex-shrink:0"></span><span style="flex:1">{{r.title}}</span><span style="font-size:11.5px;color:{{t.faint}}">{{r.book}}</span></a>
+</sc-for>
+</div>
+<p style="margin:0;font-size:12px;line-height:1.5;color:{{t.deskInk}};opacity:.85">Small: Today's note, or Quick note and Today buttons. Medium: recent notes, or notes with one status. Titles and the first lines only, never more of the note. Tapping opens Waymark.</p>
+</section>
+
+<section aria-labelledby="s-head" style="flex:1;min-width:0;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;background:{{t.win}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+<header style="height:48px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid {{t.line}}">
+<span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+<h2 id="s-head" style="margin:0 0 0 12px;font-size:13px;font-weight:600">Shortcuts · Log a bug from the clipboard</h2>
+</header>
+<div style="flex:1;min-height:0;display:flex">
+<div style="flex:1;padding:22px 24px;display:flex;flex-direction:column;gap:12px;background:{{t.canvas}}">
+<sc-for list="{{flowSteps}}" as="a" hint-placeholder-count="2">
+<div style="padding:12px 14px;border-radius:10px;background:{{t.card}};border:1px solid {{t.line}};font-size:13.5px;line-height:1.9;display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+<span style="width:22px;height:22px;border-radius:6px;display:flex;align-items:center;justify-content:center;background:{{a.iconBg}};color:#fff;font-size:12px;font-weight:700">{{a.icon}}</span>
+<sc-for list="{{a.parts}}" as="p" hint-placeholder-count="4"><span style="padding:{{p.pad}};border-radius:6px;background:{{p.bg}};color:{{p.fg}};font-weight:{{p.weight}}">{{p.text}}</span></sc-for>
+</div>
+</sc-for>
+</div>
+<aside aria-label="Waymark actions" style="width:300px;flex-shrink:0;border-left:1px solid {{t.line}};padding:16px;display:flex;flex-direction:column;gap:6px">
+<span style="font-size:11px;font-weight:600;color:{{t.muted}};margin-bottom:4px">WAYMARK ACTIONS</span>
+<sc-for list="{{actions}}" as="a" hint-placeholder-count="6">
+<button style="display:flex;flex-direction:column;gap:2px;padding:9px 10px;border-radius:8px;text-align:left;background:{{a.bg}}"><b style="font-weight:600">{{a.name}}</b><span style="font-size:12px;line-height:1.4;color:{{t.muted}}">{{a.what}}</span></button>
+</sc-for>
+</aside>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"appearance":{"editor":"select","options":["Light","Dark"],"default":"Light"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Light') === 'Dark';
+    const t = dark ? {
+      desk: '#2b3242', deskInk: '#e6e9f0', widget: '#2a2a2d', win: '#232325', canvas: '#1e1e20', card: '#2c2c2f', field: '#3a3a3e', ink: '#ececee', muted: '#a0a0a6', faint: '#85858b', line: '#38383c',
+      blue: '#5aa9f0', laterBg: '#4a3a1c', laterInk: '#f5c77a', tokBg: '#2f3d55', tokFg: '#a9c6ff', sel: '#3a3a3e',
+    } : {
+      desk: '#b9c4d6', deskInk: '#1d2533', widget: '#ffffff', win: '#ffffff', canvas: '#f5f5f3', card: '#ffffff', field: '#efeeeb', ink: '#1d1d1f', muted: '#6e6e73', faint: '#7a7a7f', line: '#e2e1dd',
+      blue: '#2f7fd0', laterBg: '#fbecd0', laterInk: '#7a4a05', tokBg: '#e3ecfc', tokFg: '#2550b8', sel: '#eceae6',
+    };
+    const recent = [
+      { title: 'Sync protocol v1', when: '4m', dot: '#F2A93B', sep: 'transparent' },
+      { title: 'Encryption design', when: '1h', dot: 'transparent', sep: t.line },
+      { title: 'Editor ↔ Loro binding', when: '3h', dot: '#F2A93B', sep: t.line },
+      { title: 'MCP tool list', when: 'Tue', dot: 'transparent', sep: t.line },
+    ];
+    const active = [{ title: 'Launch checklist', book: 'waymark' }, { title: 'Importer design', book: 'waymark' }, { title: 'Rate limiter rewrite', book: 'api-design' }];
+    const w = (text) => ({ text, pad: '0', bg: 'transparent', fg: t.ink, weight: '400' });
+    const k = (text) => ({ text, pad: '1px 8px', bg: t.tokBg, fg: t.tokFg, weight: '600' });
+    const flowSteps = [
+      { icon: '⎘', iconBg: '#8e8e93', parts: [w('Get'), k('Clipboard')] },
+      { icon: 'W', iconBg: '#c98a1d', parts: [w('Add'), k('Clipboard'), w('to Waymark as'), k('Bug: login loop'), w('in'), k('api-design'), w('with tags'), k('bug'), w('from template'), k('Bug report')] },
+      { icon: 'W', iconBg: '#c98a1d', parts: [w('Open'), k('Note'), w('in Waymark')] },
+    ];
+    const act = (name, what, sel) => ({ name, what, bg: sel ? t.sel : 'transparent' });
+    const actions = [
+      act('Add to Waymark', 'New note from text, with title, notebook, tags and an optional template.', true),
+      act('Append to Note', 'Add text to the end of a note, like a running log.'),
+      act('Search Waymark', 'Find notes; returns them for later steps.'),
+      act('Get Note', 'A note\u2019s title, text, tags and status.'),
+      act('Open Note', 'Shows a note in Waymark.'),
+      act("Open Today's Note", 'Opens or creates the daily note.'),
+    ];
+    return { t, recent, active, flowSteps, actions };
+  }
+}
+</script>
+</body>
+</html>

@@ -192,6 +192,25 @@ impl WorkspaceDoc {
         self.doc.commit();
     }
 
+    pub fn daily_template(&self) -> Option<String> {
+        match self.doc.get_map("settings").get_value() {
+            LoroValue::Map(m) => match m.get("daily_template") {
+                Some(LoroValue::String(id)) => Some(id.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn set_daily_template(&mut self, id: Option<&str>) {
+        let settings = self.doc.get_map("settings");
+        match id {
+            Some(id) => settings.insert("daily_template", id).unwrap(),
+            None => settings.delete("daily_template").unwrap(),
+        }
+        self.doc.commit();
+    }
+
     /// Lock keys, oldest first. A record this version can't read is left out.
     pub fn lock_keys(&self) -> Vec<(String, LockKeyRecord)> {
         let LoroValue::Map(m) = self.doc.get_map("lock_keys").get_value() else {

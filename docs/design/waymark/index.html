@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Waymark designs</title>
+<style>
+:root{--bg:#c9d1de;--bar:#ffffffe8;--card:#fff;--ink:#1d2533;--muted:#4d586b;--line:#b4bece;--on:#0a63d6}
+.dark{color-scheme:dark;--bg:#2b3242;--bar:#1c1f27eb;--card:#1c1c1e;--ink:#e6e9f0;--muted:#a9b2c4;--line:#434c60;--on:#4a9dff}
+*{box-sizing:border-box}html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif}
+#bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:10px 40px;background:var(--bar);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+#bar b{font-size:17px;white-space:nowrap}#bar select{margin-left:auto;min-width:0;max-width:420px}
+select,button,.full{font:inherit;font-size:14px;min-height:34px;padding:6px 12px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;white-space:nowrap}
+h2{margin:52px 40px 0;font-size:26px;line-height:1.25}
+section{padding:28px 0 0}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 40px}
+h3{margin:0 8px 0 0;font-size:18px}header small{color:var(--muted);font-size:14px}.full{margin-left:auto}
+button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:#fff}.dark button[aria-pressed=true]{color:#0a1220}
+.fr{overflow:hidden}.fr.x{margin:14px 40px 0;border-radius:12px}
+iframe{display:block;border:0;width:100%;height:900px;transform-origin:0 0}
+:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+footer{height:60px}
+@media(max-width:700px){#bar{padding:8px 12px}#bar b{display:none}#bar select{margin:0;flex:1}h2{margin:36px 12px 0;font-size:22px}header{padding:0 12px}.fr.x{margin:12px 12px 0;border-radius:8px}h3{width:100%}}
+</style></head><body>
+<div id="bar"><b>Waymark designs</b><select id="jump" aria-label="Jump to a board"><option value="">Jump to a board…</option></select><button id="mode">Light / Dark</button></div>
+<main></main><footer></footer>
+<script>
+// f file, t title, n status. A .dc.html board also has w and h (its size), s (its states),
+// p (the parameter that picks a state, "state" if missing) and one (it has a single appearance).
+const BOARDS = [
+["New, 25 December",[
+ {"f":"iPhoneLinksHistory.html","t":"iPhone: backlinks and version history","n":"Next to build"},
+ {"f":"iPhoneLocked.html","t":"iPhone: Personal space and locked notes","n":"Built"},
+ {"f":"iPhoneMedia.html","t":"iPhone: recordings and text in images","n":"Built"},
+ {"f":"iPhoneReminders.html","t":"iPhone: reminders and due dates","n":"Built"},
+ {"f":"iPhoneNext.html","t":"iPhone: journal, templates, tables, study, export","n":"Approved, not built"},
+ {"f":"iPhoneDrafts.html","t":"iPhone: assistant, Break Down, PDFs, properties, whiteboard, clipping, Reading","n":"Draft, waiting for your approval"},
+ {"f":"MacDueDates.html","t":"Mac: due dates","n":"Built"},
+ {"f":"MacSettings.html","t":"Mac: settings, all nine tabs","n":"Partly built"},
+ {"f":"DesktopFeatures.html","t":"Windows and Linux: reminders, locked notes, backlinks, history","n":"Partly built"},
+ {"f":"RenameLinks.html","t":"Every app: update links when a note is renamed","n":"Approved, not built"}]],
+["Daily journal and Heptabase-inspired features (drafts)",[
+ {"f":"MacJournal.dc.html","t":"Daily journal: due today, today's note, done today","w":1440,"h":900,"s":["Morning","Evening","Typing a date"]},
+ {"f":"MacProperties.dc.html","t":"Properties: table and board views on a tag","w":1440,"h":900,"s":["Table","Board","Note with properties","Nested tags"]},
+ {"f":"MacWhiteboard.dc.html","t":"Whiteboards: cards, connections, sections, mind map","w":1440,"h":900,"s":["Canvas","Mind map","Card expanded"]},
+ {"f":"MacPdf.dc.html","t":"PDF reading and highlights","w":1440,"h":900,"s":["Reading","Highlight menu","Highlight in a note"]},
+ {"f":"MacClipper.dc.html","t":"Web clipper","w":1440,"h":900,"s":["Clip from URL","Extension popup","Clipped note","YouTube clip"]},
+ {"f":"MacHandwriting.dc.html","t":"Handwriting and drawing (iPad, iPhone, Mac)","w":1440,"h":900,"s":["iPad drawing","iPhone","Search"]},
+ {"f":"MacReadingSync.dc.html","t":"Readwise and Zotero sync","w":1440,"h":900,"s":["Settings","Imported note","Zotero note"]},
+ {"f":"MacBreakDown.dc.html","t":"Break Down a source into cited cards (AI or by hand)","w":1440,"h":900,"s":["Pick a source","Review cards","Whiteboard result"]}]],
+["AI assistant",[
+ {"f":"MacAssistant.dc.html","t":"AI assistant","w":1440,"h":900,"s":["Chat","Settings"]}]],
+["Reminders, study mode and export",[
+ {"f":"MacReminders.dc.html","t":"Reminders on notes","w":1440,"h":900,"s":["Set reminder","Reminders list","Notification"]},
+ {"f":"MacStudy.dc.html","t":"Study mode","w":1440,"h":900,"s":["Cards in a note","Review","Listening card"]},
+ {"f":"MacExport.dc.html","t":"Export to PDF and HTML","w":1440,"h":900,"s":["PDF","HTML"],"p":"format"}]],
+["Personal space, locked notes, audio and images",[
+ {"f":"MacLocked.dc.html","t":"Personal space and locked notes","w":1440,"h":900,"s":["Locked","Touch ID","Unlocked","Set password"]},
+ {"f":"MacAudio.dc.html","t":"Audio recording with transcript","w":1440,"h":900,"s":["Playing","Recording"]},
+ {"f":"MacImages.dc.html","t":"Text in images","w":1440,"h":900,"s":["Viewer","Select text","Search"]}]],
+["Waymark for iPhone and the sync server",[
+ {"f":"iOSApp.dc.html","t":"Waymark for iPhone: library, notes, editor, sync","w":1840,"h":1000},
+ {"f":"ServerSync.dc.html","t":"Sync server: sign in, devices, self-host setup","w":1600,"h":960,"s":["Sign in","Signed in"],"p":"mac"}]],
+["Vim mode, Shortcuts and widgets",[
+ {"f":"MacVim.dc.html","t":"Vim mode: modes, pending keys, :e with note completion","w":1440,"h":900,"s":["Normal","Insert","Visual","Command"],"p":"mode"},
+ {"f":"MacWidgets.dc.html","t":"Shortcuts actions (now) and desktop widgets (later)","w":1440,"h":900}]],
+["Import, templates and tables",[
+ {"f":"MacImport.dc.html","t":"Import: Inkdrop (local server), Obsidian vault, Markdown files","w":1440,"h":900,"s":["Connect","Preview","Done"],"p":"step"},
+ {"f":"MacTemplates.dc.html","t":"Templates: a Templates notebook, New Note from template, Today's Note","w":1440,"h":900},
+ {"f":"MacTables.dc.html","t":"Tables, Mermaid diagrams and math in the styled editor","w":1440,"h":900,"s":["Outside the table","Editing the table"],"p":"cursor"},
+ {"f":"MacImportAppleNotes.dc.html","t":"Import from Apple Notes","w":1440,"h":900,"s":["Connect","Permission needed","Preview","Done"],"p":"step"}]],
+["Backlinks and version history",[
+ {"f":"MacBacklinks.dc.html","t":"Backlinks: notes that link here, and mentions without a link","w":1440,"h":900},
+ {"f":"MacHistory.dc.html","t":"Version history: browse, compare and restore","w":1440,"h":900}]],
+["Waymark for Mac (SwiftUI)",[
+ {"f":"MacMain.dc.html","t":"Mac app: main window, Markdown styled as you type","w":1440,"h":900},
+ {"f":"MacCapture.dc.html","t":"Mac app: quick capture and menu bar","w":1440,"h":900,"one":1},
+ {"f":"MacShare.dc.html","t":"Mac app: Spotlight, Share and drag and drop","w":1440,"h":900,"one":1},
+ {"f":"MacStates.dc.html","t":"Mac app: states (first launch, locked, sync, empty, no results, agent review)","w":1440,"h":900}]],
+["Layout, Tab, shortcuts and Settings",[
+ {"f":"Layout.dc.html","t":"Resizable layout: drag a border, double-click to reset","w":1440,"h":900,"one":1},
+ {"f":"Focus.dc.html","t":"Sidebar and info hidden (⌘B, ⌥⌘I), Tab in the editor","w":1440,"h":900,"one":1},
+ {"f":"Shortcuts.dc.html","t":"Keyboard shortcuts (⌘/)","w":1440,"h":900,"s":["macOS","Windows / Linux"],"p":"platform","one":1},
+ {"f":"Settings.dc.html","t":"Settings (⌘,)","w":1440,"h":900,"s":["Editor","Appearance","Keyboard","Sync","Agents","Export","About"],"p":"section","one":1}]],
+["First mockups",[
+ {"f":"Main.dc.html","t":"Main window v1 — three panes (superseded)","w":1440,"h":900,"one":1},
+ {"f":"MainV2.dc.html","t":"Main window v2 — Orca-style tree, tabs, split panes","w":1440,"h":900,"one":1},
+ {"f":"Icon.dc.html","t":"App icon — three directions","w":1440,"h":620,"one":1}]]];
+const root = document.documentElement, main = document.querySelector('main'), jump = document.getElementById('jump'), all = [];
+root.classList.toggle('dark', matchMedia('(prefers-color-scheme:dark)').matches);
+const el = (tag, o = {}, ...kids) => { const e = Object.assign(document.createElement(tag), o); e.append(...kids); return e; };
+const url = (b) => {
+  const q = [];
+  if (b.now) q.push((b.p || 'state') + '=' + encodeURIComponent(b.now));
+  if (!b.one) q.push('appearance=' + (root.classList.contains('dark') ? 'Dark' : 'Light'));
+  return b.f + (q.length ? '?' + q.join('&') : '');
+};
+// A new frame each time, so changing a state doesn't fill the browser's Back list.
+const show = (b) => { const f = b.frame.cloneNode(); f.src = b.full.href = url(b); b.frame.replaceWith(f); b.frame = f; };
+const fit = (b) => {
+  if (!b.w) return;
+  const k = Math.min(1, b.box.clientWidth / b.w);
+  b.frame.style.cssText = `width:${b.w}px;height:${b.h}px;transform:scale(${k})`;
+  b.box.style.height = b.h * k + 'px';
+};
+for (const [title, boards] of BOARDS) {
+  main.append(el('h2', { textContent: title }));
+  const group = el('optgroup', { label: title });
+  jump.append(group);
+  for (const b of boards) {
+    const id = b.f.replace(/\..*/, '');
+    all.push(b);
+    b.now = b.s && b.s[0];
+    group.append(el('option', { value: id, textContent: b.t }));
+    b.full = el('a', { className: 'full', textContent: 'Full size', target: '_blank', rel: 'noopener' });
+    b.frame = el('iframe', { title: b.t, loading: b.w ? 'lazy' : 'eager', scrolling: 'no' });
+    b.box = el('div', { className: b.w ? 'fr x' : 'fr' }, b.frame);
+    if (b.w) b.box.style.maxWidth = b.w + 'px';
+    const states = (b.s || []).map((s) => el('button', { textContent: s, ariaPressed: s === b.now, onclick() {
+      b.now = s;
+      states.forEach((x) => { x.ariaPressed = x === this; });
+      show(b);
+    } }));
+    main.append(el('section', { id }, el('header', {}, el('h3', { textContent: b.t }), ...(b.n ? [el('small', { textContent: b.n })] : []), ...states, b.full), b.box));
+    show(b);
+  }
+}
+all.forEach(fit);
+addEventListener('resize', () => all.forEach(fit));
+// A plain .html board reports its height (kit.js).
+addEventListener('message', (e) => {
+  const b = all.find((x) => x.frame.contentWindow === e.source);
+  if (b && !b.w && e.data.height > 0) b.frame.style.height = e.data.height + 'px';
+});
+jump.onchange = () => { document.getElementById(jump.value)?.scrollIntoView(); jump.value = ''; };
+document.getElementById('mode').onclick = () => { root.classList.toggle('dark'); all.forEach((b) => b.one || show(b)); };
+</script></body></html>

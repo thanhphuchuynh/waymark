@@ -1,5 +1,6 @@
 use loro::{
-    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, ValueOrContainer,
+    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, UpdateOptions,
+    UpdateTimeoutError, ValueOrContainer,
 };
 
 use crate::{
@@ -10,9 +11,27 @@ use crate::{
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
 pub struct NoteDoc {
     doc: LoroDoc,
+    /// Who makes the next text change.
+    author: Author,
 }
 
-fn loro_err(e: impl std::fmt::Display) -> Error {
+/// This computer's name, and the agent writing through it, if one is.
+#[derive(Clone, Default)]
+pub(crate) struct Author {
+    pub(crate) device: String,
+    pub(crate) agent: Option<String>,
+}
+
+/// Every note document: a minute of typing joins one change, so each stretch keeps a date.
+fn loro_doc() -> LoroDoc {
+    let doc = LoroDoc::new();
+    doc.set_change_merge_interval(MERGE_SECONDS);
+    doc
+}
+
+const MERGE_SECONDS: i64 = 60;
+
+pub(crate) fn loro_err(e: impl std::fmt::Display) -> Error {
     Error::Loro(e.to_string())
 }
 
@@ -24,9 +43,10 @@ impl NoteDoc {
     }
 
     /// A note with all of `new`'s content as a single change.
-    pub(crate) fn complete(id: &str, new: &NewNote, now: i64) -> NoteDoc {
+    pub(crate) fn complete(id: &str, new: &NewNote, now: i64, author: Author) -> NoteDoc {
         let created = new.created_at.unwrap_or(now);
-        let n = NoteDoc::uncommitted(id, new.notebook_id.as_deref(), created);
+        let mut n = NoteDoc::uncommitted(id, new.notebook_id.as_deref(), created);
+        n.author = author;
         let meta = n.doc.get_map("meta");
         if let Some(s) = new.status {
             meta.insert("status", s.as_str()).unwrap();
@@ -44,17 +64,12 @@ impl NoteDoc {
         for t in &new.tags {
             tags.push(t.as_str()).unwrap();
         }
-        if let Some(msg) = &new.commit_message {
-            n.doc.set_next_commit_message(msg);
-        }
-        n.doc.commit();
+        n.commit_text(now, new.commit_message.as_deref());
         n
     }
 
     fn uncommitted(id: &str, notebook_id: Option<&str>, now: i64) -> NoteDoc {
-        let n = NoteDoc {
-            doc: LoroDoc::new(),
-        };
+        let n = NoteDoc::from_doc(loro_doc());
         let meta = n.doc.get_map("meta");
         meta.insert("id", id).unwrap();
         meta.insert("notebook_id", opt_str(notebook_id)).unwrap();
@@ -68,21 +83,33 @@ impl NoteDoc {
 
     pub fn from_snapshot(bytes: &[u8]) -> Result<NoteDoc> {
         let doc = LoroDoc::from_snapshot(bytes).map_err(loro_err)?;
-        Ok(NoteDoc { doc })
+        doc.set_change_merge_interval(MERGE_SECONDS);
+        Ok(NoteDoc::from_doc(doc))
     }
 
     /// A note first seen through sync: built from another device's updates.
     pub fn from_updates(bytes: &[u8]) -> Result<NoteDoc> {
-        let doc = LoroDoc::new();
+        let doc = loro_doc();
         doc.import(bytes).map_err(loro_err)?;
-        Ok(NoteDoc { doc })
+        Ok(NoteDoc::from_doc(doc))
     }
 
     /// A note with no content yet, for updates to be imported into.
     pub(crate) fn empty() -> NoteDoc {
+        NoteDoc::from_doc(loro_doc())
+    }
+
+    fn from_doc(doc: LoroDoc) -> NoteDoc {
         NoteDoc {
-            doc: LoroDoc::new(),
+            doc,
+            author: Author::default(),
         }
+    }
+
+    /// Sets who makes the next text changes.
+    pub(crate) fn by(&mut self, author: Author) -> &mut NoteDoc {
+        self.author = author;
+        self
     }
 
     pub(crate) fn doc(&self) -> &LoroDoc {
@@ -234,21 +261,61 @@ impl NoteDoc {
 
     /// Replaces the body by diff, so concurrent edits elsewhere in the text survive.
     pub fn set_body(&mut self, body: &str, now: i64) {
-        self.doc
-            .get_text("body")
-            .update(body, Default::default())
-            .expect("body update");
-        self.touch(now);
+        self.write_body(body, now, None);
+    }
+
+    /// `set_body` for bringing back an earlier version, marked as such in the history.
+    pub fn restore_body(&mut self, body: &str, now: i64) {
+        self.write_body(body, now, Some("restore"));
+    }
+
+    fn write_body(&mut self, body: &str, now: i64, message: Option<&str>) {
+        if self.body() == body {
+            return self.touch(now); // no text changes, so nobody to name
+        }
+        self.update_text(body);
+        self.fields().touch(now);
+        self.commit_text(now, message);
+    }
+
+    /// By character, so that what another device typed in the same paragraph keeps its place.
+    /// In a long text with little in common that takes seconds: past the limit, what is left
+    /// goes by line.
+    fn update_text(&self, body: &str) {
+        let text = self.doc.get_text("body");
+        let limit = UpdateOptions {
+            timeout_ms: Some(100.0),
+            ..Default::default()
+        };
+        match text.update(body, limit) {
+            Err(UpdateTimeoutError::Timeout) => text.update_by_line(body, Default::default()),
+            done => done,
+        }
+        .expect("body update");
+    }
+
+    /// Commits a text change with its date, its computer (in `peers`, by the peer that made it)
+    /// and, for an agent's, its name.
+    fn commit_text(&mut self, now: i64, message: Option<&str>) {
+        let peers = self.doc.get_map("peers");
+        let peer = self.doc.peer_id().to_string();
+        if peers.get(&peer).is_none() {
+            peers
+                .insert(&peer, self.author.device.as_str())
+                .expect("peer insert");
+        }
+        let agent = self.author.agent.as_ref();
+        let agent = agent.map(|a| format!("agent:{}", a.chars().take(60).collect::<String>()));
+        if let Some(message) = message.or(agent.as_deref()) {
+            self.doc.set_next_commit_message(message);
+        }
+        self.doc.set_next_commit_timestamp(now / 1000);
+        self.doc.commit();
     }
 
     /// Version token for the current text (hex-encoded Loro frontiers).
     pub fn version(&self) -> String {
-        self.doc
-            .oplog_frontiers()
-            .encode()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        token(&self.doc.oplog_frontiers())
     }
 
     /// Applies `changes` whose offsets refer to the text at `base` (from `version`), even if
@@ -264,6 +331,7 @@ impl NoteDoc {
         if let Some(f) = base.filter(|f| *f != self.doc.oplog_frontiers()) {
             let mut fork = NoteDoc {
                 doc: self.doc.fork_at(&f).map_err(loro_err)?,
+                author: self.author.clone(),
             };
             // Same body (only recognised text, the title, tags... moved): the offsets still fit,
             // and the current version goes back, so the editor's next edit needs no fork.
@@ -292,8 +360,7 @@ impl NoteDoc {
     /// The meta as it was at `version` ("" = before the note existed).
     pub fn meta_at(&self, version: &str) -> Result<NoteMeta> {
         if version.is_empty() {
-            let doc = LoroDoc::new();
-            return Ok(NoteDoc { doc }.meta());
+            return Ok(NoteDoc::empty().meta());
         }
         Ok(self.fork(version)?.meta())
     }
@@ -303,7 +370,10 @@ impl NoteDoc {
             .doc
             .fork_at(&parse_version(version)?)
             .map_err(loro_err)?;
-        Ok(NoteDoc { doc })
+        Ok(NoteDoc {
+            doc,
+            author: self.author.clone(),
+        })
     }
 
     pub fn apply_changes(&mut self, changes: &[TextChange], now: i64) -> Result<()> {
@@ -332,7 +402,15 @@ impl NoteDoc {
                 text.insert_utf16(c.from, &c.insert).map_err(loro_err)?;
             }
         }
-        self.touch(now);
+        if changes
+            .iter()
+            .all(|c| c.from == c.to && c.insert.is_empty())
+        {
+            self.touch(now);
+        } else {
+            self.fields().touch(now);
+            self.commit_text(now, None);
+        }
         Ok(())
     }
 
@@ -391,6 +469,8 @@ impl MetaFields {
             LoroValue::List(l) => l.iter().filter_map(as_str).collect(),
             _ => vec![],
         };
+        // Whatever another device set before it synced, a template never fires.
+        let template = matches!(field(&m, "template"), Some(LoroValue::Bool(true)));
         NoteMeta {
             id: id.to_string(),
             title: self.title.to_string(),
@@ -405,10 +485,13 @@ impl MetaFields {
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
             agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
             source: field(&m, "source").and_then(as_str),
-            due: field(&m, "due").and_then(as_str),
-            reminder: field(&m, "reminder").and_then(parse_json),
+            due: field(&m, "due").and_then(as_str).filter(|_| !template),
+            reminder: field(&m, "reminder")
+                .and_then(parse_json)
+                .filter(|_| !template),
             personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
             locked: false,
+            template,
         }
     }
 
@@ -477,6 +560,13 @@ impl MetaFields {
     pub(crate) fn set_personal_trash(&self, on: bool) {
         if on != self.meta("").personal_trash {
             self.meta.insert("personal_trash", on).unwrap();
+        }
+    }
+
+    /// `updated_at` stays. Only written when it changes, as `set_personal_trash`.
+    pub(crate) fn set_template(&self, on: bool) {
+        if on != self.meta("").template {
+            self.meta.insert("template", on).unwrap();
         }
     }
 
@@ -551,7 +641,13 @@ fn opt_str(s: Option<&str>) -> LoroValue {
     s.map(LoroValue::from).unwrap_or(LoroValue::Null)
 }
 
-fn parse_version(hex: &str) -> Result<loro::Frontiers> {
+pub(crate) fn token(version: &loro::Frontiers) -> String {
+    (version.encode().iter())
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn parse_version(hex: &str) -> Result<loro::Frontiers> {
     let bytes: Option<Vec<u8>> = (0..hex.len())
         .step_by(2)
         .map(|i| {
@@ -564,14 +660,14 @@ fn parse_version(hex: &str) -> Result<loro::Frontiers> {
         .ok_or_else(|| Error::Invalid("bad version".into()))
 }
 
-fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
+pub(crate) fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
     match map {
         LoroValue::Map(m) => m.get(key).cloned(),
         _ => None,
     }
 }
 
-fn as_str(v: impl std::borrow::Borrow<LoroValue>) -> Option<String> {
+pub(crate) fn as_str(v: impl std::borrow::Borrow<LoroValue>) -> Option<String> {
     match v.borrow() {
         LoroValue::String(s) => Some(s.to_string()),
         _ => None,
@@ -588,6 +684,276 @@ fn as_i64(v: LoroValue) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vault;
+
+    const T: i64 = 1_700_000_000_000;
+
+    fn mac_a() -> Author {
+        Author {
+            device: "Mac A".into(),
+            agent: None,
+        }
+    }
+
+    fn typed(at: usize, s: &str) -> TextChange {
+        TextChange {
+            from: at,
+            to: at,
+            insert: s.into(),
+        }
+    }
+
+    fn last_change(n: &NoteDoc) -> loro::ChangeMeta {
+        let head = n.doc.oplog_frontiers().iter().next().unwrap();
+        n.doc.get_change(head).unwrap()
+    }
+
+    /// The `peers` map as (peer, computer), sorted by peer.
+    fn peers(n: &NoteDoc) -> Vec<(String, String)> {
+        let LoroValue::Map(m) = n.doc.get_map("peers").get_value() else {
+            panic!("peers is a map");
+        };
+        let mut all: Vec<_> = m
+            .iter()
+            .map(|(k, v)| (k.to_string(), as_str(v).unwrap()))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_text_edit_is_dated_and_names_its_computer() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.by(mac_a()).apply_changes(&[typed(0, "hi")], T).unwrap();
+        assert_eq!(last_change(&n).timestamp, T / 1000);
+        assert_eq!(last_change(&n).message(), "");
+        assert_eq!(peers(&n), [(n.doc.peer_id().to_string(), "Mac A".into())]);
+        assert_eq!(n.meta().updated_at, T);
+        n.restore_body("back", T);
+        assert_eq!(last_change(&n).message(), "restore");
+        assert_eq!(n.body(), "back");
+    }
+
+    /// History counts a change as dated only when its peer is in `peers`.
+    #[test]
+    fn a_computer_without_a_name_is_still_recorded() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.apply_changes(&[typed(0, "hi")], T).unwrap();
+        assert_eq!(last_change(&n).timestamp, T / 1000);
+        assert_eq!(peers(&n), [(n.doc.peer_id().to_string(), String::new())]);
+    }
+
+    #[test]
+    fn undoing_an_agent_edit_is_dated_by_the_vaults_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &[typed(0, "mine")]).unwrap();
+        let args = serde_json::json!({ "id": id, "append": "theirs" });
+        crate::tools::call_as(&mut v, "Claude Code", "update_note", &args).unwrap();
+        // Later than the edits above, so the undo's date is its own.
+        let later = crate::now_ms() + 3_600_000;
+        v.set_now_for_tests(Some(later));
+        v.undo_agent_edit(&id).unwrap();
+        assert_eq!(v.note(&id).unwrap().1, "mine");
+        let doc = v.doc(&id).unwrap().doc();
+        let newest = (doc.oplog_frontiers().iter())
+            .map(|head| doc.get_change(head).unwrap().timestamp)
+            .max();
+        assert_eq!(newest, Some(later / 1000));
+    }
+
+    #[test]
+    fn metadata_edits_name_no_computer() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.by(mac_a());
+        n.set_title("t", T);
+        n.patch_meta(
+            &MetaPatch {
+                pinned: Some(true),
+                ..Default::default()
+            },
+            T,
+        );
+        n.set_due(Some("2027-01-05"), T);
+        n.set_media_text(&"a".repeat(64), &MediaText::Image { lines: vec![] });
+        // Writing back the same text changes no text either.
+        n.set_body("", T + 1);
+        assert_eq!(n.meta().updated_at, T + 1);
+        assert!(n.doc.get_map("peers").is_empty());
+    }
+
+    #[test]
+    fn an_edit_on_an_older_base_names_its_computer() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.by(mac_a()).apply_changes(&[typed(0, "ab")], T).unwrap();
+        let base = n.version();
+        n.apply_changes(&[typed(2, "c")], T).unwrap();
+        n.apply_changes_at(&[typed(0, "x")], Some(&base), T)
+            .unwrap();
+        assert_eq!(n.body(), "xabc");
+        let all = peers(&n);
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|(_, name)| name == "Mac A"));
+    }
+
+    #[test]
+    fn an_agents_text_edit_carries_its_name() {
+        let mut n = NoteDoc::new("n", None, 0);
+        n.by(mac_a())
+            .apply_changes(&[typed(0, "me")], T - 1000)
+            .unwrap();
+        let changes = n.doc.len_changes();
+        let mut agent = mac_a();
+        agent.agent = Some("Claude Code".into());
+        n.by(agent.clone())
+            .apply_changes(&[typed(2, " too")], T)
+            .unwrap();
+        assert_eq!(n.doc.len_changes(), changes + 1);
+        assert_eq!(last_change(&n).message(), "agent:Claude Code");
+        agent.agent = Some("é".repeat(70));
+        n.by(agent).apply_changes(&[typed(0, "x")], T).unwrap();
+        assert_eq!(
+            last_change(&n).message(),
+            format!("agent:{}", "é".repeat(60))
+        );
+    }
+
+    #[test]
+    fn typing_joins_one_change_for_a_minute() {
+        let mut n = NoteDoc::new("n", None, 0);
+        let changes = n.doc.len_changes();
+        // Loaded notes get the interval too, not only new ones.
+        let mut n = NoteDoc::from_snapshot(&n.by(mac_a()).snapshot()).unwrap();
+        for (i, at) in [T, T + 30_000, T + 90_000].into_iter().enumerate() {
+            n.apply_changes(&[typed(i, "a")], at).unwrap();
+        }
+        assert_eq!(n.doc.len_changes(), changes + 2);
+    }
+
+    #[test]
+    fn an_imported_note_is_dated_and_keeps_its_message() {
+        let new = NewNote {
+            title: "old".into(),
+            body: "text".into(),
+            created_at: Some(1_550_000_000_000),
+            updated_at: Some(1_550_000_000_000),
+            commit_message: Some("import:folder".into()),
+            ..Default::default()
+        };
+        let n = NoteDoc::complete("n", &new, T, mac_a());
+        assert_eq!(n.doc.len_changes(), 1);
+        assert_eq!(last_change(&n).timestamp, T / 1000);
+        assert_eq!(last_change(&n).message(), "import:folder");
+        assert_eq!(peers(&n).len(), 1);
+        assert_eq!(n.meta().updated_at, 1_550_000_000_000);
+    }
+
+    /// What another device typed in a paragraph that a restore changed too stays in its sentence.
+    #[test]
+    fn a_restore_merges_with_typing_in_the_same_paragraph() {
+        const AFTER: &str = " after the review with Ana.\n# Risks\n";
+        let at = |s: &str| "Ship on Friday".len() + AFTER.find(s).unwrap();
+        let (end, with) = (at("\n"), at(" with"));
+        let edit = |from, to, insert: &str| TextChange {
+            from,
+            to,
+            insert: insert.into(),
+        };
+        for (typed, merged) in [
+            (
+                edit(end, end, " Then Bo signs off."),
+                " after the review with Ana. Then Bo signs off.\n# Risks\n",
+            ),
+            (
+                edit(with, with, " meeting"),
+                " after the review meeting with Ana.\n# Risks\n",
+            ),
+            (
+                edit(end, end, "\n- [ ] book the room"),
+                " after the review with Ana.\n- [ ] book the room\n# Risks\n",
+            ),
+            (
+                edit(with, with + " with Ana".len(), ""),
+                " after the review.\n# Risks\n",
+            ),
+        ] {
+            let mut n = NoteDoc::new("n", None, 0);
+            n.set_body(&format!("Ship on Friday{AFTER}"), T);
+            let mut phone = NoteDoc::from_snapshot(&n.snapshot()).unwrap();
+            phone.apply_changes(&[typed], T).unwrap();
+            n.restore_body(&format!("Ship on Monday{AFTER}"), T);
+            n.doc.import(&phone.snapshot()).unwrap();
+            assert_eq!(n.body(), format!("Ship on Monday{merged}"));
+        }
+    }
+
+    /// Too much to compare by character within the limit.
+    #[test]
+    fn a_rewrite_of_a_long_note_ends_with_the_new_text() {
+        // 28 KB of lines with nothing in common but their ends.
+        let text = |letters: &str| -> String {
+            let line: String = letters.chars().cycle().take(69).collect();
+            format!("{line}\n").repeat(400)
+        };
+        let (old, new) = (text("aăâbcdđe"), text("oôơpqrstuư🙂"));
+        for write in [NoteDoc::set_body, NoteDoc::restore_body] {
+            let mut n = NoteDoc::new("n", None, 0);
+            n.set_body(&old, T);
+            write(&mut n, &new, T);
+            assert!(n.body() == new);
+        }
+    }
+
+    /// The cached document must not keep an agent's name for the user's next edit.
+    #[test]
+    fn an_agents_name_does_not_stay_on_the_cached_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_device_name("Mac A");
+        let call = |v: &mut Vault, tool: &str, args: serde_json::Value| {
+            crate::tools::call_as(v, "Claude Code", tool, &args).unwrap()
+        };
+        // Every message in the note's history, one per op.
+        let messages = |v: &mut Vault, id: &str| {
+            let doc = v.doc(id).unwrap().doc();
+            let mut all = vec![];
+            for (peer, end) in doc.oplog_vv().iter() {
+                for c in 0..*end {
+                    let change = doc.get_change(loro::ID::new(*peer, c)).unwrap();
+                    all.push((change.message().to_string(), change.timestamp));
+                }
+            }
+            all
+        };
+        let made = call(
+            &mut v,
+            "create_note",
+            serde_json::json!({ "title": "t", "body": "one" }),
+        );
+        let id = made.trim_start_matches("Created note ");
+        let agent_ops = |all: &[(String, i64)]| {
+            all.iter()
+                .filter(|(m, at)| m == "agent:Claude Code" && *at > 0)
+                .count()
+        };
+        let mut seen = agent_ops(&messages(&mut v, id));
+        assert!(seen > 0, "create_note");
+        for args in [
+            serde_json::json!({ "id": id, "body": "two" }),
+            serde_json::json!({ "id": id, "append": "three" }),
+        ] {
+            call(&mut v, "update_note", args);
+            let now = agent_ops(&messages(&mut v, id));
+            assert!(now > seen, "update_note");
+            seen = now;
+        }
+        v.apply_edit(id, &[typed(0, "mine ")]).unwrap();
+        assert_eq!(agent_ops(&messages(&mut v, id)), seen);
+        let doc = v.doc(id).unwrap();
+        assert_eq!(last_change(doc).message(), "");
+        assert!(peers(doc).iter().all(|(_, name)| name == "Mac A"));
+    }
 
     /// Forking to apply an edit leaves a new peer in the history, and syncs it everywhere.
     #[test]

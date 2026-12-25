@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark for Mac quick capture</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;position:relative;overflow:hidden;border-radius:12px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:#1d1d1f;background:linear-gradient(160deg,#3d5a80 0%,#98c1d9 100%)">
+
+<div aria-hidden="true" style="position:absolute;left:-120px;bottom:-260px;width:900px;height:520px;border-radius:50%;background:#2b4263"></div>
+<div aria-hidden="true" style="position:absolute;right:-200px;bottom:-300px;width:1000px;height:560px;border-radius:50%;background:#355275"></div>
+
+<div style="position:absolute;left:0;right:0;top:0;height:28px;display:flex;align-items:center;gap:20px;padding:0 14px;background:#ffffffb8;font-size:13px">
+<span style="font-weight:700">Terminal</span><span>Shell</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span>
+<span style="flex:1"></span>
+<button aria-label="Waymark menu" style="width:30px;height:22px;border-radius:5px;background:#0000002a;display:flex;align-items:center;justify-content:center">
+<svg width="16" height="16" viewBox="0 0 100 100" aria-hidden="true"><rect x="22" y="64" width="56" height="14" rx="7" fill="#1d1d1f"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#1d1d1f"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#1d1d1f"/></svg>
+</button>
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1d1d1f" stroke-width="2" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5 13a10 10 0 0 1 14 0M8.5 16.5a5 5 0 0 1 7 0M12 20h.01"/></svg>
+<svg width="22" height="12" viewBox="0 0 26 12" aria-hidden="true"><rect x="0.5" y="0.5" width="22" height="11" rx="3" fill="none" stroke="#1d1d1f"/><rect x="2" y="2" width="15" height="8" rx="1.5" fill="#1d1d1f"/><rect x="23.5" y="4" width="2" height="4" rx="1" fill="#1d1d1f"/></svg>
+<span>Sat 20 Dec  09:41</span>
+</div>
+
+<div role="menu" aria-label="Waymark" style="position:absolute;right:150px;top:32px;width:290px;box-sizing:border-box;padding:6px;border-radius:10px;background:#f6f5f2f2;border:1px solid #00000022;box-shadow:0 16px 40px #0005;display:flex;flex-direction:column">
+<sc-for list="{{menu}}" as="m" hint-placeholder-count="9">
+<sc-if value="{{m.sep}}" hint-placeholder-val="{{false}}"><div style="height:1px;margin:5px 8px;background:#00000018"></div></sc-if>
+<sc-if value="{{m.head}}" hint-placeholder-val="{{false}}"><div style="padding:4px 10px 2px;font-size:11px;font-weight:600;color:#6e6e73">{{m.label}}</div></sc-if>
+<sc-if value="{{m.item}}" hint-placeholder-val="{{true}}">
+<button role="menuitem" style="height:26px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:5px;text-align:left;background:{{m.bg}};color:{{m.fg}}">
+<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{m.label}}</span><span style="font-size:12px;color:{{m.keyFg}}">{{m.keys}}</span>
+</button>
+</sc-if>
+</sc-for>
+</div>
+
+<div aria-hidden="true" style="position:absolute;left:140px;top:120px;width:760px;height:500px;border-radius:12px;background:#1e1e20;border:1px solid #00000055;box-shadow:0 20px 50px #0006;overflow:hidden">
+<div style="height:30px;display:flex;align-items:center;gap:8px;padding:0 12px;background:#2a2a2d"><span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span><span style="flex:1;text-align:center;color:#9a9aa0;font-size:12px">~/code/waymark — zsh</span></div>
+<div style="padding:16px;display:flex;flex-direction:column;gap:9px;font-family:'SF Mono',ui-monospace,Menlo,monospace;font-size:12px;color:#9fe2b8">
+<span>$ cargo test --workspace</span><span style="color:#c9ccd1">running 91 tests</span><span style="color:#c9ccd1">test sync::two_devices_merge ... ok</span><span style="color:#ff8f7e">test agent::flaky_reconnect ... FAILED</span><span style="color:#c9ccd1">test result: FAILED. 90 passed; 1 failed</span>
+</div>
+</div>
+
+<div role="dialog" aria-label="Quick note" style="position:absolute;left:470px;top:300px;width:540px;box-sizing:border-box;border-radius:16px;background:#fbfaf8f5;border:1px solid #00000022;box-shadow:0 30px 70px #0007;display:flex;flex-direction:column;overflow:hidden">
+<div style="display:flex;align-items:center;gap:10px;padding:16px 18px 6px">
+<svg width="20" height="20" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<label for="qc-title" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Title</label>
+<input id="qc-title" value="CI flake: agent reconnect" style="flex:1;min-width:0;background:none;border:0;outline:0;font:inherit;font-size:18px;font-weight:700;color:#1d1d1f">
+</div>
+<div style="padding:4px 18px 14px 18px;font-size:14px;line-height:1.6;color:#3a3a3c">
+<p style="margin:0 0 6px">flaky_reconnect failed once on CI, passed on rerun. Check the 5 s lock wait.</p>
+<p style="margin:0;display:flex;align-items:center;gap:8px"><span style="width:14px;height:14px;box-sizing:border-box;border-radius:4px;border:1.5px solid #b5b5ba"></span>Run it 50 times locally<span style="width:2px;height:18px;background:{{accent}}"></span></p>
+</div>
+<div style="display:flex;align-items:center;gap:8px;padding:10px 12px 10px 18px;border-top:1px solid #00000014;background:#f1efeb">
+<button style="height:26px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:6px;background:#ffffff;border:1px solid #00000018;font-size:12px">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#6e6e73" stroke-width="2" aria-hidden="true"><path d="M3 13h5l1 3h6l1-3h5M5 5h14l2 8v6H3v-6z"/></svg>Inbox<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#6e6e73" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+</button>
+<span style="height:22px;display:flex;align-items:center;padding:0 9px;border-radius:11px;background:#e9e8e4;font-size:12px">#ci</span>
+<button style="height:22px;padding:0 9px;border-radius:11px;border:1px dashed #b5b5ba;font-size:12px;color:#6e6e73">+ tag</button>
+<span style="flex:1"></span>
+<span style="font-size:12px;color:#6e6e73">Esc hides · draft kept</span>
+<button title="Discard draft ⌘⌫" style="height:28px;padding:0 10px;border-radius:7px;font-size:12px;color:#6e6e73">Discard</button>
+<button style="height:28px;padding:0 14px;border-radius:7px;background:{{accent}};color:#111418;font-weight:600">Save ⌘↩</button>
+</div>
+</div>
+
+<div style="position:absolute;left:470px;top:262px;display:flex;align-items:center;gap:8px;padding:5px 11px;border-radius:8px;background:#1d1d1fcc;color:#ffffff;font-size:12px">
+<span style="font-weight:600">⌃⌥Space</span><span>from any app</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const base = { sep: false, head: false, item: false, bg: 'transparent', fg: '#1d1d1f', keyFg: '#6e6e73', keys: '' };
+    const item = (label, keys = '', o = {}) => ({ ...base, item: true, label, keys, ...(o.hi ? { bg: '#2f63d9', fg: '#ffffff', keyFg: '#dce6ff' } : {}) });
+    const menu = [
+      item('New quick note', '⌃⌥Space', { hi: true }),
+      { ...base, sep: true },
+      { ...base, head: true, label: 'Recent' },
+      item('Sync protocol v1'), item('Launch checklist'), item('Encryption design'),
+      { ...base, sep: true },
+      item('Open Waymark'), item('Sync now', 'Synced 2 min ago'),
+      { ...base, sep: true },
+      item('Settings…', '⌘,'), item('Quit Waymark', '⌘Q'),
+    ];
+    return { accent, menu };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark keyboard shortcuts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e0f11}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+kbd{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;position:relative;background:#1b1c1f;color:#d7d9dc;font-family:Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:10px;border:1px solid #2c2e33">
+
+<div aria-hidden="true" style="position:absolute;inset:0;display:flex;opacity:.5">
+<div style="width:44px;background:#161719;border-right:1px solid #2c2e33"></div>
+<div style="width:260px;background:#1b1c1f;border-right:1px solid #2c2e33;padding:20px 14px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px">
+<sc-for list="{{skelSide}}" as="w" hint-placeholder-count="10"><div style="height:10px;border-radius:5px;background:#2a2c31;width:{{w}}"></div></sc-for>
+</div>
+<div style="flex:1;background:#212226;padding:70px 48px;box-sizing:border-box;display:flex;flex-direction:column;gap:14px">
+<sc-for list="{{skelMain}}" as="w" hint-placeholder-count="12"><div style="height:10px;border-radius:5px;background:#2c2e33;width:{{w}}"></div></sc-for>
+</div>
+<div style="width:224px;background:#1b1c1f;border-left:1px solid #2c2e33"></div>
+</div>
+<div aria-hidden="true" style="position:absolute;inset:0;background:#000000a6"></div>
+
+<div role="dialog" aria-label="Keyboard shortcuts" style="position:absolute;left:220px;top:96px;width:1000px;box-sizing:border-box;background:#232428;border:1px solid #3a3d43;border-radius:12px;box-shadow:0 24px 60px #000a;display:flex;flex-direction:column">
+<div style="display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid #2c2e33">
+<h2 style="margin:0;font-size:16px;font-weight:600;color:#eef0f2;flex:1">Keyboard shortcuts</h2>
+<label style="display:flex;align-items:center;gap:8px;height:30px;width:260px;box-sizing:border-box;padding:0 10px;border-radius:7px;background:#1b1c1f;border:1px solid #2c2e33;color:#8c9097">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+<input id="shortcut-filter" placeholder="Filter shortcuts" style="flex:1;min-width:0;background:none;border:0;outline:0;color:#d7d9dc;font:inherit">
+</label>
+<span style="font-size:12px;color:#8c9097">{{platformLabel}}</span>
+<button aria-label="Close" style="width:28px;height:28px;border-radius:6px;color:#8c9097;font-size:16px">×</button>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 32px;padding:18px 22px 8px">
+<sc-for list="{{cols}}" as="col" hint-placeholder-count="3">
+<div style="display:flex;flex-direction:column;gap:18px">
+<sc-for list="{{col.groups}}" as="g" hint-placeholder-count="2">
+<div style="display:flex;flex-direction:column">
+<h3 style="margin:0 0 6px;font-size:12px;font-weight:600;color:{{accent}}">{{g.name}}</h3>
+<sc-for list="{{g.rows}}" as="r" hint-placeholder-count="5">
+<div style="min-height:30px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #2a2c30">
+<span style="flex:1;display:flex;flex-direction:column;line-height:1.3"><span>{{r.label}}</span><sc-if value="{{r.note}}" hint-placeholder-val="{{false}}"><span style="font-size:11px;color:#8c9097">{{r.note}}</span></sc-if></span>
+<span style="display:flex;gap:4px;align-items:center;flex-shrink:0">
+<sc-for list="{{r.keys}}" as="k" hint-placeholder-count="2">
+<sc-if value="{{k.isText}}" hint-placeholder-val="{{false}}"><span style="font-size:11px;color:#8c9097">{{k.t}}</span></sc-if>
+<sc-if value="{{k.isKey}}" hint-placeholder-val="{{true}}"><kbd style="min-width:20px;height:22px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding:0 6px;border-radius:5px;background:#1b1c1f;border:1px solid #3a3d43;border-bottom-width:2px;font-size:11px;color:#d7d9dc">{{k.t}}</kbd></sc-if>
+</sc-for>
+</span>
+</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+
+<div style="display:flex;align-items:center;gap:16px;padding:12px 22px 16px;font-size:12px;color:#8c9097">
+<span style="flex:1">{{footer}}</span>
+<span>Full Vim guide: <span class="mono" style="color:#d7d9dc">docs/vim.md</span></span>
+<span><kbd style="padding:1px 6px;border-radius:4px;border:1px solid #3a3d43;font-size:11px;color:#d7d9dc">Esc</kbd> closes</span>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"platform":{"editor":"select","options":["macOS","Windows / Linux"],"default":"macOS"},"vim":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const mac = (this.props.platform ?? 'macOS') === 'macOS';
+    const vimOn = this.props.vim ?? false;
+    const word = { Mod: mac ? '⌘' : 'Ctrl', Alt: mac ? '⌥' : 'Alt', Shift: mac ? '⇧' : 'Shift' };
+    const keys = (...ks) => ks.map((t) => t.startsWith('~') ? { isText: true, isKey: false, t: t.slice(1) } : { isText: false, isKey: true, t: word[t] ?? t });
+    const vimNote = 'Outside the editor, or from ' + (mac ? '⌘K' : 'Ctrl+K');
+    const row = (label, k, vimKey) => ({ label, keys: k, note: !mac && vimOn && vimKey ? vimNote : '' });
+    const groups = {
+      General: [
+        row('Command palette', keys('Mod', 'K')),
+        row('Settings', keys('Mod', ',')),
+        row('Keyboard shortcuts', keys('Mod', '/')),
+        row('Save now', keys('Mod', 'S')),
+      ],
+      Notes: [
+        row('New note', keys('Mod', 'N'), true),
+        row('Close tab', keys('Mod', 'W'), true),
+        row('Previous tab', keys('Mod', '['), true),
+        row('Next tab', keys('Mod', ']')),
+      ],
+      'Panes and layout': [
+        row('Split / unsplit', keys('Mod', '\\')),
+        row('Show / hide sidebar', keys('Mod', 'B'), true),
+        row('Show / hide info panel', keys('Alt', 'Mod', 'I'), true),
+        row('Focus left / right pane', keys('Mod', '1', '~/', 'Mod', '2')),
+        row('Source / preview', keys('Mod', 'E'), true),
+        row('Resize a focused border', keys('←', '→')),
+      ],
+      Editor: [
+        row('Indent, or nest a list item', keys('Tab')),
+        row('Outdent', keys('Shift', 'Tab')),
+        row('Accept a suggestion', keys('Tab')),
+        row('Leave the editor', keys('Esc', '~then', 'Tab')),
+        row('Find', keys('Mod', 'F')),
+        row('Select next match', keys('Mod', 'D')),
+        row('Add a cursor', keys('Alt', '~click')),
+      ],
+      'Vim modes': [
+        row('Insert', keys('i')),
+        row('Normal', keys('Esc')),
+        row('Visual', keys('v')),
+      ],
+      'Vim commands': [
+        row('Save now', keys(':w')),
+        row('Close the tab', keys(':q')),
+        row('Save and close', keys(':wq', '~or', ':x')),
+        row('Open the split pane', keys(':sp', '~or', ':vs')),
+        row('Open a note by title', keys(':e title')),
+      ],
+    };
+    const g = (name) => ({ name, rows: groups[name] });
+    const cols = [
+      { groups: [g('General'), g('Notes')] },
+      { groups: [g('Panes and layout'), g('Editor')] },
+      { groups: [g('Vim modes'), g('Vim commands'), { name: 'Vim: not supported', rows: [row('Macros across notes', []), row('A .vimrc file', [])] }] },
+    ];
+    const footer = mac ? 'Showing macOS keys. On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.'
+      : vimOn ? 'Vim is on: in the editor, Ctrl keys Vim uses go to Vim. Every action is also in Ctrl+K.'
+      : 'Showing Windows and Linux keys.';
+    const skelSide = ['60%', '82%', '70%', '48%', '76%', '64%', '86%', '52%', '72%', '58%'];
+    const skelMain = ['40%', '0%', '88%', '74%', '92%', '0%', '30%', '80%', '66%', '84%', '0%', '58%'];
+    return { accent, cols, footer, platformLabel: mac ? 'macOS keys' : 'Windows / Linux keys', skelSide, skelMain };
+  }
+}
+</script>
+</body>
+</html>

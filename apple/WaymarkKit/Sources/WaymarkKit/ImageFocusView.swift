@@ -5,7 +5,8 @@ import AppKit
 /// act on the picture only: nothing reaches the text view, whose caret the user can't see.
 open class ImageFocusView: NSView, NSMenuItemValidation {
     /// Where the image's reference ends in the text: the caret goes there when focus goes back.
-    public var referenceEnd = 0
+    /// nil: the selection stays as it is.
+    public var referenceEnd: Int? = 0
     open var selectedImageText: String { "" }
     /// Space.
     open func previewImage() {}
@@ -22,6 +23,7 @@ open class ImageFocusView: NSView, NSMenuItemValidation {
 
     private func returnToText() {
         guard let text = superview as? NSTextView, window?.makeFirstResponder(text) == true else { return }
+        guard let referenceEnd else { return }
         let caret = NSRange(location: min(referenceEnd, (text.string as NSString).length), length: 0)
         text.setSelectedRange(caret)
         text.scrollRangeToVisible(caret)

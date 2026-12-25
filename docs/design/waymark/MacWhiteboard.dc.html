@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Whiteboards</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="7">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{s.countFg}};font-weight:{{s.countW}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Recent whiteboards</span>
+<sc-for list="{{boards}}" as="b" hint-placeholder-count="3">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{b.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{t.muted}}">▦</span><span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{b.name}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="4">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;color:{{t.ink}};text-decoration:none">{{b}}</a>
+</sc-for>
+</nav>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid {{t.line}}">
+<sc-for list="{{crumbs}}" as="c" hint-placeholder-count="2">
+<span style="color:{{c.fg}};font-weight:{{c.w}};font-size:{{c.size}}">{{c.text}}</span><span aria-hidden="true" style="color:{{t.muted}};display:{{c.sepShow}}">›</span>
+</sc-for>
+<span style="padding:1px 7px;border-radius:5px;background:{{t.chip}};color:{{t.chipFg}};font-size:11.5px;font-weight:600">{{book}}</span>
+<span style="flex:1"></span>
+<span style="font-size:12px;color:{{t.muted}}">{{objCount}}</span>
+<button style="height:28px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}}">＋ Add notes</button>
+<button style="height:28px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}}">Export…</button>
+</div>
+
+<div aria-label="Whiteboard canvas" role="application" style="flex:1;min-height:0;position:relative;overflow:hidden;background-color:{{t.canvas}};background-image:radial-gradient({{t.dot}} 1px,transparent 1.2px);background-size:22px 22px">
+
+<sc-for list="{{sections}}" as="s" hint-placeholder-count="2">
+<div style="position:absolute;left:{{s.x}}px;top:{{s.y}}px;width:{{s.w}}px;height:{{s.h}}px;box-sizing:border-box;border-radius:14px;border:1.5px solid {{s.line}};background:{{s.bg}}"><div style="position:absolute;left:14px;top:-11px;padding:1px 8px;border-radius:6px;background:{{t.canvas}};font-size:12px;font-weight:700;color:{{s.fg}}">{{s.title}} <span style="font-weight:400;color:{{t.muted}}">{{s.count}}</span></div></div>
+</sc-for>
+
+<sc-for list="{{edges}}" as="e" hint-placeholder-count="4">
+<svg aria-hidden="true" width="1240" height="848" style="position:absolute;left:0;top:0;overflow:visible;pointer-events:none"><path d="{{e.d}}" fill="none" stroke="{{e.color}}" stroke-width="{{e.sw}}" stroke-dasharray="{{e.dash}}" stroke-linecap="round" stroke-linejoin="round"/><path d="{{e.head}}" fill="{{e.color}}" stroke="none"/></svg>
+</sc-for>
+<sc-for list="{{labels}}" as="l" hint-placeholder-count="2">
+<span style="position:absolute;left:{{l.x}}px;top:{{l.y}}px;transform:translate(-50%,-50%);padding:1px 7px;border-radius:5px;background:{{t.canvas}};border:1px solid {{t.line}};font-size:11.5px;color:{{t.muted}}">{{l.text}}</span>
+</sc-for>
+
+<sc-for list="{{objs}}" as="o" hint-placeholder-count="8">
+<div style="position:absolute;left:{{o.x}}px;top:{{o.y}}px;width:{{o.w}}px;height:{{o.h}}px;box-sizing:border-box;border-radius:{{o.radius}};background:{{o.bg}};border:{{o.border}};box-shadow:{{o.shadow}};padding:{{o.pad}};color:{{o.fg}};opacity:{{o.op}};display:flex;flex-direction:column;gap:5px;overflow:visible">
+<sc-if value="{{o.isCard}}" hint-placeholder-val="{{true}}">
+<b style="font-size:13.5px;line-height:1.3">{{o.title}}</b>
+<span style="flex:1;min-height:0;overflow:hidden;font-size:12.5px;line-height:1.45;color:{{t.soft}}">{{o.body}}</span>
+<span style="font-size:11px;color:{{t.muted}}">{{o.foot}}</span>
+</sc-if>
+<sc-if value="{{o.isLocked}}" hint-placeholder-val="{{false}}">
+<span style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="font-size:14px">🔒</span><b style="font-size:13.5px">{{o.title}}</b></span>
+<span style="font-size:11.5px;color:{{t.muted}}">Locked note · unlock to see it on the board</span>
+</sc-if>
+<sc-if value="{{o.isBoard}}" hint-placeholder-val="{{false}}">
+<span style="display:flex;align-items:center;gap:7px"><span aria-hidden="true" style="color:{{t.blue}}">▦</span><b style="font-size:13.5px">{{o.title}}</b></span>
+<div aria-hidden="true" style="flex:1;position:relative;border-radius:7px;background:{{t.thumb}};overflow:hidden">
+<span style="position:absolute;left:12px;top:30px;width:52px;height:18px;border-radius:4px;background:{{t.thumbFg}}"></span>
+<span style="position:absolute;left:88px;top:12px;width:44px;height:12px;border-radius:4px;background:{{t.thumbFg}}"></span>
+<span style="position:absolute;left:88px;top:32px;width:44px;height:12px;border-radius:4px;background:{{t.thumbFg}}"></span>
+<span style="position:absolute;left:88px;top:52px;width:44px;height:12px;border-radius:4px;background:{{t.thumbFg}}"></span>
+<span style="position:absolute;left:150px;top:22px;width:40px;height:12px;border-radius:4px;background:{{t.thumbFg}};opacity:.6"></span>
+</div>
+<span style="font-size:11px;color:{{t.muted}}">{{o.foot}}</span>
+</sc-if>
+<sc-if value="{{o.isSticky}}" hint-placeholder-val="{{false}}">
+<span style="font-size:13.5px;line-height:1.4;font-weight:500">{{o.body}}</span>
+</sc-if>
+<sc-if value="{{o.isShape}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;inset:0;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:{{t.shape}}"></div>
+<div style="position:absolute;inset:4px;clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%);background:{{t.canvas}}"></div>
+<b style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:13.5px">{{o.body}}</b>
+</sc-if>
+<sc-if value="{{o.isText}}" hint-placeholder-val="{{false}}">
+<span style="font-size:{{o.size}};font-weight:700;line-height:1.25">{{o.body}}</span>
+<span style="font-size:12.5px;color:{{t.muted}}">{{o.foot}}</span>
+</sc-if>
+<sc-if value="{{o.isNode}}" hint-placeholder-val="{{false}}">
+<span style="font-size:13px;white-space:nowrap">{{o.body}}<sc-if value="{{o.caret}}" hint-placeholder-val="{{false}}"><span style="display:inline-block;width:1.5px;height:15px;background:{{t.blue}};vertical-align:-3px;margin-left:1px"></span></sc-if></span>
+<sc-if value="{{o.fold}}" hint-placeholder-val="{{false}}"><span aria-label="6 hidden ideas" style="position:absolute;right:-30px;top:6px;padding:0 6px;border-radius:9px;background:{{t.chip}};color:{{t.chipFg}};font-size:11px;font-weight:700;line-height:18px">+6</span></sc-if>
+</sc-if>
+<sc-if value="{{o.sel}}" hint-placeholder-val="{{false}}">
+<span aria-hidden="true" style="position:absolute;left:-5px;top:-5px;width:8px;height:8px;border-radius:2px;background:{{t.win}};border:1.5px solid {{t.blue}}"></span>
+<span aria-hidden="true" style="position:absolute;right:-5px;top:-5px;width:8px;height:8px;border-radius:2px;background:{{t.win}};border:1.5px solid {{t.blue}}"></span>
+<span aria-hidden="true" style="position:absolute;left:-5px;bottom:-5px;width:8px;height:8px;border-radius:2px;background:{{t.win}};border:1.5px solid {{t.blue}}"></span>
+<span aria-hidden="true" style="position:absolute;right:-5px;bottom:-5px;width:8px;height:8px;border-radius:2px;background:{{t.win}};border:1.5px solid {{t.blue}}"></span>
+<span aria-hidden="true" style="position:absolute;right:-16px;top:50%;margin-top:-5px;width:10px;height:10px;border-radius:50%;background:{{t.blue}}"></span>
+<span aria-hidden="true" style="position:absolute;left:50%;bottom:-16px;margin-left:-5px;width:10px;height:10px;border-radius:50%;background:{{t.blue}}"></span>
+</sc-if>
+</div>
+</sc-for>
+
+<sc-if value="{{showSelBar}}" hint-placeholder-val="{{false}}">
+<div role="toolbar" aria-label="Selected card" style="position:absolute;left:{{selBar.x}}px;top:{{selBar.y}}px;display:flex;align-items:center;gap:2px;padding:4px;border-radius:9px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:12px">
+<sc-for list="{{selBar.items}}" as="i" hint-placeholder-count="5">
+<button title="{{i.tip}}" style="height:24px;padding:0 8px;border-radius:6px;display:flex;align-items:center;gap:5px;color:{{i.fg}}"><span aria-hidden="true">{{i.icon}}</span>{{i.label}}</button>
+</sc-for>
+<span aria-hidden="true" style="width:1px;height:16px;background:{{t.line}};margin:0 3px"></span>
+<span aria-label="Card colour" style="display:flex;gap:4px;padding:0 4px"><span style="width:12px;height:12px;border-radius:50%;background:{{t.card}};border:1px solid {{t.btnLine}}"></span><span style="width:12px;height:12px;border-radius:50%;background:#f2b84b"></span><span style="width:12px;height:12px;border-radius:50%;background:#5ac8a8"></span><span style="width:12px;height:12px;border-radius:50%;background:#8f8cff"></span><span style="width:12px;height:12px;border-radius:50%;background:#ff7a7a"></span></span>
+</div>
+</sc-if>
+
+<sc-if value="{{showMmBar}}" hint-placeholder-val="{{false}}">
+<div role="toolbar" aria-label="Mind map" style="position:absolute;left:24px;top:16px;display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:9px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:12px">
+<b>Mind map</b><span style="color:{{t.muted}}">TOEIC Listening · Part 3 · 15 ideas</span>
+<span aria-hidden="true" style="width:1px;height:16px;background:{{t.line}}"></span>
+<button style="height:24px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}}">Grow: Right ▾</button>
+<button style="height:24px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}}">Turn into objects</button>
+</div>
+<div role="status" style="position:absolute;left:{{hint.x}}px;top:{{hint.y}}px;display:flex;gap:12px;padding:6px 10px;border-radius:8px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:11.5px;color:{{t.muted}}">
+<sc-for list="{{keys}}" as="k" hint-placeholder-count="4"><span><b style="padding:0 5px;border-radius:4px;background:{{t.key}};color:{{t.ink}};font-weight:600">{{k.key}}</b> {{k.label}}</span></sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{showExpanded}}" hint-placeholder-val="{{false}}">
+<article aria-label="Whiteboards, editing in its card" style="position:absolute;left:330px;top:70px;width:520px;height:600px;box-sizing:border-box;border-radius:12px;background:{{t.card}};border:2px solid {{t.blue}};box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;z-index:4">
+<div style="display:flex;align-items:center;gap:8px;padding:12px 16px 8px">
+<b style="flex:1;font-size:18px">Whiteboards</b>
+<span style="font-size:11.5px;color:{{t.muted}}">Waymark · edited now</span>
+<button title="Open in a tab (⌘O)" style="height:24px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">↗ Open</button>
+<button title="Back to card (Esc)" style="height:24px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">⤡ Card</button>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:4px 18px;font-size:14px;line-height:1.65">
+<sc-for list="{{ed}}" as="l" hint-placeholder-count="9">
+<div style="color:{{l.fg}};font-weight:{{l.w}};font-size:{{l.size}};text-decoration:{{l.strike}}"><span style="color:{{t.mark}}">{{l.mark}}</span>{{l.text}}<sc-if value="{{l.caret}}" hint-placeholder-val="{{false}}"><span style="display:inline-block;width:1.5px;height:17px;background:{{t.blue}};vertical-align:-3px"></span></sc-if></div>
+</sc-for>
+</div>
+<div style="border-top:1px solid {{t.line}};padding:10px 16px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px">
+<span style="color:{{t.muted}};font-weight:700;font-size:11px;letter-spacing:.02em">ON WHITEBOARDS · 2</span>
+<span style="display:flex;gap:6px"><span style="padding:2px 8px;border-radius:5px;background:{{t.chip}};color:{{t.chipFg}}">▦ Waymark 2027 plan (here)</span><span style="padding:2px 8px;border-radius:5px;background:{{t.chip}};color:{{t.chipFg}}">▦ Phase 3 review</span></span>
+<span style="color:{{t.muted}}">Linked from 3 notes</span>
+</div>
+</article>
+</sc-if>
+
+<div role="toolbar" aria-label="Tools" aria-orientation="vertical" style="position:absolute;left:14px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:2px;padding:5px;border-radius:11px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 8px 24px rgba(0,0,0,.3);z-index:5">
+<sc-for list="{{tools}}" as="x" hint-placeholder-count="10">
+<button title="{{x.tip}}" aria-label="{{x.tip}}" style="width:32px;height:32px;border-radius:7px;background:{{x.bg}};color:{{x.fg}};font-size:15px">{{x.icon}}</button>
+</sc-for>
+</div>
+
+<div style="position:absolute;left:64px;bottom:14px;display:flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:{{t.menu}};border:1px solid {{t.line}};font-size:12px;z-index:5">
+<button aria-label="Zoom out (⌘−)" style="width:26px;height:24px;border-radius:6px">−</button><span style="width:44px;text-align:center">{{zoom}}</span><button aria-label="Zoom in (⌘=)" style="width:26px;height:24px;border-radius:6px">+</button><span aria-hidden="true" style="width:1px;height:14px;background:{{t.line}}"></span><button title="Zoom to fit (⇧1)" style="height:24px;padding:0 8px;border-radius:6px">Fit</button>
+</div>
+
+<div aria-label="Minimap" style="position:absolute;right:14px;bottom:14px;width:190px;height:96px;border-radius:9px;background:{{t.menu}};border:1px solid {{t.line}};overflow:hidden;z-index:5">
+<sc-for list="{{mini}}" as="m" hint-placeholder-count="12">
+<span style="position:absolute;left:{{m.x}}px;top:{{m.y}}px;width:{{m.w}}px;height:{{m.h}}px;border-radius:2px;background:{{m.bg}};border:{{m.border}};box-sizing:border-box"></span>
+</sc-for>
+</div>
+
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Canvas","Mind map","Card expanded"],"default":"Canvas"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', soft:'#c4c4c9', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70',
+      blue:'#3d8bff', red:'#ff6b60', amber:'#f2b84b', chip:'#3d8bff26', chipFg:'#8fb4ff', green:'#4cd471', key:'#3a3a3e',
+      canvas:'#18181a', dot:'#2e2e32', card:'#252528', cardLine:'#3a3a3f', edge:'#76767e', shape:'#8f8cff', thumb:'#1c1c1f', thumbFg:'#3a3a40',
+      secA:'#3d8bff12', secALine:'#3d8bff55', secAFg:'#8fb4ff', secB:'#4cd47110', secBLine:'#4cd47150', secBFg:'#7fdc98',
+      sticky:'#f2d35b', stickyFg:'#2a2410', node:'#252528',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', soft:'#45454a', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba',
+      blue:'#0a63d6', red:'#d70015', amber:'#a86a00', chip:'#0a63d61a', chipFg:'#0a63d6', green:'#1f9d48', key:'#ecebe7',
+      canvas:'#f7f6f3', dot:'#dcdad4', card:'#ffffff', cardLine:'#dddbd5', edge:'#8e8e93', shape:'#6b67e0', thumb:'#f1f0ec', thumbFg:'#dcdad4',
+      secA:'#0a63d60c', secALine:'#0a63d640', secAFg:'#0a63d6', secB:'#1f9d480c', secBLine:'#1f9d4840', secBFg:'#1f7a3c',
+      sticky:'#ffe27a', stickyFg:'#3a3000', node:'#ffffff',
+    };
+    const st = this.props.state ?? 'Canvas';
+    const mm = st === 'Mind map', exp = st === 'Card expanded';
+
+    const S = (icon, name, count, sel, ic, hot) => ({ icon, name, count, bg: sel ? t.sel : 'transparent', ic: ic || t.muted, countFg: hot ? t.red : t.muted, countW: hot ? 700 : 400 });
+    const side = [S('☀', 'Journal', ''), S('▤', 'All Notes', '214'), S('⇣', 'Inbox', '6'), S('▦', 'Whiteboards', '5', true, t.blue), S('⏰', 'Reminders', '4', false, null, true), S('◆', 'Edited by agents', '2'), S('⌫', 'Trash', '')];
+    const B = (name, on) => ({ name, bg: on ? t.sel : 'transparent' });
+    const boards = [B('Waymark 2027 plan', !mm), B('ETS listening map', mm), B('Client work: logo')];
+
+    const C = (text, last) => ({ text, fg: last ? t.ink : t.muted, w: last ? 700 : 400, size: last ? '14px' : '13px', sepShow: last ? 'none' : 'inline' });
+    const crumbs = mm ? [C('Waymark 2027 plan'), C('ETS listening map', true)] : [C('Whiteboards'), C('Waymark 2027 plan', true)];
+
+    // ---- objects (canvas coordinates, px at the shown zoom) ----
+    const base = { isCard:false, isLocked:false, isBoard:false, isSticky:false, isShape:false, isText:false, isNode:false, sel:false, caret:false, fold:false,
+      radius:'10px', bg:t.card, border:`1px solid ${t.cardLine}`, shadow:'0 2px 8px rgba(0,0,0,.18)', pad:'12px 14px', fg:t.ink, op:1, title:'', body:'', foot:'', size:'13px' };
+    const O = (o) => Object.assign({}, base, o);
+    const card = (x, y, w, h, title, body, foot, sel) => O({ isCard:true, x, y, w, h, title, body, foot, sel,
+      border: sel ? `2px solid ${t.blue}` : base.border });
+    const sections = [], edges = [], labels = [];
+    let objs = [], hint = { x:0, y:0 };
+
+    const R = (o, side) => side === 'r' ? [o.x + o.w, o.y + o.h / 2] : side === 'l' ? [o.x, o.y + o.h / 2] : side === 'b' ? [o.x + o.w / 2, o.y + o.h] : [o.x + o.w / 2, o.y];
+    const head = (x, y, ang) => {
+      const a = 9, s = .42;
+      const p = (d) => `${(x - a * Math.cos(ang + d)).toFixed(1)} ${(y - a * Math.sin(ang + d)).toFixed(1)}`;
+      return `M ${x} ${y} L ${p(s)} L ${p(-s)} Z`;
+    };
+    const E = (d, end, ang, o = {}) => ({ d, head: o.noHead ? '' : head(end[0], end[1], ang), color: o.color || t.edge, sw: o.sw || 1.6, dash: o.dash || 'none' });
+
+    if (!mm) {
+      sections.push({ x:84, y:44, w:560, h:380, title:'Phase 3 · Heptabase ideas', count:'4', bg:t.secA, line:t.secALine, fg:t.secAFg });
+      sections.push({ x:690, y:44, w:300, h:270, title:'Shipped', count:'2', bg:t.secB, line:t.secBLine, fg:t.secBFg });
+      const dj = card(114, 84, 230, 130, 'Daily journal', 'Morning: what is due today. Evening: what got done. Overdue tasks stay in their note.', 'Waymark · edited today');
+      const wb = card(384, 84, 230, 130, 'Whiteboards', 'Cards are live notes. Sections, mind maps, nested boards. Export as .canvas.', 'Waymark · edited 2 min ago', !exp);
+      const pdf = card(114, 254, 230, 130, 'PDF highlights', 'Read a PDF beside the board and drag a highlight out as a card.', 'Waymark · 22 Dec');
+      const ets = O({ isBoard:true, x:384, y:254, w:230, h:140, title:'ETS listening map', foot:'Whiteboard · 15 objects', pad:'10px 12px' });
+      const sync = card(720, 84, 240, 76, 'Sync server', 'Self-hosted, end-to-end encrypted.', '');
+      const rem = card(720, 190, 240, 96, 'Reminders and due dates', 'Local notifications on Mac and iPhone.', 'Completed · 23 Dec');
+      const lock = O({ isLocked:true, x:720, y:368, w:240, h:64, pad:'11px 14px' });
+      lock.title = 'Quote v2 for Minh';
+      const sticky = O({ isSticky:true, x:1000, y:48, w:146, h:118, bg:t.sticky, fg:t.stickyFg, border:'none', radius:'4px', shadow:'0 6px 16px rgba(0,0,0,.25)', body:'Ask Minh about the Windows build before 10 Jan' });
+      const ship = O({ isShape:true, x:1000, y:240, w:146, h:104, bg:'transparent', border:'none', shadow:'none', pad:'0', body:'Ship 1.0?' });
+      const txt = O({ isText:true, x:96, y:462, w:520, h:70, bg:'transparent', border:'none', shadow:'none', pad:'0', size:'22px', body:'Q1 2027: ship 1.0 to the App Store', foot:'Then PDFs and the Windows build.' });
+      objs = [dj, wb, pdf, ets, sync, rem, lock, sticky, ship, txt];
+
+      let a = R(dj, 'r'), b = R(wb, 'l');
+      edges.push(E(`M ${a[0]} ${a[1]} L ${b[0]} ${b[1]}`, b, 0));
+      a = R(wb, 'r'); b = R(sync, 'l'); const mx = 667;
+      edges.push(E(`M ${a[0]} ${a[1]} H ${mx} V ${b[1]} H ${b[0]}`, b, 0));
+      labels.push({ x: mx, y: (a[1] + b[1]) / 2, text: 'needs sync' });
+      a = R(rem, 'r'); b = R(ship, 'l');
+      edges.push(E(`M ${a[0]} ${a[1]} H 980 V ${b[1]} H ${b[0]}`, b, 0));
+      a = R(sticky, 'b'); b = R(ship, 't');
+      edges.push(E(`M ${a[0] - 2} ${a[1]} L ${b[0]} ${b[1]}`, b, Math.atan2(b[1] - a[1], b[0] - a[0] + 2), { dash:'5 5' }));
+      labels.push({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, text: 'blocks' });
+      a = R(pdf, 'r'); b = R(ets, 'l');
+      edges.push(E(`M ${a[0]} ${a[1]} L ${b[0]} ${b[1]}`, b, 0, { noHead:true, dash:'2 5' }));
+      if (exp) objs.forEach(o => { if (o !== wb) o.op = .5; });
+    } else {
+      // Mind map: tidy tree growing right. Leaves are spaced evenly; a parent sits in the middle of its children.
+      const tree = { t:'TOEIC Listening · Part 3', card:true, kids:[
+        { t:'Question types', kids:[{ t:'Main idea' }, { t:'Detail' }, { t:'Inference' }, { t:'Speaker\u2019s intent', edit:true }] },
+        { t:'Traps', kids:[{ t:'Same sound: copy / coffee' }, { t:'Paraphrase: buy → purchase' }, { t:'The wrong speaker' }] },
+        { t:'Practice log', card:true, kids:[{ t:'Test 4 · 31/39' }, { t:'Test 5 · 33/39' }] },
+        { t:'Vocabulary', fold:true },
+      ]};
+      const X = [100, 400, 640], step = 52; let leaf = 0;
+      const place = (n, d) => {
+        n.d = d;
+        if (n.kids) { n.kids.forEach(k => place(k, d + 1)); n.cy = (n.kids[0].cy + n.kids[n.kids.length - 1].cy) / 2; }
+        else n.cy = 96 + leaf++ * step;
+      };
+      place(tree, 0);
+      const nodes = [];
+      const mk = (n, parent) => {
+        let o;
+        if (n.card && n.d === 0) o = card(X[0], n.cy - 62, 240, 124, n.t, 'Short talks with three speakers. 39 questions, about 18 minutes. Read the questions before the audio.', 'English practice · note');
+        else if (n.card) o = card(X[n.d], n.cy - 34, 190, 68, n.t, 'Scores and what went wrong.', '');
+        else o = O({ isNode:true, x:X[n.d], y:n.cy - 16, w: Math.round(n.t.length * 7.1 + 28), h:32, radius:'8px', bg:t.node, pad:'6px 12px', shadow:'none', body:n.t, sel:!!n.edit, caret:!!n.edit, fold:!!n.fold,
+          border: n.edit ? `2px solid ${t.blue}` : `1px solid ${t.cardLine}` });
+        if (n.card && n.d === 0) o.sel = false;
+        nodes.push(o);
+        if (parent) {
+          const a = R(parent, 'r'), b = R(o, 'l'), c = (b[0] - a[0]) / 2;
+          edges.push(E(`M ${a[0]} ${a[1]} C ${a[0] + c} ${a[1]}, ${b[0] - c} ${b[1]}, ${b[0]} ${b[1]}`, b, 0, { noHead:true, color:t.blue, sw:1.8 }));
+        }
+        (n.kids || []).forEach(k => mk(k, o));
+        if (n.edit) hint = { x: o.x + o.w + 26, y: o.y + 1 };
+      };
+      mk(tree, null);
+      objs = nodes;
+      objs.push(O({ isSticky:true, x:940, y:120, w:170, h:104, bg:t.sticky, fg:t.stickyFg, border:'none', radius:'4px', shadow:'0 6px 16px rgba(0,0,0,.25)', body:'Listen twice, shadow once. Note the trap you fell for.' }));
+    }
+
+    const selBar = { x:384, y:42, items:[
+      { icon:'⤢', label:'Expand', tip:'Edit in the card (double-click or ⌘↩)', fg:t.ink },
+      { icon:'↗', label:'Open', tip:'Open in a tab (⌘O)', fg:t.ink },
+      { icon:'⟶', label:'Connect', tip:'Drag a dot to connect (C)', fg:t.ink },
+      { icon:'✦', label:'Mind map', tip:'Start a mind map from this card (Tab)', fg:t.ink },
+      { icon:'⋯', label:'', tip:'More', fg:t.muted },
+    ]};
+
+    const T = (icon, tip, on) => ({ icon, tip, bg: on ? t.blue : 'transparent', fg: on ? '#fff' : t.ink });
+    const tools = [T('↖', 'Select (V)', true), T('✋', 'Hand (H, or hold Space)'), T('▤', 'Note card (N)'), T('T', 'Text (T)'), T('▰', 'Sticky (S)'), T('◇', 'Shape (R, again for ellipse, diamond)'), T('⟶', 'Connection (C)'), T('⬚', 'Section (F)'), T('▣', 'Image (I)'), T('▦', 'Whiteboard card (W)')];
+
+    const keys = [{ key:'Tab', label:'child' }, { key:'↩', label:'sibling' }, { key:'⇧Tab', label:'up a level' }, { key:'Esc', label:'done' }];
+
+    // minimap: world 0..1900 × 0..960 → 190 × 96
+    const k = .1, mini = [];
+    const add = (o, bg) => mini.push({ x: o.x * k + 2, y: o.y * k + 2, w: Math.max(3, o.w * k), h: Math.max(2, o.h * k), bg, border:'none' });
+    sections.forEach(s => add(s, t.secALine));
+    objs.forEach(o => add(o, o.isSticky ? t.sticky : t.cardLine));
+    [{ x:1340, y:120, w:300, h:220 }, { x:1380, y:400, w:220, h:90 }, { x:1660, y:180, w:160, h:110 }].forEach(o => add(o, t.cardLine));
+    mini.push({ x:2, y:2, w:124, h:85, bg:'transparent', border:`1.5px solid ${t.blue}` });
+
+    const ed = [
+      ['## ', 'Goal', { w:700, size:'16px' }],
+      ['', 'Heptabase-style boards in Waymark. A card is the note itself, not a copy.'],
+      ['## ', 'Objects', { w:700, size:'16px' }],
+      ['- [x] ', 'Note cards, text, stickies, shapes, images', { fg:t.muted, strike:'line-through' }],
+      ['- [x] ', 'Sections move what is inside them', { fg:t.muted, strike:'line-through' }],
+      ['- [ ] ', 'Mind map: Tab adds a child, Return a sibling'],
+      ['- [ ] ', 'Nested boards with a breadcrumb', { caret:true }],
+      ['## ', 'Export', { w:700, size:'16px' }],
+      ['', 'Each board as a .canvas file for Obsidian. PNG and PDF from the Export menu.'],
+      ['', 'Hỏi Minh: Windows có cần bản riêng không?'],
+    ].map(([mark, text, o = {}]) => ({ mark, text, fg: o.fg || t.ink, w: o.w || 400, size: o.size || '14px', strike: o.strike || 'none', caret: !!o.caret }));
+
+    return {
+      t, side, boards, crumbs, books:['Client work', 'Waymark', 'English practice', 'Personal'],
+      book: mm ? 'English practice' : 'Waymark',
+      objCount: mm ? '15 objects · edited now' : '12 objects · synced',
+      sections, edges, labels, objs, tools, mini, keys, ed,
+      selBar, showSelBar: st === 'Canvas', showMmBar: mm, showExpanded: exp,
+      hint,
+      zoom: mm ? '100%' : '84%',
+    };
+  }
+}
+</script>
+</body>
+</html>

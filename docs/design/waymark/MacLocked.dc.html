@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Personal space and locked notes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+input{font:inherit}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="position:relative;height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Sidebar" style="width:230px;flex-shrink:0;padding:14px 10px;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px">
+<div style="display:flex;gap:8px;padding:0 6px 18px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<sc-for list="{{side}}" as="r" hint-placeholder-count="10">
+<sc-if value="{{r.head}}" hint-placeholder-val="{{false}}"><span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">{{r.name}}</span></sc-if>
+<sc-if value="{{r.row}}" hint-placeholder-val="{{true}}"><a href="#" style="height:28px;display:flex;align-items:center;gap:8px;padding:0 8px 0 {{r.pad}};border-radius:6px;background:{{r.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{r.ic}}">{{r.icon}}</span><span style="flex:1">{{r.name}}</span><span style="color:{{t.muted}};font-size:12px">{{r.count}}</span></a></sc-if>
+</sc-for>
+<span style="flex:1"></span>
+<span style="padding:8px;font-size:11.5px;color:{{t.muted}}">Agents can't see Personal</span>
+</nav>
+
+<section aria-label="Notes" style="width:300px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="height:52px;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid {{t.line}}"><b style="flex:1;font-size:14px">Personal</b><span style="font-size:12px;color:{{t.muted}}">6 notes</span></div>
+<sc-for list="{{notes}}" as="n" hint-placeholder-count="6">
+<a href="#" style="display:flex;flex-direction:column;gap:3px;padding:11px 16px;border-bottom:1px solid {{t.line}};background:{{n.bg}};color:{{t.ink}};text-decoration:none">
+<span style="display:flex;align-items:center;gap:6px"><b style="flex:1;font-weight:600">{{n.title}}</b><sc-if value="{{n.locked}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.muted}}" stroke-width="2.2" role="img" aria-label="Locked"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="{{n.shackle}}"/></svg></sc-if></span>
+<span style="font-size:12.5px;color:{{t.muted}}">{{n.snip}}</span>
+<span style="font-size:11.5px;color:{{t.faint}}">{{n.when}}</span>
+</a>
+</sc-for>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">Personal › Health</span>
+<button aria-label="{{lockLabel}}" title="{{lockLabel}}" style="height:28px;padding:0 10px;border-radius:6px;display:flex;align-items:center;gap:6px;border:1px solid {{t.btnLine}};font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="{{shackle}}"/></svg>{{lockLabel}}</button>
+</div>
+
+<sc-if value="{{showLocked}}" hint-placeholder-val="{{true}}">
+<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding-bottom:60px">
+<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="{{t.muted}}" stroke-width="1.6" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+<h2 style="margin:0;font-size:20px;font-weight:600">This note is locked</h2>
+<span style="color:{{t.muted}}">Unlock with Touch ID or your lock password.</span>
+<button style="height:30px;padding:0 18px;border-radius:7px;background:{{t.blue}};color:#fff;font-weight:500">View Note</button>
+</div>
+</sc-if>
+
+<sc-if value="{{showOpen}}" hint-placeholder-val="{{false}}">
+<article style="flex:1;padding:28px 48px;font-size:15px;line-height:1.6;max-width:680px">
+<h1 style="margin:0 0 14px;font-size:26px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>Health</h1>
+<p style="margin:0 0 10px">Next check-up: 14 January, 9:30.</p>
+<sc-for list="{{tasks}}" as="k" hint-placeholder-count="3"><label style="display:flex;align-items:center;gap:10px;margin:0 0 6px"><span style="width:15px;height:15px;border-radius:4px;border:1.5px solid {{t.mark}}"></span>{{k}}</label></sc-for>
+<p style="margin:14px 0 0;font-size:12px;color:{{t.muted}}">Locked notes lock again after 5 minutes, when the Mac sleeps, or with ⌃⌘L.</p>
+</article>
+</sc-if>
+
+<sc-if value="{{showSetup}}" hint-placeholder-val="{{false}}">
+<div style="flex:1"></div>
+</sc-if>
+</main>
+
+<sc-if value="{{showTouch}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;inset:0;background:rgba(0,0,0,.18);display:flex;align-items:center;justify-content:center">
+<div role="dialog" aria-label="Touch ID" style="width:300px;padding:22px;border-radius:14px;background:{{t.sheet}};box-shadow:0 20px 60px rgba(0,0,0,.35);display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center">
+<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#ff375f" stroke-width="1.4" aria-hidden="true"><path d="M12 4a8 8 0 0 0-8 8M12 4a8 8 0 0 1 8 8v1M7 12a5 5 0 0 1 10 0v2a8 8 0 0 1-1 4M10 12a2 2 0 0 1 4 0v2a11 11 0 0 1-2 6M8 17a9 9 0 0 0 1-4v-1"/></svg>
+<b style="font-size:14px">Waymark wants to unlock your locked notes.</b>
+<span style="font-size:12px;color:{{t.muted}}">Touch ID or enter your lock password.</span>
+<button style="margin-top:4px;color:{{t.link}};font-size:12.5px">Use Lock Password…</button>
+<button style="color:{{t.muted}};font-size:12.5px">Cancel</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{showSetup}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;inset:0;background:rgba(0,0,0,.18);display:flex;justify-content:center">
+<div role="dialog" aria-labelledby="setpw" style="width:440px;height:fit-content;margin-top:52px;padding:22px 24px;border-radius:0 0 12px 12px;background:{{t.sheet}};box-shadow:0 20px 60px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:12px">
+<h2 id="setpw" style="margin:0;font-size:15px;font-weight:700">Set a lock password</h2>
+<span style="font-size:12.5px;line-height:1.5;color:{{t.muted}}">You'll use it to lock and unlock notes on all your devices. Touch ID can unlock them on this Mac.</span>
+<div style="display:grid;grid-template-columns:110px 1fr;gap:8px 12px;align-items:center">
+<label for="p1" style="text-align:right;color:{{t.muted}}">Password</label><input id="p1" type="password" value="xxxxxxxxxx" style="height:26px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};color:{{t.ink}}">
+<label for="p2" style="text-align:right;color:{{t.muted}}">Verify</label><input id="p2" type="password" value="xxxxxxxxxx" style="height:26px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};color:{{t.ink}}">
+<label for="p3" style="text-align:right;color:{{t.muted}}">Hint</label><input id="p3" value="the usual one + year" style="height:26px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};color:{{t.ink}}">
+</div>
+<label style="display:flex;align-items:center;gap:8px;padding-left:122px"><input type="checkbox" checked>Use Touch ID</label>
+<p role="note" style="margin:0;padding:10px 12px;border-radius:8px;background:{{t.warnBg}};font-size:12px;line-height:1.5;color:{{t.warnInk}}">If you forget this password, Waymark can't open your locked notes. Your recovery key can reset it.</p>
+<div style="display:flex;justify-content:flex-end;gap:10px"><button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}}">Cancel</button><button style="height:28px;padding:0 14px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:500">Lock Note</button></div>
+</div>
+</div>
+</sc-if>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Locked","Touch ID","Unlocked","Set password"],"default":"Locked"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Light"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Light') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1f1f21', side:'#29292c', line:'#38383c', ink:'#ececee', muted:'#a0a0a6', faint:'#76767c', blue:'#0a6fe0', link:'#8fb4ff',
+      btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', sheet:'#2c2c2f', warnBg:'#3a2f1c', warnInk:'#f2d6a2',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#efeeeb', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', faint:'#a1a1a6', blue:'#0a63d6', link:'#2f63d9',
+      btnLine:'#cfcdc8', sel:'#dedcd7', mark:'#b5b5ba', sheet:'#f6f6f6', warnBg:'#fdf3e1', warnInk:'#6b4a0c',
+    };
+    const st = this.props.state ?? 'Locked';
+    const open = st === 'Unlocked';
+    const closed = 'M8 11V7a4 4 0 0 1 8 0v4', opened = 'M8 11V7a4 4 0 0 1 7.5-2';
+    const R = (name, icon, count, o = {}) => ({ row: true, head: false, name, icon, count, pad: o.pad || '8px', bg: o.sel ? t.sel : 'transparent', ic: o.ic || t.muted });
+    const H = (name) => ({ row: false, head: true, name });
+    const side = [
+      H('Library'), R('Inbox', '▢', 4), R('Edited by agents', '✦', 2, { ic: '#F2A93B' }),
+      H('Personal'), R('Personal', '♡', 6, { sel: true, ic: '#e0507a' }), R('Journal', '▤', 12, { pad: '30px' }), R('Health', '▤', 3, { pad: '30px' }),
+      H('Notebooks'), R('Work', '▤', 14), R('waymark', '▤', 5, { pad: '30px' }),
+    ];
+    const n = (title, snip, when, locked, sel) => ({ title, snip, when, locked, bg: sel ? t.sel : 'transparent', shackle: open ? opened : closed });
+    const notes = [
+      n('Health', open ? 'Next check-up: 14 January, 9:30.' : 'Locked', 'Today', true, true),
+      n('Gift ideas', 'Mum: the blue scarf from the market', 'Yesterday', false),
+      n('Journal 2026-12-21', open ? 'Long walk by the river, finally' : 'Locked', 'Yesterday', true),
+      n('Flat viewing', 'Ask about the heating and the deposit', 'Sunday', false),
+      n('Passwords hint list', open ? 'Router, the old NAS' : 'Locked', 'Friday', true),
+      n('Books to read', 'The Dispossessed, Piranesi', '12 Dec', false),
+    ];
+    return {
+      t, side, notes,
+      tasks: ['Book blood test', 'Refill prescription', 'Ask about the knee'],
+      showLocked: st === 'Locked' || st === 'Touch ID', showTouch: st === 'Touch ID', showOpen: open, showSetup: st === 'Set password',
+      lockLabel: open ? 'Lock Now' : 'Locked', shackle: open ? opened : closed,
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SidebarItem: Hashable, Sendable {
-    case allNotes, inbox, agents, reminders, notebook(String), status(NoteStatus), tag(String), trash
+    case allNotes, inbox, agents, reminders, notebook(String), status(NoteStatus), tag(String), templates, trash
 }
 
 public func findNotebook(_ id: String, in books: [Notebook]) -> Notebook? {
@@ -18,6 +18,8 @@ public func descendantIds(of id: String, in books: [Notebook]) -> Set<String> {
 public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>) -> Bool {
     if case .trash = item { return m.trashed }
     if m.trashed { return false }
+    // A template is in its own list and in no other.
+    if m.template || item == .templates { return m.template && item == .templates }
     switch item {
     case .allNotes: return true
     case .inbox: return m.notebookId == nil
@@ -26,7 +28,7 @@ public func matches(_ m: NoteMeta, _ item: SidebarItem, descendants: Set<String>
     case .notebook: return m.notebookId.map(descendants.contains) ?? false
     case .status(let s): return m.status == s
     case .tag(let t): return m.tags.contains(t)
-    case .trash: return true
+    case .templates, .trash: return true
     }
 }
 
@@ -47,10 +49,10 @@ public func sorted(_ notes: [NoteSummary], by sort: NoteSort) -> [NoteSummary] {
     }
 }
 
-/// Untrashed notes in notebook `id` and its children.
+/// Untrashed notes in notebook `id` and its children, templates too: they are deleted with it.
 public func noteCount(in id: String, books: [Notebook], notes: [NoteSummary]) -> Int {
     let ids = descendantIds(of: id, in: books)
-    return notes.filter { matches($0.meta, .notebook(id), descendants: ids) }.count
+    return notes.filter { !$0.meta.trashed && $0.meta.notebookId.map(ids.contains) == true }.count
 }
 
 /// The Personal section: each personal notebook that isn't inside another one.

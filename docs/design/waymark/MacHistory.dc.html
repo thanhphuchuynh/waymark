@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark for Mac version history</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.mono{font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="position:relative;width:1440px;height:900px;box-sizing:border-box;background:{{t.editor}};color:{{t.ink}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:12px;border:1px solid {{t.frame}}">
+
+<div aria-hidden="true" style="position:absolute;inset:0;display:flex">
+<div style="width:240px;background:{{t.side}};border-right:1px solid {{t.line}}"></div>
+<div style="width:320px;background:{{t.list}};border-right:1px solid {{t.line}}"></div>
+<div style="flex:1"></div>
+</div>
+<div aria-hidden="true" style="position:absolute;inset:0;background:{{t.scrim}}"></div>
+
+<section role="dialog" aria-modal="true" aria-labelledby="vh-title" style="position:absolute;left:170px;top:52px;width:1100px;height:796px;box-sizing:border-box;display:flex;flex-direction:column;background:{{t.sheet}};border-radius:12px;border:1px solid {{t.line}};box-shadow:0 24px 70px rgba(0,0,0,.28);overflow:hidden">
+
+<header style="height:56px;flex-shrink:0;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{t.icon}}" stroke-width="1.8" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
+<div style="flex:1;display:flex;flex-direction:column;line-height:1.25"><span id="vh-title" style="font-weight:600;font-size:14px">Version history</span><span style="font-size:11.5px;color:{{t.muted}}">Sync protocol v1 · 23 versions</span></div>
+<label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:{{t.ink}}"><input type="checkbox" checked style="accent-color:{{t.blue}};width:14px;height:14px;margin:0">Highlight changes since this version</label>
+</header>
+
+<div style="flex:1;min-height:0;display:flex">
+<nav aria-label="Versions" style="width:300px;flex-shrink:0;box-sizing:border-box;overflow:hidden;border-right:1px solid {{t.line}};background:{{t.list}};padding:10px 8px">
+<sc-for list="{{days}}" as="d" hint-placeholder-count="2">
+<div style="display:flex;flex-direction:column;gap:2px;margin-bottom:12px">
+<span style="padding:4px 10px;font-size:11px;font-weight:600;color:{{t.muted}}">{{d.name}}</span>
+<sc-for list="{{d.rows}}" as="v" hint-placeholder-count="3">
+<button aria-current="{{v.cur}}" style="display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border-radius:7px;text-align:left;background:{{v.bg}}">
+<span style="width:22px;height:22px;flex-shrink:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:{{v.avBg}};color:{{v.avFg}};font-size:10.5px;font-weight:700">
+<sc-if value="{{v.agent}}" hint-placeholder-val="{{false}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="{{accent}}" aria-hidden="true"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/></svg></sc-if>
+<sc-if value="{{v.human}}" hint-placeholder-val="{{true}}"><span>{{v.initial}}</span></sc-if>
+</span>
+<span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px">
+<span style="display:flex;gap:6px"><b style="font-weight:600;flex:1">{{v.time}}</b><span style="font-size:11px;color:{{t.faint}}">{{v.size}}</span></span>
+<span style="font-size:12px;color:{{t.muted}}">{{v.who}}</span>
+</span>
+</button>
+</sc-for>
+</div>
+</sc-for>
+<button style="margin:0 10px;font-size:12px;color:{{t.link}}">Show older versions</button>
+</nav>
+
+<article style="flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column">
+<div style="flex-shrink:0;display:flex;align-items:center;gap:10px;padding:12px 28px;border-bottom:1px solid {{t.line}};font-size:12.5px;color:{{t.muted}}">
+<span style="flex:1">Today 10:15 · You on MacBook Pro</span>
+<span style="display:flex;align-items:center;gap:5px"><span class="mono" style="font-weight:600;color:{{t.addInk}}">+3</span> lines added since</span>
+<span style="display:flex;align-items:center;gap:5px"><span class="mono" style="font-weight:600;color:{{t.delInk}}">−1</span> removed</span>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:20px 28px 0;font-size:14.5px;line-height:1.6">
+<h1 style="margin:0 0 12px;font-size:24px;line-height:1.2;font-weight:700">Sync protocol v1</h1>
+<p style="margin:0 0 14px">Each device appends <b>encrypted change files</b> to a folder you already sync. There is no server and nothing to merge by hand.</p>
+<h2 style="margin:18px 0 6px;font-size:18px;font-weight:700">Layout</h2>
+<sc-for list="{{lines}}" as="l" hint-placeholder-count="6">
+<div style="display:flex;gap:10px;margin:0 -10px 2px;padding:1px 10px;border-radius:5px;background:{{l.bg}};color:{{l.fg}};text-decoration:{{l.strike}}">
+<span class="mono" aria-label="{{l.what}}" style="width:12px;flex-shrink:0;font-weight:700;color:{{l.signInk}}">{{l.sign}}</span>
+<span>{{l.text}}</span>
+</div>
+</sc-for>
+<h2 style="margin:18px 0 6px;font-size:18px;font-weight:700">Open questions</h2>
+<sc-for list="{{qs}}" as="l" hint-placeholder-count="3">
+<div style="display:flex;gap:10px;margin:0 -10px 2px;padding:1px 10px;border-radius:5px;background:{{l.bg}};color:{{l.fg}};text-decoration:{{l.strike}}">
+<span class="mono" aria-label="{{l.what}}" style="width:12px;flex-shrink:0;font-weight:700;color:{{l.signInk}}">{{l.sign}}</span>
+<span>{{l.text}}</span>
+</div>
+</sc-for>
+</div>
+</article>
+</div>
+
+<footer style="height:60px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-top:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">Restoring keeps today's text as a new version, so nothing is lost.</span>
+<button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.btn}};font-size:13px">Copy Text</button>
+<button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.btn}};font-size:13px">Done</button>
+<button style="height:28px;padding:0 14px;border-radius:6px;background:{{t.blue}};color:#ffffff;font-size:13px;font-weight:500">Restore This Version</button>
+</footer>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"appearance":{"editor":"select","options":["Light","Dark"],"default":"Light"},"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const dark = (this.props.appearance ?? 'Light') === 'Dark';
+    const t = dark ? {
+      editor: '#1e1e20', side: '#2a2a2d', list: '#232325', sheet: '#262628', ink: '#ececee', muted: '#a0a0a6', faint: '#85858b', line: '#38383c', frame: '#3a3a3e',
+      scrim: 'rgba(0,0,0,.45)', icon: '#9a9aa0', link: '#8fb4ff', blue: '#0a6fe0', btn: '#3a3a3e', btnLine: '#4a4a50', sel: '#3a3a3e', av: '#45454b', avFg: '#ececee',
+      addBg: '#1f4d3566', addInk: '#6fd39a', delBg: '#5a2a2a66', delInk: '#ff8a80', agentAv: accent + '33',
+    } : {
+      editor: '#ffffff', side: '#efeeeb', list: '#fafaf9', sheet: '#ffffff', ink: '#1d1d1f', muted: '#6e6e73', faint: '#7a7a7f', line: '#e2e1dd', frame: '#c9c8c4',
+      scrim: 'rgba(20,20,24,.28)', icon: '#86868b', link: '#2f63d9', blue: '#0a63d6', btn: '#ffffff', btnLine: '#cfcdc8', sel: '#e4e2dd', av: '#dcdad5', avFg: '#3a3a3c',
+      addBg: '#d9f2e3', addInk: '#17733f', delBg: '#fbe3e1', delInk: '#b3261e', agentAv: accent + '33',
+    };
+    const v = (time, who, size, o = {}) => ({ time, who, size, agent: !!o.agent, human: !o.agent, initial: o.initial || 'Y',
+      bg: o.sel ? t.sel : 'transparent', cur: o.sel ? 'true' : 'false', avBg: o.agent ? t.agentAv : t.av, avFg: t.avFg });
+    const days = [
+      { name: 'Today', rows: [
+        v('10:42', 'Claude Code · agent edit', '+2 lines', { agent: true }),
+        v('10:15', 'You on MacBook Pro', '+1 line', { sel: true }),
+        v('09:03', 'You on iMac · synced', '+6 lines'),
+      ] },
+      { name: 'Yesterday', rows: [
+        v('18:20', 'You on MacBook Pro', '−3 lines'),
+        v('14:02', 'Imported from sync-notes.md', 'created'),
+      ] },
+      { name: 'Last week', rows: [
+        v('Thu 11:30', 'Claude Code · agent edit', '+12 lines', { agent: true }),
+      ] },
+    ];
+    const same = (text) => ({ text, sign: '', what: 'unchanged', bg: 'transparent', fg: t.ink, strike: 'none', signInk: t.faint });
+    const add = (text) => ({ text, sign: '+', what: 'added since this version', bg: t.addBg, fg: t.ink, strike: 'none', signInk: t.addInk });
+    const del = (text) => ({ text, sign: '−', what: 'removed since this version', bg: t.delBg, fg: t.muted, strike: 'line-through', signInk: t.delInk });
+    const lines = [
+      del('devices/<id>/<seq>.bin, one file per edit'),
+      add('devices/<id>/<seq>.bin, one file per sync round'),
+      same('snapshots/latest.bin, so new devices start fast'),
+      same('vault.json wraps the master key'),
+    ];
+    const qs = [
+      add('☑ Batch updates per sync round'),
+      same('☐ Prune rule for retired devices'),
+      add('☐ Test with 10,000 notes on 5 devices'),
+    ];
+    return { accent, t, days, lines, qs };
+  }
+}
+</script>
+</body>
+</html>

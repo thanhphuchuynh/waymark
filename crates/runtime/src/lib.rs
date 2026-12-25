@@ -28,7 +28,7 @@ pub struct Options {
     pub agent_endpoint: bool,
     /// The background loop runs sync rounds; `false` when the app calls `sync_tick` itself.
     pub auto_sync: bool,
-    /// Name in the devices list; `None` uses the hostname.
+    /// Name in the devices list and in a note's history; `None` uses the hostname.
     pub device_name: Option<String>,
 }
 
@@ -76,7 +76,13 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-const READ_ONLY_TOOLS: [&str; 4] = ["search_notes", "read_note", "list_notebooks", "list_tags"];
+const READ_ONLY_TOOLS: [&str; 5] = [
+    "search_notes",
+    "read_note",
+    "list_notebooks",
+    "list_tags",
+    "list_templates",
+];
 
 pub struct Runtime {
     vault: Arc<Mutex<Vault>>,
@@ -102,9 +108,11 @@ impl Runtime {
             Err(Error::Locked(_)) => return Err(OpenError::VaultInUse),
             Err(e) => return Err(OpenError::Other(e.to_string())),
         };
-        let vault = Arc::new(Mutex::new(
-            Vault::open(dir).map_err(|e| OpenError::Other(e.to_string()))?,
-        ));
+        let mut vault = Vault::open(dir).map_err(|e| OpenError::Other(e.to_string()))?;
+        // Before any edit, an agent's included: a name is recorded once per opened note.
+        let device_name = opts.device_name.unwrap_or_else(sync::device_name);
+        vault.set_device_name(&device_name);
+        let vault = Arc::new(Mutex::new(vault));
         let (v, l) = (vault.clone(), listener.clone());
         // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
         if opts.agent_endpoint
@@ -133,11 +141,7 @@ impl Runtime {
             eprintln!("waymark: agent endpoint unavailable: {e}");
         }
         Ok(Runtime {
-            sync: sync::SyncCtl::load(
-                dir,
-                opts.keychain_service,
-                opts.device_name.unwrap_or_else(sync::device_name),
-            ),
+            sync: sync::SyncCtl::load(dir, opts.keychain_service, device_name),
             auto_sync: opts.auto_sync,
             export: export::ExportCtl::load(dir),
             vault,

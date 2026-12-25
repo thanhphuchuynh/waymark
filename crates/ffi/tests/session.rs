@@ -332,3 +332,145 @@ fn personal_notebook_flag_in_ffi() {
     s.set_agents_see_personal(true).unwrap();
     assert!(s.agents_see_personal());
 }
+
+#[test]
+fn links_and_history_cross_the_bridge() {
+    let d = tempfile::tempdir().unwrap();
+    let options = SessionOptions {
+        agent_endpoint: true,
+        auto_sync: false,
+        device_name: Some("Test Mac".into()),
+    };
+    let s = Session::open_with(
+        d.path().to_string_lossy().into(),
+        false,
+        options,
+        Arc::new(Rec::default()),
+    )
+    .unwrap();
+    let note = |title: &str, body: &str| {
+        let id = s.create_note(None).unwrap().id;
+        s.set_title(id.clone(), title.into()).unwrap();
+        s.apply_edit(id.clone(), vec![edit(0, 0, body)], None)
+            .unwrap();
+        id
+    };
+    let target = note("Roadmap", "first");
+    let linker = note("Linker", "see [[Roadmap]] today");
+    let mentioner = note("Mentioner", "the 👋 roadmap slips");
+
+    let linked = s.backlinks(target.clone()).unwrap();
+    assert_eq!(linked.len(), 1);
+    assert_eq!(
+        (linked[0].id.as_str(), linked[0].hit.as_str()),
+        (linker.as_str(), "Roadmap")
+    );
+    let mentions = s.unlinked_mentions(target.clone()).unwrap();
+    assert_eq!(mentions.len(), 1);
+    assert_eq!(
+        (mentions[0].id.as_str(), mentions[0].hit.as_str()),
+        (mentioner.as_str(), "roadmap")
+    );
+    assert!(s.link_mention(mentioner.clone(), target.clone()).unwrap());
+    assert_eq!(s.note(mentioner).unwrap().body, "the 👋 [[roadmap]] slips");
+    assert_eq!(s.backlinks(target.clone()).unwrap().len(), 2);
+    assert!(s.unlinked_mentions(target.clone()).unwrap().is_empty());
+
+    waymark_core::agent::call_app(
+        d.path(),
+        "Claude Code",
+        "update_note",
+        &json!({ "id": target, "body": "second" }),
+    )
+    .unwrap()
+    .unwrap();
+    let all = s.history(target.clone(), None).unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|v| (v.device.as_deref(), v.agent.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("Test Mac"), Some("Claude Code")),
+            (Some("Test Mac"), None),
+        ]
+    );
+    assert!(all[0].at.is_some());
+    assert_eq!((all[0].added, all[0].removed), (1, 1));
+    let first = all[1].version.clone();
+    let older = s
+        .history(target.clone(), Some(all[0].version.clone()))
+        .unwrap();
+    assert_eq!(older, all[1..]);
+    assert_eq!(
+        s.version_text(target.clone(), first.clone()).unwrap(),
+        "first"
+    );
+    let changes: Vec<(DiffKind, String)> = s
+        .version_changes(target.clone(), first.clone())
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.kind, l.text))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (DiffKind::Removed, "first".into()),
+            (DiffKind::Added, "second".into()),
+        ]
+    );
+    s.restore_version(target.clone(), first.clone()).unwrap();
+    assert_eq!(s.note(target.clone()).unwrap().body, "first");
+
+    s.set_up_lock("open sesame".into(), None, None).unwrap();
+    s.lock_note(target.clone()).unwrap();
+    s.lock_now().unwrap();
+    let locked = |e| matches!(e, Some(WaymarkError::NoteLocked { .. }));
+    assert!(locked(s.history(target.clone(), None).err()));
+    assert!(locked(s.version_text(target.clone(), first.clone()).err()));
+    assert!(locked(
+        s.version_changes(target.clone(), first.clone()).err()
+    ));
+    assert!(locked(s.restore_version(target.clone(), first).err()));
+    // Its title is in its record, so its links need no key, and a locked source is refused.
+    assert_eq!(s.backlinks(target.clone()).unwrap().len(), 2);
+    assert!(s.unlinked_mentions(target.clone()).unwrap().is_empty());
+    assert!(!s.link_mention(target, linker).unwrap());
+}
+
+#[test]
+fn templates_cross_the_bridge() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    s.set_title(id.clone(), "Standup".into()).unwrap();
+    s.apply_edit(
+        id.clone(),
+        vec![edit(0, 0, "👋 {{title}} {{date}} {{time}}: {{cursor}}")],
+        None,
+    )
+    .unwrap();
+    assert!(!s.note(id.clone()).unwrap().meta.template);
+    assert!(s.set_template(id.clone(), true).unwrap().template);
+
+    let (date, time) = ("2026-12-26".to_string(), "09:05".to_string());
+    let made = s
+        .new_from_template(id.clone(), None, None, date.clone(), time.clone())
+        .unwrap();
+    let body = "👋 Standup 2026-12-26 09:05: ";
+    assert_eq!(s.note(made.id).unwrap().body, body);
+    assert_eq!(made.cursor, Some(body.encode_utf16().count() as u32));
+    assert!(made.created);
+
+    assert_eq!(s.daily_template(), None);
+    s.set_daily_template(Some(id.clone())).unwrap();
+    assert_eq!(s.daily_template(), Some(id.clone()));
+    let first = s.daily_note(date.clone(), time.clone(), None).unwrap();
+    let again = s.daily_note(date, time, None).unwrap();
+    assert!(first.created && !again.created);
+    assert_eq!(first.id, again.id);
+    s.set_daily_template(None).unwrap();
+    assert_eq!(s.daily_template(), None);
+
+    s.set_up_lock("open sesame".into(), None, None).unwrap();
+    assert!(matches!(s.lock_note(id), Err(WaymarkError::Invalid { .. })));
+}

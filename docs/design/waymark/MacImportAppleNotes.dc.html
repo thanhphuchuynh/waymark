@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Import from Apple Notes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="position:relative;width:1440px;height:900px;box-sizing:border-box;background:{{t.editor}};color:{{t.ink}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:12px;border:1px solid {{t.frame}}">
+<div aria-hidden="true" style="position:absolute;inset:0;display:flex"><div style="width:240px;background:{{t.side}};border-right:1px solid {{t.line}}"></div><div style="width:320px;background:{{t.list}};border-right:1px solid {{t.line}}"></div><div style="flex:1"></div></div>
+<div aria-hidden="true" style="position:absolute;inset:0;background:{{t.scrim}}"></div>
+
+<section role="dialog" aria-modal="true" aria-labelledby="an-title" style="position:absolute;left:370px;top:110px;width:700px;height:680px;box-sizing:border-box;display:flex;flex-direction:column;background:{{t.sheet}};border-radius:12px;border:1px solid {{t.line}};box-shadow:0 24px 70px rgba(0,0,0,.28);overflow:hidden">
+<header style="flex-shrink:0;padding:22px 28px 0;display:flex;flex-direction:column;gap:14px">
+<h2 id="an-title" style="margin:0;font-size:17px;font-weight:700">Import Notes</h2>
+<div role="tablist" aria-label="Source" style="display:flex;gap:4px;padding:3px;border-radius:8px;background:{{t.field}};align-self:flex-start">
+<sc-for list="{{sources}}" as="s" hint-placeholder-count="4">
+<button role="tab" aria-selected="{{s.on}}" style="height:26px;padding:0 14px;border-radius:6px;font-size:12.5px;font-weight:500;background:{{s.bg}}">{{s.name}}</button>
+</sc-for>
+</div>
+<ol aria-label="Steps" style="margin:0;padding:0;list-style:none;display:flex;gap:18px;font-size:12px">
+<sc-for list="{{steps}}" as="p" hint-placeholder-count="3">
+<li style="display:flex;align-items:center;gap:6px;color:{{p.fg}};font-weight:{{p.weight}}"><span style="width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;background:{{p.dotBg}};color:{{p.dotFg}}">{{p.n}}</span>{{p.name}}</li>
+</sc-for>
+</ol>
+</header>
+
+<div style="flex:1;min-height:0;padding:22px 28px;display:flex;flex-direction:column;gap:16px;overflow:hidden">
+
+<sc-if value="{{isConnect}}" hint-placeholder-val="{{true}}">
+<p style="margin:0;font-size:13px;line-height:1.55;color:{{t.muted}}">Waymark reads a copy of your notes from Apple Notes on this Mac: folders, checklists, images, scans, recordings and dates. Apple Notes isn’t changed.</p>
+<div style="padding:12px 14px;border-radius:10px;background:{{t.card}};font-size:12.5px;line-height:1.55;color:{{t.muted}}">Notes only on your iPhone (“On My iPhone”) aren’t on this Mac. Move them to an iCloud folder in Notes first.</div>
+<div role="status" style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;background:{{t.okBg}};color:{{t.okInk}};font-size:12.5px">✓ Found Apple Notes · 1,284 notes in 2 accounts</div>
+<div style="border:1px solid {{t.line}};border-radius:10px;overflow:hidden">
+<sc-for list="{{accounts}}" as="a" hint-placeholder-count="2">
+<div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid {{t.line}}"><span aria-hidden="true" style="width:14px;height:14px;border-radius:4px;background:{{t.blue}};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center">✓</span><b style="flex:1;font-weight:600">{{a.name}}</b><span style="color:{{t.muted}};font-size:12px">{{a.info}}</span></div>
+</sc-for>
+</div>
+<p style="margin:auto 0 0;font-size:12px;color:{{t.muted}}">Or <button style="color:{{t.link}};font-size:12px">import notes you exported with File › Export as › Markdown</button></p>
+</sc-if>
+
+<sc-if value="{{isPermission}}" hint-placeholder-val="{{false}}">
+<p style="margin:0;font-size:13px;line-height:1.55;color:{{t.muted}}">Waymark reads a copy of your notes from Apple Notes on this Mac. Apple Notes isn’t changed.</p>
+<div style="padding:16px 18px;border-radius:10px;border:1px solid {{t.warnLine}};background:{{t.warnBg}};display:flex;flex-direction:column;gap:10px;font-size:12.5px;line-height:1.55">
+<b style="font-size:13.5px">macOS didn’t let Waymark read Apple Notes</b>
+<span style="color:{{t.muted}}">Allow it once in System Settings, then come back and try again.</span>
+<ol style="margin:0;padding-left:18px;color:{{t.muted}}"><li>Open <b style="color:{{t.ink}}">Privacy &amp; Security › Full Disk Access</b>.</li><li>Turn on <b style="color:{{t.ink}}">Waymark</b>.</li><li>Return here and choose Try Again.</li></ol>
+<div style="display:flex;gap:8px"><button style="height:28px;padding:0 12px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Open System Settings</button><button style="height:28px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}}">Try Again</button></div>
+</div>
+<p style="margin:auto 0 0;font-size:12px;color:{{t.muted}}">Rather not? <button style="color:{{t.link}};font-size:12px">Import notes you exported with File › Export as › Markdown</button></p>
+</sc-if>
+
+<sc-if value="{{isPreview}}" hint-placeholder-val="{{false}}">
+<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+<sc-for list="{{counts}}" as="c" hint-placeholder-count="4">
+<div style="padding:12px 14px;border-radius:10px;background:{{t.card}};display:flex;flex-direction:column;gap:2px"><b style="font-size:20px;font-weight:700">{{c.n}}</b><span style="font-size:12px;color:{{t.muted}}">{{c.what}}</span></div>
+</sc-for>
+</div>
+<div style="font-size:12.5px;color:{{t.muted}};line-height:1.6">Also: 41 recordings · 63 scanned pages · 214 checklists (1,032 items, 388 ticked) · 37 tags</div>
+<div style="padding:10px 12px;border-radius:8px;background:{{t.card}};font-size:12.5px;color:{{t.muted}}">3 notes have a password in Apple Notes and will be skipped. Unlock them in Notes first to bring them across.</div>
+<div style="display:flex;flex-direction:column;gap:10px">
+<span style="font-size:12.5px;font-weight:600">Put notebooks</span>
+<sc-for list="{{where}}" as="w" hint-placeholder-count="2"><div style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="width:14px;height:14px;border-radius:50%;border:{{w.ring}};box-sizing:border-box"></span>{{w.label}}</div></sc-for>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<sc-for list="{{opts}}" as="o" hint-placeholder-count="2"><div style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="width:14px;height:14px;border-radius:4px;background:{{o.box}};border:1px solid {{o.line}};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center">{{o.mark}}</span>{{o.label}}</div></sc-for>
+</div>
+<div style="margin-top:auto;font-size:12px;color:{{t.muted}}">Recordings are transcribed on this Mac after the import, in the background.</div>
+</sc-if>
+
+<sc-if value="{{isDone}}" hint-placeholder-val="{{false}}">
+<div role="status" style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:10px;background:{{t.okBg}};color:{{t.okInk}}"><b style="font-size:14px">✓ Imported 1,281 notes into 46 notebooks</b></div>
+<span style="font-size:12px;color:{{t.muted}}">Transcribing 41 recordings · 12 left</span>
+<b style="font-size:13px;margin-top:4px">Things to check · 6</b>
+<div style="border:1px solid {{t.line}};border-radius:10px;overflow:hidden">
+<sc-for list="{{issues}}" as="i" hint-placeholder-count="5">
+<div style="display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid {{t.line}};font-size:12.5px"><span style="flex:1"><b style="font-weight:600">{{i.note}}</b><span style="color:{{t.muted}}"> · {{i.what}}</span></span><button style="font-size:12px;color:{{t.link}}">{{i.btn}}</button></div>
+</sc-for>
+</div>
+<p style="margin:auto 0 0;font-size:12px;color:{{t.muted}}">Run the import again later to bring in only new notes.</p>
+</sc-if>
+</div>
+
+<footer style="flex-shrink:0;padding:14px 28px;border-top:1px solid {{t.line}};display:flex;align-items:center;gap:8px">
+<button style="font-size:12.5px;color:{{t.link}}">{{leftLink}}</button><span style="flex:1"></span>
+<button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}}">{{cancel}}</button>
+<button style="height:28px;padding:0 14px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">{{primary}}</button>
+</footer>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"step":{"editor":"select","options":["Connect","Permission needed","Preview","Done"],"default":"Connect"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      editor: '#1e1e20', side: '#2a2a2d', list: '#232325', sheet: '#262628', ink: '#ececee', muted: '#a0a0a6', line: '#38383c', frame: '#3a3a3e', field: '#323236',
+      scrim: 'rgba(0,0,0,.45)', link: '#8fb4ff', blue: '#0a6fe0', btnLine: '#4a4a50', card: '#2e2e31', tab: '#4a4a50', okBg: '#1f4d3566', okInk: '#6fd39a', dotOff: '#3a3a3e', dotOffFg: '#a0a0a6', warnBg: '#f2b84b14', warnLine: '#f2b84b55',
+    } : {
+      editor: '#ffffff', side: '#efeeeb', list: '#fafaf9', sheet: '#ffffff', ink: '#1d1d1f', muted: '#6e6e73', line: '#e2e1dd', frame: '#c9c8c4', field: '#ecebe7',
+      scrim: 'rgba(20,20,24,.28)', link: '#2f63d9', blue: '#0a63d6', btnLine: '#cfcdc8', card: '#f6f5f2', tab: '#ffffff', okBg: '#d9f2e3', okInk: '#17733f', dotOff: '#e4e2dd', dotOffFg: '#6e6e73', warnBg: '#fff6e5', warnLine: '#f2b84b99',
+    };
+    const step = this.props.step ?? 'Connect';
+    const stage = step === 'Permission needed' ? 0 : ['Connect', 'Preview', 'Done'].indexOf(step);
+    const sources = ['Apple Notes', 'Inkdrop', 'Obsidian vault', 'Markdown files'].map((name, i) => ({ name, on: i === 0 ? 'true' : 'false', bg: i === 0 ? t.tab : 'transparent' }));
+    const steps = ['Connect', 'Preview', 'Done'].map((name, i) => ({ n: i < stage ? '✓' : String(i + 1), name,
+      fg: i === stage ? t.ink : t.muted, weight: i === stage ? 600 : 400, dotBg: i <= stage ? t.blue : t.dotOff, dotFg: i <= stage ? '#fff' : t.dotOffFg }));
+    const accounts = [{ name: 'iCloud', info: '1,236 notes · 44 folders' }, { name: 'On My Mac', info: '48 notes · 2 folders' }];
+    const counts = [{ n: '1,281', what: 'notes' }, { n: '46', what: 'notebooks' }, { n: '902', what: 'images' }, { n: '0', what: 'already imported' }];
+    const where = [{ label: 'Inside a new notebook “From Apple Notes”', ring: `4px solid ${t.blue}` }, { label: 'At the top level, next to my notebooks', ring: `1px solid ${t.btnLine}` }];
+    const C = (label, on) => ({ label, box: on ? t.blue : 'transparent', line: on ? t.blue : t.btnLine, mark: on ? '✓' : '' });
+    const opts = [C('Keep created and edited dates', true), C('Include Recently Deleted (17)', false)];
+    const I = (note, what, btn) => ({ note, what, btn });
+    const issues = [I('Lease 2026', 'PDF not imported: Lease.pdf', 'Open'), I('Passwords old', 'Locked in Apple Notes, skipped', 'Show in Notes'), I('Bank PINs', 'Locked in Apple Notes, skipped', 'Show in Notes'), I('Trip budget', 'Table with merged cells imported as lines', 'Open'), I('Garden sketch', 'Drawing imported as a picture', 'Open')];
+    const map = { Connect: ['', 'Cancel', 'Continue'], 'Permission needed': ['', 'Cancel', 'Continue'], Preview: ['Back', 'Cancel', 'Import 1,281 Notes'], Done: ['Show Import Log', '', 'Done'] };
+    const [leftLink, cancel, primary] = map[step];
+    return { t, sources, steps, accounts, counts, where, opts, issues, leftLink, cancel: cancel || 'Close', primary,
+      isConnect: step === 'Connect', isPermission: step === 'Permission needed', isPreview: step === 'Preview', isDone: step === 'Done' };
+  }
+}
+</script>
+</body>
+</html>

@@ -294,6 +294,9 @@ pub struct NoteMeta {
     /// The body is sealed with a lock key: readable only while unlocked.
     #[uniffi(default = false)]
     pub locked: bool,
+    /// New notes can be made from it. It shows no `due` or `reminder`.
+    #[uniffi(default = false)]
+    pub template: bool,
 }
 
 impl From<waymark_core::NoteMeta> for NoteMeta {
@@ -313,6 +316,27 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
             due: m.due,
             reminder: m.reminder.map(Into::into),
             locked: m.locked,
+            template: m.template,
+        }
+    }
+}
+
+/// A note to open in the editor.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedNote {
+    pub id: String,
+    /// UTF-16, in the new text.
+    pub cursor: Option<u32>,
+    /// false: it was there already.
+    pub created: bool,
+}
+
+impl From<waymark_core::OpenedNote> for OpenedNote {
+    fn from(o: waymark_core::OpenedNote) -> Self {
+        OpenedNote {
+            id: o.id,
+            cursor: o.cursor,
+            created: o.created,
         }
     }
 }
@@ -519,6 +543,80 @@ pub struct AgentEdit {
 pub struct DiffLine {
     pub kind: DiffKind,
     pub text: String,
+}
+
+impl From<waymark_core::DiffLine> for DiffLine {
+    fn from(l: waymark_core::DiffLine) -> Self {
+        use waymark_core::DiffKind as K;
+        DiffLine {
+            kind: match l.kind {
+                K::Same => DiffKind::Same,
+                K::Removed => DiffKind::Removed,
+                K::Added => DiffKind::Added,
+            },
+            text: l.text,
+        }
+    }
+}
+
+/// A note that links to, or mentions, another one: the line, cut around `hit`. These are
+/// pieces of text, not offsets, so there is no range to convert.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Backlink {
+    pub id: String,
+    pub title: String,
+    pub notebook_id: Option<String>,
+    pub updated_at: i64,
+    pub before: String,
+    /// The link's or mention's text, without brackets.
+    pub hit: String,
+    pub after: String,
+}
+
+impl From<waymark_core::Backlink> for Backlink {
+    fn from(b: waymark_core::Backlink) -> Self {
+        Backlink {
+            id: b.id,
+            title: b.title,
+            notebook_id: b.notebook_id,
+            updated_at: b.updated_at,
+            before: b.before,
+            hit: b.hit,
+            after: b.after,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct NoteVersion {
+    /// For `version_text`, `version_changes`, `restore_version` and `history`'s `before`.
+    pub version: String,
+    /// When its last edit was made (ms), as recorded: it can be missing, in the future or
+    /// outside the calendar.
+    pub at: Option<i64>,
+    /// The computer it was made on, if that is known.
+    pub device: Option<String>,
+    /// The agent that made it.
+    pub agent: Option<String>,
+    /// Where it was imported from ("applenotes", "folder").
+    pub import: Option<String>,
+    /// Lines against the next older version.
+    pub added: u32,
+    pub removed: u32,
+}
+
+impl From<waymark_core::NoteVersion> for NoteVersion {
+    fn from(v: waymark_core::NoteVersion) -> Self {
+        NoteVersion {
+            version: v.version,
+            at: v.at,
+            device: v.device,
+            agent: v.agent,
+            import: v.import,
+            added: v.added,
+            removed: v.removed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -923,6 +1021,54 @@ impl Session {
         Ok(self.v().set_agents_see_personal(on)?)
     }
 
+    // Templates and the daily note. `date` is `YYYY-MM-DD` and `time` `HH:MM`, both local.
+    pub fn set_template(&self, id: String, on: bool) -> Res<NoteMeta> {
+        Ok(self.v().set_template(&id, on)?.into())
+    }
+
+    /// With no `title`, the template's own.
+    pub fn new_from_template(
+        &self,
+        template_id: String,
+        title: Option<String>,
+        notebook_id: Option<String>,
+        date: String,
+        time: String,
+    ) -> Res<OpenedNote> {
+        Ok(self
+            .v()
+            .new_from_template(
+                &template_id,
+                title.as_deref(),
+                notebook_id.as_deref(),
+                &date,
+                &time,
+            )?
+            .into())
+    }
+
+    /// The note titled `date`, made from the daily template if there is none yet.
+    pub fn daily_note(
+        &self,
+        date: String,
+        time: String,
+        notebook_id: Option<String>,
+    ) -> Res<OpenedNote> {
+        Ok(self
+            .v()
+            .daily_note(&date, &time, notebook_id.as_deref())?
+            .into())
+    }
+
+    /// As chosen, also when that note can't be used any more.
+    pub fn daily_template(&self) -> Option<String> {
+        self.v().daily_template()
+    }
+
+    pub fn set_daily_template(&self, id: Option<String>) -> Res<()> {
+        Ok(self.v().set_daily_template(id.as_deref())?)
+    }
+
     // Locked notes. Passwords and keys pass straight through: no copy is kept, none is logged.
     /// Locked notes no held key opens (shown as locked; their content is dropped).
     pub fn locked_away(&self) -> Vec<String> {
@@ -1127,20 +1273,67 @@ impl Session {
     }
 
     pub fn agent_changes(&self, id: String) -> Res<Vec<DiffLine>> {
-        use waymark_core::DiffKind as K;
         Ok(self
             .v()
             .agent_changes(&id)?
             .into_iter()
-            .map(|l| DiffLine {
-                kind: match l.kind {
-                    K::Same => DiffKind::Same,
-                    K::Removed => DiffKind::Removed,
-                    K::Added => DiffKind::Added,
-                },
-                text: l.text,
-            })
+            .map(Into::into)
             .collect())
+    }
+
+    /// The notes that link to this one, newest first.
+    pub fn backlinks(&self, id: String) -> Res<Vec<Backlink>> {
+        Ok(self
+            .v()
+            .backlinks(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// The notes that say this one's title without linking to it, newest first.
+    pub fn unlinked_mentions(&self, id: String) -> Res<Vec<Backlink>> {
+        Ok(self
+            .v()
+            .unlinked_mentions(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Makes `src`'s first mention of `target` a link; `false` when there is none to make.
+    pub fn link_mention(&self, src: String, target: String) -> Res<bool> {
+        Ok(self.v().link_mention(&src, &target)?)
+    }
+
+    /// The note's versions, newest first, a page at a time; `before` is the oldest version
+    /// already shown.
+    pub fn history(&self, id: String, before: Option<String>) -> Res<Vec<NoteVersion>> {
+        Ok(self
+            .v()
+            .history(&id, before.as_deref())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub fn version_text(&self, id: String, version: String) -> Res<String> {
+        Ok(self.v().version_text(&id, &version)?)
+    }
+
+    /// What changed in the note's text from `version` to now.
+    pub fn version_changes(&self, id: String, version: String) -> Res<Vec<DiffLine>> {
+        Ok(self
+            .v()
+            .version_changes(&id, &version)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Writes the text at `version` back as a new edit.
+    pub fn restore_version(&self, id: String, version: String) -> Res<NoteMeta> {
+        Ok(self.v().restore_version(&id, &version)?.into())
     }
 
     /// Current-text line indices an unreviewed agent edit wrote (for tinting).

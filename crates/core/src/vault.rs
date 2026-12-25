@@ -1,15 +1,16 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
 use crate::{
-    AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
-    NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
-    TagDef, TextChange, WorkspaceDoc, check_local,
+    AgentEdit, Backlink, Error, Index, MENTIONS_MAX, MediaText, MetaPatch, MissingMedia, NewNote,
+    NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result,
+    Snooze, Store, TagDef, TextChange, WorkspaceDoc, check_local,
     crypto::{Key, keyed_hash, open, seal},
     due_bucket,
     images::{MediaKind, references, typed_references},
-    new_id,
-    note::MetaFields,
+    links, new_id,
+    note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
 };
 
@@ -30,6 +31,8 @@ pub struct Vault {
     unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
     zone: String,
+    /// This computer's name, written beside its text changes. Empty until it is set.
+    device: String,
     /// Tests fix the clock here.
     now: Option<i64>,
     /// Lock keys opened this session, by `key_id`: in memory only, zeroed when dropped.
@@ -50,6 +53,10 @@ fn open_index(store: &Store) -> Result<Index> {
             Index::open(&path)
         }
     }
+}
+
+fn template_has_none() -> Error {
+    Error::Invalid("A template can't have a reminder or a due date".into())
 }
 
 /// Writes the note's index row, with the text of the images and recordings its body still references.
@@ -76,6 +83,20 @@ pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
         doc.reminder_state().as_ref(),
         None,
     )
+}
+
+/// `source`'s line around `hit`.
+fn backlink(source: NoteMeta, body: &str, hit: Range<usize>) -> Backlink {
+    let (before, hit, after) = links::excerpt(body, hit);
+    Backlink {
+        id: source.id,
+        title: source.title,
+        notebook_id: source.notebook_id,
+        updated_at: source.updated_at,
+        before,
+        hit,
+        after,
+    }
 }
 
 /// What seals a locked note's snapshot and its pending entries.
@@ -114,6 +135,7 @@ impl Vault {
                 .iana_name()
                 .unwrap_or("UTC")
                 .to_string(),
+            device: String::new(),
             now: None,
             unlocked: HashMap::new(),
             last_locked_use: 0,
@@ -157,6 +179,8 @@ impl Vault {
 
     fn rebuild_index(&mut self, ids: &[String]) -> Result<()> {
         self.index.clear()?;
+        // First: each one scans the search table, which is still nearly empty.
+        self.index_locked_notes()?;
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
             match self
@@ -168,7 +192,7 @@ impl Vault {
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
-        self.index_locked_notes()
+        Ok(())
     }
 
     /// Rewrites every locked note's row from its record. A row that still held a note's text
@@ -187,11 +211,17 @@ impl Vault {
         let Some(f) = self.workspace.locked_fields(id) else {
             return Ok(());
         };
-        if self.index.row_locked(id)? == Some(false) {
-            self.index.mark_scrub()?; // the row being replaced held the note's text
+        if self.index.row_locked(id)? != Some(true) {
+            // What is replaced held the note's text, a search row without a note row included.
+            self.index.mark_scrub()?;
+            // The note row goes with its search row: left behind by a kill here, it would name
+            // a number another note can take.
+            self.index.remove(id)?;
+            self.index.remove_search_rows(id)?;
         }
         let meta = NoteMeta {
             locked: true,
+            template: false, // a lock wins over the flag
             ..f.meta(id)
         };
         let reminder = f.reminder_state();
@@ -204,6 +234,7 @@ impl Vault {
         let f = self.workspace.locked_fields(id)?;
         Some(NoteMeta {
             locked: true,
+            template: false, // a lock wins over the flag
             ..f.meta(id)
         })
     }
@@ -324,7 +355,26 @@ impl Vault {
             .ok_or_else(|| Error::NoteLocked("the note is locked".into()))
     }
 
+    pub fn set_device_name(&mut self, name: &str) {
+        self.device = name.to_string();
+    }
+
+    pub(crate) fn author(&self, agent: Option<&str>) -> Author {
+        Author {
+            device: self.device.clone(),
+            agent: agent.map(str::to_string),
+        }
+    }
+
+    /// The note, for the user: see `doc_as`.
     pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        self.doc_as(id, None)
+    }
+
+    /// The note, its next text changes made by `agent` (None: the user). Set on every call, so
+    /// an agent's name never stays on a cached note.
+    pub(crate) fn doc_as(&mut self, id: &str, agent: Option<&str>) -> Result<&mut NoteDoc> {
+        let author = self.author(agent);
         if self.workspace.is_locked(id) {
             if !self.notes.contains_key(id) {
                 let doc = self.read_locked_doc(id)?;
@@ -341,13 +391,13 @@ impl Vault {
                 self.locked_key(id)?;
             }
             self.touch_unlocked();
-            return Ok(self.notes.get_mut(id).expect("just inserted"));
+            return Ok(self.notes.get_mut(id).expect("just inserted").by(author));
         }
         if !self.notes.contains_key(id) {
             let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
             self.notes.insert(id.to_string(), doc);
         }
-        Ok(self.notes.get_mut(id).expect("just inserted"))
+        Ok(self.notes.get_mut(id).expect("just inserted").by(author))
     }
 
     /// Writes the note's snapshot and refreshes its index row.
@@ -474,8 +524,85 @@ impl Vault {
         !self.dirty.is_empty() || !self.held_sealed.is_empty()
     }
 
+    /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
+    /// a locked note's own links aren't indexed, and its title is in its record.
+    pub fn backlinks(&mut self, id: &str) -> Result<Vec<Backlink>> {
+        let meta = self.meta_of(id)?;
+        let target = links::key(&meta.title);
+        if meta.trashed || meta.template || target.is_empty() {
+            return Ok(vec![]);
+        }
+        let found = self.index.linking_to(&target, id)?;
+        Ok(found
+            .into_iter()
+            .filter_map(|(source, body)| {
+                let link = links::link_to(&body, &target)?;
+                let mut found = backlink(source, &body, link);
+                found.hit = found.hit[2..found.hit.len() - 2].to_string();
+                Some(found)
+            })
+            .collect())
+    }
+
+    /// The title other notes can mention this one by; `None` when trashed, a template or
+    /// unmentionable.
+    fn mention_title(&mut self, id: &str) -> Result<Option<String>> {
+        let meta = self.meta_of(id)?;
+        let title = meta.title.trim();
+        let live = !meta.trashed && !meta.template;
+        Ok((live && links::mentionable(title)).then(|| title.to_string()))
+    }
+
+    /// The notes that say this one's title without linking to it, newest first. A locked
+    /// note's text isn't indexed, so it is never one.
+    pub fn unlinked_mentions(&mut self, id: &str) -> Result<Vec<Backlink>> {
+        let Some(title) = self.mention_title(id)? else {
+            return Ok(vec![]);
+        };
+        let target = links::key(&title);
+        let mut out = vec![];
+        self.index.mentioning(&title, |source, body| {
+            // An older build's row may still hold the text of a note locked since.
+            if source.id != id
+                && !self.workspace.is_locked(&source.id)
+                && links::link_to(&body, &target).is_none()
+                && let Some(hit) = links::mention(&body, &title)
+            {
+                out.push(backlink(source, &body, hit));
+            }
+            out.len() < MENTIONS_MAX
+        })?;
+        Ok(out)
+    }
+
+    /// Makes `src`'s first mention of `target`'s title a link, keeping its spelling. `false`
+    /// when there is no plain mention, or `src` is locked, trashed, a template or the target itself.
+    pub fn link_mention(&mut self, src: &str, target: &str) -> Result<bool> {
+        let Some(title) = self.mention_title(target)? else {
+            return Ok(false);
+        };
+        // Locked is refused even while unlocked: links in a locked note aren't indexed.
+        if src == target || self.workspace.is_locked(src) {
+            return Ok(false);
+        }
+        let (meta, body) = self.note(src)?;
+        let live = !meta.trashed && !meta.template;
+        let Some(hit) = links::mention(&body, &title).filter(|_| live) else {
+            return Ok(false);
+        };
+        let from = body[..hit.start].encode_utf16().count();
+        let to = from + body[hit].encode_utf16().count();
+        let insert = |at, text: &str| TextChange {
+            from: at,
+            to: at,
+            insert: text.into(),
+        };
+        self.apply_edit(src, &[insert(from, "[["), insert(to, "]]")])?;
+        Ok(true)
+    }
+
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
-    fn touch(&mut self, id: &str) -> Result<NoteMeta> {
+    pub(crate) fn touch(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.insert(id.to_string());
         self.doc(id)?;
         if let Some(f) = self.workspace.locked_fields(id) {
@@ -507,25 +634,43 @@ impl Vault {
         self.check_notebook(notebook_id)?;
         let id = new_id();
         self.notes
-            .insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
+            .insert(id.clone(), NoteDoc::new(&id, notebook_id, self.clock().0));
         self.save(&id)
     }
 
     /// Creates a note with all its content in one save, and records its `source` as imported.
     pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
+        self.create_complete_note_as(n, None)
+    }
+
+    /// `create_complete_note` by `agent` (None: the user).
+    pub(crate) fn create_complete_note_as(
+        &mut self,
+        n: &NewNote,
+        agent: Option<&str>,
+    ) -> Result<NoteMeta> {
         self.check_notebook(n.notebook_id.as_deref())?;
         let (tags, new_tag) = self.clean_tags(&n.tags);
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
-        self.notes
-            .insert(id.clone(), NoteDoc::complete(&id, &n, now_ms()));
-        let meta = self.save(&id)?;
+        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
+        self.notes.insert(id.clone(), doc);
+        // A save cut short leaves no half-made note.
+        let meta = self.save(&id).inspect_err(|_| {
+            let _ = self.purge_local(&id);
+        })?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
         }
-        if new_tag || n.source.is_some() {
-            self.save_workspace()?;
+        if (new_tag || n.source.is_some())
+            && let Err(e) = self.save_workspace()
+        {
+            // An import keeps its note: the source is marked in memory and saved later.
+            if n.source.is_none() {
+                let _ = self.purge_local(&id);
+            }
+            return Err(e);
         }
         Ok(meta)
     }
@@ -544,7 +689,18 @@ impl Vault {
     }
 
     pub fn apply_edit(&mut self, id: &str, changes: &[TextChange]) -> Result<NoteMeta> {
-        self.doc(id)?.apply_changes(changes, now_ms())?;
+        self.apply_edit_as(id, changes, None)
+    }
+
+    /// `apply_edit` by `agent` (None: the user).
+    pub(crate) fn apply_edit_as(
+        &mut self,
+        id: &str,
+        changes: &[TextChange],
+        agent: Option<&str>,
+    ) -> Result<NoteMeta> {
+        let now = self.clock().0;
+        self.doc_as(id, agent)?.apply_changes(changes, now)?;
         self.touch(id)
     }
 
@@ -563,8 +719,9 @@ impl Vault {
         {
             return Ok((self.locked_meta(id).expect("locked"), version));
         }
+        let now = self.clock().0;
         let doc = self.doc(id)?;
-        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        let version = doc.apply_changes_at(changes, base, now)?;
         Ok((self.touch(id)?, version))
     }
 
@@ -718,13 +875,38 @@ impl Vault {
         (self.now.unwrap_or_else(now_ms), self.zone.clone())
     }
 
-    /// A note that may get a reminder or a due date: not one in Trash.
+    /// A note that may get a reminder or a due date: not one in Trash, nor a template.
     fn untrashed_fields(&mut self, id: &str) -> Result<MetaFields> {
         let f = self.fields(id)?;
-        if f.meta(id).trashed {
+        let meta = self.meta_of(id)?; // a locked record is never a template
+        if meta.trashed {
             return Err(Error::Invalid("the note is in Trash".into()));
         }
+        if meta.template {
+            return Err(template_has_none());
+        }
         Ok(f)
+    }
+
+    /// Makes the note a template, or stops using it as one. `updated_at` stays.
+    pub fn set_template(&mut self, id: &str, on: bool) -> Result<NoteMeta> {
+        let meta = self.meta_of(id)?;
+        if on && meta.locked {
+            return Err(Error::Invalid("A locked note can't be a template".into()));
+        }
+        if meta.trashed {
+            return Err(Error::Invalid("the note is in Trash".into()));
+        }
+        if meta.template == on {
+            return Ok(meta);
+        }
+        self.fields(id)?.set_template(on);
+        // `updated_at` stays, so sync has to be told separately that there's something to send.
+        self.index.mark_unsent(id)?;
+        let meta = self.save_fields(id)?;
+        // The export mirror watches the workspace's time: the note's file then leaves it.
+        self.save_workspace()?;
+        Ok(meta)
     }
 
     /// Sets the note's one reminder, replacing any.
@@ -774,6 +956,10 @@ impl Vault {
 
     pub fn clear_reminder(&mut self, id: &str) -> Result<NoteMeta> {
         let now = self.clock().0;
+        // A template's stored reminder waits: refused, as setting one is.
+        if self.meta_of(id)?.template {
+            return Err(template_has_none());
+        }
         let f = self.fields(id)?;
         if f.meta(id).reminder.is_none() {
             return self.meta_of(id);
@@ -935,13 +1121,14 @@ impl Vault {
             self.workspace.remove_locked(id);
             self.save_workspace()?;
         }
+        // Memory first: cut short below, what is left must not be sent or saved again.
+        self.notes.remove(id);
+        self.dirty.remove(id);
         self.store.delete_note(id)?;
         self.store.delete_locked(id)?;
         self.store.remove_pending(id)?;
         self.held_sealed.remove(id);
         self.index.remove(id)?;
-        self.notes.remove(id);
-        self.dirty.remove(id);
         Ok(())
     }
 
@@ -1003,7 +1190,7 @@ impl Vault {
     }
 
     /// The top-level Personal notebook named "Personal", created if missing.
-    fn personal_home(&mut self) -> Result<String> {
+    pub(crate) fn personal_home(&mut self) -> Result<String> {
         let found = self
             .notebooks()
             .into_iter()

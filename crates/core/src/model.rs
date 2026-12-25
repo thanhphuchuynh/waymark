@@ -64,6 +64,10 @@ pub struct NoteMeta {
     /// Locked: the body is sealed with a lock key, and this metadata lives in the workspace.
     #[serde(default)]
     pub locked: bool,
+    /// New notes can be made from it. A template shows no `due` or `reminder`: the stored
+    /// ones wait until it stops being one. Never set on a locked note.
+    #[serde(default)]
+    pub template: bool,
 }
 
 /// Machine-made text for an image or recording, stored in the note under the file's hash.
@@ -124,6 +128,20 @@ pub struct NewNote {
     pub updated_at: Option<i64>,
     pub source: Option<String>,
     pub commit_message: Option<String>,
+}
+
+/// A note that links to, or mentions, another one: the line, cut around `hit`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Backlink {
+    pub id: String,
+    pub title: String,
+    pub notebook_id: Option<String>,
+    pub updated_at: i64,
+    pub before: String,
+    /// The link's text, without its brackets.
+    pub hit: String,
+    pub after: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

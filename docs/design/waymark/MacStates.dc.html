@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark for Mac states</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.mono{font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace}
+.cell{position:relative;box-sizing:border-box;border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.cap{position:absolute;left:0;top:-26px;font-size:13px;font-weight:600;color:#ffffff}
+.btn{height:28px;padding:0 14px;border-radius:7px;font-size:13px}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:56px 40px 40px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:1fr 1fr;gap:56px 32px;border-radius:12px;background:#3d4a5c;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+
+<section class="cell" aria-label="First launch" style="background:{{t.editor}};border:1px solid {{t.line}};align-items:center;justify-content:center;padding:28px;text-align:center;overflow:visible">
+<span class="cap">First launch</span>
+<svg width="56" height="56" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<h2 style="margin:14px 0 6px;font-size:20px">Welcome to Waymark</h2>
+<p style="margin:0 0 18px;max-width:300px;line-height:1.5;color:{{t.muted}}">Notes stay on this Mac. Turn on sync later to share them, encrypted, through a folder you already use.</p>
+<button class="btn" style="background:{{t.primary}};color:{{t.primaryInk}};font-weight:600;width:240px">Start writing</button>
+<button class="btn" style="margin-top:8px;width:240px;border:1px solid {{t.line}};background:{{t.field}}">Join a synced vault…</button>
+<span style="margin-top:12px;font-size:12px;color:{{t.faint}}">Import from Inkdrop, Bear or a folder of .md files</span>
+</section>
+
+<section class="cell" aria-label="Locked vault" style="background:{{t.editor}};border:1px solid {{t.line}};align-items:center;justify-content:center;padding:28px;text-align:center;overflow:visible">
+<span class="cap">Vault locked (new Mac, or passphrase changed elsewhere)</span>
+<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="{{t.muted}}" stroke-width="1.6" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+<h2 style="margin:12px 0 6px;font-size:18px">Unlock “Work notes”</h2>
+<p style="margin:0 0 16px;max-width:300px;line-height:1.5;color:{{t.muted}}">Enter the passphrase you set on your other Mac.</p>
+<label for="pp" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Passphrase</label>
+<input id="pp" type="password" value="correct horse" style="width:260px;height:30px;box-sizing:border-box;padding:0 10px;border-radius:7px;border:1.5px solid {{t.err}};background:{{t.field}};font:inherit;color:{{t.ink}}">
+<span role="alert" style="margin:6px 0 12px;font-size:12px;color:{{t.err}}">That passphrase didn’t unlock this vault. Check caps lock, or use the recovery key.</span>
+<button class="btn" style="background:{{t.primary}};color:{{t.primaryInk}};font-weight:600;width:260px">Unlock</button>
+<button style="margin-top:10px;font-size:12px;color:{{t.link}}">Use recovery key instead</button>
+<span style="margin-top:10px;font-size:11.5px;color:{{t.faint}}">Remember on this Mac (Keychain)</span>
+</section>
+
+<section class="cell" aria-label="Sync status" style="background:{{t.side}};border:1px solid {{t.line}};padding:16px 12px;gap:4px;overflow:visible">
+<span class="cap">Sync status, bottom of the sidebar</span>
+<sc-for list="{{sync}}" as="y" hint-placeholder-count="5">
+<div style="display:flex;flex-direction:column;gap:3px;padding:9px 10px;border-radius:8px;background:{{y.bg}}">
+<span style="display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:{{y.dot}}"></span><span style="flex:1;font-weight:600">{{y.title}}</span><sc-if value="{{y.action}}" hint-placeholder-val="{{true}}"><button style="font-size:12px;color:{{t.link}}">{{y.action}}</button></sc-if></span>
+<span style="padding-left:16px;font-size:12px;line-height:1.4;color:{{t.muted}}">{{y.body}}</span>
+</div>
+</sc-for>
+</section>
+
+<section class="cell" aria-label="Empty notebook" style="background:{{t.list}};border:1px solid {{t.line}};overflow:visible">
+<span class="cap">Empty notebook</span>
+<div style="height:48px;display:flex;align-items:center;padding:0 18px;border-bottom:1px solid {{t.line}}"><span style="font-weight:600;font-size:14px">api-design</span></div>
+<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;gap:10px">
+<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="{{t.faint}}" stroke-width="1.6" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18"/></svg>
+<span style="font-weight:600;font-size:15px">No notes in api-design</span>
+<button class="btn" style="background:{{t.field}};border:1px solid {{t.line}}">New note <span style="color:{{t.muted}}">⌘N</span></button>
+<span style="font-size:12px;line-height:1.5;color:{{t.muted}};max-width:240px">Or drop .md files here. In a note, type <span class="mono" style="font-size:11.5px;padding:1px 5px;border-radius:4px;background:{{t.code}}">[[</span> to link another note.</span>
+</div>
+</section>
+
+<section class="cell" aria-label="No search results" style="background:{{t.list}};border:1px solid {{t.line}};overflow:visible">
+<span class="cap">No search results</span>
+<div style="padding:12px">
+<div style="height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;border-radius:7px;background:{{t.field}};box-shadow:0 0 0 3px {{t.focus}}">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.muted}}" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>loro cursor</span>
+</div>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 24px 24px;text-align:center;gap:10px">
+<span style="font-weight:600;font-size:15px">No notes in waymark match “loro cursor”</span>
+<button class="btn" style="background:{{t.field}};border:1px solid {{t.line}}">Search all notebooks</button>
+<span style="font-size:12px;line-height:1.6;color:{{t.muted}}">Narrow with <span class="mono" style="font-size:11.5px">tag:rust</span> · <span class="mono" style="font-size:11.5px">status:active</span> · <span class="mono" style="font-size:11.5px">book:Work</span></span>
+</div>
+</section>
+
+<section class="cell" aria-label="Review agent changes" style="background:{{t.editor}};border:1px solid {{t.line}};overflow:visible">
+<span class="cap">Show changes (from the agent line)</span>
+<div style="display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid {{t.line}}">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="{{accent}}" aria-hidden="true"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/></svg>
+<span style="flex:1;font-size:12.5px"><b>Claude Code</b> · 4 min ago · 2 lines</span>
+</div>
+<div class="mono" style="flex:1;padding:10px 0;font-size:12px;line-height:1.7">
+<sc-for list="{{diff}}" as="d" hint-placeholder-count="5">
+<div style="display:flex;gap:10px;padding:0 14px;background:{{d.bg}};color:{{d.fg}}"><span style="width:10px;color:{{d.sign}}" aria-hidden="true">{{d.mark}}</span><span style="white-space:pre-wrap">{{d.text}}</span></div>
+</sc-for>
+</div>
+<div style="display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid {{t.line}}">
+<button class="btn" style="border:1px solid {{t.line}};background:{{t.field}}">Undo agent edit</button>
+<button class="btn" style="background:{{t.primary}};color:{{t.primaryInk}};font-weight:600">Keep</button>
+</div>
+</section>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"appearance":{"editor":"select","options":["Light","Dark"],"default":"Light"},"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const dark = (this.props.appearance ?? 'Light') === 'Dark';
+    const t = dark ? {
+      editor: '#1e1e20', side: '#2a2a2d', list: '#232325', field: '#323236', ink: '#ececee', muted: '#a1a1a7', faint: '#86868c',
+      line: '#38383c', code: '#2b2b2f', link: '#8fb4ff', err: '#ff7b72', primary: '#ececee', primaryInk: '#1e1e20', focus: '#5aa9f055',
+      addBg: '#1f3a2a', addFg: '#b8f0cc', delBg: '#3d2224', delFg: '#ffc2bd', warnBg: '#3a2f1c', errBg: '#3d2224',
+    } : {
+      editor: '#ffffff', side: '#efeeeb', list: '#fafaf9', field: '#f2f1ee', ink: '#1d1d1f', muted: '#6e6e73', faint: '#86868b',
+      line: '#e2e1dd', code: '#f4f3f0', link: '#2f63d9', err: '#c4322b', primary: '#1d1d1f', primaryInk: '#ffffff', focus: '#2f7fd044',
+      addBg: '#e6f6ec', addFg: '#145c31', delBg: '#fdecea', delFg: '#8f1d17', warnBg: '#fbf1dc', errBg: '#fdecea',
+    };
+    const s = (title, body, dot, action, bg) => ({ title, body, dot, action, bg: bg || 'transparent' });
+    const sync = [
+      s('Synced 2 min ago', 'iCloud Drive › Waymark · 3 devices', '#34c759', ''),
+      s('Syncing 12 changes…', 'Uploading encrypted change files.', '#5aa9f0', ''),
+      s('Offline', 'Edits are kept on this Mac and sync when you’re back.', t.faint, ''),
+      s('Sync folder not found', 'iCloud Drive › Waymark was moved or deleted. Your notes on this Mac are safe.', '#e0a020', 'Locate…', t.warnBg),
+      s('1 change file couldn’t be read', 'From “MacBook Air”, 9:12. Other changes synced.', t.err, 'Details', t.errBg),
+    ];
+    const d = (mark, text) => ({ mark, text,
+      bg: mark === '+' ? t.addBg : mark === '−' ? t.delBg : 'transparent',
+      fg: mark === '+' ? t.addFg : mark === '−' ? t.delFg : t.muted,
+      sign: mark === '+' ? t.addFg : t.delFg });
+    const diff = [
+      d(' ', '## Layout'),
+      d('−', '- `devices/<id>.bin` one file per device'),
+      d('+', '- `devices/<id>/<seq>.bin` one file per sync round'),
+      d(' ', '- `snapshots/latest.bin` so new devices start fast'),
+      d(' ', '## Open questions'),
+      d('−', '- [ ] Batch updates per sync round'),
+      d('+', '- [x] Batch updates per sync round'),
+    ];
+    return { accent, t, sync, diff };
+  }
+}
+</script>
+</body>
+</html>

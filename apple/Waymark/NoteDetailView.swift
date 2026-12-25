@@ -52,6 +52,12 @@ struct NoteDetailView: View {
             .alert("Locked Notes", isPresented: Binding(get: { browser.lockError != nil }, set: { if !$0 { browser.lockError = nil } })) {} message: {
                 Text(browser.lockError ?? "")
             }
+            // Done, Restore, another note or a lock clears `history`.
+            .sheet(item: Binding(get: { browser.history }, set: { if $0 == nil { browser.closeHistory() } })) { model in
+                HistorySheet(model: model,
+                             title: library.allNotes.first { $0.meta.id == model.noteId }?.meta.title ?? "",
+                             browser: browser)
+            }
             // Touch ID at once when a locked note is chosen (not when it locks under you).
             .onChange(of: browser.selectedNoteId, initial: true) { _, _ in
                 if lockedNote != nil, library.useTouchID { Task { _ = await library.unlockWithBiometrics() } }
@@ -71,13 +77,23 @@ struct NoteDetailView: View {
         if let locked = lockedNote {
             LockedNoteView(note: locked, browser: browser)
         } else if let note = browser.openNote {
+            // Not from `openNote.meta`: another window may have changed the flag.
+            let summary = library.allNotes.first { $0.meta.id == note.meta.id }
+            let isTemplate = summary?.meta.template == true
             VStack(alignment: .leading, spacing: 0) {
+                if isTemplate, summary?.meta.trashed == false, summary?.meta.locked == false {
+                    TemplateBar(browser: browser, id: note.meta.id)
+                        .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
+                        .padding(.horizontal, 24).padding(.top, 18)
+                        .frame(maxWidth: .infinity)
+                        .layoutPriority(1)   // all its lines before the text takes the rest
+                }
                 TitleField(note: note, browser: browser)
                     .id(note.meta.id)
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
-                if let summary = library.allNotes.first(where: { $0.meta.id == note.meta.id }), summary.reminder != nil {
+                if let summary, summary.reminder != nil {
                     ReminderChip(note: summary) { Task { await library.clearReminder(id: note.meta.id) } }
                         .onTapGesture { browser.metaSheet = .reminder(note.meta.id) }
                         .accessibilityAction(named: "Edit reminder") { browser.metaSheet = .reminder(note.meta.id) }
@@ -95,10 +111,10 @@ struct NoteDetailView: View {
                 StyledEditor(noteId: note.meta.id, initialText: note.body, reload: browser.pendingReload,
                              agentLines: browser.agentReview?.lines ?? [], fontSize: fontSize,
                              lineWidth: LineWidth(rawValue: lineWidth)?.points, spellcheck: spellcheck,
-                             browser: browser, controller: editor)
+                             browser: browser, controller: editor, isTemplate: isTemplate)
                     .id(note.meta.id)
             }
-            .toolbar { NoteToolbar(note: note.meta, browser: browser, editor: editor) }
+            .toolbar { NoteToolbar(note: note.meta, isTemplate: isTemplate, browser: browser, editor: editor) }
             .focusedSceneValue(\.editor, editor)
             .sheet(isPresented: Binding(get: { browser.showingChanges && browser.agentReview != nil },
                                         set: { browser.showingChanges = $0 })) {
@@ -125,14 +141,23 @@ struct TitleField: View {
     let note: NoteWithVersion
     let browser: Browser
     @State private var title = ""
+    @State private var selection: TextSelection?
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Untitled", text: $title, axis: .vertical)
+        TextField("Untitled", text: $title, selection: $selection, axis: .vertical)
             .font(.system(size: 26, weight: .bold))
             .textFieldStyle(.plain)
             .focused($focused)
-            .onAppear { title = note.meta.title }
+            .onAppear {
+                title = note.meta.title
+                // A note just made from a template: typing replaces its title.
+                guard browser.library.takeTitleFocus(note.meta.id) else { return }
+                DispatchQueue.main.async {
+                    focused = true
+                    selection = TextSelection(range: title.startIndex..<title.endIndex)
+                }
+            }
             .onChange(of: title) { _, t in
                 let clean = t.replacingOccurrences(of: "\n", with: " ")
                 if clean != t { title = clean; return }
@@ -144,6 +169,7 @@ struct TitleField: View {
 
 struct NoteToolbar: ToolbarContent {
     let note: NoteMeta
+    let isTemplate: Bool
     let browser: Browser
     let editor: EditorController
     @State private var tagsOpen = false
@@ -155,7 +181,10 @@ struct NoteToolbar: ToolbarContent {
                 .help(RecordingModel.canRecord(in: note) ? "Record (⌥⌘R)" : lockedRecordMessage)
                 .disabled(browser.library.recorder.state != .idle || note.trashed || !RecordingModel.canRecord(in: note))
 
-            if note.locked {
+            // A template can't be locked, and has no due date or reminder.
+            if isTemplate {
+                EmptyView()
+            } else if note.locked {
                 Button { Task { await browser.library.lockNow() } } label: { Label("Lock Now", systemImage: "lock.fill") }
                     .help("Lock Now (⌃⌘L)")
             } else {
@@ -177,15 +206,17 @@ struct NoteToolbar: ToolbarContent {
             }
             .help("Status")
 
-            Button { browser.metaSheet = .due(note.id) } label: {
-                Label(note.due.map { dueLabel($0) } ?? "Due Date", systemImage: "calendar").labelStyle(.titleAndIcon)
-            }
-            .help("Due date (⇧⌥⌘D)")
-            .disabled(note.trashed)
-
-            Button { browser.metaSheet = .reminder(note.id) } label: { Label("Remind Me", systemImage: "alarm") }
-                .help("Remind me (⇧⌘R)")
+            if !isTemplate {
+                Button { browser.metaSheet = .due(note.id) } label: {
+                    Label(note.due.map { dueLabel($0) } ?? "Due Date", systemImage: "calendar").labelStyle(.titleAndIcon)
+                }
+                .help("Due date (⇧⌥⌘D)")
                 .disabled(note.trashed)
+
+                Button { browser.metaSheet = .reminder(note.id) } label: { Label("Remind Me", systemImage: "alarm") }
+                    .help("Remind me (⇧⌘R)")
+                    .disabled(note.trashed)
+            }
 
             Button { tagsOpen = true } label: {
                 Label(note.tags.isEmpty ? "Tags" : note.tags.map { "#\($0)" }.joined(separator: " "), systemImage: "number")
@@ -206,6 +237,13 @@ struct NoteToolbar: ToolbarContent {
             Menu {
                 Button(note.pinned ? "Unpin" : "Pin") { Task { await browser.setPinned(!note.pinned) } }
                 MoveMenu(browser: browser)
+                Button("Version History…") { browser.showHistory() }
+                if isTemplate {
+                    Button("Stop Using as Template") { Task { await browser.setTemplate(false) } }
+                } else {
+                    Button("Make Template") { Task { await browser.setTemplate(true) } }
+                        .disabled(note.locked || note.trashed)
+                }
                 Divider()
                 if note.trashed { Button("Restore") { Task { await browser.restore() } } }
                 else { Button("Move to Trash") { Task { await browser.trash() } } }
