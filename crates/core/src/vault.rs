@@ -525,7 +525,7 @@ impl Vault {
     pub fn backlinks(&mut self, id: &str) -> Result<Vec<Backlink>> {
         let meta = self.meta_of(id)?;
         let target = links::key(&meta.title);
-        if meta.trashed || target.is_empty() {
+        if meta.trashed || meta.template || target.is_empty() {
             return Ok(vec![]);
         }
         let found = self.index.linking_to(&target, id)?;
@@ -540,11 +540,13 @@ impl Vault {
             .collect())
     }
 
-    /// The title other notes can mention this one by; `None` when trashed or unmentionable.
+    /// The title other notes can mention this one by; `None` when trashed, a template or
+    /// unmentionable.
     fn mention_title(&mut self, id: &str) -> Result<Option<String>> {
         let meta = self.meta_of(id)?;
         let title = meta.title.trim();
-        Ok((!meta.trashed && links::mentionable(title)).then(|| title.to_string()))
+        let live = !meta.trashed && !meta.template;
+        Ok((live && links::mentionable(title)).then(|| title.to_string()))
     }
 
     /// The notes that say this one's title without linking to it, newest first. A locked
@@ -570,7 +572,7 @@ impl Vault {
     }
 
     /// Makes `src`'s first mention of `target`'s title a link, keeping its spelling. `false`
-    /// when there is no plain mention, or `src` is locked, trashed or the target itself.
+    /// when there is no plain mention, or `src` is locked, trashed, a template or the target itself.
     pub fn link_mention(&mut self, src: &str, target: &str) -> Result<bool> {
         let Some(title) = self.mention_title(target)? else {
             return Ok(false);
@@ -580,7 +582,8 @@ impl Vault {
             return Ok(false);
         }
         let (meta, body) = self.note(src)?;
-        let Some(hit) = links::mention(&body, &title).filter(|_| !meta.trashed) else {
+        let live = !meta.trashed && !meta.template;
+        let Some(hit) = links::mention(&body, &title).filter(|_| live) else {
             return Ok(false);
         };
         let from = body[..hit.start].encode_utf16().count();
