@@ -4,9 +4,10 @@ import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library'
-import { createSignal, For } from 'solid-js'
+import { createSignal, For, type JSX, Show } from 'solid-js'
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
-import { api } from '../api'
+import { api, type NoteMeta } from '../api'
+import { saves } from '../lib/saves'
 import { loadSettings, updateSettings } from '../lib/settings'
 import { installFakeVault } from '../test/fakeVault'
 import EditorPane, { PANE_EVENT, RELOAD_EVENT } from './EditorPane'
@@ -24,17 +25,18 @@ const seed = (id: string, body: string) => vault.notes.set(id, {
   body,
   meta: { id, title: id, notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 1, updatedAt: 1, template: false, due: null, reminder: null },
 })
+const none = () => {}
+const Pane = (p: { id: string; pane?: 'p1' | 'p2'; bar?: JSX.Element; onSaved?: (m: NoteMeta) => void }) => <EditorPane noteId={p.id} paneId={p.pane ?? 'p1'} path="" focused={!p.pane} template={false} bar={p.bar}
+  onFocus={none} onSaved={p.onSaved ?? none} onBody={none} onCursor={none} onVimMode={none} onWikilink={none} onVim={none} />
 const show = (first: string) => {
-  const [id, setId] = createSignal(first)
-  const none = () => {}
-  render(() => <EditorPane noteId={id()} paneId="p1" path="" focused template={false}
-    onFocus={none} onSaved={none} onBody={none} onCursor={none} onVimMode={none} onWikilink={none} onVim={none} />)
-  return { view: EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!, setId }
+  const [id, setId] = createSignal(first), onSaved = vi.fn<(m: NoteMeta) => void>()
+  render(() => <Pane id={id()} onSaved={onSaved} />)
+  return { view: EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!, setId, onSaved }
 }
 const open = async (first: string) => {
-  const { view, setId } = show(first)
-  await waitFor(() => expect(view.state.doc.toString()).toBe(vault.notes.get(first)!.body))
-  return { view, setId }
+  const shown = show(first)
+  await waitFor(() => expect(shown.view.state.doc.toString()).toBe(vault.notes.get(first)!.body))
+  return shown
 }
 /** How wide the text can get in an editor of 1600 px. Measured like this because jsdom has no layout; it counts a `ch` as half the font size. */
 const textWidth = (view: EditorView) => {
@@ -244,6 +246,23 @@ describe('until the note is loaded', () => {
   })
 })
 
+// The heights are made up: jsdom has no layout.
+test.each([['at the bottom', 590, 1], ['further up', 300, 0], ['scrolled out of sight', 900, 0]])('a bar above the text: the line with the cursor, %s', async (_, bottom, scrolls) => {
+  seed('one', 'text')
+  const [bar, setBar] = createSignal(false)
+  render(() => <Pane id="one" bar={<Show when={bar()}><p ref={(el) => Object.defineProperty(el, 'offsetHeight', { value: 50 })}>a question</p></Show>} />)
+  const view = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
+  await waitFor(() => expect(view.state.doc.toString()).toBe('text'))
+  view.focus()
+  vi.spyOn(view.scrollDOM, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 600 } as DOMRect)
+  vi.spyOn(view, 'coordsAtPos').mockImplementation(() => ({ top: bottom + 30, bottom: bottom + 50, left: 0, right: 0 })) // 50 lower than before the bar
+  const moved = vi.spyOn(EditorView, 'scrollIntoView')
+  setBar(true)
+  expect(moved).toHaveBeenCalledTimes(scrolls)
+  setBar(false)
+  expect(moved).toHaveBeenCalledTimes(scrolls)
+})
+
 describe('the note is read again, as after Update Links', () => {
   const reload = (id: string) => window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
   /** Links to a renamed note change in the vault. */
@@ -300,5 +319,53 @@ describe('the note is read again, as after Update Links', () => {
     view.dispatch({ changes: { from: view.state.doc.length, insert: '!' }, userEvent: 'input.type' })
     await waitFor(() => expect(vault.notes.get('one')).toMatchObject({ body: 'see [[New]] now, typed!', meta: { title: 'one more' } }))
     expect(view.state.doc.toString()).toBe('see [[New]] now, typed!')
+  })
+
+  test('a letter typed and taken back in the title meanwhile: the field says what is stored', async () => {
+    seed('one', 'see [[Old]] now')
+    const { onSaved } = await open('one')
+    const title = screen.getByLabelText('Title') as HTMLInputElement, real = api.note
+    let go = () => {}
+    const gate = new Promise<void>((r) => { go = r })
+    title.focus()
+    vi.spyOn(api, 'note').mockImplementationOnce(async (id) => {
+      fireEvent.input(title, { target: { value: 'ones' } })
+      await saves.flush(id)
+      const n = await real(id) // with the letter
+      fireEvent.input(title, { target: { value: 'one' } })
+      await gate
+      return n
+    })
+    onSaved.mockClear()
+    reload('one')
+    await wait()
+    go()
+    await wait()
+    expect(title.value).toBe('one')
+    expect(vault.notes.get('one')!.meta.title).toBe('one')
+    expect(onSaved.mock.lastCall![0].title).toBe('one') // as its tab
+  })
+
+  test('the same note in both panes: a letter typed in the one that has the old text goes where it was typed', async () => {
+    seed('one', '[[Old]] and [[Old]] here')
+    render(() => <><Pane id="one" /><Pane id="one" pane="p2" /></>)
+    const [left, right] = [...document.querySelectorAll<HTMLElement>('.cm-editor')].map((el) => EditorView.findFromDOM(el)!)
+    await waitFor(() => expect([left, right].map((v) => v.state.doc.toString())).toEqual(['[[Old]] and [[Old]] here', '[[Old]] and [[Old]] here']))
+    right.dispatch({ selection: { anchor: right.state.doc.length } })
+    const real = api.note
+    let go = () => {}, asked = 0
+    const gate = new Promise<void>((r) => { go = r })
+    vi.spyOn(api, 'note').mockImplementation(async (id) => { const late = ++asked === 2; const n = await real(id); if (late) await gate; return n })
+    relink('Old', 'A longer title')
+    reload('one')
+    await waitFor(() => expect(left.state.doc.toString()).toContain('longer'))
+    right.dispatch({ changes: { from: right.state.selection.main.head, insert: '!' }, selection: { anchor: right.state.selection.main.head + 1 }, userEvent: 'input.type' })
+    await wait()
+    go()
+    await wait(50)
+    const want = '[[A longer title]] and [[A longer title]] here!'
+    expect(vault.notes.get('one')!.body).toBe(want)
+    expect([left, right].map((v) => v.state.doc.toString())).toEqual([want, want])
+    expect(at(right)).toBe(`${want}|`)
   })
 })

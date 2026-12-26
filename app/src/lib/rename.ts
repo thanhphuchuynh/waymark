@@ -51,8 +51,10 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
     setTimeout(() => { if (bar() === b) setBar() }, UNDO_SHOWN)
   }
   const forget = (id: string, change?: number) => { if (renamed.get(id)?.change === change) renamed.delete(id) }
-  const linksChanged = (edits: LinkEdit[], id: string) => {
-    // A title typed on meanwhile counts from what the links say now.
+  const linksChanged = (edits: LinkEdit[], id: string, change?: number) => {
+    // That rename is over: the next one by an agent or a sync isn't the person's. A title typed on
+    // meanwhile counts from what the links say now.
+    forget(id, change)
     const r = renamed.get(id)
     if (r) r.from = edits[0].title
     on.changed(edits.map((e) => e.id))
@@ -70,7 +72,7 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
       const edits = some(found.edits), b: RenameBarState = { id, pane, from, phase: 'ask', notes: found.ask, edits }
       if (edits.length) {
         showDone({ ...b, phase: 'done' })
-        linksChanged(edits, id)
+        linksChanged(edits, id, change)
       } else if (found.ask > 0) {
         // Not Now or typed on meanwhile; and an update asked for meanwhile comes next.
         if (renamed.get(id)?.change === change && !isUpdating(id)) show(b)
@@ -100,7 +102,7 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
           const edits = some(await api.renameLinks(id, from))
           if (edits.length) {
             if (isUpdating(id)) showDone({ ...b, phase: 'done', edits })
-            return linksChanged(edits, id)
+            return linksChanged(edits, id, change)
           }
           // Nothing links there now, no link can hold this title yet, or what does can't be read.
           const found = await api.renamed(id, from)

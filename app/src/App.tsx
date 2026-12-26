@@ -229,7 +229,7 @@ export default function App() {
   // Before another note is the open one: a half-typed tag belongs to the old one, and typing must not go on there.
   const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
   /** What is half typed in this side panel is kept, as when clicking elsewhere. */
-  const leave = (panel: '.sidebar' | '.info-panel' | '.rename-bar') => { if (document.activeElement?.closest(panel)) letGo() }
+  const leave = (panel: '.sidebar' | '.info-panel') => { if (document.activeElement?.closest(panel)) letGo() }
   // How many notes are being made: the next one gets the keyboard, and until then no other does.
   let making = 0
   /** Nobody has the keyboard, and it isn't kept for the palette, a dialog or a note being made. */
@@ -433,13 +433,24 @@ export default function App() {
     },
     fail: failOpen,
   })
-  /** Its bar is in the pane where the title was typed, or in the left one once that is gone. */
+  // Its bar moves the text. Not while a mouse button is down: the press would select what passes under it, and the
+  // next letter replace that. `buttons` also tells when it was let go outside the window.
+  const [pressing, setPressing] = createSignal(false)
+  const onMouse = (e: MouseEvent) => setPressing(!!(e.buttons & 1))
+  window.addEventListener('mousedown', onMouse, true)
+  window.addEventListener('mousemove', onMouse, true)
+  window.addEventListener('mouseup', onMouse) // after the editor's own
+  onCleanup(() => { window.removeEventListener('mousedown', onMouse, true); window.removeEventListener('mousemove', onMouse, true); window.removeEventListener('mouseup', onMouse) })
+  const bar = createMemo<ReturnType<typeof rename.bar>>((last) => (pressing() ? last : rename.bar()))
+  /** In the pane where the title was typed, or in the first that shows a note. */
   const renameBar = (where: PaneId) => {
-    const b = rename.bar()
-    return b && (pane(b.pane as PaneId) ? b.pane : 'p1') === where ? b : undefined
+    const b = bar()
+    const shows = (id: PaneId) => { const open = pane(id)?.active; return !!open && !away().has(open) }
+    return b && [b.pane as PaneId, 'p1', 'p2'].find((id) => shows(id as PaneId)) === where ? b : undefined
   }
-  /** The button that was pressed goes: the keyboard is the note's again. */
-  const pressed = (run: () => unknown) => { leave('.rename-bar'); run(); keepKeyboard() }
+  /** Its button has the keyboard, and goes: the note gets it. */
+  const leaveBar = () => { if (document.activeElement?.closest('.rename-bar')) { letGo(); keepKeyboard() } }
+  createComputed(on(bar, (b) => { if (!b) leaveBar() }, { defer: true }))
 
   // As the core compares titles (links.rs).
   const titleKey = (t: string) => t.trim().normalize('NFC').toLowerCase()
@@ -700,8 +711,8 @@ export default function App() {
                   onNewFromThis={metas()[noteId]?.trashed ? undefined : () => { setFocused(p().id); newFrom(noteId) }}
                   onTitleTyped={(before) => rename.typed(noteId, before)} onTitleLeft={() => rename.left(noteId, p().id)}
                   bar={<Show when={renameBar(p().id)}>{(b) => (
-                    <RenameBar bar={b()} line={renameLine(b(), noteId, titleOf(b().id), locked().size > 0)}
-                      onUpdate={() => pressed(rename.update)} onNotNow={() => pressed(rename.dismiss)} onUndo={() => pressed(rename.undo)} />
+                    <RenameBar bar={b()} line={renameLine(b(), noteId, summaryOf(b().id)?.meta.title ?? '', locked().size > 0)}
+                      onUpdate={() => { leaveBar(); rename.update() }} onNotNow={rename.dismiss} onUndo={rename.undo} />
                   )}</Show>}
                   onSplit={p().id === 'p1' ? split : undefined} onError={failOpen} />
                 </Show>

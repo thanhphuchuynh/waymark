@@ -91,7 +91,8 @@ struct NoteDetailView: View {
                     RenameBarView(browser: browser)
                         .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                         .padding(.horizontal, 24).padding(.bottom, 6)
-                        .frame(maxWidth: .infinity)
+                        // No least height: at the least width its text is a tall column, and the window would grow to hold that.
+                        .frame(minHeight: 0).frame(maxWidth: .infinity)
                         .layoutPriority(1)   // all its lines before the text takes the rest
                 }
                 if let summary, summary.reminder != nil {

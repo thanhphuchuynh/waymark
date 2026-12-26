@@ -157,6 +157,18 @@ test('Always update says so for ten seconds, also when the title is left twice',
   expect(r.bar()).toBeTruthy()
 })
 
+test('an update ends the rename: a title an agent gives the note later asks nothing', async () => {
+  const r = setup()
+  renameLinks.mockResolvedValue([edit('n2')])
+  r.typed('n1', 'Old'); await r.left('n1', 'p1'); await r.update()
+  await r.left('n1', 'p1')
+  expect(renamed).toHaveBeenCalledTimes(1)
+  renamed.mockResolvedValue({ ask: 0, edits: [edit('n2', 'Newer')] }) // Always update
+  r.typed('n1', 'New'); await r.left('n1', 'p1')
+  await r.left('n1', 'p1')
+  expect(renamed.mock.calls).toEqual([['n1', 'Old'], ['n1', 'New']])
+})
+
 test('Undo gives the links back once', async () => {
   const r = setup()
   r.typed('n1', 'Old'); await r.left('n1', 'p1')

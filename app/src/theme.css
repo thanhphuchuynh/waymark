@@ -71,7 +71,7 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .df.d i { color: var(--coral); }
 .df.d span { text-decoration: line-through; }
 .template-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 22px 0; padding: 8px 12px; border-radius: 8px; background: #2a3a52; font-size: 12px; line-height: 1.5; }
-.rename-bar { margin: 4px 22px 8px; overflow-wrap: anywhere; }
+.rename-bar { margin: 4px 22px 8px; overflow-wrap: anywhere; border-radius: 9px; background: #4a9dff2b; }
 .template-banner code { font-family: var(--mono); font-size: 11px; }
 .new-menu { appearance: none; width: 18px; padding: 0; border: 0; background: none; color: transparent; cursor: pointer; }
 .new-menu:hover { color: transparent; }

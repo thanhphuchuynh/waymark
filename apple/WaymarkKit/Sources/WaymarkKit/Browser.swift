@@ -682,14 +682,15 @@ public final class Browser {
             await self.library.drain()
             do {
                 let found = try await self.library.run { try $0.renamed(id: id, oldTitle: from.title) }
+                if let found, found.ask > 0 { await self.library.refresh() }   // the question can name the new title
+                await self.pressEnded()
                 // No link can hold this title: the old one counts for the next.
                 guard let found else { self.endQuestion(id); return }
                 let edits = found.edits.filter { !$0.undo.isEmpty }
                 if !edits.isEmpty {
                     self.showDone(RenameBar(noteId: id, oldTitle: from.title, phase: .done(edits)))
-                    await self.linksChanged(edits, of: id)
+                    await self.linksChanged(edits, of: id, change: from.change)
                 } else if found.ask > 0 {
-                    await self.library.refresh()   // the question can name the new title
                     // Not Now or typed on meanwhile; and an update asked for meanwhile comes next.
                     guard self.renamedFrom[id]?.change == from.change, !self.isUpdating(id) else { return }
                     self.show(RenameBar(noteId: id, oldTitle: from.title, phase: .ask(notes: Int(found.ask))))
@@ -734,7 +735,7 @@ public final class Browser {
                 }
                 if !edits.isEmpty {
                     if self.isUpdating(id) { self.showDone(RenameBar(noteId: id, oldTitle: old, phase: .done(edits))) }
-                    await self.linksChanged(edits, of: id)
+                    await self.linksChanged(edits, of: id, change: change)
                 } else {
                     if self.isUpdating(id) { self.renameBar = nil }
                     if !wait { self.forgetTitle(id, unlessTypedSince: change) }
@@ -794,8 +795,18 @@ public final class Browser {
         show(bar)
         Task { [weak self, undoShown] in
             try? await Task.sleep(for: undoShown)
+            await self?.pressEnded()
             if self?.renameBar == bar { self?.renameBar = nil }
         }
+    }
+
+    /// The bar moves the note's lines when it comes and when it goes. A mouse button that is down in
+    /// the text would then select those that pass under the pointer, and the next letter replace them.
+    private func pressEnded() async {
+        #if os(macOS)
+        // AppKit follows the mouse in a loop of its own until the button is up.
+        while RunLoop.main.currentMode == .eventTracking { try? await Task.sleep(for: .milliseconds(20)) }
+        #endif
     }
 
     private func endQuestion(_ id: String) {
@@ -806,8 +817,10 @@ public final class Browser {
         if renamedFrom[id]?.change == change { renamedFrom[id] = nil }
     }
 
-    private func linksChanged(_ edits: [LinkEdit], of id: String) async {
-        // A title typed on meanwhile counts from what the links say now.
+    private func linksChanged(_ edits: [LinkEdit], of id: String, change: Int?) async {
+        // That rename is over: the next one by an agent or a sync isn't the person's. A title
+        // typed on meanwhile counts from what the links say now.
+        forgetTitle(id, unlessTypedSince: change)
         renamedFrom[id]?.title = edits[0].title
         await replaced(edits.map(\.id))
     }

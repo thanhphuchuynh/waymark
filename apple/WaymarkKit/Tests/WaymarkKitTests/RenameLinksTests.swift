@@ -181,6 +181,27 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(b.renameBar == nil)
 }
 
+/// Nor after an update here: that rename is over, and only what is typed here starts another.
+@MainActor @Test(arguments: [OnRename.ask, .always]) func renameByAnAgentAfterAnUpdateAsksNothing(_ on: OnRename) async throws {
+    let dir = tempVault()
+    let s = try await renameSetup(dir), b = s.b
+    await s.lib.setOnRename(on)
+    for title in ["Key", "Keys"] {
+        await rename(b, s.old, to: title)
+        await b.updateLinks()   // with Always there is no question left
+        #expect(updated(b) == 3)
+        #expect(try await body(s.lib, s.one) == "see [[\(title)]] now")
+    }
+    let bar = b.renameBar
+    _ = try await agentCall(dir, agent: "Claude Code", tool: "update_note", args: ["id": s.old, "title": "Agent's"])
+    s.lib.listener.noteChanged(id: s.old, source: .agent)
+    for _ in 0..<300 where b.openNote?.meta.title != "Agent's" { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(b.openNote?.meta.title == "Agent's")
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == bar)
+    #expect(try await body(s.lib, s.one) == "see [[Keys]] now")
+}
+
 /// Not Now while the question is being asked again: it doesn't come back.
 @MainActor @Test func renameNotNowHoldsWhileTheVaultIsBusy() async throws {
     let s = try await renameSetup(), b = s.b
