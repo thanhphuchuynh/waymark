@@ -9,7 +9,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 ## Features
 
 - **Editor:** CodeMirror 6 with Markdown highlighting, live preview, Vim mode, `[[note links]]`, and split panes with tabs.
-- **[Tables, diagrams and math](#tables-diagrams-and-math):** GFM tables with keys for editing them, Mermaid diagrams and KaTeX formulas, drawn on your device.
+- **[Tables, diagrams and math](#tables-diagrams-and-math):** tables with keys for editing them, Mermaid diagrams and KaTeX formulas, drawn on your device.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
 - **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
@@ -107,7 +107,7 @@ Your note stays plain Markdown, and everything is drawn on your device, with no 
 
 - A table inside a list or a quote stays text (Preview draws it, but the table keys don't work there). Over 200 rows, a table is never drawn as a grid on the Mac, and never lined up; on the Mac, one with too many columns for the window shows its source.
 - In the Mac grid, formulas stay as text and images and recordings show as "[image]" and "[recording]". Cells beyond the header's columns show on the Mac; Preview leaves them out.
-- Two devices changing one table before they sync can leave a broken row: both lining up a table written without outer pipes or with `|-|-|`; one deleting a column while the other lines it up; or both setting one column to Center or Right. A short row may get one extra empty cell.
+- Two devices changing one table before they sync can leave it broken, or put a figure in the wrong cell: when one of them deletes a row or a column or sets a column's alignment, or when the table has no pipes at the ends of its lines or only single dashes under the header. For example, one device deletes a column while the other changes 100 to 1000 in it: the 105 in the next column can become 1005, and nothing looks broken. Look over such a table after a sync. A short row may get one extra empty cell.
 - A table you typed can stay ragged until you next edit it (after Replace All or a sync, for example). One with an unusual line break (⌃↩ on the Mac) is never rewritten.
 - A diagram is a picture: its links can't be clicked, and it can't hold images. Mermaid's math and hand-drawn plugins and icon packs aren't included. One that takes over 5 seconds isn't drawn, and several slow ones hold up the next note's.
 - Some text still reads as a formula, such as `$HOME/$_` or `giá $5, tức 120k$`: use backticks.

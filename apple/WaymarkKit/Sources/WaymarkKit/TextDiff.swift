@@ -85,8 +85,9 @@ private func replacement(_ a: ArraySlice<UInt16>, _ b: ArraySlice<UInt16>, _ p: 
 // under 100 ms in the debug build: 5 for each character of a changed line, and the square of what `diff`
 // has to search. A line that doesn't fit, or was rewritten, is one edit; a real line diff, off the main
 // actor, would lift that.
-// Known limits, where two devices can still break a table: lining up one with no outer pipes or with `|-|-|`,
-// and one device deleting a column while the other lines the table up.
+// Known limits, where two devices can still break a table: one with no outer pipes or with `|-|-|`, an alignment set
+// on one, the first body row deleted on one while the other types in it, and a column deleted on one while the other
+// changes the table. That last one can also put a figure in the next column: 100 made 1000 there turns 105 into 1005.
 private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [TextEdit]? {
     let first = a[..<p].lastIndex(of: 10).map { $0 + 1 } ?? 0
     let last = a[(a.count - s)...].firstIndex(of: 10) ?? a.count
