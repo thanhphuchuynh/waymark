@@ -146,4 +146,54 @@ import Testing
     page.show()
     #expect(isNear(page.y(41), 470) && page.isWhole)
 }
+
+extension Page {
+    /// As when a sync or an agent changed the note: one replacement, then all of it gets its look.
+    fileprivate func take(_ new: String) throws {
+        let old = tv.string, e = try #require(singleEdit(from: old, to: new)), r = NSRange(location: Int(e.from), length: Int(e.to - e.from))
+        var place = LinePlace(in: tv)
+        tv.textStorage!.replaceCharacters(in: r, with: e.insert)
+        place?.moved(r, to: e.insert, in: old)
+        restyle()
+        show()
+        place?.restore(in: tv)
+    }
+}
+
+private let added = (0..<30).map { "new \($0)\n" }.joined()
+
+@MainActor @Test(arguments: [430, 860]) func aChangeFromElsewhereKeepsTheLineThatIsRead(lines: Int) throws {
+    let page = Page(lines: lines), line = lines / 2
+    page.scroll(to: line)
+    let first = page.tv.string, at = page.start(20), cut = first.replacingCharacters(in: Range(NSRange(location: at, length: page.start(50) - at), in: first)!, with: "")
+    let more = first.replacingOccurrences(of: "\n20: ", with: "\n\(added)20: ")
+    for new in [more, first, cut, first,
+                // Something above it and something below it in one change: that covers it too.
+                more.replacingOccurrences(of: "\n\(line + 40): ", with: "\n\(line + 40): and "), first] {
+        try page.take(new)
+        #expect(isNear(page.y(line), 0) && page.isWhole)
+    }
+}
+
+@MainActor @Test func aTextPutInAtTheTopShowsAtTheTop() throws {
+    let page = Page(lines: 430)
+    try page.take(added + page.tv.string)
+    #expect(page.tv.visibleRect.minY == 0 && page.tv.line(at: 1)?.location == 0)
+    // With the caret in sight its line stays, also when it is the first.
+    page.tv.setSelectedRange(NSRange(location: page.start(1), length: 0))
+    page.scroll(to: 1, below: 60)
+    try page.take("more\n" + page.tv.string)
+    #expect(isNear(page.y(1), 60))
+}
+
+@MainActor @Test func anotherTextAltogetherShowsWhole() throws {
+    let page = Page(lines: 860), first = page.tv.string
+    for new in [(0..<900).map { "other \($0)" }.joined(separator: "\n"), "only this", ""] {
+        page.scroll(to: 400)
+        try page.take(new)
+        let seen = page.tv.visibleRect
+        #expect(seen.minY > -1 && seen.maxY < max(page.tv.frame.maxY, 500) + 1, "\(seen) of \(page.tv.frame)")
+        try page.take(first)
+    }
+}
 #endif

@@ -3,7 +3,8 @@ import AppKit
 
 /// A line of a text view that stays where it is in the window while lines above it get another height.
 @MainActor public struct LinePlace {
-    private let line: Int, y: CGFloat
+    private var line: Int
+    private let y: CGFloat
 
     /// The line at `offset`, if any of its paragraph is in sight, else the caret's while the text has the focus, else the
     /// first in sight. The line at `offset` comes into the window if it is above: a tall picture opens at its top.
@@ -19,6 +20,20 @@ import AppKit
             return
         }
         (line, y) = (first.location, top - seen.minY)
+    }
+
+    /// The text at `old` in `text` became `new`: the line that is held moves along when it is below. When it is inside,
+    /// as when an agent changed something above it and below it, it goes where `new` has the same words, if only there.
+    /// The note's first line stays the first: what comes in above it shows.
+    public mutating func moved(_ old: NSRange, to new: String, in text: String) {
+        let new = new as NSString, end = NSMaxRange(old)
+        if end <= line {
+            if line > 0 { line += new.length - old.length }
+        } else if old.location < line {
+            let words = (text as NSString).substring(with: NSRange(location: line, length: min(80, end - line)))
+            let found = new.range(of: words, options: .literal), last = new.range(of: words, options: [.literal, .backwards])
+            if found.location != NSNotFound, found == last { line = old.location + found.location }
+        }
     }
 
     /// After the layout: scrolls so that the line is where it was.

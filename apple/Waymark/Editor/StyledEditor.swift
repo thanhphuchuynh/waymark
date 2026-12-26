@@ -371,7 +371,9 @@ struct StyledEditor: NSViewRepresentable {
             let range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
             undoStep(in: tv) {
                 guard tv.shouldChangeText(in: range, replacementString: e.insert) else { return }
+                tv.holdPlace()   // before the text changes: after it TextKit has other heights for the lines above
                 tv.textStorage?.replaceCharacters(in: range, with: e.insert)
+                tv.placeMoved(range, to: e.insert, in: r.from)
                 tv.didChangeText()  // sends the same text back: no edit
             }
         }

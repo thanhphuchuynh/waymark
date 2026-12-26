@@ -117,6 +117,9 @@ final class MarkdownTextView: NSTextView {
         place = LinePlace(in: self, at: offset)
     }
 
+    /// The text at `old` in `text` became `new` while the place is held.
+    func placeMoved(_ old: NSRange, to new: String, in text: String) { place?.moved(old, to: new, in: text) }
+
     private func restorePlace() {
         place?.restore(in: self)
         if !inLiveResize { place = nil }
