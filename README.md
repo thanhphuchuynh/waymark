@@ -176,8 +176,8 @@ Each card shows the note's title, notebook, date and the line with the link or m
 
 On the Mac, Windows and Linux, a bar under the title asks about the links to the old title: "3 notes link to “Old”." It comes when you leave the title, not while you type or when you only switch to another app.
 
-- **Update Links** makes every `[[Old]]` in your notes and templates say the new title. The bar then says how many links changed and offers **Undo** for 10 seconds. Undo keeps what you typed since. Later, the [version history](#version-history) of each changed note has the text from before.
-- **Not Now** leaves the links as they are; they stop counting for this note. Renaming another note before you answer, or closing the window, does the same.
+- **Update Links** makes every `[[Old]]` in your notes and templates say the new title. The notes that change get a new edit date, so they come first in a list sorted by it. The bar then says how many links changed and offers **Undo** for 10 seconds. Undo keeps what you typed since. Later, the [version history](#version-history) of each changed note has the text from before.
+- **Not Now** leaves the links as they are; they stop counting for this note. A question about another note takes its place, and closing the window ends it.
 
 **What stays as it is:** links inside code, `[[Old|other text]]`, `[[Old#Heading]]`, and links in locked notes and in the Trash.
 
@@ -213,7 +213,7 @@ Waymark keeps the earlier versions of a note's text, so you can read one, copy i
 
 **Opening it.** On the Mac: **Version History…** (⌥⌘Y) in the **Note** menu, or in the toolbar's **More** menu. In the Windows and Linux app: **Version History…** in the panel beside the note, or in the ⌘K / Ctrl+K palette; it isn't offered for a note in the Trash. The iPhone app doesn't have this screen yet.
 
-**Versions** are listed by day, newest first. Each shows its time, who made it ("You on <computer>", an agent, or "Imported from …") and how many lines changed. Edits close together make one version. A new one starts after a pause of more than 5 minutes, on a new day, when another computer or an agent takes over, and at a restore. An agent's versions have an amber mark.
+**Versions** are listed by day, newest first. Each shows its time, who made it ("You on <computer>", an agent, or "Imported from …") and how many lines changed. Edits close together make one version. A new one starts after a pause of more than 5 minutes, on a new day, when another computer or an agent takes over, and at a restore or an update of links. An agent's versions have an amber mark.
 
 Pick a version to read it. **Highlight changes since this version** shows what has been added and removed from then to now. **Copy Text** copies it. 200 versions are listed at first; **Show older versions** gets more.
 
