@@ -131,7 +131,7 @@ impl Default for Net {
 
 /// Proxies from the environment (`HTTPS_PROXY`…) only for https: plain http is
 /// allowed to this machine only, and a proxy would carry it (token, keys) off it.
-fn agent_config(
+pub(crate) fn agent_config(
     base_url: &str,
     stall: Duration,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
