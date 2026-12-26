@@ -518,9 +518,42 @@ fn loose_files_go_to_the_notebook_given() {
     }
 }
 
+/// As a folder's: a disk can go between the reading and the writing, or a file become a link.
+#[cfg(unix)]
+#[test]
+fn loose_files_are_held_to_their_folder() {
+    let (d, top) = (dir(), dir());
+    let rt = open(d.path());
+    let (disk, away) = (top.path().join("Disk"), top.path().join("away"));
+    fs::create_dir(&disk).unwrap();
+    note(&disk, "a");
+    note(&disk, "b");
+    let paths = ["a.md", "b.md"].map(|f| disk.join(f));
+    let id = rt.imports().scan_files(&paths).unwrap().scan_id;
+    fs::rename(&disk, &away).unwrap();
+    let stopped = write(&rt, id, 0).unwrap_err().to_string();
+    assert!(
+        stopped.ends_with("the folder Disk is no longer there"),
+        "{stopped}"
+    );
+    assert_eq!(count(&rt), 0);
+
+    fs::rename(&away, &disk).unwrap();
+    fs::write(top.path().join("private.png"), png("private")).unwrap();
+    fs::remove_file(disk.join("a.png")).unwrap();
+    std::os::unix::fs::symlink(top.path().join("private.png"), disk.join("a.png")).unwrap();
+    let (_, issues) = created(write(&rt, id, 0).unwrap());
+    assert_eq!(
+        issues,
+        ["Image not imported: a.png (it is a symbolic link)"]
+    );
+    assert!(created(write(&rt, id, 1).unwrap()).1.is_empty());
+    assert_eq!(images(d.path()), 1);
+}
+
 /// Reading from Inkdrop, played by a server on this computer.
 mod inkdrop {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
 
@@ -1030,6 +1063,46 @@ mod inkdrop {
         assert_eq!(server.asked(), ["later", "lost3"]);
         assert_eq!(created(write(6)).1, ["Image not found: file:trashed"]);
         assert_eq!(server.asked(), ["trashed"]);
+    }
+
+    /// Inkdrop fails for a moment: only the files asked for in it are lost, unless they get
+    /// another turn once one comes.
+    #[test]
+    fn a_short_failure_costs_no_image() {
+        let d = dir();
+        let rt = open(d.path());
+        let failures = Arc::new(AtomicUsize::new(8)); // two for each file
+        let server = Inkdrop::new(one_each(12), move |id: &str| {
+            let fails = |n: usize| n.checked_sub(1);
+            match failures.fetch_update(Ordering::SeqCst, Ordering::SeqCst, fails) {
+                Ok(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                Err(_) => any_png(id),
+            }
+        });
+        let id = server.scan(&rt).scan_id;
+        // The first one through `fetch_image`, as the apps do it.
+        assert!(rt.imports().fetch_image(id, 0, 0).unwrap().is_none());
+        for i in 0..12 {
+            let (_, issues) = created(write(&rt, id, i).unwrap());
+            assert!(issues.is_empty(), "{i}: {issues:?}");
+        }
+        assert_eq!(images(d.path()), 12);
+    }
+
+    /// One file that never comes is still listed, and doesn't cost the others theirs.
+    #[test]
+    fn a_broken_file_is_asked_for_again_once_and_listed() {
+        let d = dir();
+        let rt = open(d.path());
+        let server = Inkdrop::new(one_each(3), |id: &str| match id {
+            "0" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            _ => any_png(id),
+        });
+        let id = server.scan(&rt).scan_id;
+        let issues = [0, 1, 2].map(|i| created(write(&rt, id, i).unwrap()).1);
+        let lost = "Image not imported: file:0 (Inkdrop can't read it)";
+        assert_eq!(issues, [vec![lost.to_string()], vec![], vec![]]);
+        assert_eq!(server.asked(), ["0", "0", "1", "0", "0", "2"]);
     }
 
     #[test]

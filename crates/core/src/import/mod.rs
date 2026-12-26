@@ -257,8 +257,13 @@ impl ImportSession {
 
     fn notebook(&mut self, vault: &mut Vault, folders: &[String]) -> Result<Option<String>> {
         let path: Vec<String> = self.opts.root_name.iter().chain(folders).cloned().collect();
+        // Deleted meanwhile: the notes that follow were going there too.
+        let gone = || Error::NotFound("the notebook for these notes is no longer there".into());
         let mut parent = self.opts.notebook_id.clone();
         for n in 1..=path.len() {
+            if parent.as_ref().is_some_and(|p| !vault.workspace.exists(p)) {
+                return Err(gone());
+            }
             let id = match self.books.get(&path[..n]) {
                 Some(id) => id.clone(),
                 None => {
@@ -281,11 +286,8 @@ impl ImportSession {
             };
             parent = Some(id);
         }
-        // Deleted meanwhile: the notes that follow were going there too.
         match parent {
-            Some(id) if !vault.workspace.exists(&id) => {
-                Err(Error::NotFound(format!("notebook {id}")))
-            }
+            Some(id) if !vault.workspace.exists(&id) => Err(gone()),
             parent => Ok(parent),
         }
     }

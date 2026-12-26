@@ -20,6 +20,8 @@ const BAD_ADDRESS: &str = "The address must be on this computer, like http://loc
 const NO_TLS: &str = "Leave out the s in https://, like http://localhost:19840";
 const STOPPED: &str = "Inkdrop stopped answering";
 const TOO_LARGE: &str = "Inkdrop's answer is too large";
+/// Of a file: asked for twice, while Inkdrop itself answers.
+pub(crate) const CANT_READ: &str = "Inkdrop can't read it";
 
 const DEFAULT_PORT: u16 = 19840;
 const STALL: Duration = Duration::from_secs(10);
@@ -229,7 +231,7 @@ impl Inkdrop {
         }
         Err(FileError::Bad {
             name: None,
-            why: Some("Inkdrop can't read it"),
+            why: Some(CANT_READ),
         })
     }
 
