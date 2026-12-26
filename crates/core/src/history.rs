@@ -109,7 +109,8 @@ impl NoteDoc {
                 agent: c.message().strip_prefix("agent:").map(str::to_string),
                 import: c.message().strip_prefix("import:").map(str::to_string),
             };
-            let restore = c.message() == "restore" && !self.continues(c);
+            // Also the links changed after a rename: the text before them has to stay a version.
+            let restore = matches!(c.message(), "restore" | "links") && !self.continues(c);
             // Undated changes join this version, except those before any date, and those whose
             // text a restore or an agent replaced: that text has to stay a version.
             let apart = out.is_empty() || restore || origin.agent.is_some();
@@ -269,7 +270,7 @@ mod tests {
     fn mac(name: &str) -> Author {
         Author {
             device: name.into(),
-            agent: None,
+            ..Default::default()
         }
     }
 
@@ -277,6 +278,7 @@ mod tests {
         Author {
             device: name.into(),
             agent: Some("Claude Code".into()),
+            message: None,
         }
     }
 

@@ -6,7 +6,7 @@ use loro::{
 };
 
 use crate::{
-    Error, LockKeyRecord, Notebook, Result, TagDef,
+    Error, LockKeyRecord, Notebook, OnRename, Result, TagDef,
     note::{MetaFields, as_str, field},
 };
 
@@ -213,6 +213,27 @@ impl WorkspaceDoc {
             .get_map("settings")
             .insert("agents_see_personal", on)
             .unwrap();
+        self.doc.commit();
+    }
+
+    /// Anything unknown is `Ask`.
+    pub fn on_rename(&self) -> OnRename {
+        let settings = self.doc.get_map("settings").get_value();
+        match field(&settings, "rename_links").and_then(as_str).as_deref() {
+            Some("always") => OnRename::Always,
+            Some("never") => OnRename::Never,
+            _ => OnRename::Ask,
+        }
+    }
+
+    pub fn set_on_rename(&mut self, on: OnRename) {
+        let on = match on {
+            OnRename::Ask => "ask",
+            OnRename::Always => "always",
+            OnRename::Never => "never",
+        };
+        let settings = self.doc.get_map("settings");
+        settings.insert("rename_links", on).unwrap();
         self.doc.commit();
     }
 
@@ -760,5 +781,24 @@ impl WorkspaceDoc {
     pub fn set_tag_color(&mut self, name: &str, color: &str) {
         self.doc.get_map("tags").insert(name, color).unwrap();
         self.doc.commit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_rename_setting_is_ask() {
+        let mut w = WorkspaceDoc::new();
+        assert_eq!(w.on_rename(), OnRename::Ask);
+        for on in [OnRename::Always, OnRename::Never, OnRename::Ask] {
+            w.set_on_rename(on);
+            assert_eq!(w.on_rename(), on);
+        }
+        w.set_on_rename(OnRename::Always);
+        let settings = w.doc.get_map("settings");
+        settings.insert("rename_links", "later").unwrap();
+        assert_eq!(w.on_rename(), OnRename::Ask);
     }
 }

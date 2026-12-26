@@ -461,6 +461,7 @@ impl Vault {
         Author {
             device: self.device.clone(),
             agent: agent.map(str::to_string),
+            message: None,
         }
     }
 
