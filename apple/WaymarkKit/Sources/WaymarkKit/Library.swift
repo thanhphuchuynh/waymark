@@ -15,10 +15,13 @@ public final class Library {
     public private(set) var syncing = false
     /// The recovery key of a new account or sync folder, until the user confirms they saved it.
     /// Kept here, not in the Settings window, so closing the window meanwhile doesn't lose it.
-    public var pendingRecoveryKey: String?
-    private var recoveryKeyComing = false
-    /// A recovery key is on its way or not yet saved. It is shown only once: quitting would lose it.
-    public var recoveryKeyAtRisk: Bool { recoveryKeyComing || pendingRecoveryKey != nil }
+    public private(set) var pendingRecoveryKey: String?
+    public private(set) var recoveryKeyComing = false
+    /// One waits that the Keychain didn't take, such as that of a set-up that broke off: it can
+    /// still come, but only in this run.
+    private var recoveryKeyInMemory = false
+    /// A recovery key is on its way or not yet saved: quitting asks first.
+    public var recoveryKeyAtRisk: Bool { recoveryKeyComing || recoveryKeyInMemory || pendingRecoveryKey != nil }
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
@@ -161,6 +164,8 @@ public final class Library {
         store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
         await sendTimeZone()
         await refresh()
+        // Waymark ended before the person said they saved it.
+        if pendingRecoveryKey == nil { pendingRecoveryKey = try? await run { $0.unsavedRecoveryKey() } }
         await reminders.applyQueued()
     }
 
@@ -351,11 +356,31 @@ public final class Library {
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
         recoveryKeyComing = setupCode != nil
         defer { recoveryKeyComing = false }
-        if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
-            pendingRecoveryKey = key
+        do {
+            if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
+                pendingRecoveryKey = key
+            }
+        } catch {
+            await checkRecoveryKey()
+            throw error
         }
+        await checkRecoveryKey()
         markStarted()
         await refresh()
+    }
+
+    private func checkRecoveryKey() async {
+        recoveryKeyInMemory = (try? await run { $0.recoveryKeyAtRisk() }) ?? false
+    }
+
+    /// The person saved the key they were shown: nothing of it stays here.
+    public func recoveryKeySaved() {
+        guard let key = pendingRecoveryKey else { return }
+        pendingRecoveryKey = nil
+        Task {
+            try? await run { $0.recoveryKeySaved(key: key) }
+            await checkRecoveryKey()
+        }
     }
 
     /// Flushes unsaved text. Call on quit.

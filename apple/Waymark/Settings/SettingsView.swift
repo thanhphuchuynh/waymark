@@ -188,7 +188,7 @@ struct SyncPane: View {
                         SecureField("Passphrase", text: $passphrase)
                         SecureField("Confirm passphrase", text: $confirm)
                         Button("Turn on sync") { setUp(folder) }
-                            .disabled(passphrase.isEmpty || passphrase != confirm || library.recoveryKeyAtRisk)
+                            .disabled(passphrase.isEmpty || passphrase != confirm || library.recoveryKeyComing || library.pendingRecoveryKey != nil)
                     }
                     Button("Cancel") { choosing = nil }
                 }
@@ -204,7 +204,7 @@ struct SyncPane: View {
         .formStyle(.grouped)
         .task(id: devicesOf) { await loadDevices() }
         .onChange(of: library.sync?.server, initial: true) { _, server in if server != nil { mode = .server } }
-        .sheet(item: Binding(get: { library.pendingRecoveryKey.map(Key.init) }, set: { if $0 == nil { library.pendingRecoveryKey = nil } })) {
+        .sheet(item: Binding(get: { library.pendingRecoveryKey.map(Key.init) }, set: { if $0 == nil { library.recoveryKeySaved() } })) {
             keySheet($0.value).interactiveDismissDisabled()
         }
         .sheet(isPresented: $unlocking) { UnlockView(folder: choosing ?? "") { choosing = nil } }
@@ -365,7 +365,7 @@ private struct ServerSyncSections: View {
             HStack {
                 Button("Sync Now") { Task { await library.syncNow(); await loadDevices() } }.disabled(library.syncing)
                 Button("Change Password…") { notice = nil; changing = true }
-                // ponytail: no "Show Recovery Key…": the key is made once at setup and never stored.
+                // ponytail: no "Show Recovery Key…": the key is made once at setup and kept only until it is said to be saved.
                 // It would need the key kept (wrapped by the password) in vault.json.
                 Spacer()
                 Button("Sign Out of This Mac", role: .destructive) { leaving = true }

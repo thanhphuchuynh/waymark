@@ -74,7 +74,7 @@ extension View {
     /// while another sheet is up, which presents it itself.
     func recoveryKeySheet(_ library: Library, shown: Bool = true) -> some View {
         sheet(item: Binding(get: { shown ? library.pendingRecoveryKey.map(RecoveryKey.init) : nil },
-                            set: { if $0 == nil { library.pendingRecoveryKey = nil } })) {
+                            set: { if $0 == nil { library.recoveryKeySaved() } })) {
             RecoveryKeySheet(key: $0.value)
         }
     }

@@ -2406,6 +2406,23 @@ test('a page that starts has no recovery key on it', async () => {
   expect(calls('recovery_key_shown').map((c) => c.args.on)).toEqual([false])
 })
 
+test('a recovery key that nobody said they saved is shown again when the app starts', async () => {
+  vault.sync.unsavedKey = 'WXYZ-2345'
+  render(() => <App />)
+  const settings = within(await screen.findByRole('dialog', { name: 'Settings' }))
+  expect(await settings.findByText('WXYZ-2345')).toBeTruthy()
+  expect(settings.getByRole('heading', { level: 2 }).textContent).toBe('Sync')
+  expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(true)
+  esc()
+  expect(dialogs()).toHaveLength(1)
+  expect(calls('recovery_key_saved')).toEqual([])
+  fireEvent.click(settings.getByText('I’ve saved it'))
+  expect(calls('recovery_key_saved').map((c) => c.args)).toEqual([{ key: 'WXYZ-2345' }])
+  expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(false)
+  esc()
+  expect(dialogs()).toEqual([])
+})
+
 test('leaving the palette without a choice gives the keyboard back', async () => {
   threeNotes()
   render(() => <App />)

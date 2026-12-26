@@ -44,6 +44,8 @@ export function SyncSection(props: { onBlock: (why: Block) => void }) {
   // A new folder vault, or a sign-in, is on its way.
   const [coming, setComing] = createSignal<Block>(false)
   createEffect(() => props.onBlock(step().kind === 'recovery' || step().kind === 'serverKey' ? 'key' : coming()))
+  // Waymark ended, or the page was loaded again, with this one on the screen.
+  api.unsavedRecoveryKey().then((key) => { if (key) setStep({ kind: 'serverKey', key }) }).catch(() => {})
   const [devices, { refetch: refetchDevices }] = createResource(() => status()?.folder && !status()?.locked, () => api.syncDevices().catch(() => []))
 
   const choose = () => act(async () => {
@@ -157,7 +159,7 @@ export function SyncSection(props: { onBlock: (why: Block) => void }) {
               <code style={{ 'font-size': '15px', padding: '12px', background: 'var(--bg)', 'border-radius': '6px', 'user-select': 'all', 'text-align': 'center' }}>{s().key}</code>
               <Btn onClick={() => act(async () => { await navigator.clipboard.writeText(s().key); setNote('Copied.') })}>Copy</Btn>
               <p style={{ margin: 0, color: 'var(--text-2)' }}>Save this recovery key. Waymark can't show it again.</p>
-              <Btn primary onClick={() => { setStep({ kind: 'status' }); setNote('') }}>I’ve saved it</Btn>
+              <Btn primary onClick={() => { api.recoveryKeySaved(s().key).catch(() => {}); setStep({ kind: 'status' }); setNote('') }}>I’ve saved it</Btn>
             </>
           )}
         </Match>

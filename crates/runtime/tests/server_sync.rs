@@ -1,4 +1,5 @@
 //! `ServerStore` against a real `waymark-server` on 127.0.0.1, two vaults syncing through it.
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::result::Result;
@@ -8,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use axum::response::IntoResponse;
+use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use waymark_core::crypto::{KDF_FLOOR, Key, VaultFile};
@@ -635,6 +637,92 @@ fn device_with(opts: Options) -> (TempDir, Arc<Runtime>) {
     };
     let rt = Arc::new(Runtime::open(d.path(), opts, Arc::new(Quiet)).unwrap());
     (d, rt)
+}
+
+/// In place of the person's keychain, for this whole test run: secrets by service and account.
+/// The service "broken" keeps nothing, like a computer without a keychain.
+static SECRETS: Mutex<BTreeMap<(String, String), Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+struct FakeKeychain;
+struct FakeSecret(String, String);
+
+impl CredentialBuilderApi for FakeKeychain {
+    fn build(
+        &self,
+        _: Option<&str>,
+        service: &str,
+        user: &str,
+    ) -> keyring::Result<Box<Credential>> {
+        Ok(Box::new(FakeSecret(service.into(), user.into())))
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl FakeSecret {
+    fn at(&self) -> (String, String) {
+        (self.0.clone(), self.1.clone())
+    }
+}
+
+impl CredentialApi for FakeSecret {
+    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+        if self.0 == "broken" {
+            return Err(keyring::Error::NoStorageAccess("no keychain".into()));
+        }
+        SECRETS.lock().unwrap().insert(self.at(), secret.into());
+        Ok(())
+    }
+    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+        let secrets = SECRETS.lock().unwrap();
+        secrets
+            .get(&self.at())
+            .cloned()
+            .ok_or(keyring::Error::NoEntry)
+    }
+    fn delete_credential(&self) -> keyring::Result<()> {
+        let gone = SECRETS.lock().unwrap().remove(&self.at());
+        gone.map(drop).ok_or(keyring::Error::NoEntry)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Opens the device in `dir`, also again after it was dropped. `service` is one in the fake
+/// keychain, which is in place before anything asks for a secret.
+fn device_at(dir: &Path, service: &str) -> Arc<Runtime> {
+    static FAKE: std::sync::Once = std::sync::Once::new();
+    FAKE.call_once(|| keyring::set_default_credential_builder(Box::new(FakeKeychain)));
+    let opts = Options {
+        keychain_service: Some(service.into()),
+        lock_wait: Duration::from_secs(5),
+        ..Options::default()
+    };
+    Arc::new(Runtime::open(dir, opts, Arc::new(Quiet)).unwrap())
+}
+
+/// What the fake keychain holds for `service`.
+fn secrets(service: &str) -> Vec<String> {
+    let all = SECRETS.lock().unwrap();
+    all.iter()
+        .filter(|((s, _), _)| s == service)
+        .map(|((_, user), _)| user.clone())
+        .collect()
+}
+
+/// Whether a file under `dir` has `text` in it.
+fn on_disk(dir: &Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+        let p = e.path();
+        match p.is_dir() {
+            true => on_disk(&p, text),
+            false => {
+                std::fs::read(&p).is_ok_and(|b| b.windows(text.len()).any(|w| w == text.as_bytes()))
+            }
+        }
+    })
 }
 
 fn note(rt: &Runtime, notebook: Option<&str>, title: &str) -> String {
@@ -1340,7 +1428,166 @@ fn a_new_accounts_key_survives_a_mistyped_password_and_a_retry_without_the_code(
         .expect("the account was made here, and its key never shown");
     a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
         .expect("the key opens the account");
-    assert_eq!(sign_in(NEW_PASSWORD, None), Ok(None), "shown once");
+    assert_eq!(
+        sign_in(NEW_PASSWORD, None),
+        Ok(Some(recovery.clone())),
+        "nobody said it is saved"
+    );
+    a.recovery_key_saved(&recovery);
+    assert_eq!(sign_in(NEW_PASSWORD, None), Ok(None));
+}
+
+const MAY_COME: &str =
+    "If the account was made all the same, its recovery key comes with your next sign-in";
+
+/// /setup made the account, but neither its answer nor the sign-in right after came through.
+fn lose_the_answer(s: &Server, a: &Runtime) -> String {
+    s.drop_setup_reply.store(true, Ordering::SeqCst);
+    s.fail_login.store(true, Ordering::SeqCst);
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap_err()
+}
+
+/// The key waits in the keychain, through restarts, until the person says they saved it.
+#[test]
+fn a_recovery_key_nobody_saw_comes_after_a_restart() {
+    let (s, d) = (Server::spawn(), tempfile::tempdir().unwrap());
+    let open = || device_at(d.path(), "restart");
+    let a = open();
+    note(&a, None, "mine");
+    let e = lose_the_answer(&s, &a);
+    assert_eq!(e, format!("the server answered 500. {MAY_COME}."));
+    assert!(!a.recovery_key_at_risk(), "quitting loses nothing");
+    assert_eq!(
+        a.unsaved_recovery_key(),
+        None,
+        "not sure yet that it is one"
+    );
+
+    drop(a);
+    let a = open();
+    let sign_in = |password| a.server_sign_in(&s.url(), USER, password, None);
+    assert_eq!(
+        sign_in(NEW_PASSWORD),
+        Err("wrong username or password".into())
+    );
+    let key = sign_in(PASSWORD)
+        .unwrap()
+        .expect("the account was made here, and its key never shown");
+
+    // Shown, but Waymark ended before the person said they saved it.
+    drop(a);
+    let a = open();
+    assert_eq!(a.sync_status().server, Some(s.url()));
+    assert_eq!(a.unsaved_recovery_key(), Some(key.clone()));
+    a.recovery_key_saved("ANOTHER-KEY");
+    assert_eq!(a.unsaved_recovery_key(), Some(key.clone()));
+    assert!(!on_disk(d.path(), &key), "never in a file");
+
+    a.recovery_key_saved(&key);
+    assert_eq!(a.unsaved_recovery_key(), None);
+    assert_eq!(secrets("restart"), [format!("{}|{USER}", s.url())]); // the sync key
+    drop(a);
+    let a = open();
+    assert_eq!(a.unsaved_recovery_key(), None);
+    a.server_reset_password(&s.url(), USER, &key, NEW_PASSWORD, None)
+        .expect("the key opens the account");
+}
+
+/// A new account's key is in the keychain before it is on the screen.
+#[test]
+fn a_new_accounts_key_waits_until_it_is_saved() {
+    let (s, d) = (Server::spawn(), tempfile::tempdir().unwrap());
+    let a = device_at(d.path(), "new");
+    let key = a
+        .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap()
+        .unwrap();
+    drop(a);
+    let a = device_at(d.path(), "new");
+    assert_eq!(a.unsaved_recovery_key(), Some(key.clone()));
+    a.recovery_key_saved(&key);
+    assert_eq!(a.unsaved_recovery_key(), None);
+}
+
+/// Without a keychain, or with one that fails, the key is only in this run: the person is told,
+/// and quitting has to ask.
+#[test]
+fn without_a_keychain_an_unseen_key_is_at_risk() {
+    let (d, (_plain, a)) = (tempfile::tempdir().unwrap(), device());
+    for a in [a, device_at(d.path(), "broken")] {
+        let s = Server::spawn();
+        assert!(!a.recovery_key_at_risk());
+        let e = lose_the_answer(&s, &a);
+        assert!(
+            e.ends_with(&format!("{MAY_COME}, but only while Waymark stays open.")),
+            "{e}"
+        );
+        assert!(a.recovery_key_at_risk());
+        let sign_in = |password| a.server_sign_in(&s.url(), USER, password, None);
+        assert_eq!(
+            sign_in(NEW_PASSWORD),
+            Err("wrong username or password".into())
+        );
+        assert!(a.recovery_key_at_risk());
+        let key = sign_in(PASSWORD).unwrap().expect("its key");
+        assert!(a.recovery_key_at_risk(), "nobody said it is saved");
+        a.recovery_key_saved(&key);
+        assert!(!a.recovery_key_at_risk());
+    }
+}
+
+/// The server said no, or the address can't be one: no account, so no word about a key.
+#[test]
+fn a_refused_setup_code_leaves_no_key_waiting() {
+    let (s, d) = (Server::spawn(), tempfile::tempdir().unwrap());
+    let (_plain, a) = device();
+    for a in [a, device_at(d.path(), "refused")] {
+        let nowhere = "notes.example".to_string();
+        for (url, code) in [(s.url(), "WRONG-CODE"), (nowhere, s.code.as_str())] {
+            let e = a
+                .server_sign_in(&url, USER, PASSWORD, Some(code))
+                .unwrap_err();
+            assert!(!e.contains("recovery key"), "{e}");
+            assert!(!a.recovery_key_at_risk());
+        }
+    }
+    assert!(secrets("refused").is_empty());
+}
+
+/// Signing in to one account keeps the key that waits for another, whatever the keychain does.
+#[test]
+fn a_sign_in_to_another_account_keeps_the_waiting_key() {
+    let (d, (_plain, a)) = (tempfile::tempdir().unwrap(), device());
+    for (a, again) in [(a, false), (device_at(d.path(), "two"), true)] {
+        let (first, second) = (Server::spawn(), Server::spawn());
+        lose_the_answer(&first, &a);
+        let other = a
+            .server_sign_in(&second.url(), USER, PASSWORD, Some(&second.code))
+            .unwrap()
+            .expect("the second account's own key");
+        a.recovery_key_saved(&other);
+        assert_eq!(a.recovery_key_at_risk(), !again);
+        let a = match again {
+            true => {
+                drop(a);
+                device_at(d.path(), "two")
+            }
+            false => a,
+        };
+        assert_eq!(
+            a.unsaved_recovery_key(),
+            None,
+            "that account isn't this one"
+        );
+        let key = a
+            .server_sign_in(&first.url(), USER, PASSWORD, None)
+            .unwrap()
+            .expect("the first account's key");
+        assert_ne!(key, other);
+        a.server_reset_password(&first.url(), USER, &key, NEW_PASSWORD, None)
+            .expect("the key opens its account");
+    }
 }
 
 /// The first try reached no server. By the second, this device has a folder vault to move.

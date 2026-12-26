@@ -15,7 +15,7 @@ use waymark_core::{Error, NoteMeta, Vault, now_ms};
 
 pub use server_store::{
     DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore,
-    SetupRequest,
+    SetupError, SetupRequest,
 };
 pub use sync::SyncStatus;
 

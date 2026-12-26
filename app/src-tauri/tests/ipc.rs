@@ -988,4 +988,21 @@ fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
     assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
     invoke(&w, "recovery_key_shown", json!({ "on": false }));
     assert_eq!(close(false), (true, vec!["saving".into()]));
+
+    // A set-up on a server whose answer never came, with nothing on the screen: this app has no
+    // keychain (a data dir), so the key that may still come is only in this run.
+    invoke(&w, "sync_disconnect", json!({}));
+    let lost = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", lost.local_addr().unwrap());
+    std::thread::spawn(move || lost.incoming().for_each(drop)); // hangs up on everyone
+    let args = json!({ "url": url, "user": "alice", "password": "correct horse battery",
+        "setupCode": "ABCD-EFGH" });
+    let e = try_invoke(&w, "server_sign_in", args).unwrap_err();
+    assert!(e.contains("its recovery key comes with"), "{e}");
+    assert_eq!(invoke(&w, "unsaved_recovery_key", json!({})), json!(null));
+    assert_eq!(close(false), (false, vec![question.into()]));
+    assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
+    // Not the key that waits: nothing changes.
+    invoke(&w, "recovery_key_saved", json!({ "key": "WXYZ" }));
+    assert_eq!(close(false), (false, vec![question.into()]));
 }

@@ -201,6 +201,9 @@ export const api = {
   syncDisconnect: () => invoke<void>('sync_disconnect'),
   changePassphrase: (old: string, next: string) => invoke<void>('change_passphrase', { old, new: next }),
   serverSignIn: (url: string, user: string, password: string, setupCode: string | null) => invoke<string | null>('server_sign_in', { url, user, password, setupCode }),
+  /** The recovery key of an account made here that the person hasn't said they saved. */
+  unsavedRecoveryKey: () => invoke<string | null>('unsaved_recovery_key'),
+  recoveryKeySaved: (key: string) => invoke<void>('recovery_key_saved', { key }),
   serverDevices: () => invoke<Device[]>('server_devices'),
   serverRevokeDevice: (id: string) => invoke<void>('server_revoke_device', { id }),
   serverChangePassword: (old: string, next: string, signOutOthers: boolean) => invoke<void>('server_change_password', { old, new: next, signOutOthers }),

@@ -1454,7 +1454,7 @@ impl Session {
 
     // Waymark server. These talk to the network and derive keys: seconds, never on the main thread.
 
-    /// Returns a new recovery key, to show once, when this sign-in made a new vault.
+    /// Returns the recovery key of an account made here until `recovery_key_saved`: show it.
     pub fn server_sign_in(
         &self,
         url: String,
@@ -1465,6 +1465,21 @@ impl Session {
         self.rt
             .server_sign_in(&url, &user, &password, setup_code.as_deref())
             .map_err(sync_err)
+    }
+
+    /// The recovery key of an account made here that nobody said they saved. Ask at launch.
+    pub fn unsaved_recovery_key(&self) -> Option<String> {
+        self.rt.unsaved_recovery_key()
+    }
+
+    /// The person saved this recovery key: nothing of it stays here.
+    pub fn recovery_key_saved(&self, key: String) {
+        self.rt.recovery_key_saved(&key);
+    }
+
+    /// Whether quitting would lose a recovery key that the Keychain didn't take.
+    pub fn recovery_key_at_risk(&self) -> bool {
+        self.rt.recovery_key_at_risk()
     }
 
     pub fn server_devices(&self) -> Res<Vec<DeviceInfo>> {

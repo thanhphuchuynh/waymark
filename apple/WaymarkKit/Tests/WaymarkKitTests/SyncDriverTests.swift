@@ -155,8 +155,25 @@ func syncedPair() async throws -> (Library, Library) {
     #expect(lib.recoveryKeyAtRisk && lib.sync?.folder == folder.path && lib.lastError == nil)
     for _ in 0..<300 where lib.sync?.error == nil { try await Task.sleep(for: .milliseconds(20)) }
     #expect(lib.sync?.error != nil && lib.pendingRecoveryKey == key)
-    lib.pendingRecoveryKey = nil
+    lib.recoveryKeySaved()
     #expect(!lib.recoveryKeyAtRisk)
+}
+
+/// A set-up on a server that never answers, with the Keychain off: a key may still come with the
+/// next sign-in, but only in this run, so quitting asks. Turning on a folder instead stays possible.
+@MainActor @Test func aSetUpWithoutAnAnswerPutsItsKeyAtRisk() async throws {
+    let lib = await openLibrary()
+    func failure(_ url: String) async -> String {
+        do {
+            try await lib.signInToServer(url: url, user: "alice", password: "correct horse battery", setupCode: "ABCD")
+            return "signed in"
+        } catch { return describe(error) }
+    }
+    #expect(await failure("notes.example.com") == "The server address must start with https://")
+    #expect(!lib.recoveryKeyAtRisk)
+    let said = await failure("http://127.0.0.1:9")   // nobody listens there
+    #expect(said.hasSuffix(". If the account was made all the same, its recovery key comes with your next sign-in, but only while Waymark stays open."), "\(said)")
+    #expect(lib.recoveryKeyAtRisk && !lib.recoveryKeyComing && lib.pendingRecoveryKey == nil)
 }
 
 /// The phone editor's reload path, now that rounds bring other devices' text.

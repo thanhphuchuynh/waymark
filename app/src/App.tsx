@@ -524,6 +524,7 @@ export default function App() {
   }
   onMount(() => {
     api.recoveryKeyShown(false).catch(() => {}) // a reload took it off the screen
+    api.unsavedRecoveryKey().then((key) => { if (key) openSettings('sync') }).catch(() => {})
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('keydown', onKeyLate)
     window.addEventListener('beforeinput', onUndo, true)
