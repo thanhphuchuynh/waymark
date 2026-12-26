@@ -8,7 +8,8 @@ use loro::LoroValue;
 
 use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
-use crate::note::{TEXT_KEYS, as_str};
+use crate::last_word::{COPIED, commit_copied, last_words};
+use crate::note::{META_KEYS, TEXT_KEYS, as_str};
 use crate::store::pending_gen;
 use crate::sync::landed;
 use crate::vault::{index_note, locked_aad};
@@ -522,12 +523,14 @@ impl Vault {
             return self.meta_of(id);
         }
         self.doc(id)?;
-        self.carry(id); // the last moment for what came late
+        // As it is on disk: other devices wait for what the note says it knew.
+        let seen = self.workspace.doc().oplog_frontiers();
+        let (_, judged) = self.carry_late(id); // the last moment for what came late
         let record = self.workspace.locked_fields(id).expect("locked");
         let doc = &self.notes[id];
         let same_at = self.workspace.same_at(id);
         record.copy_back(&doc.fields(), doc.common(&same_at).as_ref());
-        doc.doc().commit();
+        commit_copied(doc.doc(), Some(&seen));
         let version = doc.version();
         let snapshot = doc.snapshot();
         let body = doc.body();
@@ -542,7 +545,13 @@ impl Vault {
         self.mark_plain_media(id, self.locked_key(id)?, &body)?;
         let done = self.restore_media(id, &body).and_then(|restored| {
             self.store.write_note(id, &snapshot)?;
-            if let Err(e) = self.change_workspace(|w| w.remove_locked(id, Some(&version))) {
+            if let Err(e) = self.change_workspace(|w| {
+                if !judged {
+                    // Else what was lost here for now would count as given up.
+                    w.doc().set_next_commit_message(COPIED);
+                }
+                w.remove_locked(id, Some(&version));
+            }) {
                 let _ = self.store.delete_note(id);
                 return Err(e);
             }
@@ -583,26 +592,41 @@ impl Vault {
     /// from the removed record into the note once it is plain. The note has to be open. True if
     /// something was, and the caller has to save it: all of a locked note, or a plain one.
     pub(crate) fn carry(&self, id: &str) -> bool {
+        self.carry_late(id).0
+    }
+
+    /// `carry`, and whether this device could judge by the rule.
+    fn carry_late(&self, id: &str) -> (bool, bool) {
         let ws = &self.workspace;
         let (Some(note), Some(record)) = (self.notes.get(id), ws.record(id)) else {
-            return false;
+            return (false, true);
         };
         let same_at = ws.same_at(id);
         let was = || note.common(&same_at);
         let private = |nb: &LoroValue| self.is_private_book(as_str(nb).as_deref());
+        let last = last_words(note.doc(), ws, id, private).unwrap_or_default();
+        let judged = last.as_ref().map_or(&[][..], |last| &last.fields);
+        // If something that another device saw isn't here, by the values: judged once it is.
+        let mut keys = if last.is_none() {
+            META_KEYS.to_vec()
+        } else {
+            vec![]
+        };
         let fields = note.fields();
         let (took, doc) = if ws.is_locked(id) {
             let none = HashMap::new();
-            let took = record.take_late(&fields, &none, was, &[], private);
+            let took = record.take_late(&fields, judged, &none, was, keys, private);
             (took, ws.doc())
         } else {
-            let took = fields.take_late(&record, &ws.put_back_to(id), was, &TEXT_KEYS, private);
+            keys.extend(TEXT_KEYS);
+            let back = ws.put_back_to(id);
+            let took = fields.take_late(&record, judged, &back, was, keys, private);
             (took, note.doc())
         };
         if took {
-            doc.commit();
+            commit_copied(doc, last.as_ref().map(|last| &last.seen));
         }
-        took
+        (took, last.is_some())
     }
 
     /// Writes back to `images/` what the locked note's body references. Returns the blob ids of

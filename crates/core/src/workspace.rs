@@ -311,21 +311,28 @@ impl WorkspaceDoc {
         })
     }
 
-    /// Every note that has a record or had one, with all that `Vault::carry` reads of it. Not those
-    /// deleted for good.
-    pub(crate) fn records(&self) -> HashMap<String, [LoroValue; 3]> {
+    /// Every note that has a record or had one. Not those deleted for good.
+    pub(crate) fn record_ids(&self) -> HashSet<String> {
         let removed = self.doc.get_map("removed_locks");
         let ids = removed
             .keys()
             .map(|k| k.to_string())
             .chain(self.locked_ids());
-        ids.filter(|id| !self.is_purged(id))
-            .filter_map(|id| {
-                let record = self.record(&id)?.meta.get_deep_value();
-                let back = self.put_back_to(&id).into();
-                Some((id.clone(), [record, self.tombstones(&id), back]))
-            })
-            .collect()
+        ids.filter(|id| !self.is_purged(id)).collect()
+    }
+
+    /// The maps with what `Vault::carry` reads of a note: its record, Done, and its removed locks.
+    pub(crate) fn record_maps(&self, id: &str) -> Vec<ContainerID> {
+        let record = self.record(id);
+        let mut maps = record.map_or(vec![], |r| vec![r.meta.id(), r.done.id()]);
+        maps.push(Self::removed_id(id));
+        maps
+    }
+
+    /// The map of a note's removed locks, by their generation.
+    pub(crate) fn removed_id(id: &str) -> ContainerID {
+        let removed = ContainerID::new_root("removed_locks", ContainerType::Map);
+        ContainerID::new_mergeable(&removed, id, ContainerType::Map)
     }
 
     /// The versions of the note at which it held the same metadata as its record: when it was locked,
@@ -358,7 +365,7 @@ impl WorkspaceDoc {
 
     /// The records, removed ones too, of notes that devices locked at the same time.
     pub(crate) fn locked_twice(&self) -> Vec<MetaFields> {
-        let ids = self.records().into_keys();
+        let ids = self.record_ids().into_iter();
         ids.filter_map(|id| self.record(&id))
             .filter(|r| r.bases().len() > 1)
             .collect()
@@ -367,7 +374,7 @@ impl WorkspaceDoc {
     /// Writes a field of this record again. Loro lets no one write into a removed record: then it
     /// is noted beside it, by the lock's generation, for the plain note to take over. Uncommitted.
     pub(crate) fn put_back(&self, record: &ContainerID, key: &str, value: LoroValue) -> Result<()> {
-        for id in self.records().into_keys() {
+        for id in self.record_ids() {
             let Some(rec) = self.record(&id).filter(|r| r.meta.id() == *record) else {
                 continue;
             };

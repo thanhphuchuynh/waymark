@@ -1,0 +1,293 @@
+//! Which change of a note's metadata stays. Lock and Remove Lock move the metadata between two
+//! documents: the note's own, and the workspace with the record of a locked note. A device that
+//! hasn't heard of it goes on changing the place the metadata left.
+//!
+//! The rule, for each field: of the changes that no other change of it knew of, one into Personal
+//! goes before the others, and else the last one stays. A change knew of those that were on its
+//! device when it was made. A lock that comes or goes is no change, and nor is a copy.
+//!
+//! Loro's history says what a change knew of in its own document. What it knew of in the other
+//! one follows from the versions noted by
+//! - Lock (`base:`) and Remove Lock (`removed_locks`): the note's, when both places held the same;
+//! - a device that got news from the other place: its commit says which changes it saw there.
+use loro::{ContainerTrait, Frontiers, ID, LoroDoc, LoroValue, VersionVector};
+
+use crate::note::{META_KEYS, as_str, parse_version, token};
+use crate::sync::{Field, Write, writes};
+use crate::{Result, WorkspaceDoc};
+
+/// Starts the message of a commit of copies. The rest names the changes seen in the other document,
+/// or is empty if nothing was judged by the rule.
+pub(crate) const COPIED: &str = "copied:";
+
+/// Commits what was written since the last commit as copies, made after seeing `seen`; `None`: not
+/// judged.
+pub(crate) fn commit_copied(doc: &LoroDoc, seen: Option<&Frontiers>) {
+    doc.set_next_commit_message(&format!("{COPIED}{}", seen.map(token).unwrap_or_default()));
+    doc.commit();
+    doc.clear_next_commit_options(); // with nothing to commit, the next one would get them
+}
+
+/// The changes among `all` writes into a note's metadata, each device's in order: not what a lock
+/// copied, and no other copies.
+fn changes(all: &[Write]) -> impl Iterator<Item = (usize, &Write)> {
+    let mut locking = None; // the change a lock is made in, from its `gen` to its `base:`
+    all.iter().enumerate().filter(move |(i, w)| {
+        if w.key == "gen" {
+            locking = Some(w.change);
+        } else if w.key.starts_with("base:") && !w.deleted {
+            locking = None;
+        }
+        // How older builds take over: the field, then its `late:`.
+        let took = all.get(i + 1).is_some_and(|n| {
+            let late = n.key.strip_prefix("late:") == Some(&w.key);
+            late && n.copied.is_none() && n.id == w.id.inc(1)
+        });
+        let field = META_KEYS.contains(&w.key.as_str()) && w.key != "updated_at";
+        field && w.copied.is_none() && locking != Some(w.change) && !took
+    })
+}
+
+/// The `fields` that no device judged by the rule, knowing all that was written of them but other such
+/// copies. One that did may have seen more than this one, so what it wrote stays. All at once:
+/// reading the history commits what is written.
+pub(crate) fn unjudged(doc: &LoroDoc, mut fields: Vec<Field>) -> Result<Vec<Field>> {
+    if fields.is_empty() {
+        return Ok(fields); // the usual case
+    }
+    let all = writes(doc, &VersionVector::default())?;
+    fields.retain(|(map, key, _)| {
+        let mut marks = all.iter().filter(|w| {
+            let mark = w.map == *map && w.key.strip_prefix("late:") == Some(key);
+            mark && w.copied.as_deref().is_some_and(|seen| !seen.is_empty())
+        });
+        !marks.any(|m| {
+            let known = doc.frontiers_to_vv(&m.id.into()).unwrap_or_default();
+            let of = |w: &&Write| w.map == *map && w.key == *key && w.copied.is_none();
+            all.iter().filter(of).all(|w| known.includes_id(w.id))
+        })
+    });
+    Ok(fields)
+}
+
+const NOTE: usize = 0;
+const RECORD: usize = 1;
+
+/// A version of both documents.
+type Known = [VersionVector; 2];
+
+/// A change of a field by a person or an agent.
+struct Change<'a> {
+    place: usize,
+    write: &'a Write,
+    /// `updated_at` as the change set it.
+    time: Option<i64>,
+    known: Known,
+}
+
+/// A point at which a device had the field right, for all it knew. `None`: every field.
+struct Mark<'a> {
+    key: Option<&'a str>,
+    /// The version of the place the metadata is in now that held it. Not all of `known`: some of
+    /// that the device knew from the other place only.
+    held: VersionVector,
+    known: Known,
+}
+
+/// Whoever has the version `with` of the place `place` also knew `then` of the other.
+struct Link {
+    place: usize,
+    with: VersionVector,
+    then: VersionVector,
+}
+
+/// The fields to write in the place the metadata is in now, with what they should hold: those that
+/// don't, and those with news from the other place, or a choice between changes, that isn't noted
+/// yet. And the changes in the other place that are news here. `None` from `last_words`: something
+/// that another device had when it locked the note, removed the lock or copied isn't here, so this
+/// one can't judge.
+#[derive(Default)]
+pub(crate) struct LastWords {
+    pub(crate) fields: Vec<(&'static str, LoroValue)>,
+    pub(crate) seen: Frontiers,
+}
+
+// ponytail: reads both documents' whole history each time, some ms from 20,000 changes on. If that
+// gets slow, keep the writes found so far beside the document and read only the new changes.
+pub(crate) fn last_words(
+    note: &LoroDoc,
+    ws: &WorkspaceDoc,
+    id: &str,
+    private: impl Fn(&LoroValue) -> bool,
+) -> Result<Option<LastWords>> {
+    let docs = [note, ws.doc()];
+    let vv =
+        |place: usize, version: &str| docs[place].frontiers_to_vv(&parse_version(version).ok()?);
+    let upto_id = |place: usize, id: ID| docs[place].frontiers_to_vv(&id.into());
+    let Some(record) = ws.record(id).filter(|_| !ws.same_at(id).is_empty()) else {
+        return Ok(Some(LastWords::default())); // never locked
+    };
+    let here = if ws.is_locked(id) { RECORD } else { NOTE };
+    let removed = WorkspaceDoc::removed_id(id);
+    let mut all = [vec![], vec![]];
+    for (place, map) in [
+        (NOTE, note.get_map("meta").id()),
+        (RECORD, record.meta.id()),
+    ] {
+        all[place] = writes(docs[place], &VersionVector::default())?;
+        all[place].retain(|w| w.map == map || w.map == removed);
+        all[place].sort_by_key(|w| (w.id.peer, w.id.counter)); // each device's in order
+    }
+
+    let (mut made, mut marks, mut links) = (vec![], vec![], vec![]);
+    for (place, other) in [(NOTE, RECORD), (RECORD, NOTE)] {
+        for (i, w) in all[place].iter().enumerate() {
+            let upto = |version: &Frontiers| {
+                let mut known = Known::default();
+                known[place] = docs[place].frontiers_to_vv(version).unwrap_or_default();
+                known
+            };
+            let mut link = |then| {
+                let with = upto(&w.id.into())[place].clone();
+                links.push(Link { place, with, then });
+            };
+            let first = i == 0 || all[place][i - 1].change != w.change;
+            if let Some(seen) = w.copied.as_deref().filter(|_| first) {
+                for id in parse_version(seen).unwrap_or_default().iter() {
+                    // Judged without it, this would later look as if it had been known.
+                    let Some(saw) = upto_id(other, id) else {
+                        return Ok(None);
+                    };
+                    link(saw);
+                }
+            }
+            // The version of the note named by a lock that comes or goes. (A number: deleted for good.)
+            let named = match w.map == removed || w.key.starts_with("base:") {
+                true => as_str(&w.value),
+                false => None,
+            };
+            let named = match named.map(|v| vv(other, &v)) {
+                Some(None) => return Ok(None), // not here yet
+                Some(at) => at,
+                None => None,
+            };
+            if w.map == removed {
+                if let Some(left) = named {
+                    link(left.clone());
+                    let then = upto(&w.id.into())[place].clone();
+                    if here == NOTE && w.copied.is_none() {
+                        let known = [left.clone(), VersionVector::default()];
+                        let (key, held) = (None, left.clone());
+                        marks.push(Mark { key, held, known });
+                    }
+                    let (place, with) = (NOTE, left);
+                    links.push(Link { place, with, then });
+                }
+            } else if w.key.starts_with("base:") {
+                if let Some(locked_at) = named {
+                    link(locked_at.clone());
+                    let (key, known) = (None, upto(&w.id.into()));
+                    let held = match here == place {
+                        true => known[place].clone(),
+                        false => locked_at,
+                    };
+                    marks.push(Mark { key, held, known });
+                }
+            } else if let Some(key) = w.key.strip_prefix("late:") {
+                let judged = META_KEYS.contains(&key); // not a title or tags
+                // Older builds note only the value they saw.
+                if judged && w.copied.is_none() && w.value != LoroValue::Null {
+                    let same = |o: &&Write| o.key == key && o.value == w.value;
+                    let mut saw = all[other].iter().filter(same).peekable();
+                    if saw.peek().is_none() {
+                        return Ok(None); // the same
+                    }
+                    for saw in saw {
+                        link(upto_id(other, saw.id).unwrap_or_default());
+                    }
+                }
+                // Taken away, it says nothing: that is before what the lock's end writes.
+                if place == here && !w.deleted && w.copied.as_deref() != Some("") {
+                    let (key, known) = (Some(key), upto(&w.id.into()));
+                    let held = known[place].clone();
+                    marks.push(Mark { key, held, known });
+                }
+            }
+        }
+        for (i, w) in changes(&all[place]) {
+            let (before, after) = all[place].split_at(i);
+            let time = |w: &&Write| w.key == "updated_at" && !w.deleted;
+            let same = |n: &&Write| n.id.peer == w.id.peer;
+            // Older builds wrote none after a change if it was the same as before it.
+            let touched = (after.iter().take_while(same).find(time))
+                .or_else(|| before.iter().rev().take_while(same).find(time));
+            let mut known = Known::default();
+            known[place] = docs[place].frontiers_to_vv(&w.known).unwrap_or_default();
+            let time = touched.and_then(|t| t.value.as_i64().copied());
+            made.push(Change {
+                place,
+                write: w,
+                time,
+                known,
+            });
+        }
+    }
+    let close = |known: &mut Known| {
+        loop {
+            let before = known.clone();
+            for l in &links {
+                if known[l.place].includes_vv(&l.with) {
+                    known[1 - l.place].merge(&l.then);
+                }
+            }
+            if *known == before {
+                break;
+            }
+        }
+    };
+    made.iter_mut().for_each(|c| close(&mut c.known));
+    marks.iter_mut().for_each(|m| close(&mut m.known));
+    let mut now = Known::default();
+    now[here] = docs[here].oplog_vv();
+    close(&mut now);
+
+    let has = |known: &Known, c: &Change| known[c.place].includes_id(c.write.id);
+    let news = |c: &&Change| !has(&now, c);
+    let mut fields = vec![];
+    for key in META_KEYS {
+        let of: Vec<&Change> = made.iter().filter(|c| c.write.key == key).collect();
+        let mut open = of.clone();
+        open.retain(|c| !of.iter().any(|other| has(&other.known, c)));
+        let last = open.iter().max_by_key(|c| {
+            let private = key == "notebook_id" && private(&c.write.value);
+            (private, c.time, c.write.at)
+        });
+        let Some(last) = last else {
+            continue; // never set
+        };
+        // Judged once: that a notebook becomes Personal later moves no note.
+        let judged =
+            |m: &&Mark| m.key.is_none_or(|k| k == key) && of.iter().all(|c| has(&m.known, c));
+        let judged: Vec<_> = marks.iter().filter(judged).collect();
+        let shown = |at: &dyn Fn(ID) -> bool| {
+            let writes = all[here].iter().filter(|w| w.key == key && at(w.id));
+            let shown = writes.max_by_key(|w| w.at);
+            shown.map_or(LoroValue::Null, |w| w.value.clone())
+        };
+        // The marks can be from both documents, which count apart: the last of what they held.
+        let value = match judged.is_empty() {
+            true => last.write.value.clone(),
+            false => shown(&|w| judged.iter().any(|m| m.held.includes_id(w))),
+        };
+        let choice = judged.is_empty() && open.len() > 1;
+        if value != shown(&|_| true) || choice || of.iter().any(news) {
+            fields.push((key, value));
+        }
+    }
+    let mut seen = VersionVector::default(); // the last of each device
+    for c in made.iter().filter(news) {
+        seen.extend_to_include_last_id(c.write.id);
+    }
+    let seen = seen.get_frontiers();
+    Ok(Some(LastWords { fields, seen }))
+}

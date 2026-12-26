@@ -1,7 +1,7 @@
 //! Sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
 //! and imports everyone else's. Loro merges; files never conflict because each
 //! device writes only its own directory.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
+use crate::last_word::{COPIED, commit_copied, unjudged};
 use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{Waits, locked_aad, pending_aad, read_workspace};
@@ -304,33 +305,37 @@ fn file_name(seq: u64) -> String {
 }
 
 /// A map, a key in it, and the value.
-type Field = (ContainerID, String, LoroValue);
+pub(crate) type Field = (ContainerID, String, LoroValue);
 
-/// One write into a map of a document. `Null`: the key was deleted.
-struct Write {
-    map: ContainerID,
-    key: String,
-    value: LoroValue,
-    id: ID,
+/// One write into a map of a document. `Null` also if the key was deleted.
+pub(crate) struct Write {
+    pub(crate) map: ContainerID,
+    pub(crate) key: String,
+    pub(crate) value: LoroValue,
+    pub(crate) deleted: bool,
+    pub(crate) id: ID,
     /// Loro keeps the highest.
-    at: (u32, u64),
+    pub(crate) at: (u32, u64),
     /// What it was made knowing.
-    known: Frontiers,
-    change: ID,
+    pub(crate) known: Frontiers,
+    pub(crate) change: ID,
+    /// Of a copy: what `commit_copied` noted.
+    pub(crate) copied: Option<String>,
 }
 
 /// All writes into maps since `from`.
-fn writes(doc: &LoroDoc, from: &VersionVector) -> Result<Vec<Write>> {
+pub(crate) fn writes(doc: &LoroDoc, from: &VersionVector) -> Result<Vec<Write>> {
     let new = doc
         .export_json_updates_without_peer_compression(from, &doc.oplog_vv())
         .map_err(loro_err)?;
     let mut out = vec![];
     for change in new.changes {
         let (id, deps) = (change.id, change.deps);
+        let copied = change.msg.as_deref().and_then(|m| m.strip_prefix(COPIED));
         for (i, op) in change.ops.into_iter().enumerate() {
-            let (key, value) = match op.content {
-                JsonOpContent::Map(MapOp::Insert { key, value }) => (key, value),
-                JsonOpContent::Map(MapOp::Delete { key }) => (key, LoroValue::Null),
+            let (key, value, deleted) = match op.content {
+                JsonOpContent::Map(MapOp::Insert { key, value }) => (key, value, false),
+                JsonOpContent::Map(MapOp::Delete { key }) => (key, LoroValue::Null, true),
                 _ => continue,
             };
             let known = match i {
@@ -341,10 +346,12 @@ fn writes(doc: &LoroDoc, from: &VersionVector) -> Result<Vec<Write>> {
                 map: op.container,
                 key,
                 value,
+                deleted,
                 id: ID::new(id.peer, op.counter),
                 at: (change.lamport + (op.counter - id.counter) as u32, id.peer),
                 known: known.into(),
                 change: id,
+                copied: copied.map(str::to_string),
             });
         }
     }
@@ -1066,7 +1073,6 @@ impl Vault {
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
             let before = self.workspace.doc().oplog_vv();
-            let records = self.workspace.records();
             let mut back = self.import_fields(self.workspace.doc(), bytes)?;
             // Always: what is noted for a removed record has to follow what still changes in it.
             for record in self.workspace.locked_twice() {
@@ -1075,14 +1081,14 @@ impl Vault {
                 back.retain(|(m, k, _)| !fields.iter().any(|(map, key, _)| map == m && key == k));
                 back.extend(fields);
             }
-            for (record, k, value) in back {
+            for (record, k, value) in unjudged(self.workspace.doc(), back)? {
                 self.workspace.put_back(&record, &k, value)?;
             }
-            self.workspace.doc().commit();
+            commit_copied(self.workspace.doc(), None);
             state.received(k, bytes);
             if self.workspace.doc().oplog_vv() != before {
-                // The records first: cut off in between, this is read again and they still differ.
-                let carried = self.carry_changed(&records);
+                // The records first: cut off in between, this is read again.
+                let carried = self.carry_changed(&before);
                 if let Err(e) = carried.and_then(|()| self.save_workspace()) {
                     self.workspace = read_workspace(&self.store)?; // see `save_received`
                     return Err(e);
@@ -1137,10 +1143,18 @@ impl Vault {
         Ok(waits)
     }
 
-    /// `carry` for the notes whose record isn't what it was `before`.
-    fn carry_changed(&mut self, before: &HashMap<String, [LoroValue; 3]>) -> Result<()> {
-        for (id, record) in self.workspace.records() {
-            if before.get(&id) == Some(&record) {
+    /// `carry` for the notes whose record was written to since `before`. That may not show: what
+    /// lost to Loro can still be the last change.
+    fn carry_changed(&mut self, before: &VersionVector) -> Result<()> {
+        let new = writes(self.workspace.doc(), before)?;
+        let new: HashSet<_> = new.into_iter().map(|w| w.map).collect();
+        for id in self.workspace.record_ids() {
+            if !self
+                .workspace
+                .record_maps(&id)
+                .iter()
+                .any(|m| new.contains(m))
+            {
                 continue;
             }
             let locked = self.workspace.is_locked(&id);
@@ -1244,12 +1258,12 @@ impl Vault {
 
     /// `import` for the note's own document. True if it changed more than the updates did.
     fn import_note(&self, doc: &NoteDoc, updates: &[u8]) -> Result<bool> {
-        let back = self.import_fields(doc.doc(), updates)?;
+        let back = unjudged(doc.doc(), self.import_fields(doc.doc(), updates)?)?;
         for (meta, k, value) in &back {
             let meta = doc.doc().get_map(meta.clone());
             meta.insert(k, value.clone()).map_err(loro_err)?;
         }
-        doc.doc().commit();
+        commit_copied(doc.doc(), None);
         Ok(!back.is_empty())
     }
 
