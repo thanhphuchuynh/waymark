@@ -427,6 +427,30 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(b.shownBar == nil)
 }
 
+/// Two notes renamed, the second just now: a press on the question about the first isn't an answer about the second.
+@MainActor @Test func renameButtonsAnswerOnlyWhatShows() async throws {
+    let s = try await renameSetup(), b = s.b
+    let both = try await addNote(s.lib, "Both", "[[Old]] and [[One]]")
+    await rename(b, s.old, to: "Key")
+    #expect(b.shownBar == ask(s.old, "Old", 3))
+    await b.selectNote(s.one)
+    b.textPressed()
+    await rename(b, s.one, to: "Next")
+    #expect(b.renameBar == ask(s.one, "One", 1) && b.shownBar == ask(s.old, "Old", 3))
+    await b.updateLinks()
+    b.dismissRename()
+    #expect(b.renameBar == ask(s.one, "One", 1))
+    #expect(try await body(s.lib, both) == "[[Old]] and [[One]]")
+    for _ in 0..<500 where b.shownBar != b.renameBar { try await Task.sleep(for: .milliseconds(10)) }
+    // The same note, asked about again: the press counts.
+    try await s.lib.run { _ = try $0.applyEdit(id: s.two, edits: [TextEdit(from: 0, to: 0, insert: "[[One]] ")], baseVersion: nil) }
+    b.textPressed()
+    await b.titleDone(s.one).value
+    #expect(b.renameBar == ask(s.one, "One", 2) && b.shownBar == ask(s.one, "One", 1))
+    await b.updateLinks()
+    #expect(try await body(s.lib, both) == "[[Old]] and [[Next]]")
+}
+
 /// Undo pressed while it shows, though its time was over before the button was up again.
 @MainActor @Test func renameUndoThatStillShowsCounts() async throws {
     let s = try await renameSetup(), b = s.b

@@ -111,7 +111,8 @@ public final class Browser {
 
     /// The question after a rename in this window, then what Update Links did.
     public private(set) var renameBar: RenameBar? { didSet { showBar() } }
-    /// `renameBar` as the window shows it: see `isPressing`.
+    /// `renameBar` as the window shows it: see `isPressing`. While that is still the one about another note, its
+    /// buttons don't answer the new one.
     public private(set) var shownBar: RenameBar?
     @ObservationIgnored private var showsLater = false
     /// When the last press of the mouse in the note's text ended.
@@ -728,7 +729,7 @@ public final class Browser {
 
     /// Update Links: every link to the title in the question gets the one the note has now.
     public func updateLinks() async {
-        guard let bar = renameBar, case .ask(let notes) = bar.phase else { return }
+        guard let bar = renameBar, bar.noteId == shownBar?.noteId, case .ask(let notes) = bar.phase else { return }
         let id = bar.noteId, old = bar.oldTitle
         renameBar?.phase = .updating(notes: notes)
         await afterRenames {
@@ -776,7 +777,7 @@ public final class Browser {
 
     /// Not Now: this rename isn't asked about again.
     public func dismissRename() {
-        guard let bar = renameBar, case .ask = bar.phase else { return }
+        guard let bar = renameBar, bar.noteId == shownBar?.noteId, case .ask = bar.phase else { return }
         (renameBar, renamedFrom[bar.noteId]) = (nil, nil)
     }
 

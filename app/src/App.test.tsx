@@ -3201,6 +3201,45 @@ test('Undo pressed before its time is over counts, and only what is pressed on t
   } finally { vi.useRealTimers() }
 })
 
+test.each(['Update Links', 'Not Now'])('two notes renamed, the second just now: %s about the first is no answer about the second', async (name) => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' })
+  seed('c', { title: 'Both' }, '[[Old]] and [[Plan]]')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”, now “New”.'))
+  await waitFor(() => expect(title().value).toBe('Plan'))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    /** Leaves the title with a click in the text, and presses a button of the bar before the hold ends. */
+    const leaveAndPress = async (to: string, name: string) => {
+      const asked = calls('renamed').length, said = linkBar()?.text
+      typeTitle(title(), to)
+      fireEvent.mouseDown(editor().scrollDOM)
+      editor().focus()
+      fireEvent.mouseUp(editor().scrollDOM)
+      await vi.waitFor(() => expect(calls('renamed')).toHaveLength(asked + 1))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(linkBar()?.text).toBe(said)
+      const button = within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name })
+      fireEvent.mouseDown(button)
+      fireEvent.mouseUp(button)
+      fireEvent.click(button)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await leaveAndPress('Next', name)
+    expect(vault.notes.get('c')!.body).toBe('[[Old]] and [[Plan]]')
+    expect(linkBar()?.text).toBe('1 note links to “Plan”.')
+    // The same note, asked about again: the press counts.
+    await leaveAndPress('Next one', name)
+    if (name === 'Not Now') expect(linkBar()).toBeUndefined()
+    else await vi.waitFor(() => expect(vault.notes.get('c')!.body).toBe('[[Old]] and [[Next one]]'))
+  } finally { vi.useRealTimers() }
+})
+
 test('the renamed note is deleted for good elsewhere: there is no question', async () => {
   seed('a', { title: 'Old' })
   seed('b', { title: 'Plan' }, 'see [[Old]] now')

@@ -729,7 +729,7 @@ export default function App() {
                   onTitleTyped={(before) => rename.typed(noteId, before)} onTitleLeft={() => rename.left(noteId, p().id)}
                   bar={<Show when={renameBar(p().id)}>{(b) => (
                     <RenameBar bar={b()} line={renameLine(b(), noteId, summaryOf(b().id)?.meta.title ?? '', locked().size > 0)}
-                      onUpdate={() => { leaveBar(); rename.update() }} onNotNow={rename.dismiss} onUndo={() => rename.undo(b())} />
+                      onUpdate={() => { leaveBar(); rename.update(b()) }} onNotNow={() => rename.dismiss(b())} onUndo={() => rename.undo(b())} />
                   )}</Show>}
                   onSplit={p().id === 'p1' ? split : undefined} onError={failOpen} />
                 </Show>

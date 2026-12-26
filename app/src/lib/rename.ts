@@ -25,10 +25,11 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
   typed(id: string, before: string): void
   /** The title of `id` was left: asks about the links to the title it had, or changes them, as the vault is set. */
   left(id: string, pane: string): Promise<void>
-  update(): Promise<void>
-  /** `shown`: the bar whose Undo was pressed. Its time can have run out during the press. */
+  /** `shown`: the bar whose button was pressed. The question can be about another note by now, which this doesn't answer. */
+  update(shown?: RenameBarState): Promise<void>
+  /** The time of the one that is shown can have run out during the press. */
   undo(shown?: RenameBarState): Promise<void>
-  dismiss(): void
+  dismiss(shown?: RenameBarState): void
   /** The note was deleted for good. */
   gone(id: string): void
   /** The app closes, maybe with the cursor still in a title. */
@@ -97,9 +98,9 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
     typed(id, before) { renamed.set(id, { from: renamed.get(id)?.from ?? before, change: ++changes }) },
     left,
     gone,
-    async update() {
+    async update(shown = bar()) {
       const b = bar()
-      if (b?.phase !== 'ask') return
+      if (b?.phase !== 'ask' || b.id !== shown?.id) return
       const { id, from } = b
       setBar({ ...b, phase: 'updating' })
       await next(async () => {
@@ -134,9 +135,9 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
         }
       })
     },
-    dismiss() {
+    dismiss(shown = bar()) {
       const b = bar()
-      if (b?.phase !== 'ask') return
+      if (b?.phase !== 'ask' || b.id !== shown?.id) return
       renamed.delete(b.id)
       setBar()
     },
