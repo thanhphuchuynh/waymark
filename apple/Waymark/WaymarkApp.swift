@@ -106,10 +106,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         }
-        if library.recoveryKeyAtRisk {
+        if let question = library.recoveryKeyQuestion {
             let alert = NSAlert()
             alert.messageText = "Save your recovery key"
-            alert.informativeText = "You need it if you forget your password. It's in Settings › Sync. Quit without saving it?"
+            alert.informativeText = question
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Quit")
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }

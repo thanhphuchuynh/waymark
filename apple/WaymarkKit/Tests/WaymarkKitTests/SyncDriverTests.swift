@@ -139,6 +139,9 @@ func syncedPair() async throws -> (Library, Library) {
     return (a, b)
 }
 
+private let goneForGood = "Waymark shows it only once, in Settings › Sync. Quit without saving it?"
+private let comesBack = "You need it if you forget your password. It's in Settings › Sync. Quit without saving it?"
+
 /// The key of a new sync folder: at risk while on its way, then kept until it is said to be
 /// saved, also when the first round fails (here nothing but vault.json can be written).
 @MainActor @Test func aNewSyncFoldersKeyIsKeptUntilItIsSaved() async throws {
@@ -151,14 +154,16 @@ func syncedPair() async throws -> (Library, Library) {
     let setUp = Task { try await lib.setUpSync(folder: folder.path, passphrase: "correct horse") }
     for _ in 0..<1000 where !lib.recoveryKeyAtRisk { await Task.yield() }
     #expect(lib.recoveryKeyAtRisk && lib.pendingRecoveryKey == nil)
+    #expect(lib.recoveryKeyQuestion == goneForGood)
     try await setUp.value
     let key = try #require(lib.pendingRecoveryKey)
     #expect(key.account == nil)   // a folder has none
     #expect(lib.recoveryKeyAtRisk && lib.sync?.folder == folder.path && lib.lastError == nil)
     for _ in 0..<300 where lib.sync?.error == nil { try await Task.sleep(for: .milliseconds(20)) }
     #expect(lib.sync?.error != nil && lib.pendingRecoveryKey == key)
+    #expect(lib.recoveryKeyQuestion == goneForGood)
     lib.recoveryKeySaved()
-    #expect(!lib.recoveryKeyAtRisk)
+    #expect(!lib.recoveryKeyAtRisk && lib.recoveryKeyQuestion == nil)
 }
 
 /// A server that answers the question before a set-up, and hangs up on the set-up itself.
@@ -205,6 +210,17 @@ private final class HangsUp: Sendable {
     let said = await failure("http://127.0.0.1:\(server.port)")
     #expect(said.hasSuffix(". If the account was made all the same, its recovery key comes with your next sign-in, but only while Waymark stays open."), "\(said)")
     #expect(lib.recoveryKeyAtRisk && !lib.recoveryKeyComing && lib.pendingRecoveryKey == nil)
+    #expect(lib.recoveryKeyQuestion == goneForGood)
+    lib.pendingRecoveryKey = RecoveryKey(key: "WXYZ-2345", account: "alice on https://notes.example.com")
+    #expect(lib.recoveryKeyQuestion == goneForGood)   // on the screen, but the Keychain hasn't got it
+}
+
+/// A server account's key that the Keychain took comes back at the next start.
+@MainActor @Test func quittingLosesNoKeyThatTheKeychainHas() {
+    let lib = Library()
+    #expect(lib.recoveryKeyQuestion == nil)
+    lib.pendingRecoveryKey = RecoveryKey(key: "WXYZ-2345", account: "alice on https://notes.example.com")
+    #expect(lib.recoveryKeyQuestion == comesBack)
 }
 
 /// The phone editor's reload path, now that rounds bring other devices' text.

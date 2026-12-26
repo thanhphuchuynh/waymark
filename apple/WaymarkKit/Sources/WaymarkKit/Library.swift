@@ -23,13 +23,22 @@ public final class Library {
     public private(set) var syncing = false
     /// The recovery key of a new account or sync folder, until the user confirms they saved it.
     /// Kept here, not in the Settings window, so closing the window meanwhile doesn't lose it.
-    public private(set) var pendingRecoveryKey: RecoveryKey?
+    public internal(set) var pendingRecoveryKey: RecoveryKey?
     public private(set) var recoveryKeyComing = false
     /// One waits that the Keychain didn't take, such as that of a set-up that broke off: it can
     /// still come, but only in this run.
     private var recoveryKeyInMemory = false
     /// A recovery key is on its way or not yet saved: quitting asks first.
     public var recoveryKeyAtRisk: Bool { recoveryKeyComing || recoveryKeyInMemory || pendingRecoveryKey != nil }
+    /// What quitting asks then. Only a server account's key that the Keychain took comes back at
+    /// the next start; any other is lost for good.
+    public var recoveryKeyQuestion: String? {
+        guard recoveryKeyAtRisk else { return nil }
+        let comesBack = !recoveryKeyComing && !recoveryKeyInMemory && pendingRecoveryKey?.account != nil
+        return comesBack
+            ? "You need it if you forget your password. It's in Settings › Sync. Quit without saving it?"
+            : "Waymark shows it only once, in Settings › Sync. Quit without saving it?"
+    }
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
@@ -366,16 +375,18 @@ public final class Library {
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
         recoveryKeyComing = setupCode != nil
         defer { recoveryKeyComing = false }
+        let key: String?
         do {
-            if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
-                let (name, server) = (user.trimmingCharacters(in: .whitespaces), url.trimmingCharacters(in: .whitespaces))
-                pendingRecoveryKey = RecoveryKey(key: key, account: "\(name) on \(server)")
-            }
+            key = try await runNetwork { try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }
         } catch {
             await checkRecoveryKey()
             throw error
         }
-        await checkRecoveryKey()
+        await checkRecoveryKey()   // before the key shows: the question on quitting depends on it
+        if let key {
+            let (name, server) = (user.trimmingCharacters(in: .whitespaces), url.trimmingCharacters(in: .whitespaces))
+            pendingRecoveryKey = RecoveryKey(key: key, account: "\(name) on \(server)")
+        }
         markStarted()
         await refresh()
     }
