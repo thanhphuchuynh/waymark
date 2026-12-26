@@ -58,10 +58,10 @@ export const saves = {
       try {
         let m: NoteMeta | undefined
         if (pending) {
-          const changes = toTextChanges(pending, s.body)
+          const sent = s.body, changes = toTextChanges(pending, sent) // a reload can replace s.body before the answer
           const r = await api.applyEdit(id, changes, s.version)
           s.version = r.version
-          if (s.body !== undefined) s.body = applyChanges(s.body, changes)
+          s.body = sent === undefined ? undefined : applyChanges(sent, changes)
           m = r.meta
           if (r.held) held.forEach((f) => f())
         }
