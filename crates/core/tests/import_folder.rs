@@ -486,6 +486,39 @@ fn an_obsidian_vault_is_recognised() {
     assert!(found.issues.is_empty(), "{:?}", found.issues);
 }
 
+/// v0.1.0 imported a vault as a plain folder, and `.obsidian` comes and goes.
+#[test]
+fn a_vault_imported_as_a_folder_doesnt_come_twice() {
+    let (_top, dir) = folder(&[("a.md", "a"), ("sub/b.md", "b")]);
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    // What the preview says is imported already, and how many the import then makes.
+    let mut import = || {
+        let items = read_markdown_folder(&dir).unwrap().items;
+        let seen = preview(&mut v, &items, 0).unwrap().already_imported;
+        let mut s = ImportSession::new(&mut v, ImportOptions::default()).unwrap();
+        let written = items.into_iter().map(|i| s.write(&mut v, i).unwrap());
+        let made = written.filter(|w| matches!(w, WriteOutcome::Created(_)));
+        (seen, made.count())
+    };
+    assert_eq!(import(), (0, 2));
+    put(&dir, ".obsidian/app.json", "{}");
+    put(&dir, "c.md", "c");
+    assert_eq!(import(), (2, 1));
+    fs::remove_dir_all(dir.join(".obsidian")).unwrap();
+    assert_eq!(import(), (3, 0));
+
+    let ids = [
+        "folder:Notes/a.md",
+        "folder:Notes/sub/b.md",
+        "obsidian:Notes/c.md",
+    ];
+    assert!(v.imported_sources().iter().eq(ids));
+    for other in ["inkdrop:Notes/a.md", "obsidian:Work/a.md", "Notes/a.md", ""] {
+        assert!(!v.was_imported(other), "{other}");
+    }
+}
+
 #[test]
 fn recordings_come_across() {
     let text = "![[talk.m4a]] ![[Lease.pdf]] ![[Lease.pdf#page=3]] ![[gone.pdf#page=2]]";

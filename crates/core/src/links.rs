@@ -25,7 +25,7 @@ pub(crate) fn wiki_links(body: &str) -> Vec<Range<usize>> {
             match inner.find(['[', ']']) {
                 Some(n) if n > 0 && inner[n..].starts_with("]]") => {
                     i = open + n + 4;
-                    if !code.iter().any(|c| c.start < i && open < c.end) {
+                    if !meets(&code, &(open..i)) {
                         out.push(at + open..at + i);
                     }
                 }
@@ -73,25 +73,49 @@ fn run_of(s: &[u8], c: u8) -> usize {
     s.iter().take_while(|&&b| b == c).count()
 }
 
-/// Inline code, as the styler's ``(`+)(.+?)\1``.
+/// Whether one of `ranges`, which are in order and apart, shares something with `r`.
+fn meets(ranges: &[Range<usize>], r: &Range<usize>) -> bool {
+    let next = ranges.partition_point(|x| x.end <= r.start);
+    ranges.get(next).is_some_and(|x| x.start < r.end)
+}
+
+/// Inline code, as the styler's ``(`+)(.+?)\1``: the longest opening run that closes, with
+/// something in between.
 fn code_spans(line: &str) -> Vec<Range<usize>> {
-    let (mut out, mut i) = (vec![], 0);
-    while let Some(open) = line[i..].find('`').map(|p| i + p) {
-        let run = run_of(&line.as_bytes()[open..], b'`');
-        // The longest opening run that closes, with something in between.
-        let end = (1..=run).rev().find_map(|k| {
-            let mut from = open + k;
-            from += line[from..].chars().next()?.len_utf8();
-            let close = line[from..].find(&"`".repeat(k))?;
-            Some(from + close + k)
-        });
-        match end {
-            Some(end) => {
-                out.push(open..end);
-                i = end;
-            }
-            None => i = open + 1,
+    // The runs of marks, and how long the longest is from each one on.
+    let mut runs: Vec<(Range<usize>, usize)> = vec![];
+    for (i, _) in line.match_indices('`') {
+        match runs.last_mut() {
+            Some((run, _)) if run.end == i => run.end += 1,
+            _ => runs.push((i..i + 1, 0)),
         }
+    }
+    let mut longest = 0;
+    for (run, from_here) in runs.iter_mut().rev() {
+        longest = longest.max(run.len());
+        *from_here = longest;
+    }
+    let (mut out, mut n, mut end) = (vec![], 0, 0);
+    while let Some((run, _)) = runs.get(n) {
+        // The last code may have taken some of the run.
+        let open = run.start.max(end);
+        let marks = run.end - open;
+        // Marks around marks, or up to a later run.
+        let within = marks.saturating_sub(1) / 2;
+        let across = marks.min(runs.get(n + 1).map_or(0, |r| r.1));
+        if across > within {
+            n += 1;
+            while runs[n].0.len() < across {
+                n += 1;
+            }
+            end = runs[n].0.start + across;
+        } else if within > 0 {
+            end = open + 2 * within + 1;
+        } else {
+            n += 1;
+            continue;
+        }
+        out.push(open..end);
     }
     out
 }
@@ -153,6 +177,15 @@ pub(crate) fn mention(body: &str, title: &str) -> Option<Range<usize>> {
         };
         let mut skip = code_spans(line);
         skip.extend(addresses(line));
+        // An address may hold another, or code.
+        skip.sort_by_key(|s| s.start);
+        skip.dedup_by(|next, last| {
+            let joined = next.start <= last.end;
+            if joined {
+                last.end = last.end.max(next.end);
+            }
+            joined
+        });
         let mut next = 0;
         while let Some(f) = folded[next..].find(&needle).map(|p| next + p) {
             next = f + step;
@@ -164,10 +197,8 @@ pub(crate) fn mention(body: &str, title: &str) -> Option<Range<usize>> {
             if !word(before)
                 && !word(line[end..].chars().next())
                 && !in_a_name(line, start, end)
-                && !skip.iter().any(|s| s.start < end && start < s.end)
-                && !linked
-                    .iter()
-                    .any(|l| l.start < hit.end && hit.start < l.end)
+                && !meets(&skip, &(start..end))
+                && !meets(&linked, &hit)
             {
                 return Some(hit);
             }
@@ -292,6 +323,10 @@ pub(crate) fn excerpt(body: &str, hit: Range<usize>) -> (String, String, String)
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
 
     fn found(body: &str) -> Vec<&str> {
@@ -337,6 +372,47 @@ mod tests {
         }
         // Lines that start with a character of several bytes.
         assert_eq!(found("😀 [[A]]\nế``` [[B]]\n   😀"), ["[[A]]", "[[B]]"]);
+    }
+
+    #[test]
+    fn code_ends_at_as_many_marks_as_opened_it() {
+        for (line, spans) in [
+            ("`a` ``b ` c`` `d", &["`a`", "``b ` c``"][..]),
+            ("`a``b`", &["`a`", "`b`"]),
+            ("``a`", &["``a`"]),
+            ("```a``b```", &["```a``b```"]),
+            ("``é`👋``", &["``é`👋``"]),
+            // Marks alone hold one of them, or more.
+            ("``", &[]),
+            ("```", &["```"]),
+            ("`````` x", &["`````"]),
+            ("`````` ``` x", &["`````` ```"]),
+        ] {
+            let found: Vec<_> = code_spans(line).into_iter().map(|r| &line[r]).collect();
+            assert_eq!(found, spans, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_many_links_is_read_in_time() {
+        let full = |s: &str| s.repeat((1 << 20) / s.len());
+        let half = |s: &str| s.repeat(1 << 19);
+        let mut slow = vec![];
+        for (name, text, links) in [
+            ("code and links", full("`a`[[x]]"), 131_072),
+            ("titles in code", full("`rust` "), 0),
+            ("titles in links", full("[[rust x]]\n"), 95_325),
+            ("titles in labels", full("[rust](x) "), 0),
+            ("marks and text", format!("x{}{}", half("`"), half("a")), 0),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || tx.send((wiki_links(&text).len(), mention(&text, "Rust"))));
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(found) => assert_eq!(found, (links, None), "{name}"),
+                Err(_) => slow.push(name),
+            }
+        }
+        assert!(slow.is_empty(), "{slow:?}");
     }
 
     fn first<'a>(body: &'a str, title: &str) -> Option<&'a str> {
