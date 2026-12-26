@@ -275,7 +275,7 @@ fn folder_reader_embeds_and_limits() {
     assert_eq!(titles, ["n", "rule"]);
     let mut skipped: Vec<_> = issues.iter().map(|i| i.note_title.as_str()).collect();
     skipped.sort();
-    assert_eq!(skipped, ["bad.md", "big.txt"]);
+    assert_eq!(skipped, ["bad.md", "big.txt", "root"]); // and `image.png.bak`
     assert_eq!(items[1].body, "---\nnot front matter\n---\ntext");
 
     let n = &items[0];
@@ -361,7 +361,10 @@ fn read_note(body: &str) -> (tempfile::TempDir, ImportItem) {
     }
     fs::write(dir.path().join("n.md"), body).unwrap();
     let Found { items, issues, .. } = read_markdown_folder(dir.path()).unwrap();
-    assert!(issues.is_empty(), "{issues:?}");
+    // The files that `body` has no link to are counted in one.
+    let mut others = issues.iter().map(|i| i.message.as_str());
+    let counted = |m: &str| m.starts_with("Not imported: ");
+    assert!(others.all(counted), "{issues:?}");
     let n = items.into_iter().find(|i| i.title == "n").unwrap();
     (dir, n)
 }
