@@ -102,6 +102,8 @@ export default function App() {
     setPalette(false)
     setSettingsAt(section)
   }
+  // The lists are drawn again: a row that had the keyboard is gone then.
+  const closeSettings = () => { setSettingsAt(undefined); refetchSync(); refetchAgents(); refreshLock(); refreshAll().then(keepKeyboard) }
   const toggleVim = () => updateSettings({ editor: { vim: !settings().editor.vim } })
   const refreshAll = () => { bump(); return Promise.all([refetchNotes(), refetchTrash(), refetchBooks(), refetchTags()]) }
 
@@ -713,8 +715,7 @@ export default function App() {
 
       <Show when={settingsAt()}>
         <SettingsPanel start={settingsAt()!} templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
-          // The lists are drawn again: a row that had the keyboard is gone then.
-          onClose={() => { setSettingsAt(undefined); refetchSync(); refetchAgents(); refreshLock(); refreshAll().then(keepKeyboard) }} />
+          onClose={closeSettings} onOpen={(id) => { closeSettings(); setMode('notes'); enter(id) }} />
       </Show>
       <Show when={shortcutsOpen()}><ShortcutsPanel onClose={() => setShortcutsOpen(false)} /></Show>
       <Show when={historyOf()} keyed>{(id) => (
@@ -745,6 +746,7 @@ export default function App() {
           { label: 'Lock Now', run: lockNow },
           { label: 'Privacy', run: () => openSettings() },
           ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
+          { label: 'Import Notes…', run: () => openSettings('import') },
           { label: 'Export to Markdown…', run: () => openSettings('export') },
           ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),
         ]} />

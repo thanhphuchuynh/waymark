@@ -20,6 +20,8 @@ const BAD_ADDRESS: &str = "The address must be on this computer, like http://loc
 const NO_TLS: &str = "Leave out the s in https://, like http://localhost:19840";
 const STOPPED: &str = "Inkdrop stopped answering";
 const TOO_LARGE: &str = "Inkdrop's answer is too large";
+/// Of a file: asked for twice, while Inkdrop itself answers.
+pub(crate) const CANT_READ: &str = "Inkdrop can't read it";
 
 const DEFAULT_PORT: u16 = 19840;
 const STALL: Duration = Duration::from_secs(10);
@@ -229,7 +231,7 @@ impl Inkdrop {
         }
         Err(FileError::Bad {
             name: None,
-            why: Some("Inkdrop can't read it"),
+            why: Some(CANT_READ),
         })
     }
 
@@ -240,6 +242,8 @@ impl Inkdrop {
         let bytes = match self.get(&format!("{id}?attachments=true"), true, MAX_FILE) {
             Ok((200, bytes)) => bytes,
             Ok((400 | 402 | 404..=499, _)) => return bad(None, None),
+            // Not the password: the lists came with the same one.
+            Ok((403, _)) => return gone(STOPPED),
             Ok((status, _)) => return gone(refused(status)),
             Err(Failed::NoAnswer) => return gone(STOPPED),
             Err(Failed::TooLarge) => return bad(None, Some("over 20 MB")),
@@ -911,7 +915,8 @@ pub(crate) mod tests {
             ),
             ("file:page", bad(None, Some("Inkdrop can't read it"))),
             ("file:locked", FileError::Gone(WRONG_PASSWORD.into())),
-            ("file:forbidden", FileError::Gone(WRONG_PASSWORD.into())),
+            // The lists came with the same password.
+            ("file:forbidden", bad(None, Some("Inkdrop can't read it"))),
         ] {
             assert_eq!(inkdrop.file(id), Err(expected), "{id}");
         }
@@ -936,6 +941,7 @@ pub(crate) mod tests {
             (vec![200, 500, 200, 404], Err(bad(None, None))),
             (vec![200, 404], Err(bad(None, None))),
             (vec![200, 401], Err(FileError::Gone(WRONG_PASSWORD.into()))),
+            (vec![200, 403, 200, 200], Ok(())),
             (
                 vec![200, 500, 200, 401],
                 Err(FileError::Gone(WRONG_PASSWORD.into())),

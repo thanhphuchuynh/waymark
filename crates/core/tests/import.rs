@@ -820,9 +820,10 @@ fn a_notebook_deleted_meanwhile_stops_the_import() {
     ] {
         let s = if given { &mut into_given } else { &mut s };
         let stopped = s.write(&mut v, item("folder:2", "B", folders));
-        assert!(
-            matches!(&stopped, Err(waymark_core::Error::NotFound(m)) if m.starts_with("notebook ")),
-            "{folders:?}: {stopped:?}"
+        assert_eq!(
+            stopped.unwrap_err().to_string(),
+            "not found: the notebook for these notes is no longer there",
+            "{folders:?}"
         );
     }
     assert_eq!(v.notebooks(), before);

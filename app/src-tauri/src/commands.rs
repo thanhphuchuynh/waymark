@@ -1,11 +1,14 @@
 //! One Tauri command per `Vault` method. Errors cross to JS as strings.
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::State;
+use waymark_core::import::{ImportIssue, ImportPreview};
 use waymark_core::{
     Backlink, DiffLine, Error, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary,
     NoteVersion, Notebook, OpenedNote, Repeat, TagDef, TextChange, Vault,
 };
+use waymark_runtime::import::{ScanInfo, WriteOptions, Written};
 
 use crate::Rt;
 
@@ -431,6 +434,88 @@ pub fn lock_blockers(rt: State<Rt>) -> Res<Vec<String>> {
 #[tauri::command(async)]
 pub fn merge_lock_keys(v: State<VaultState>, keep: String, gone: String) -> Res<u32> {
     with(&v, |v| v.merge_lock_keys(&keep, &gone))
+}
+
+/// `plain`, also about what an import misses: its folder, say. "not found:" stays before a note,
+/// which the UI asks for.
+fn import_error(e: Error) -> String {
+    match e {
+        Error::NotFound(m) => m,
+        e => plain(e),
+    }
+}
+
+#[tauri::command(async)]
+pub fn import_folder(rt: State<Rt>, path: PathBuf) -> Res<ScanInfo> {
+    rt.imports().scan_folder(&path).map_err(import_error)
+}
+
+#[tauri::command(async)]
+pub fn import_files(rt: State<Rt>, paths: Vec<PathBuf>) -> Res<ScanInfo> {
+    rt.imports().scan_files(&paths).map_err(import_error)
+}
+
+/// The password stays in the open import, in memory, until `import_drop`. No error holds it.
+#[tauri::command(async)]
+pub fn import_inkdrop(
+    rt: State<Rt>,
+    address: String,
+    user: String,
+    password: String,
+) -> Res<ScanInfo> {
+    let scan = rt.imports().scan_inkdrop(&address, &user, &password);
+    scan.map_err(import_error)
+}
+
+#[tauri::command(async)]
+pub fn import_preview(rt: State<Rt>, scan_id: u64) -> Res<ImportPreview> {
+    rt.imports().preview(scan_id).map_err(import_error)
+}
+
+/// How many attachments a note has, for `import_image`.
+#[tauri::command(async)]
+pub fn import_attachments(rt: State<Rt>, scan_id: u64, index: u32) -> Res<usize> {
+    let all = rt.imports().attachments(scan_id, index);
+    all.map(|a| a.len()).map_err(import_error)
+}
+
+/// Gets an image from Inkdrop, one at a time so that the UI can stop in between. Raw bytes, for
+/// the web view to convert; none if there is nothing to convert.
+#[tauri::command(async)]
+pub fn import_image(
+    rt: State<Rt>,
+    scan_id: u64,
+    index: u32,
+    attachment: u32,
+) -> Res<tauri::ipc::Response> {
+    let bytes = rt.imports().fetch_image(scan_id, index, attachment);
+    let bytes = bytes.map_err(import_error)?.unwrap_or_default();
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// `images[n]` replaces attachment `n`. An error stops the import: the note wasn't made.
+#[tauri::command(async)]
+pub fn import_one(
+    rt: State<Rt>,
+    scan_id: u64,
+    index: u32,
+    options: WriteOptions,
+    images: Vec<Option<Vec<u8>>>,
+) -> Res<Written> {
+    let written = rt.imports().write_one(scan_id, index, &options, images);
+    written.map_err(import_error)
+}
+
+#[tauri::command(async)]
+pub fn import_log(rt: State<Rt>, created: u32, issues: Vec<ImportIssue>) -> Res<NoteMeta> {
+    rt.imports()
+        .write_log(created, &issues)
+        .map_err(import_error)
+}
+
+#[tauri::command(async)]
+pub fn import_drop(rt: State<Rt>, scan_id: u64) {
+    rt.imports().drop_scan(scan_id)
 }
 
 #[cfg(test)]

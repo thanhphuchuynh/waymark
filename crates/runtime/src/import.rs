@@ -15,7 +15,7 @@ use waymark_core::import::{
 };
 use waymark_core::{Error, MAX_AUDIO_BYTES, MediaKind, NoteMeta, Result, Vault};
 
-use crate::inkdrop::{FileError, Inkdrop};
+use crate::inkdrop::{CANT_READ, FileError, Inkdrop};
 
 /// An open import.
 #[derive(Clone, Debug, Serialize)]
@@ -188,7 +188,12 @@ impl Imports {
 
     /// Files somebody picked, from any folders. They have no source id, so they can come again.
     pub fn scan_files(&self, paths: &[PathBuf]) -> Result<ScanInfo> {
-        Ok(self.keep(import::read_markdown_files(paths)?, 0, 0))
+        let found = import::read_markdown_files(paths)?;
+        // Files of one folder, as they nearly always are, are held to it like a folder's.
+        let first = paths.first().and_then(|p| p.parent());
+        let one = first.filter(|f| paths.iter().all(|p| p.parent() == Some(f)));
+        let folder = one.and_then(|f| f.canonicalize().ok());
+        Ok(self.keep_from(found, 0, 0, folder, None))
     }
 
     /// Reads all but the images from Inkdrop on this computer. The password stays in this
@@ -283,6 +288,7 @@ impl Imports {
     ) -> Result<Option<Vec<u8>>> {
         let bytes = self.ask(remote, id)?;
         let first_lost = Instant::now();
+        let mut asked = vec![id];
         // The trash comes last, and may not be wanted.
         let mut ahead = (items.iter())
             .take_while(|i| i.trashed == items[0].trashed)
@@ -300,6 +306,7 @@ impl Imports {
                 !remote.files.contains_key(*id) && !lock(&self.vault).was_imported(&i.source)
             }) {
                 self.ask(remote, next)?;
+                asked.push(next);
                 continue;
             } else {
                 break;
@@ -308,6 +315,17 @@ impl Imports {
             return Err(Error::Invalid(format!(
                 "Inkdrop {why}. Check Inkdrop, or import again to go on without them"
             )));
+        }
+        // One came. If that was only a bad moment, the files lost in it can come too: this one
+        // now, the others at their own notes.
+        if asked.len() > 1 && remote.lost_in_a_row.is_empty() {
+            let failed =
+                |f: &Fetched| matches!(f, Fetched::Lost { why: Some(w), .. } if w == CANT_READ);
+            asked.retain(|id| remote.files.get(*id).is_some_and(failed));
+            asked.iter().for_each(|id| drop(remote.files.remove(*id)));
+            if asked.first() == Some(&id) {
+                return self.ask(remote, id);
+            }
         }
         Ok(bytes)
     }

@@ -1,7 +1,7 @@
 // In-memory stand-in for the Rust Vault, served through Tauri's IPC mock.
 // Mirrors the behaviors the UI relies on; the real Vault is covered by Rust tests.
 import { mockIPC } from '@tauri-apps/api/mocks'
-import type { NoteFilter, NoteMeta, Notebook, TextChange } from '../api'
+import type { ImportIssue, ImportPreview, ImportScan, NoteFilter, NoteMeta, Notebook, TextChange } from '../api'
 import { DEFAULTS, type SettingsPatch } from '../lib/settings'
 
 type Book = { id: string; name: string; parent: string | null }
@@ -21,8 +21,21 @@ export function installFakeVault() {
   const settings = { value: structuredClone(DEFAULTS), notice: null as string | null, refuse: false }
   const takeNotice = () => { const n = settings.notice; settings.notice = null; return n }
   let seq = 0
-  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
+  const sync = { pickedFolder: '' as string | null, pickedFiles: [] as string[], existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
+  /** A folder of three notes. `one` and `image` answer for `import_one` and `import_image`. */
+  const imports = {
+    scan: { scanId: 7, count: 3, trashed: 0, rootName: 'From notes', version: null, issues: [] } as ImportScan,
+    found: { notes: 3, notebooks: 2, images: 4, recordings: 0, tags: 5, alreadyImported: 0, skippedLocked: 0, trashedAvailable: 0, possibleDuplicates: 0 } as ImportPreview,
+    attachments: 1, refuse: '', logError: '', wait: undefined as Promise<void> | undefined,
+    one: (index: number): unknown => ({ kind: 'created', noteId: add(`Imported ${index}`, null), issues: [] as ImportIssue[] }),
+    image: (_attachment: number): unknown => new ArrayBuffer(0),
+  }
+  const scanned = async () => {
+    await imports.wait
+    if (imports.refuse) throw imports.refuse
+    return structuredClone(imports.scan)
+  }
   const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
   const tree = (parent: string | null): Notebook[] =>
     books.filter((b) => b.parent === parent).map((b) => ({ id: b.id, name: b.name, children: tree(b.id) }))
@@ -147,7 +160,16 @@ export function installFakeVault() {
       case 'tags': return Object.entries(tags).map(([name, color]) => ({ name, color }))
       case 'set_tag_color': tags[a.name] = a.color; return null
       case 'add_image': return 'a'.repeat(64)
-      case 'plugin:dialog|open': return sync.pickedFolder
+      case 'plugin:dialog|open': return a.options.multiple ? sync.pickedFiles : sync.pickedFolder
+      case 'import_folder':
+      case 'import_files':
+      case 'import_inkdrop': return scanned()
+      case 'import_preview': return { ...imports.found }
+      case 'import_attachments': return imports.attachments
+      case 'import_image': return imports.image(a.attachment)
+      case 'import_one': return imports.one(a.index)
+      case 'import_log': if (imports.logError) throw imports.logError; return { id: 'log' }
+      case 'import_drop': return null
       case 'sync_status': return sync.status
       case 'export_markdown': sync.mirror = a.mirror ? (a.folder as string) : null; return { written: 3, removed: 0 }
       case 'export_status': return { mirror: sync.mirror }
@@ -179,5 +201,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks, older, daily, settings, stuck }
+  return { notes, books, imports, sync, away, locks, older, daily, settings, stuck }
 }
