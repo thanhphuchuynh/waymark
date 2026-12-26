@@ -13,6 +13,8 @@ pub(super) struct Reference<'a> {
     pub label: &'a str,
     /// As written: percent escapes are still in it.
     pub target: &'a str,
+    /// The words behind the target: `(a.png "title")`. An attachment gets them as alt text here.
+    pub title: &'a str,
     /// All of it.
     pub original: &'a str,
 }
@@ -29,25 +31,93 @@ pub(super) enum Becomes {
     Unchanged,
 }
 
-/// Byte ranges of fenced blocks and inline code.
-// ponytail: indented code blocks and code spans across lines aren't recognised.
+/// What is behind up to `most` marks of a quote, and how many there are.
+fn quoted(line: &str, most: usize) -> (usize, &str) {
+    let (mut depth, mut rest) = (0, line);
+    while depth < most
+        && let Some(after) = rest.trim_start().strip_prefix('>')
+    {
+        rest = after.strip_prefix(' ').unwrap_or(after);
+        depth += 1;
+    }
+    (depth, rest)
+}
+
+/// Whether a line starts as far in as indented code does.
+fn is_indented(line: &str) -> bool {
+    let space = line.len() - line.trim_start_matches([' ', '\t']).len();
+    space >= 4 || line[..space].contains('\t')
+}
+
+/// The text of a list item or a footnote behind its mark.
+fn list_item(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    let number = t.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after = match t.strip_prefix("[^") {
+        Some(note) => note.split_once("]:")?.1,
+        None if number.len() < t.len() => number.strip_prefix(['.', ')'])?,
+        None => t.strip_prefix(['-', '*', '+'])?,
+    };
+    after.starts_with(char::is_whitespace).then_some(after)
+}
+
+/// Byte ranges of blocks of code, also in quotes, and of inline code.
+// ponytail: code spans across lines aren't recognised, nor is indented code in lists: there most
+// of what is indented is text.
 pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
-    let mut fence: Option<(u8, usize, usize)> = None; // char, length, start
+    // Its character and length, where it starts, and in how many quotes.
+    let mut fence: Option<(u8, usize, usize, usize)> = None;
+    // Of the line before: its quotes, and whether indented code may follow. And whether a list
+    // goes on.
+    let (mut quotes, mut free, mut list) = (0, true, false);
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let t = line.trim_start();
+        // It ends with its quote.
+        if let Some((_, _, start, depth)) = fence
+            && quoted(line, depth).0 < depth
+        {
+            out.push(start..at);
+            fence = None;
+        }
+        let (depth, rest) = match fence {
+            Some((.., depth)) => quoted(line, depth),
+            None if is_indented(line) && !list => (0, line),
+            None => quoted(line, usize::MAX),
+        };
+        let blank = rest.trim().is_empty();
+        let item = list_item(rest);
+        if fence.is_none() && !blank {
+            if item.is_some() {
+                list = true;
+            } else if free && [line, rest].iter().all(|l| !l.starts_with([' ', '\t'])) {
+                list = false;
+            }
+            if is_indented(rest) && !list && (free || depth > quotes) {
+                out.push(at..at + line.len());
+                at += line.len();
+                (quotes, free) = (depth, true);
+                continue;
+            }
+        }
+        (quotes, free) = (depth, blank);
+        let t = item
+            .filter(|_| fence.is_none())
+            .unwrap_or(rest)
+            .trim_start();
         let c = t.bytes().next().unwrap_or(0);
         let run = t.bytes().take_while(|&b| b == c).count();
         let fences = (c == b'`' || c == b'~') && run >= 3;
         match fence {
-            Some((open, len, start)) => {
+            Some((open, len, start, _)) => {
                 if fences && c == open && run >= len && t[run..].trim().is_empty() {
                     out.push(start..at + line.len());
                     fence = None;
                 }
             }
-            None if fences && !(c == b'`' && t[run..].contains('`')) => fence = Some((c, run, at)),
+            None if fences && !(c == b'`' && t[run..].contains('`')) => {
+                fence = Some((c, run, at, depth));
+            }
             None => {
                 let b = line.as_bytes();
                 let ticks = |i: usize| b[i..].iter().take_while(|&&x| x == b'`').count();
@@ -74,7 +144,7 @@ pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
         }
         at += line.len();
     }
-    if let Some((_, _, start)) = fence {
+    if let Some((_, _, start, _)) = fence {
         out.push(start..text.len());
     }
     out
@@ -107,18 +177,20 @@ fn brackets(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// The destination in what stands between the `(` and `)` of a Markdown link.
-fn destination(s: &str) -> &str {
+/// The destination and the title in what stands between the `(` and `)` of a Markdown link.
+fn destination(s: &str) -> (&str, &str) {
     let d = s.trim();
-    if let Some(angled) = d.strip_prefix('<') {
-        return angled.split('>').next().unwrap_or(angled);
+    let titled = |quote: char| {
+        let at = d
+            .find(&format!(" {quote}"))
+            .filter(|_| d.ends_with(quote))?;
+        Some((d[..at].trim_end(), d.get(at + 2..d.len() - 1).unwrap_or("")))
+    };
+    let (dest, title) = titled('"').or_else(|| titled('\'')).unwrap_or((d, ""));
+    match dest.strip_prefix('<') {
+        Some(angled) => (angled.split('>').next().unwrap_or(angled), title),
+        None => (dest, title),
     }
-    if d.ends_with(['"', '\''])
-        && let Some(at) = d.find(" \"").or_else(|| d.find(" '"))
-    {
-        return d[..at].trim_end();
-    }
-    d
 }
 
 /// `[label]: destination` lines, by lowercased label.
@@ -162,6 +234,7 @@ pub(super) fn label(s: &str) -> Option<&str> {
 struct Link<'a> {
     label: Cow<'a, str>,
     target: Cow<'a, str>,
+    title: Cow<'a, str>,
     /// Where its words are, which may hold pictures. Empty, at its end, where none can.
     words: Range<usize>,
     end: usize,
@@ -175,10 +248,11 @@ struct Links<'a> {
 }
 
 impl<'a> Links<'a> {
-    /// Where the bracket at `open` closes.
+    /// Where the bracket at `open` closes, if that is near enough for a link. Of many inside each
+    /// other every one would be read to its end.
     fn close(&self, open: usize) -> Option<usize> {
         let n = self.brackets.binary_search_by_key(&open, |b| b.0).ok()?;
-        Some(self.brackets[n].1)
+        Some(self.brackets[n].1).filter(|end| end - open <= MAX_LINK)
     }
 
     /// What stands in the `[[…]]` at `at`.
@@ -191,7 +265,7 @@ impl<'a> Links<'a> {
     fn link(&self, at: usize) -> Option<Link<'a>> {
         let words = at + 1..self.close(at)?;
         let after = words.end + 1;
-        let (target, end) = if self.text[after..].starts_with('(') {
+        let ((target, title), end) = if self.text[after..].starts_with('(') {
             let close = self.close(after)?;
             (destination(&self.text[after + 1..close]), close + 1)
         } else {
@@ -203,12 +277,16 @@ impl<'a> Links<'a> {
             if self.defs.is_empty() {
                 return None;
             }
-            let target = *self.defs.get(&self.text[name].to_lowercase())?;
-            (target, close.map_or(after, |close| close + 1))
+            // A name has no bracket in it.
+            let name = Some(&self.text[name]).filter(|n| !n.contains('['))?;
+            let target = *self.defs.get(&name.to_lowercase())?;
+            // Its title stays, with the definition.
+            ((target, ""), close.map_or(after, |close| close + 1))
         };
         Some(Link {
             label: self.text[words.clone()].into(),
             target: target.into(),
+            title: title.into(),
             words,
             end,
         })
@@ -228,6 +306,7 @@ impl<'a> Links<'a> {
             return Some(Link {
                 label: label.into(),
                 target: target.trim().into(),
+                title: "".into(),
                 words: end..end,
                 end,
             });
@@ -235,29 +314,32 @@ impl<'a> Links<'a> {
         if rest.starts_with("![") {
             return self.link(at + 1);
         }
-        let (alt, src, used) = img_tag(&rest[..rest.floor_char_boundary(MAX_LINK)])?;
+        let (tag, used) = img_tag(&rest[..rest.floor_char_boundary(MAX_LINK)])?;
+        let [src, alt, title] = tag;
         let end = at + used;
         Some(Link {
             label: alt.into(),
             target: src.into(),
+            title: title.into(),
             words: end..end,
             end,
         })
     }
 }
 
-/// The `alt` and `src` of an `<img …>` tag at the start of `s`, and the bytes used.
-fn img_tag(s: &str) -> Option<(String, String, usize)> {
+/// The `src`, `alt` and `title` of an `<img …>` tag at the start of `s`, and the bytes used.
+fn img_tag(s: &str) -> Option<([String; 3], usize)> {
     let space = |c: char| c.is_ascii_whitespace() || c == '/';
     if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s[4..].starts_with(space) {
         return None;
     }
     let mut rest = &s[4..];
-    let (mut src, mut alt) = (None, String::new());
+    let mut found = [None, None, None];
     loop {
         rest = rest.trim_start_matches(space);
         if let Some(after) = rest.strip_prefix('>') {
-            return Some((alt, src?, s.len() - after.len()));
+            found[0].as_ref()?;
+            return Some((found.map(Option::unwrap_or_default), s.len() - after.len()));
         }
         let end = rest.find(|c| space(c) || c == '=' || c == '>')?;
         let name = &rest[..end];
@@ -273,11 +355,9 @@ fn img_tag(s: &str) -> Option<(String, String, usize)> {
             q @ ('"' | '\'') => value[1..].split_once(q)?,
             _ => value.split_at(value.find(|c: char| c.is_ascii_whitespace() || "<>".contains(c))?),
         };
-        let value = value.replace("&amp;", "&");
-        if name.eq_ignore_ascii_case("src") {
-            src = Some(value);
-        } else if name.eq_ignore_ascii_case("alt") {
-            alt = value;
+        let known = ["src", "alt", "title"];
+        if let Some(n) = known.iter().position(|k| name.eq_ignore_ascii_case(k)) {
+            found[n] = Some(value.replace("&amp;", "&"));
         }
         rest = after;
     }
@@ -376,6 +456,7 @@ pub(super) fn rewrite(
                 embed,
                 label,
                 target: &link.target,
+                title: &link.title,
                 original: &text[i..link.end],
             });
             let new = match becomes {
@@ -394,6 +475,12 @@ pub(super) fn rewrite(
                             other => other,
                         };
                     }
+                    let title = link.title.replace("\\\"", "\"");
+                    a.alt = match (a.alt.trim(), title.trim()) {
+                        (alt, title) if title.is_empty() || title == alt => alt.into(),
+                        ("", title) => title.into(),
+                        (alt, title) => format!("{alt}: {title}"),
+                    };
                     let stays = !embed && matches!(a.kind, AttachmentKind::Unsupported(_));
                     let marker = format!("\u{FFFC}{}\u{FFFC}", attachments.len());
                     attachments.push(a);

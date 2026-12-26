@@ -185,7 +185,7 @@ impl Runtime {
             loop {
                 std::thread::sleep(Duration::from_millis(500));
                 let Some(rt) = rt.upgrade() else { return };
-                rt.autosave();
+                rt.save(Vault::flush_on_timer);
                 rt.lock_tick();
                 if rt.auto_sync {
                     rt.sync_tick();
@@ -211,9 +211,13 @@ impl Runtime {
 
     /// Writes in-memory edits to disk; a failure is kept for `save_error` instead of being dropped.
     pub fn autosave(&self) {
+        self.save(Vault::flush);
+    }
+
+    fn save(&self, flush: fn(&mut Vault) -> Result<(), Error>) {
         let mut v = self.lock_vault();
         if v.has_unsaved() {
-            self.set_save_error(v.flush().err());
+            self.set_save_error(flush(&mut v).err());
         }
     }
 
