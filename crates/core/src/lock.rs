@@ -497,6 +497,7 @@ impl Vault {
     /// Locks the note with the oldest unlocked key: its text goes into a sealed file, its
     /// metadata into a record in the workspace, and its index row keeps the title only.
     pub fn lock_note(&mut self, id: &str) -> Result<NoteMeta> {
+        self.refuse_deleted(id)?;
         if let Some(meta) = self.locked_meta(id) {
             return Ok(meta);
         }

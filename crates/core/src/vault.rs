@@ -160,15 +160,16 @@ impl Vault {
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
         let mut ids = v.store.note_ids()?;
         for id in &locked {
-            // Finishes a lock cut short after the sealed copy and the record were saved.
-            if v.store.has_plain(id) && v.store.read_locked(id)?.is_some() {
-                v.store.delete_note(id)?;
+            // Finishes a lock cut short after the sealed copy and the record were saved. What
+            // can't be removed or read now (another program holds it) is tried at the next open.
+            if v.store.has_plain(id) && matches!(v.store.read_locked(id), Ok(Some(_))) {
+                let _ = v.store.delete_note(id);
             }
         }
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
             // Finishes a Remove Lock cut short after the record was removed (here or elsewhere).
-            v.sealed_to_pending(id)?;
+            let _ = v.sealed_to_pending(id);
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
@@ -332,7 +333,7 @@ impl Vault {
 
     /// Nothing is written in a note deleted for good: the next round that can remove its files
     /// would take the words.
-    fn refuse_deleted(&mut self, id: &str) -> Result<()> {
+    pub(crate) fn refuse_deleted(&mut self, id: &str) -> Result<()> {
         if !self.workspace.is_purged(id) {
             return Ok(());
         }
