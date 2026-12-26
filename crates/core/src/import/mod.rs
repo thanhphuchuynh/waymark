@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::now_ms;
 use crate::reminder::date_in;
+use crate::workspace::nfc;
 use crate::{
     Error, MAX_AUDIO_BYTES, MediaKind, NewNote, NoteFilter, NoteMeta, Notebook, Result, Status,
     Vault, links,
@@ -182,6 +183,102 @@ pub fn preview(
     p.notebooks = books.len();
     p.tags = tags.len();
     Ok(p)
+}
+
+/// Two folders of one name have the same source ids. This lists the files that stay out although the
+/// note with their id has another created date and another text: most likely it is from the other
+/// folder. Nothing is said of a note that is deleted or locked, or that has the import's own date.
+pub fn look_alikes(vault: &mut Vault, items: &[ImportItem]) -> Result<Vec<ImportIssue>> {
+    const ONE_BY_ONE: usize = 10;
+    // A folder and a vault of one name are the same: see `Vault::was_imported`.
+    let path = |source: &str| match source.split_once(':') {
+        Some(("folder" | "obsidian", path)) => Some(nfc(path)),
+        _ => None,
+    };
+    let mut here: HashMap<String, Vec<NoteMeta>> = HashMap::new();
+    for s in vault.list_notes(&NoteFilter::default())? {
+        if let Some(path) = s.meta.source.as_deref().and_then(path) {
+            here.entry(path).or_default().push(s.meta);
+        }
+    }
+    let mut out = vec![];
+    'items: for i in items {
+        let Some(path) = path(&i.source) else {
+            continue;
+        };
+        // More than one if two computers imported it before they synced.
+        let Some(notes) = here.get(&path) else {
+            continue;
+        };
+        for note in notes {
+            if !is_another(vault, note, i)? {
+                continue 'items;
+            }
+        }
+        out.push(ImportIssue {
+            note_title: i.title.clone(),
+            message: format!(
+                "Not imported: a note from “{path}” is already here, with another date and text. \
+                 If this is another folder, rename the folder and import it again."
+            ),
+            note_id: Some(notes[0].id.clone()),
+        });
+    }
+    if out.len() > ONE_BY_ONE {
+        let folder = items.iter().find_map(|i| path(&i.source));
+        let folder = folder.as_deref().and_then(|p| p.split('/').next());
+        let message = format!(
+            "Not imported: {} files. Notes from files of the same names are already here, with \
+             other dates and texts. If this is another folder, rename the folder and import it \
+             again.",
+            out.len()
+        );
+        out = vec![issue(folder.unwrap_or_default(), message)];
+    }
+    Ok(out)
+}
+
+/// Whether `note`, imported under the id of `item`, was another file: both its date and its text
+/// differ. `false` where that can't be told.
+fn is_another(vault: &mut Vault, note: &NoteMeta, item: &ImportItem) -> Result<bool> {
+    // Some disks keep even seconds only.
+    let near = |a: i64, b: i64| a.abs_diff(b) <= 2_000;
+    // An id holds the time it was made at. Without "Keep dates" that is the note's date too.
+    let made = uuid::Uuid::parse_str(&note.id).ok();
+    let made = made.and_then(|id| id.get_timestamp()).map(|t| t.to_unix());
+    let dated = made.is_some_and(|(s, _)| !near(s as i64 * 1000, note.created_at));
+    let same_date = item.created_at.is_none_or(|c| near(c, note.created_at));
+    if note.locked || !dated || same_date {
+        return Ok(false);
+    }
+    // As `ImportSession::write` makes the text, but without storing a picture.
+    let mut links = vec![];
+    for a in &item.attachments {
+        let kept = matches!(a.kind, AttachmentKind::Image | AttachmentKind::Audio)
+            && (a.path.is_some() || a.bytes.is_some());
+        links.push(match kept {
+            true => Some("\0".into()),
+            false => markdown(vault, a)?.ok(),
+        });
+    }
+    let text = fill(&item.body, &item.attachments, &links);
+    let here = vault.index.note(&note.id)?;
+    Ok(here.is_some_and(|(_, body)| without_media(&body) != without_media(&text)))
+}
+
+/// `body` with a `\0` for each picture and recording.
+fn without_media(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some((before, after)) = rest.split_once("](wm-") {
+        let Some((_, after)) = after.split_once(')') else {
+            break;
+        };
+        out += before.rfind("![").map_or(before, |at| &before[..at]);
+        out.push('\0');
+        rest = after;
+    }
+    out + rest
 }
 
 /// The result of an import as a note in Inbox, or in Personal unless all it names is known to be

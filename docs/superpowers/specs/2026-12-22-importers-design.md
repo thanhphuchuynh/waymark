@@ -107,6 +107,8 @@ Each with what it costs.
 **What counts as the same note**
 
 - Two folders with one name are one source. A file moved or renamed comes in again.
+- A file that stays out while the note with its id has another created date and another text is listed, first of all, in the preview and at the end; more than ten are one line. The date alone would list a vault copied without its dates, the text alone every note edited since. Nothing is said when the note has the import's own date (Keep dates was off), is deleted or locked, or when only pictures differ. *Cost:* a vault copied without its dates lists the notes edited since: a line too many, never a note too few.
+- Source ids are kept and compared in NFC, so an accent in a folder's or file's name is the same on every computer. v0.1.0's ids are given that form at the next import. Of two files in one folder that differ only in the form (Linux and Windows allow it) the second gets an id of its own.
 - A folder with `.obsidian` in it is a vault, whichever tab it was chosen on. One that came in as a plain folder before (v0.1.0) counts as imported. *Cost:* one more look for each note.
 - Inkdrop's server and its exported folder don't recognise each other's notes. The preview's "same title and date" line is there for every source.
 - Loose files have no source id: no preview, and twice makes two notes. They keep the files' dates.

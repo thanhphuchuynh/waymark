@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use loro::{ExportMode, LoroDoc};
 use waymark_core::import::*;
-use waymark_core::{MediaKind, NewNote, NoteDoc, NoteFilter, NoteMeta, Notebook, Status, Vault};
+use waymark_core::{
+    MediaKind, NewNote, NoteDoc, NoteFilter, NoteMeta, Notebook, Status, TextChange, Vault,
+};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 const M4A: &[u8] = b"\0\0\0\x18ftypM4A fixture";
@@ -986,6 +988,131 @@ fn possible_duplicates_for_every_source() {
     ];
     let p = preview(&mut v, &items, 0).unwrap();
     assert_eq!((p.notes, p.possible_duplicates), (4, 2));
+}
+
+const DAY: i64 = 24 * 3600 * 1000;
+
+/// A file of a vault called "Notes".
+fn todo(text: &str, day: i64) -> ImportItem {
+    ImportItem {
+        body: text.into(),
+        created_at: Some(day * DAY),
+        ..item("obsidian:Notes/Todo.md", "Todo", &[])
+    }
+}
+
+/// Two folders of one name have the same source ids: nobody would hear of the second's note.
+#[test]
+fn a_note_from_another_folder_of_one_name_is_listed() {
+    let (_d, mut v) = vault();
+    let here = created(write(&mut v, todo("shopping", 10))).id;
+    let picture = ImportItem {
+        attachments: vec![att(AttachmentKind::Image, "a.png", Some(PNG))],
+        ..todo("\u{FFFC}0\u{FFFC}", 20)
+    };
+    let as_a_folder = ImportItem {
+        source: "folder:Notes/Todo.md".into(),
+        ..todo("eight years of ideas", 10)
+    };
+    let as_a_folder = ImportItem {
+        created_at: Some(10 * DAY + 5_000), // the day's note, in both
+        ..as_a_folder
+    };
+    for other in [todo("eight years of ideas", 20), picture, as_a_folder] {
+        let new = item("obsidian:Notes/Other.md", "Other", &[]);
+        let listed = look_alikes(&mut v, &[other, new]).unwrap();
+        let [one] = &listed[..] else {
+            panic!("{listed:?}")
+        };
+        assert_eq!(one.note_title, "Todo");
+        assert_eq!(one.note_id.as_ref(), Some(&here));
+        assert_eq!(
+            one.message,
+            "Not imported: a note from “Notes/Todo.md” is already here, with another date and \
+             text. If this is another folder, rename the folder and import it again."
+        );
+    }
+}
+
+#[test]
+fn a_note_that_changed_since_its_import_isnt_listed() {
+    let none = |v: &mut Vault, i: ImportItem, what: &str| {
+        let listed = look_alikes(v, &[i]).unwrap();
+        assert!(listed.is_empty(), "{what}: {listed:?}");
+    };
+    let (_d, mut v) = vault();
+    let id = created(write(&mut v, todo("shopping", 10))).id;
+    none(&mut v, todo("shopping, done", 10), "edited at the source");
+    none(&mut v, todo("shopping", 20), "copied without its dates");
+    let more = TextChange {
+        from: 8,
+        to: 8,
+        insert: ", and more".into(),
+    };
+    v.apply_edit(&id, &[more]).unwrap();
+    none(&mut v, todo("shopping", 10), "edited in Waymark");
+    let other = || todo("eight years of ideas", 20);
+    assert_eq!(look_alikes(&mut v, &[other()]).unwrap().len(), 1);
+    // Imported on two computers before they synced.
+    let twice = NewNote {
+        created_at: Some(20 * DAY),
+        source: Some("folder:Notes/Todo.md".into()),
+        ..Default::default()
+    };
+    let twice = v.create_complete_note(&twice).unwrap().id;
+    none(&mut v, other(), "one of two");
+    v.trash_note(&twice).unwrap();
+    assert_eq!(look_alikes(&mut v, &[other()]).unwrap().len(), 1);
+
+    v.set_up_lock("open sesame", None, None).unwrap();
+    v.lock_note(&id).unwrap();
+    none(&mut v, other(), "locked");
+    v.remove_lock(&id).unwrap();
+    v.trash_note(&id).unwrap();
+    none(&mut v, other(), "in the Trash");
+    v.empty_trash().unwrap();
+    none(&mut v, other(), "deleted for good");
+
+    // The import's own date says nothing about the file.
+    let (_d, mut v) = vault();
+    let mut s = ImportSession::new(&mut v, ImportOptions::default()).unwrap();
+    created(s.write(&mut v, todo("shopping", 10)).unwrap());
+    none(&mut v, other(), "imported without dates");
+    // An id that no second source can have.
+    let of = |text: &str, day| ImportItem {
+        source: "inkdrop:note:4E5hXHtrB".into(),
+        ..todo(text, day)
+    };
+    created(write(&mut v, of("shopping", 10)));
+    none(&mut v, of("eight years of ideas", 20), "Inkdrop");
+}
+
+#[test]
+fn many_notes_from_another_folder_are_one_line() {
+    let (_d, mut v) = vault();
+    let files = |text: &str, day| -> Vec<ImportItem> {
+        let one = |n| ImportItem {
+            source: format!("folder:Notes/{n}.md"),
+            ..todo(text, day)
+        };
+        (0..11).map(one).collect()
+    };
+    for i in files("a", 10) {
+        created(write(&mut v, i));
+    }
+    let mut other = files("b", 20);
+    let listed = look_alikes(&mut v, &other).unwrap();
+    let [one] = &listed[..] else {
+        panic!("{listed:?}")
+    };
+    assert_eq!((one.note_title.as_str(), &one.note_id), ("Notes", &None));
+    assert_eq!(
+        one.message,
+        "Not imported: 11 files. Notes from files of the same names are already here, with other \
+         dates and texts. If this is another folder, rename the folder and import it again."
+    );
+    other.pop();
+    assert_eq!(look_alikes(&mut v, &other).unwrap().len(), 10);
 }
 
 #[test]

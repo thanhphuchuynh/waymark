@@ -1,9 +1,9 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 #[cfg(unix)]
-use std::{sync::mpsc, thread, time::Duration};
+use std::{sync::mpsc, thread};
 
 use waymark_core::import::{Found, ImportIssue, ImportItem};
 use waymark_core::{NoteFilter, Vault};
@@ -96,6 +96,34 @@ fn a_second_run_adds_only_what_is_new() {
     let second = rt.imports().scan_folder(f.path()).unwrap();
     assert_eq!(write_all(&rt, &second), 1);
     assert_eq!((count(&rt), images(d.path())), (4, 1));
+}
+
+/// The second folder's note stays out, so the preview and the end say so, before all else.
+#[test]
+fn a_second_folder_of_one_name_is_listed_by_its_scan() {
+    let (d, mine, laptop) = (dir(), dir(), dir());
+    let rt = open(d.path());
+    let old = |days: u64| SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+    let folder = |top: &Path, text: &str, days| {
+        let folder = top.join("Notes");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Todo.md"), text).unwrap();
+        let file = fs::File::options().write(true).open(folder.join("Todo.md"));
+        file.unwrap().set_modified(old(days)).unwrap();
+        folder
+    };
+    let mine = folder(mine.path(), "shopping", 1);
+    let laptop = folder(laptop.path(), "eight years of ideas", 9);
+    fs::write(laptop.join("Other.md"), "new").unwrap();
+    fs::write(laptop.join("a.pdf"), "%PDF").unwrap();
+    let scan = rt.imports().scan_folder(&mine).unwrap();
+    assert_eq!((write_all(&rt, &scan), scan.issues.len()), (1, 0));
+    let scan = rt.imports().scan_folder(&laptop).unwrap();
+    let titles: Vec<_> = scan.issues.iter().map(|i| i.note_title.as_str()).collect();
+    assert_eq!(titles, ["Todo", "Notes"], "{:?}", scan.issues);
+    assert_eq!(write_all(&rt, &scan), 1);
+    // The folder's own again: nothing to say.
+    assert_eq!(rt.imports().scan_folder(&mine).unwrap().issues, []);
 }
 
 /// The apps save before they quit or go to the background. The timer may wait, this may not.

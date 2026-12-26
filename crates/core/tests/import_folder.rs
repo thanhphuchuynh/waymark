@@ -588,6 +588,37 @@ fn a_vault_comes_in_once_in_either_form_of_its_accents() {
     }
 }
 
+/// A vault copied to another computer without its dates is the same vault.
+#[test]
+fn a_copy_without_dates_isnt_another_folder() {
+    let text = "---\ntags: [a]\nauthor: me\n---\n[Lease](Lease.pdf) ![[talk.m4a]] ![[gone.png]]\r\n\
+        ![a map](p.png) [the map](p.png) <img src=\"p.png\"> [gone](gone.png) [[b]] [b](b.md)\n";
+    let (_top, dir) = folder(&[("a.md", text), ("b.md", "b")]);
+    put(&dir, "talk.m4a", M4A);
+    put(&dir, "Lease.pdf", "%PDF");
+    put(&dir, "p.png", PNG);
+    let mut items = read_markdown_folder(&dir).unwrap().items;
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    for i in &mut items {
+        i.created_at = Some(1_000_000);
+    }
+    let opts = ImportOptions {
+        keep_dates: true,
+        ..Default::default()
+    };
+    let mut s = ImportSession::new(&mut v, opts).unwrap();
+    for i in &items {
+        s.write(&mut v, i.clone()).unwrap();
+    }
+    for i in &mut items {
+        i.created_at = Some(9_000_000);
+    }
+    assert_eq!(look_alikes(&mut v, &items).unwrap(), []);
+    items[0].body += "more";
+    assert_eq!(look_alikes(&mut v, &items).unwrap().len(), 1);
+}
+
 #[test]
 fn recordings_come_across() {
     let text = "![[talk.m4a]] ![[Lease.pdf]] ![[Lease.pdf#page=3]] ![[gone.pdf#page=2]]";

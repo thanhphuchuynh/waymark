@@ -198,7 +198,9 @@ impl Imports {
 
     pub fn scan_folder(&self, dir: &Path) -> Result<ScanInfo> {
         let folder = dir.canonicalize()?;
-        let found = import::read_markdown_folder(dir)?;
+        let mut found = import::read_markdown_folder(dir)?;
+        let others = import::look_alikes(&mut lock(&self.vault), &found.items)?;
+        found.issues.splice(0..0, others); // first: a long list hides its end
         Ok(self.keep_from(found, 0, 0, Some(folder), None))
     }
 

@@ -46,6 +46,8 @@ You connect or choose a folder, look at a preview, and press **Import**. Nothing
 
 **Import again whenever you like.** Only new notes are added. Notes you already imported aren't updated, and the ones you deleted don't come back. A file you have moved or renamed since counts as a new note.
 
+**Two folders with the same name count as one:** a file with the same path in both comes in only from the first. Rename one folder before you import it. The preview lists the files that stay out this way, as far as Waymark can tell: when the note that is here has another date and another text. It can't tell for notes imported without **Keep created and edited dates**, and it says nothing of deleted or locked notes, or of two notes that differ only in their pictures.
+
 **When it stops.** You can cancel, or close Waymark in the middle without being asked about the import. It also stops by itself when it would lose something: the disk is full, the folder is gone, Inkdrop is closed. The notes that were made stay, with their images, and importing again goes on from there.
 
 **What didn't come across** is listed at the end under **Things to check**, each with its note's name and most with an **Open** button: images that weren't found, files Waymark doesn't import, notes that couldn't be read. The list is also saved as a note, "Import log <date>", in Inbox (Unfiled on Windows and Linux). If something in it may be private, that note goes into [Personal](#personal). When there was nothing to check, there is no log, but on the Mac **Show Import Log** makes one.
