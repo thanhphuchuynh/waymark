@@ -44,6 +44,7 @@ struct ImportWindow: View {
         }
         .frame(width: 620, height: 560)
         .interactiveDismissDisabled(isRunning)
+        .background(MayQuit())
         .task { await connect() }
         .onChange(of: tab) {
             (continued, includeTrashed) = (false, false)
@@ -52,10 +53,12 @@ struct ImportWindow: View {
         .onChange(of: model.error) { if let e = model.error { announce(e) } }
         .onChange(of: isDone) {
             guard case .done(let created, let issues) = model.step else { return }
-            announce(issues.first { $0.isStop }.map { "\($0.noteTitle). \($0.message)" } ?? "Imported \(count(created, "note"))")
+            announce(issues.first { $0.isStop }.map { "\($0.noteTitle). \($0.words)" }
+                ?? "Imported \(count(created, "note")). \(model.cancelled ? cancelled : "")")
         }
         .onDisappear {
             password = ""
+            model.cancel(unseen: true)  // the window was closed in the middle
             Task { await model.reset() }
         }
     }
@@ -229,7 +232,7 @@ struct ImportWindow: View {
             secondary(Text("\(Text("Already imported \(p.alreadyImported.formatted()) of these.").bold()) \(added) Notes you changed in Waymark are never overwritten."))
         }
         // Files that can't be read: with nothing new to import, this is the only place to say so.
-        toCheck(model.source?.issues ?? [])
+        toCheck(model.source?.issues ?? [], rest: "more")
     }
 
     // ponytail: how much of the trash is already here isn't known, so the number can be high by that.
@@ -238,25 +241,26 @@ struct ImportWindow: View {
     }
 
     @ViewBuilder private func doneView(_ created: Int, _ issues: [ImportIssue]) -> some View {
-        let stopped = issues.first?.isStop == true
-        Label("Imported \(count(created, "note"))", systemImage: stopped ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-            .font(.headline).foregroundStyle(stopped ? .orange : .green)
-        toCheck(issues, atMost: 200)
+        let cut = model.cancelled || issues.first?.isStop == true
+        Label("Imported \(count(created, "note"))", systemImage: cut ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+            .font(.headline).foregroundStyle(cut ? .orange : .green)
+        if model.cancelled { Text(cancelled) }
+        toCheck(issues, rest: "more in the import log")
         secondary("Run the import again later to bring in only new notes.")
     }
 
-    @ViewBuilder private func toCheck(_ issues: [ImportIssue], atMost: Int = .max) -> some View {
+    @ViewBuilder private func toCheck(_ issues: [ImportIssue], rest: String) -> some View {
         if !issues.isEmpty {
             Text("Things to check · \(issues.count.formatted())").font(.headline)
-            List(Array(issues.prefix(atMost).enumerated()), id: \.offset) { _, issue in
+            List(Array(issues.prefix(200).enumerated()), id: \.offset) { _, issue in
                 HStack {
-                    Text("\(Text(issue.noteTitle).bold()) · \(Text(issue.message).foregroundStyle(.secondary))")
+                    Text("\(Text(issue.noteTitle).bold()) · \(Text(issue.words).foregroundStyle(.secondary))")
                     Spacer()
                     if let id = issue.noteId { Button("Open") { open(id) }.buttonStyle(.link) }
                 }
             }
             .listStyle(.bordered)
-            if issues.count > atMost { secondary("and \((issues.count - atMost).formatted()) more in the import log") }
+            if issues.count > 200 { secondary("and \((issues.count - 200).formatted()) \(rest)") }
         }
     }
 
@@ -332,7 +336,9 @@ struct ImportWindow: View {
         library.openRequest = id  // RootView shows it
     }
 
-    /// VoiceOver says it: nothing else tells that the answer came.
+    private let cancelled = "Cancelled. The rest wasn't imported."
+
+    /// VoiceOver says it: nothing else tells that it waits, or that the answer came.
     private func announce(_ text: String) {
         var words = AttributedString(text)
         words.accessibilitySpeechAnnouncementPriority = .high
@@ -342,7 +348,7 @@ struct ImportWindow: View {
     // MARK: Pieces
 
     private func working(_ what: String) -> some View {
-        HStack(spacing: 8) { ProgressView().controlSize(.small); Text(what) }
+        HStack(spacing: 8) { ProgressView().controlSize(.small); Text(what) }.onAppear { announce(what) }
     }
 
     /// "5.11.0" → "5.11". A server wrote it: no more than fits.
@@ -374,4 +380,14 @@ struct ImportWindow: View {
             Button(title) { tab = .markdown }.buttonStyle(.link).disabled(busy)
         }
     }
+}
+
+/// macOS doesn't quit or shut down while a sheet is open. This one is no reason to stay: an import
+/// under way ends with its log.
+private struct MayQuit: NSViewRepresentable {
+    private final class Finder: NSView {
+        override func viewDidMoveToWindow() { window?.preventsApplicationTerminationWhenModal = false }
+    }
+    func makeNSView(context: Context) -> NSView { Finder() }
+    func updateNSView(_ view: NSView, context: Context) {}
 }

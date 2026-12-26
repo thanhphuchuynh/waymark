@@ -135,7 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             finish(alert.runModal() == .alertSecondButtonReturn)
         }
         Task { @MainActor in
+            async let imports: Void = library.stopImports()   // with their logs
             await library.recorder.stop()   // or waits for a stop under way
+            await imports
             if let unsaved = await library.unsavedBeforeQuit() { ask(unsaved) } else if !asking { finish(true) }
         }
         // A stuck sync folder mustn't keep Waymark from quitting, but what is known unsaved is asked.

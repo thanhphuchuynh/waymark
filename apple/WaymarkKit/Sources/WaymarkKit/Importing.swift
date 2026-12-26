@@ -4,13 +4,13 @@ import Foundation
 extension Library {
     /// Writes the notes of an open import one by one, then lets go of it. Each is whole or not
     /// made. Cancelling the task finishes the note being written and begins no other. `stopped`
-    /// is why it had to end before the last note. All of it off the vault's queue: saving what
+    /// is why it had to end before the last note, `cancelled` that it did for that. All of it off the vault's queue: saving what
     /// is typed would wait there for every picture. What the scan itself couldn't read is in
     /// `scan.issues`, not here.
     func importNotes(_ scan: ScanRecord, options: ImportOptionsRecord, maxPixels: Int? = 4096,
-                     progress: (Int) -> Void = { _ in }) async -> (ids: [String], issues: [ImportIssue], stopped: String?) {
+                     progress: (Int) -> Void = { _ in }) async -> (ids: [String], issues: [ImportIssue], stopped: String?, cancelled: Bool) {
         let id = scan.scanId
-        var ids: [String] = [], issues: [ImportIssue] = [], stopped: String?
+        var ids: [String] = [], issues: [ImportIssue] = [], stopped: String?, cancelled = false
         do {
             // What is in the trash comes after the rest.
             for i in 0..<scan.count + (options.includeTrashed ? scan.trashed : 0) {
@@ -41,6 +41,7 @@ extension Library {
                 progress(Int(i) + 1)
             }
         } catch is CancellationError {
+            cancelled = true
         } catch {
             stopped = describe(error)
         }
@@ -52,7 +53,13 @@ extension Library {
             // Imported images and recordings get their text now, not at the next launch; not waited for.
             if made { Task(priority: .utility) { await mediaText.backfill() } }
         }.value
-        return (ids, issues, stopped)
+        return (ids, issues, stopped, cancelled)
+    }
+
+    /// Before quitting: every import ends before its next note, and its log is written.
+    public func stopImports() async {
+        stopImport.values.forEach { $0() }
+        while !stopImport.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     /// `work`, for as long as nobody cancels: it makes no note, so its late answer can go.
@@ -86,7 +93,23 @@ extension ImportIssue {
     static func stop(_ reason: String, goOn: String) -> ImportIssue {
         ImportIssue(noteTitle: "Import stopped", message: reason + (reason.hasSuffix(".") ? " " : ". ") + goOn, noteId: nil)
     }
+    static func cancelled(_ rest: String = "The rest wasn't imported.") -> ImportIssue {
+        ImportIssue(noteTitle: "Cancelled", message: rest, noteId: nil)
+    }
     public var isStop: Bool { noteTitle == "Import stopped" && noteId == nil }
+    /// The message for the screen.
+    public var words: String { plain(message) }
+}
+
+/// Without the system's own words for what went wrong: those are for the log. The same as on
+/// Windows and Linux. `choosing`: a folder to import from.
+func plain(_ text: String, choosing: Bool = false) -> String {
+    text.replacing(/^(?:(File|Folder) not read: |Io: )?[^:(]*\(os error (\d+)\)\.?/) { found in
+        if found.2 == "28" { return "The disk is full." }
+        guard let what = choosing ? "folder" : found.1?.lowercased() else { return "The note can't be saved." }
+        return "The \(what) " + (found.2 == "2" ? "isn't there any more." : "can't be read.")
+    }
+    .replacing("(invalid: ", with: "(")
 }
 
 extension Browser {
@@ -97,8 +120,18 @@ extension Browser {
         let options = ImportOptionsRecord(rootName: nil, keepDates: false, notebookId: book)
         do {
             let scan = try await library.runNetwork { try $0.scanMarkdownFiles(paths: urls.map(\.path)) }
-            let (ids, found, stopped) = await library.importNotes(scan, options: options)
+            let loop = Task { await library.importNotes(scan, options: options) }
+            let key = UUID()
+            library.stopImport[key] = loop.cancel
+            defer { library.stopImport[key] = nil }
+            let (ids, found, stopped, cancelled) = await loop.value
             var issues = scan.issues + found
+            if cancelled {
+                // Only quitting does that, and an alert would hold it up: the log tells.
+                issues.insert(.cancelled("The rest of these files weren't imported."), at: 0)
+                _ = await library.saveImportLog(created: ids.count, issues: issues)
+                return (ids, [])
+            }
             // Not "import again": loose files aren't recognised, the first ones would come twice.
             if let stopped { issues.insert(.stop(stopped, goOn: "The rest of these files weren't imported."), at: 0) }
             return (ids, issues)

@@ -9,7 +9,7 @@ func runImport(_ urls: [URL], into browser: Browser) async {
     if let first = r.ids.first { await browser.selectNote(first) }
     guard !r.issues.isEmpty else { return }
     let shown = r.issues.prefix(10), more = r.issues.count - shown.count
-    var lines = shown.map { "\($0.noteTitle): \($0.message)" }
+    var lines = shown.map { "\($0.noteTitle): \($0.words)" }
     if more > 0, await library.saveImportLog(created: r.ids.count, issues: r.issues) != nil {
         lines.append("and \(more) more in the import log")
     }

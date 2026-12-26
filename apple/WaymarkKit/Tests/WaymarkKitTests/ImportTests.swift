@@ -57,6 +57,22 @@ import Testing
     #expect(part.issues.map(\.noteTitle) == ["Import stopped", "blob.txt"])
     #expect(part.issues.first?.message.hasSuffix(". The rest of these files weren't imported.") == true)
 }
+
+/// Quitting: no alert, which would hold it up; the log tells instead.
+@MainActor @Test func quittingEndsLooseFilesAndWritesTheirLog() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let files = (1...200).map { dir.appending(path: "\($0).md") }
+    for f in files { try "![](gone.png)".write(to: f, atomically: true, encoding: .utf8) }
+    let run = Task { await b.importFiles(files) }
+    try await soon { !lib.stopImport.isEmpty }
+    await lib.stopImports()
+    let log = try #require(lib.allNotes.first { $0.meta.title.hasPrefix("Import log ") })
+    #expect(try await body(lib, log.meta.id).contains("- Cancelled: The rest of these files weren't imported."))
+    let r = await run.value
+    #expect(r.issues.isEmpty && r.ids.count < 200)
+}
 #endif
 
 @MainActor @Test func droppingANoteOnSidebarItems() async throws {

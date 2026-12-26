@@ -25,8 +25,11 @@ public final class ImportModel: ObservableObject {
     }
     private typealias Found = (scan: ScanRecord, accounts: [AccountRecord], locked: [String], unsupported: Bool)
 
-    /// Cancel was pressed: the note at hand is still being finished.
+    /// While importing: Cancel was pressed, and the note at hand is still being finished.
+    /// When done: so the rest wasn't imported.
     @Published public private(set) var cancelled = false
+    /// Nobody will see Done: the log is all that tells.
+    private var unseen = false
 
     private let library: Library
     private let container: URL
@@ -83,7 +86,9 @@ public final class ImportModel: ObservableObject {
             let preview = try await library.run { try $0.importPreview(scanId: found.scan.scanId) }
             if mine == drops { step = .preview(preview) }
         } catch {
-            if mine == drops { fail(error) }
+            guard mine == drops else { return }
+            fail(error)
+            await drop()
         }
     }
 
@@ -119,7 +124,7 @@ public final class ImportModel: ObservableObject {
     }
 
     private func fail(_ e: Error) {
-        guard case WaymarkError.PermissionDenied = e else { return (step, error) = (.connect, describe(e)) }
+        guard case WaymarkError.PermissionDenied = e else { return (step, error) = (.connect, isAppleNotes ? describe(e) : plain(describe(e), choosing: true)) }
         // Full Disk Access is only the way in for Apple Notes.
         if isAppleNotes { return step = .permissionNeeded }
         (step, error) = (.connect, "Waymark may not read this folder. Allow it in System Settings › Privacy & Security › Files and Folders, then choose the folder again.")
@@ -128,8 +133,10 @@ public final class ImportModel: ObservableObject {
     /// Imports what was previewed. Notes already imported are passed over.
     public func run(options: ImportOptionsRecord) async {
         guard case .preview(let preview) = step, var scan = source else { return }
-        cancelled = false
-        logId = nil
+        (cancelled, unseen, logId) = (false, false, nil)
+        let key = UUID()
+        library.stopImport[key] = { self.cancel(unseen: true) }
+        defer { library.stopImport[key] = nil }
         step = .running(done: 0, total: Int(preview.notes) + (options.includeTrashed ? Int(preview.trashedAvailable) : 0))
         // Apple Notes' Recently Deleted is only read when asked for.
         if options.includeTrashed, preview.trashedAvailable > scan.trashed {
@@ -149,17 +156,24 @@ public final class ImportModel: ObservableObject {
         }
         stop = loop.cancel
         if cancelled { loop.cancel() }
-        let (ids, found, stopped) = await loop.value
-        (stop, source) = (nil, nil)
+        let (ids, found, stopped, cut) = await loop.value
+        (stop, source, cancelled) = (nil, nil, cut)
         var issues = scan.issues + locked.map { ImportIssue(noteTitle: $0, message: "Locked note skipped", noteId: nil) } + found
         if let stopped { issues.insert(.stop(stopped, goOn: "Import again to go on: notes already here are skipped."), at: 0) }
         // Saved before Done shows: opening one issue closes the sheet, and the list must survive that.
-        if !issues.isEmpty { logId = await library.saveImportLog(created: ids.count, issues: issues) }
+        if !issues.isEmpty || (cancelled && unseen) { await writeLog(ids.count, issues) }
         step = .done(created: ids.count, issues: issues)
     }
 
+    private func writeLog(_ created: Int, _ issues: [ImportIssue]) async {
+        logId = await library.saveImportLog(created: created, issues: (cancelled ? [.cancelled()] : []) + issues)
+    }
+
     /// Stops before the next note; the ones written stay. Doesn't wait for a picture.
-    public func cancel() {
+    /// `unseen`: the window is gone, or Waymark quits.
+    public func cancel(unseen: Bool = false) {
+        guard case .running = step else { return }
+        self.unseen = self.unseen || unseen
         cancelled = true
         stop?()
     }
@@ -167,7 +181,7 @@ public final class ImportModel: ObservableObject {
     /// The id of the note holding the result, writing it if there is none yet ("" if it couldn't).
     public func saveLog() async -> String {
         guard case .done(let created, let issues) = step else { return "" }
-        if logId == nil { logId = await library.saveImportLog(created: created, issues: issues) }
+        if logId == nil { await writeLog(created, issues) }
         return logId ?? ""
     }
 }

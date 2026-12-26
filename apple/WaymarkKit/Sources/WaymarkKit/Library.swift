@@ -63,6 +63,8 @@ public final class Library {
     @ObservationIgnored private var browsers: [WeakBrowser] = []
     /// Notes being locked: no recording starts in them.
     @ObservationIgnored var locking: Set<String> = []
+    /// Ends each import under way (Mac); one is here until its log is written.
+    @ObservationIgnored var stopImport: [UUID: () -> Void] = [:]
     /// The Touch ID prompt showing: other asks wait for its answer instead of a second prompt.
     @ObservationIgnored var biometricUnlock: Task<Bool, Never>?
     @ObservationIgnored private var inFlight: Task<Result<Void, Error>, Never>?

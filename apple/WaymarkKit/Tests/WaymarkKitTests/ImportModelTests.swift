@@ -165,8 +165,101 @@ private func container() throws -> URL {
     }
     await model.run(options: ImportOptionsRecord())
     watch.cancel()
-    #expect(try done(model).created == 1)
+    #expect(try done(model).created == 1 && model.cancelled)
     #expect(imported(lib) == 1)
+    // The log says it too, not only how many came in.
+    #expect(try await body(lib, await model.saveLog()).contains("- Cancelled: The rest wasn't imported."))
+}
+
+/// Cancel during the last note: it is finished, and nothing is missing.
+@MainActor @Test func cancelTooLateCancelsNothing() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    try "One".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    let watch = model.$step.sink { step in
+        if case .running(1, _) = step { MainActor.assumeIsolated { model.cancel() } }
+    }
+    await model.run(options: ImportOptionsRecord())
+    watch.cancel()
+    #expect(try done(model) == (1, []) && !model.cancelled)
+}
+
+/// Nobody sees Done then, and the next run passes over the notes that are here without a word.
+@MainActor @Test func quittingEndsAnImportAndWritesItsLog() async throws {
+    let lib = await openLibrary()
+    let hangs = try await FakeInkdrop([FakeInkdrop.note(1, "One", book: "book:gone"), FakeInkdrop.note(2, "![](inkdrop://file:slow)")])
+    let model = ImportModel(library: lib, container: try tempDir())
+    await model.connect(hangs)
+    let run = Task { await model.run(options: ImportOptionsRecord()) }
+    try await soon { hangs.seen.contains { $0.path.hasPrefix("/file:slow") } }
+    #expect(await ContinuousClock().measure { await lib.stopImports() } < .seconds(4))
+    // Already there, not only soon: Waymark quits now.
+    let log = try #require(lib.allNotes.first { $0.meta.title.hasPrefix("Import log ") })
+    let text = try await body(lib, log.meta.id)
+    #expect(text.contains("- Cancelled: The rest wasn't imported.") && text.contains("- Note 1: "))
+    #expect(imported(lib) == 1)
+    await run.value
+    #expect(lib.allNotes.filter { $0.meta.title.hasPrefix("Import log ") }.count == 1)
+    await lib.stopImports()  // nothing to wait for
+}
+
+/// The window was closed: as quitting. Without anything to check the log still says that it was cut short.
+@MainActor @Test func aClosedWindowEndsTheImportAndWritesItsLog() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    for n in 1...3 { try "Text".write(to: dir.appending(path: "\(n).md"), atomically: true, encoding: .utf8) }
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    let watch = model.$step.sink { step in
+        if case .running(1, _) = step { MainActor.assumeIsolated { model.cancel(unseen: true) } }
+    }
+    await model.run(options: ImportOptionsRecord())
+    watch.cancel()
+    #expect(imported(lib) == 1)
+    let log = try #require(lib.allNotes.first { $0.meta.title.hasPrefix("Import log ") })
+    #expect(try await body(lib, log.meta.id).contains("- Cancelled: The rest wasn't imported."))
+}
+
+/// The core keeps Inkdrop's password for as long as a scan is open.
+@MainActor @Test func aPreviewThatFailsLetsGoOfWhatWasRead() async throws {
+    let vault = tempVault(), lib = await openLibrary(vault), dir = try tempDir()
+    try "Text".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
+    var db: OpaquePointer?
+    #expect(sqlite3_open(vault.appending(path: "index.sqlite").path, &db) == SQLITE_OK)
+    #expect(sqlite3_exec(db, "ALTER TABLE notes RENAME TO away", nil, nil, nil) == SQLITE_OK)
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    #expect(model.step == .connect && model.error != nil && model.source == nil)
+    #expect(sqlite3_exec(db, "ALTER TABLE away RENAME TO notes", nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(db)
+    let next = try await lib.run { try $0.scanMarkdownFolder(path: dir.path) }.scanId
+    for id in max(1, next - 1)..<next {
+        await #expect(throws: WaymarkError.self) { _ = try await lib.run { try $0.importPreview(scanId: id) } }
+    }
+}
+
+@MainActor @Test func theSystemsWordsAreOnlyInTheLog() async throws {
+    let lib = await openLibrary(), dir = try tempDir(), secret = dir.appending(path: "a.md")
+    try "Text".write(to: secret, atomically: true, encoding: .utf8)
+    try "Text".write(to: dir.appending(path: "b.md"), atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: secret.path)
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    await model.run(options: ImportOptionsRecord())
+    #expect(try done(model).issues.map(\.words) == ["The file can't be read."])
+    #expect(try await body(lib, await model.saveLog()).contains("(os error 13)"))
+
+    // The same words as on Windows and Linux.
+    for (theirs, ours) in [
+        ("Io: No space left on device (os error 28). Import again.", "The disk is full. Import again."),
+        ("Io: Input/output error (os error 5). Import again.", "The note can't be saved. Import again."),
+        ("Permission denied (os error 13). Import again.", "The note can't be saved. Import again."),
+        ("File not read: No such file or directory (os error 2)", "The file isn't there any more."),
+        ("Folder not read: Permission denied (os error 13)", "The folder can't be read."),
+        ("Image not imported: a.png (invalid: only PNG and JPEG)", "Image not imported: a.png (only PNG and JPEG)"),
+        ("Image not found: gone.png", "Image not found: gone.png"),
+    ] { #expect(plain(theirs) == ours) }
+    #expect(plain("Io: No such file or directory (os error 2)", choosing: true) == "The folder isn't there any more.")
 }
 
 @MainActor @Test func secondRunImportsOnlyNewNotes() async throws {
@@ -271,6 +364,8 @@ private func container() throws -> URL {
     let rep = try #require(NSBitmapImageRep(data: png))
     #expect(rep.size == NSSize(width: 30, height: 10))
     #expect(try #require(rep.colorAt(x: 30, y: 10)).redComponent > 0.9)
+    // Mermaid and Illustrator give no width in pixels.
+    #expect(try picture(try #require(importedPicture(svg("width='100%' viewBox='0 0 300 100'"), maxPixels: 4096))).width == 600)
     // Never larger than the longest side given.
     let wide = try picture(try #require(importedPicture(svg("width='30000' height='10000' viewBox='0 0 30 10'"), maxPixels: 4096)))
     #expect(wide.width == 4096 && wide.height == 1366)
@@ -417,7 +512,7 @@ extension ImportModel {
     return try #require(await lib.image(String(hash)))
 }
 
-@MainActor private func soon(_ done: () -> Bool) async throws {
+@MainActor func soon(_ done: () -> Bool) async throws {
     let end = ContinuousClock.now + .seconds(20)
     while !done() {
         try #require(ContinuousClock.now < end)
