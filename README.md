@@ -9,6 +9,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 ## Features
 
 - **Editor:** CodeMirror 6 with Markdown highlighting, live preview, Vim mode, `[[note links]]`, and split panes with tabs.
+- **[Tables, diagrams and math](#tables-diagrams-and-math):** GFM tables with keys for editing them, Mermaid diagrams and KaTeX formulas, drawn on your device.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
 - **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
@@ -84,6 +85,40 @@ Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) 
 - You can't add an audio file by dropping it into a note.
 - Search doesn't highlight the matched words on an image.
 - While recording, Waymark also keeps an uncompressed copy for crash recovery, about 350 MB an hour, deleted when you stop.
+
+## Tables, diagrams and math
+
+Your note stays plain Markdown, and everything is drawn on your device, with no network. **The iPhone app shows tables, diagrams and formulas as text for now.**
+
+**What you write.** A table: cells between pipes, with a row of dashes under the header. A diagram: a code block named `mermaid`. A formula: `$a^2$` in a line, or `$$…$$` on lines of its own. A diagram or `$$` formula is drawn once it is closed.
+
+**Dollar signs.** A formula's `$` stand at the edges of words, with no space just inside. So `$5 and $10` stays text, and so does `$HOME/$USER`. Put the whole expression between them: `$10^6$`, not `10$^6$`. To keep something as text, put it in backticks.
+
+**On the Mac** they are drawn in the editor. Click one (or move into it with the arrows) to see and edit its source; a link in a cell needs a second click. A diagram shows **Show source** above it, and is redrawn shortly after you stop typing. A broken diagram or `$$` formula shows its source with the error under it; a broken `$…$` turns red.
+
+**On Windows and Linux** tables, diagrams and formulas are drawn in **Preview**. The source editor stays text, but has the table keys and commands.
+
+**Editing a table.** **Tab** and **⇧Tab** go to the next and previous cell; Tab in the last cell adds a row. **↩** or **⇧↩** adds a row below. ↩ in an empty last row removes it and leaves the table. ⌥↩ (Alt+Enter) is a plain line break. In Vim mode the keys work while inserting. When you leave a table you changed, its columns are lined up; ⌘Z takes that back.
+
+- **Mac:** **Format › Insert Table** (⌥⌘T) makes three columns, a header and two empty rows. **Format › Table**, also on right-click in the row you're in, has Add Row Above, Add Row Below (⌥⌘↓), Add Column Left, Add Column Right (⌥⌘→), Align Column, Delete Row, Delete Column and Line Up Columns (⌥⌘L).
+- **Windows and Linux:** in the Ctrl+K palette: **Insert Table**, **Add Table Row Above** / **Below**, **Add Table Column Left** / **Right**, **Align Table Column Left** / **Center** / **Right**, **Delete Table Row** / **Column** and **Line Up Columns**.
+
+### Known limits of tables, diagrams and math
+
+- A table inside a list or a quote stays text (Preview draws it, but the table keys don't work there). Over 200 rows, a table is never drawn as a grid on the Mac, and never lined up; on the Mac, one with too many columns for the window shows its source.
+- In the Mac grid, formulas stay as text and images and recordings show as "[image]" and "[recording]". Cells beyond the header's columns show on the Mac; Preview leaves them out.
+- Two devices changing one table before they sync can leave a broken row: both lining up a table written without outer pipes or with `|-|-|`; one deleting a column while the other lines it up; or both setting one column to Center or Right. A short row may get one extra empty cell.
+- A table you typed can stay ragged until you next edit it (after Replace All or a sync, for example). One with an unusual line break (⌃↩ on the Mac) is never rewritten.
+- A diagram is a picture: its links can't be clicked, and it can't hold images. Mermaid's math and hand-drawn plugins and icon packs aren't included. One that takes over 5 seconds isn't drawn, and several slow ones hold up the next note's.
+- Some text still reads as a formula, such as `$HOME/$_` or `giá $5, tức 120k$`: use backticks.
+- VoiceOver on the Mac reads the Markdown, not the grid. The note list shows a table's pipes. With Quick Note in front, **Format › Table** is on or off according to the note behind it.
+- Windows and Linux: a very wide `$…$` is cut off, hundreds of formulas make typing in Preview lag, and Tab with the `[[` list open in a cell leaves the editor.
+
+### Check tables, diagrams and math by hand
+
+- **Mac:** with the network off, look at each kind of block, closed and open, light and dark, at each line width, and resize the window by its edge. Click into each, see the caret over an open table, drag-select across a table and a diagram, and use ⌘F on a word in a closed table. Type Vietnamese or Japanese in a cell, with Tab and ↩ in the input method's list, also with macOS's inline predictions on. Fill a new table with Tab and ↩ only, leave it, and press ⌘Z. Try each menu item from the menu bar and by right-click. Try a wide table, a table beside an image, a note ending in a table, and an agent's edit in a table (Keep). Try ⌘B and ⌥⌘T in Quick Note in front of a note, and switch between two windows. Type in a long note with many tables and diagrams.
+- **Windows and Linux:** with the network off, open Preview on a note with each kind of block: everything is drawn (this hasn't been tried in the Windows or Linux web views yet). Try the table keys and palette commands. On Linux, type with Telex, and press Tab or Enter right after a word.
+- **Locked notes:** lock a note whose diagram holds a word found nowhere else, then lock all (**Lock Now**) and search the data folder and the app's cache and web data folders for that word. Nothing should turn up. Unlock: the diagram is drawn again.
 
 ## Reminders and due dates
 

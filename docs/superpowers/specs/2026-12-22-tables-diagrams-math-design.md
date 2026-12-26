@@ -45,7 +45,7 @@ Mermaid and math (both apps): render in a web context (a hidden, offline `WKWebV
 
 ### Tables
 
-- Recognised as GFM tables: a header row, a delimiter row (`:---`, `---:`, `:---:`), body rows; pipes inside code spans or escaped `\|` don't split cells. Leading/trailing pipes optional on input; written with them.
+- Recognised as GFM tables: a header row, a delimiter row (`:---`, `---:`, `:---:`), body rows; an escaped `\|` doesn't split cells; a pipe without a backslash does, also inside a code span, as in GFM and `marked`. Leading/trailing pipes optional on input; written with them.
 - Grid (Mac, cursor outside): header bold on a tinted row, cell borders, column alignment from the delimiter row, inline styles (bold, code, links) inside cells, wraps long cells. Clicking a cell puts the cursor in that cell's text in source mode.
 - Source (cursor inside): monospace, current row tinted.
 - **Line up** (on leaving the table, or ⌥⌘L): pads cells with spaces to the widest cell per column (by display width, so CJK and emoji count as 2), rewrites the delimiter row to match. One undo step. Skipped if the table has over 200 rows (stays as typed).
@@ -64,7 +64,7 @@ Mermaid and math (both apps): render in a web context (a hidden, offline `WKWebV
 
 ### Math
 
-- Inline `$…$`: not when the `$` is followed or preceded by a space or digit on the wrong side (Pandoc's rule) so `$5 and $10` stays text; not in code. Blocks: `$$` on their own lines.
+- Inline `$…$`: both `$` sit at the edge of a word, so prices and shell names stay text (`$5 and $10`, `$HOME/$USER`, `?$filter=x&$top=5`, `50$/tháng, 60$/năm`); not in code. The same rule in every app: `(?<![\\$\p{L}\p{M}\p{N}])\$(?=[^\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\p{L}\p{M}\p{N}${(]|_[\p{L}\p{N}_])`. In words: the opening `$` doesn't come straight after a backslash, `$`, letter or digit and has no space or `$` after it; the closing one has no space before it and isn't followed by `$`, `{`, `(`, a letter, a digit, or a `_` that starts a name. Blocks: `$$` on their own lines, or `$$…$$` alone on one line.
 - Mac: rendered with KaTeX to an image drawn by the fragment over its source text, which is drawn invisible while the selection is outside (no `NSTextAttachment`, so the text stays unchanged); baseline aligned for inline. Cursor inside: source shown with faded `$`. Tauri Preview: KaTeX HTML (spans with inline styles, allowed by the sanitizer) plus the bundled KaTeX stylesheet and fonts. Errors: source in red.
 
 ### Rendering service (Mac)
@@ -84,3 +84,65 @@ Mermaid and math (both apps): render in a web context (a hidden, offline `WKWebV
 ## Left to the builder
 
 Fragment drawing details, cache sizes, debounce values within reason, CodeMirror plugin structure, test layout, within the rules above.
+
+## Calls made while building
+
+These win over the text above. Each: the call; why; what it costs. The iPhone editor isn't built yet, so what is said about the iPhone applies when it is.
+
+### Rendering
+
+- The renderer is a `@MainActor` class that returns a PDF page, not an actor returning `NSImage`; `WKWebView` belongs to the main thread, and PDF stays sharp; cost: each result is a PDF to keep and paint.
+- `securityLevel: 'stricter'` and `deterministic: true`; links in a picture can't be clicked anyway, and shapes match on every platform; cost: no web links in diagrams, text measured from Mermaid's tables.
+- A diagram is always an `<img>` with its real width and height, also in the hidden web view; script in an SVG image never runs and it loads nothing; cost: no selecting or clicking. A formula's wrapper clips and has a height limit; cost: a very wide or tall one is cut.
+- A picture over 5 seconds (the whole of it, PDF step included) is given up and its worker or web view thrown away; nothing else stops it; cost: a slow honest one isn't drawn.
+- On the Mac a time-out or crash gets one more try in a new web view, and only the second is remembered. In Tauri neither is cached; one slow moment must not leave a picture broken; cost: a hopeless one takes 10 s once on the Mac, 5 s at each opening in Tauri.
+- Ending a stuck web process uses WebKit's private `_killWebContentProcessAndResetState`, on the Mac only and only if present; nothing public does it; cost: not fit for the Mac App Store, and the iPhone can't end one.
+- Pictures are scaled down to the column and 2,000 points of height, never up; cost: a very wide one becomes a stripe.
+- Diagram text is 16 px; it matches the note's text; cost: diagrams about 1% wider.
+- Errors added: "This formula is too large to draw.", "A diagram can't hold images.", "There is nothing to draw."; the design had no words for these; cost: wording to settle. No link of any kind stays in the SVG.
+- Formulas are bounded: source of 3,000 characters with a macro definition, else 20,000; 10,000 nodes (read with `katex.__parse`), 100 levels, 1,000 moved symbols; a few hundred characters can hold a page for minutes; cost: a larger formula shows its source, and `__parse` needs a check at each KaTeX update.
+- KaTeX is patched with `pnpm patch` so `alignedat` takes at most 50 columns, and `\message`, `\errmessage` and `\show` do nothing; no pattern on the source catches the first, and no note text belongs in a log; cost: a wider alignment is an error; the patch is checked at each update.
+- Tauri draws formulas too in the worker with the 5 s stop; fixed limits can't be the only guard; cost: a formula appears a moment after the text.
+- The drawing worker starts from a blob, with `worker-src 'self' blob:`, so it has the page's content security policy; Tauri sends one with HTML only; cost: tried in Chrome, not in the real web views.
+- The licence file also holds the notices of `@mermaid-js/core` and the SIL OFL 1.1 for the KaTeX fonts; their packages' licences don't cover them.
+
+### What opens, and what shows
+
+- A block is open when an end of the selection is in it or at its edge; a drag opens only on release; lines don't jump under the pointer; cost: ⌘A leaves the blocks in the middle closed.
+- On the Mac the selection counts once the text has had the focus or the selection moved; a note starting with a table opens as a grid; cost: none seen. On the iPhone it counts while the keyboard is up, and its find bar shows every block's source.
+- A click on a closed block puts the caret in the clicked cell, the first code line or the formula; cost: a link in a cell needs a second click.
+- A closed inline formula shows no `$`; an open one faded ones.
+- Only a closed fence and a closed `$$` block count; the rest of the note never flips while you type; cost: nothing is drawn until it is closed. `$$` mid-line stays text.
+- A broken diagram or `$$` block shows its source with the one-line message; a broken inline formula is red with no message, as there is no room.
+- While a picture is made the source shows as code; an open diagram keeps the last picture; cost: it can be stale for a moment.
+- The box and row fills of an open table are translucent, not a view under the selection; the selection stays visible; cost: colours are right only on the system's text background.
+- A heading right above a grid or diagram gets 8 pt under it, as in the mockup.
+
+### Tables
+
+- Recognition is GFM's, checked against `marked` by shared cases; every platform finds the same tables. A table in a list or quote stays source on the Mac and iPhone; a table in an HTML block or comment is found though GFM keeps it HTML (rare).
+- A pipe without a backslash splits a cell also inside a code span; GFM and `marked` do; cost: write `\|`.
+- A row with more cells than the header shows them all in the grid, so no text is hidden; the Tauri preview drops them, as GFM does. `Row.cells` holds cells as written, short or long.
+- Grid cells show bold, italic, strikethrough, code and links; formulas stay text, images and recordings show "[image]" and "[recording]"; cost: the Tauri preview renders more.
+- Over 200 body rows: no grid, no lining up; speed.
+- The Mac grid is as wide as the column; on the iPhone cells wrap at 220 points and a wide table scrolls.
+- ↩ and ⇧↩ add a row in every app; a line break would break the table; cost: no plain line break by those keys. ↩ in an empty last row leaves the table with one blank line, as GFM reads the next line as a row. ↩ at the table's very start and ⌥↩ are plain line breaks.
+- Tab puts the caret at the end of the cell, without selecting; typing never replaces a cell by accident.
+- In a short row, a caret past the trailing pipe and a space is in the missing column; the caret is visibly there, and Delete Column must not remove another column's data.
+- Add Row Above and Delete Row are off in the header, Delete Column with one column, column items in an extra cell or with several cells selected; only Delete Row removes a row that has text.
+- "3×2" is three columns, a header and two empty rows. ⌥⌘↓ and ⌥⌘→ come from the mockup.
+- First lining up adds outer pipes and missing cells; right-aligned cells pad left, centred both sides.
+- A table holding U+2028, U+2029 or U+0085 is never rewritten; a line ends there for Waymark and not for GFM; cost: it isn't lined up.
+- ⌘B, headings and table commands go to Quick Note when it is in front; cost: whether **Table** is on still follows the note behind.
+
+### Editing and saving
+
+- Lining up is its own undo step, after the caret leaves; undo, redo, reloads and switching notes don't count; ⌘Z takes it back and it isn't redone.
+- A table is lined up only when it is surely the one you changed; rewriting an untouched one is worse than a ragged one; cost: a typed table can wait for its next edit (a delimiter slip taken back, a column removed by hand, a cut and paste, a twin, a sync or Replace All that hits it and another place).
+- A save becomes several small edits when a change covers many lines, so two devices lining up the same table don't double it. The diff is bounded by the characters left after trimming, not by time (limit 450,000), and falls back to one edit; a line matching under about three quarters is one edit, so two rewrites stay readable. Cost: a word another device changes in such a line stands beside the new line.
+- Known and left: two devices lining up a table without outer pipes or with `|-|-|`, one deleting a column while the other lines up, or both setting one column to Center or Right, can leave a broken row; a short row lined up on both gets an extra empty cell. No cheap fix; the text is all there.
+- An agent's mark on a hidden line moves to the block's visible line; lining up counts as your edit, so Undo for an agent's change there may no longer be offered.
+
+### Privacy
+
+- Pictures live in memory only (200 in `Renderer`, plus the open editor's); any lock drops them all and the web view, and a picture that finishes later is thrown away. In Tauri the caches are cleared and the worker stopped where Vim's registers are.
