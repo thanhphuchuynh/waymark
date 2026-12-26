@@ -583,7 +583,7 @@ impl Vault {
     }
 
     /// Writes every note edited since the last flush, and the set of imported sources if it
-    /// grew. Called on a timer and at exit.
+    /// grew. Called at exit; on a timer see `flush_on_timer`.
     /// An error while any typing is still only in memory.
     pub fn flush(&mut self) -> Result<()> {
         // Sealed typing held since the vault locked: written as pending, which needs no key.
@@ -622,6 +622,18 @@ impl Vault {
             first = first.and(saved);
         }
         first
+    }
+
+    /// `flush`, but the imported sources wait until the workspace was last written 5 s ago: an
+    /// import adds some every time. Shorter than the export mirror waits for things to settle,
+    /// so it still waits for the end of the import.
+    pub fn flush_on_timer(&mut self) -> Result<()> {
+        let since = self.clock().0 - self.workspace_saved();
+        let wait = self.sources_unsaved && (0..5_000).contains(&since);
+        self.sources_unsaved &= !wait;
+        let saved = self.flush();
+        self.sources_unsaved |= wait;
+        saved
     }
 
     /// When any note last changed (ms), for scheduling sync after a pause in editing.

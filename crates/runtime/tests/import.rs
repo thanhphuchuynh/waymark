@@ -98,6 +98,19 @@ fn a_second_run_adds_only_what_is_new() {
     assert_eq!((count(&rt), images(d.path())), (4, 1));
 }
 
+/// The apps save before they quit or go to the background. The timer may wait, this may not.
+#[test]
+fn saving_leaves_nothing_of_an_import_behind() {
+    let (d, f) = (dir(), dir());
+    note(f.path(), "a");
+    let rt = open(d.path());
+    let scan = rt.imports().scan_folder(f.path()).unwrap();
+    assert_eq!(write_all(&rt, &scan), 1); // its notebook was written with the workspace just now
+    assert!(rt.vault().lock().unwrap().has_unsaved());
+    rt.autosave();
+    assert!(!rt.vault().lock().unwrap().has_unsaved());
+}
+
 #[test]
 fn cancel_keeps_what_was_written() {
     let (d, f) = (dir(), dir());

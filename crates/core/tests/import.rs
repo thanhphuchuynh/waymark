@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use waymark_core::import::*;
-use waymark_core::{MediaKind, NewNote, NoteFilter, NoteMeta, Notebook, Status, Vault};
+use waymark_core::{MediaKind, NewNote, NoteDoc, NoteFilter, NoteMeta, Notebook, Status, Vault};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 const M4A: &[u8] = b"\0\0\0\x18ftypM4A fixture";
@@ -546,6 +546,38 @@ fn the_imported_set_is_saved_once_per_flush() {
     let v = Vault::open(d.path()).unwrap();
     assert_eq!(count(&v), 50);
     assert!((0..50).all(|n| v.was_imported(&format!("inkdrop:{n}"))));
+}
+
+/// Beside an import the timer writes what is typed at once, and the set every few seconds.
+#[test]
+fn the_timer_doesnt_save_the_imported_set_each_time() {
+    let (d, mut v) = vault();
+    let typed = v.create_note(None).unwrap().id;
+    let read = |file: &str| fs::read(d.path().join(file)).unwrap();
+    v.create_notebook("Any", None).unwrap();
+    let now = waymark_core::now_ms();
+    let before = read("workspace.loro");
+
+    write(&mut v, item("inkdrop:1", "N", &[]));
+    v.set_title(&typed, "Typed").unwrap();
+    v.set_now_for_tests(Some(now + 1_000));
+    v.flush_on_timer().unwrap();
+    assert!(read("workspace.loro") == before, "saved for one note");
+    assert!(v.has_unsaved());
+    let saved = NoteDoc::from_snapshot(&read(&format!("notes/{typed}.loro"))).unwrap();
+    assert_eq!(saved.meta().title, "Typed");
+
+    v.set_now_for_tests(Some(now + 6_000));
+    v.flush_on_timer().unwrap();
+    assert!(!v.has_unsaved());
+    let after = read("workspace.loro");
+    assert!(after != before);
+
+    // The clock was set back.
+    write(&mut v, item("inkdrop:2", "N", &[]));
+    v.set_now_for_tests(Some(now - 3_600_000));
+    v.flush_on_timer().unwrap();
+    assert!(read("workspace.loro") != after && !v.has_unsaved());
 }
 
 #[test]
