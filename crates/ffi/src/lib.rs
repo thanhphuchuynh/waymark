@@ -1883,20 +1883,24 @@ impl Session {
 
     /// Gets one image from Inkdrop, before `import_one`. If Inkdrop can't give it, the next ones
     /// are tried too: where it hangs, that can take 100 seconds. Gives bytes only if the app has
-    /// to convert them (HEIC, HEIF, SVG) and pass them to `import_one`. None for any other image,
+    /// to convert them (HEIC, HEIF, SVG) and pass them to `give_image`. None for any other image,
     /// one from a folder or Apple Notes too. An error stops the import.
     pub fn fetch_image(&self, scan_id: u64, index: u32, attachment: u32) -> Res<Option<Vec<u8>>> {
         Ok((self.rt.imports()).fetch_image(scan_id, index, attachment)?)
     }
 
-    /// Writes one note. `attachment_bytes[n]` replaces attachment `n`'s file (converted
-    /// images); where None or missing, the core reads the file itself. An error stops the import.
+    /// The app's version of an image that the core can't keep, before `import_one`: stored at
+    /// once, so that the app never holds two. An error stops the import.
+    pub fn give_image(&self, scan_id: u64, index: u32, attachment: u32, bytes: Vec<u8>) -> Res<()> {
+        Ok((self.rt.imports()).give_image(scan_id, index, attachment, bytes)?)
+    }
+
+    /// Writes one note, with the files that weren't given. An error stops the import.
     pub fn import_one(
         &self,
         scan_id: u64,
         index: u32,
         opts: ImportOptionsRecord,
-        attachment_bytes: Vec<Option<Vec<u8>>>,
     ) -> Res<WriteOutcomeRecord> {
         let opts = WriteOptions {
             root_name: opts.root_name,
@@ -1904,7 +1908,7 @@ impl Session {
             include_trashed: opts.include_trashed,
             notebook_id: opts.notebook_id,
         };
-        let written = (self.rt.imports()).write_one(scan_id, index, &opts, attachment_bytes)?;
+        let written = (self.rt.imports()).write_one(scan_id, index, &opts, vec![])?;
         Ok(match written {
             Written::Created { note_id, issues } => WriteOutcomeRecord::Created {
                 note_id,

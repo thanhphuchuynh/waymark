@@ -62,17 +62,12 @@ private func container() throws -> URL {
 @Test func heicIsConvertedToJPEG() throws {
     let url = try tempDir().appending(path: "a.heic")
     try writeHEIC(url, width: 40, height: 24)
-    let jpeg = try #require(jpegIfNeeded(url.path))
+    let jpeg = try #require(jpegIfNeeded(try Data(contentsOf: url)))
     #expect(jpeg.starts(with: [0xFF, 0xD8, 0xFF]))
     let src = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
     let image = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
     #expect(image.width == 40 && image.height == 24)
     // Anything else is left for the core to read.
-    let text = try tempDir().appending(path: "a.txt")
-    try "hi".write(to: text, atomically: true, encoding: .utf8)
-    #expect(jpegIfNeeded(text.path) == nil)
-    // Pasted bytes go the same way.
-    #expect(jpegIfNeeded(try Data(contentsOf: url))?.starts(with: [0xFF, 0xD8, 0xFF]) == true)
     #expect(jpegIfNeeded(Data("hi".utf8)) == nil)
     let bmp = try #require(NSBitmapImageRep(cgImage: image).representation(using: .bmp, properties: [:]))
     #expect(jpegIfNeeded(bmp)?.starts(with: [0xFF, 0xD8, 0xFF]) == true)
@@ -233,7 +228,7 @@ private func container() throws -> URL {
     #expect(sqlite3_exec(db, "ALTER TABLE away RENAME TO notes", nil, nil, nil) == SQLITE_OK)
     sqlite3_close(db)
     let next = try await lib.run { try $0.scanMarkdownFolder(path: dir.path) }.scanId
-    for id in max(1, next - 1)..<next {
+    for id in 1..<next {
         await #expect(throws: WaymarkError.self) { _ = try await lib.run { try $0.importPreview(scanId: id) } }
     }
 }
@@ -259,6 +254,7 @@ private func container() throws -> URL {
         ("Image not imported: a.png (invalid: only PNG and JPEG)", "Image not imported: a.png (only PNG and JPEG)"),
         ("Image not found: gone.png", "Image not found: gone.png"),
     ] { #expect(plain(theirs) == ours) }
+    #expect(ImportIssue(noteTitle: "", message: "", noteId: nil).title == "Untitled")
     #expect(plain("Io: No such file or directory (os error 2)", choosing: true) == "The folder isn't there any more.")
 }
 
@@ -290,6 +286,7 @@ private func container() throws -> URL {
     await model.run(options: ImportOptionsRecord())
     #expect(try done(model).created == 1)
     #expect(imported(lib) == 4)
+    #expect(model.already == 3)
 }
 
 @MainActor @Test func includingRecentlyDeletedPutsThoseInTrash() async throws {
@@ -344,40 +341,141 @@ private func container() throws -> URL {
 
 // MARK: Pictures the vault takes no file of
 
-@Test func largePhotosOfAnImportGetSmaller() throws {
-    let dir = try tempDir(), large = dir.appending(path: "large.heic"), small = dir.appending(path: "small.heic")
-    try writeHEIC(large, width: 5000, height: 20)
-    try writeHEIC(small, width: 40, height: 24)
-    let jpeg = try picture(try #require(importedPicture(try Data(contentsOf: large), maxPixels: 4096)))
-    #expect(jpeg.type == .jpeg && jpeg.width == 4096)
-    #expect(try picture(try #require(importedPicture(try Data(contentsOf: small), maxPixels: 4096))).width == 40)
+@MainActor @Test func aFoldersPhotosKeepTheirSize() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    try "![](large.heic)".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
+    try writeHEIC(dir.appending(path: "large.heic"), width: 5000, height: 20)
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    await model.run(options: ImportOptionsRecord())
+    #expect(try done(model) == (1, []))
+    #expect(try picture(try await media(lib, in: "a")).width == 5000)
 }
 
-@Test func drawingsBecomePNG() throws {
-    func svg(_ size: String, _ inside: String = "<rect width='30' height='10' fill='red'/>") -> Data {
-        Data("<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg' \(size)>\(inside)</svg>".utf8)
+/// Fifty photos of a note would take 1.5 GB together.
+@MainActor @Test func eachPictureIsStoredBeforeTheNext() async throws {
+    let vault = tempVault(), lib = await openLibrary(vault), dir = try tempDir()
+    try writeHEIC(dir.appending(path: "a.heic"), width: 40, height: 24)
+    let heic = try Data(contentsOf: dir.appending(path: "a.heic"))
+    let fake = try await FakeInkdrop([FakeInkdrop.note(1, "![](inkdrop://file:photo) ![](inkdrop://file:slow)")]) {
+        $0 == "file:photo" ? FakeInkdrop.file(heic) : nil
     }
-    let png = try #require(importedPicture(svg("width='30' height='10'"), maxPixels: 4096))
-    // Twice its size, for sharp lines, and it says so.
-    let shown = try picture(png)
-    #expect(shown.type == .png && shown.width == 60 && shown.height == 20)
-    let rep = try #require(NSBitmapImageRep(data: png))
-    #expect(rep.size == NSSize(width: 30, height: 10))
-    #expect(try #require(rep.colorAt(x: 30, y: 10)).redComponent > 0.9)
+    let model = ImportModel(library: lib, container: dir)
+    await model.connect(fake)
+    let run = Task { await model.run(options: ImportOptionsRecord()) }
+    try await soon { fake.seen.contains { $0.path.hasPrefix("/file:slow") } }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: vault.appending(path: "images").path).count == 1)
+    model.cancel()
+    await run.value
+    #expect(try done(model) == (0, []))
+}
+
+/// ImageIO makes a black picture of what is missing, and says it went well.
+@Test func aPhotoCutShortIsNoPhoto() throws {
+    let url = try tempDir().appending(path: "a.heic")
+    try writeHEIC(url, width: 400, height: 300)
+    let whole = try Data(contentsOf: url)
+    #expect(jpegIfNeeded(whole) != nil && jpegIfNeeded(whole + Data("SEFT, as some cameras add".utf8)) != nil)
+    for part in [0.99, 0.9, 0.5] {
+        #expect(jpegIfNeeded(whole.prefix(Int(Double(whole.count) * part))) == nil, "\(part)")
+    }
+    let jpeg = try #require(jpegIfNeeded(whole))
+    let bmp = try #require(NSBitmapImageRep(data: jpeg)?.representation(using: .bmp, properties: [:]))
+    #expect(jpegIfNeeded(bmp) != nil && jpegIfNeeded(bmp.prefix(bmp.count / 2)) == nil)
+}
+
+private func svg(_ attributes: String, _ inside: String = "<rect width='30' height='10' fill='red'/>") -> Data {
+    Data("<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \(attributes)>\(inside)</svg>".utf8)
+}
+
+@MainActor @Test func drawingsBecomePNG() async throws {
+    let drawings = Drawings()
+    drawings.timeout = .seconds(60)
+    defer { drawings.close() }
+    func size(_ svg: Data) async throws -> [Int] {
+        let shown = try picture(try #require(await drawings.png(svg)))
+        #expect(shown.type == .png)
+        return [shown.width, shown.height]
+    }
+    // Twice its size, for sharp lines.
+    #expect(try await size(svg("width='30' height='10'")) == [60, 20])
     // Mermaid and Illustrator give no width in pixels.
-    #expect(try picture(try #require(importedPicture(svg("width='100%' viewBox='0 0 300 100'"), maxPixels: 4096))).width == 600)
-    // Never larger than the longest side given.
-    let wide = try picture(try #require(importedPicture(svg("width='30000' height='10000' viewBox='0 0 30 10'"), maxPixels: 4096)))
-    #expect(wide.width == 4096 && wide.height == 1366)
-    // AppKit leaves out HTML, and shows a red box for another file: better listed than half a picture.
-    let dot = png.base64EncodedString()
-    #expect(importedPicture(svg("width='30' height='10'", "<image width='9' height='9' href='data:image/png;base64,\(dot)'/><a href='x'/>"), maxPixels: 4096) != nil)
-    for half in ["<foreignObject width='9' height='9'><p>Hi</p></foreignObject>", "<image width='9' height='9' xlink:href = \"map.png\"/>",
-                 "<image\nhref='http://example.com/a.png' width='9' height='9'/>"] {
-        #expect(importedPicture(svg("width='30' height='10' xmlns:xlink='http://www.w3.org/1999/xlink'", half), maxPixels: 4096) == nil)
+    #expect(try await size(svg("width='100%' viewBox='0 0 400 100'")) == [800, 200])
+    #expect(try await size(svg("viewBox='0 0 400 100'")) == [800, 200])
+    #expect(try await size(svg("width='600' viewBox='0 0 400 100'")) == [1200, 300])
+    // Formulas of MathJax.
+    #expect(try await size(svg("width='38.27ex' height='5.8ex' viewBox='0 0 400 60'"))[0] > 400)
+    #expect(try await size(svg("width='30000' height='10000' viewBox='0 0 30 10'")) == [8192, 2731])
+    for none in [svg("viewBox='0 0 0 10'"), svg("viewBox='0 0 20000000 10'"), Data("<svg".utf8), Data("<p>not a drawing</p>".utf8)] {
+        #expect(await drawings.png(none) == nil, "\(String(decoding: none, as: UTF8.self))")
     }
-    #expect(importedPicture(Data("<svg".utf8), maxPixels: 4096) == nil)
-    #expect(importedPicture(Data("<p>not a drawing</p>".utf8), maxPixels: 4096) == nil)
+}
+
+/// What AppKit leaves out, draws elsewhere or shows although it is hidden.
+@MainActor @Test func drawingsAreWhole() async throws {
+    let drawings = Drawings()
+    drawings.timeout = .seconds(60)
+    defer { drawings.close() }
+    /// Whether there is red at a point of the drawing.
+    func red(_ x: Int, _ y: Int, _ inside: String) async throws -> Bool {
+        let png = try #require(await drawings.png(svg("width='100' height='100'", inside)))
+        let color = try #require(NSBitmapImageRep(data: png)?.colorAt(x: x * 2, y: y * 2))
+        return color.redComponent > 0.8 && color.greenComponent < 0.3 && color.alphaComponent > 0.8
+    }
+    let arrow = """
+        <marker id='m' markerWidth='20' markerHeight='20' refX='0' refY='10' markerUnits='userSpaceOnUse'>\
+        <rect width='20' height='20' fill='red'/></marker><path d='M10 50 L50 50' stroke='blue' marker-end='url(#m)'/>
+        """
+    #expect(try await red(60, 45, arrow))
+    #expect(try await !red(50, 50, "<rect width='100' height='100' fill='red' style='display:none'/><rect width='1' height='1'/>"))
+    #expect(try await red(50, 50, "<switch><rect width='100' height='100' fill='red'/></switch>"))
+    let lines = "<text x='0' y='20' font-size='40' fill='red'><tspan x='0' dy='0'>█</tspan><tspan x='0' dy='60'>█</tspan></text>"
+    #expect(try await red(8, 70, lines))
+    let label = "<foreignObject width='100' height='100'><div xmlns='http://www.w3.org/1999/xhtml' style='background:red;height:100px'>Hi</div></foreignObject>"
+    #expect(try await red(50, 90, label))
+}
+
+/// It would only be missing: the page loads nothing.
+@Test func aDrawingWithAnotherFileInItIsListed() throws {
+    let dot = "data:image/png;base64,iVBORw0KGgo="
+    #expect(isDrawing(svg("", "<image width='9' height='9' href='\(dot)'/><a href='x'/>")))
+    for half in ["<image width='9' height='9' xlink:href = \"map.png\"/>", "<image\nhref='http://example.com/a.png' width='9' height='9'/>"] {
+        #expect(!isDrawing(svg("", half)))
+    }
+    #expect(!isDrawing(Data("\u{89}PNG".utf8)))
+}
+
+/// Eight levels of ten: a hundred million shapes.
+private let endless = svg("width='30' height='10'", "<defs><rect id='a0' width='1' height='1'/>" + (1...8).map { n in
+    "<g id='a\(n)'>" + (0..<10).map { "<use href='#a\(n - 1)' x='\($0)'/>" }.joined() + "</g>"
+}.joined() + "</defs><use href='#a8'/>")
+
+@MainActor @Test func aDrawingThatNeverEndsHoldsNothingUp() async throws {
+    let drawings = Drawings()
+    drawings.timeout = .seconds(3)
+    #expect(await drawings.png(endless) == nil)
+    // The next one is drawn: that page is gone.
+    drawings.timeout = .seconds(60)
+    #expect(await drawings.png(svg("width='30' height='10'")) != nil)
+    // Cancel ends it at once.
+    let late = Task { await drawings.png(endless) }
+    try await Task.sleep(for: .milliseconds(200))
+    let clock = ContinuousClock()
+    #expect(await clock.measure { drawings.close(); _ = await late.value } < .seconds(2))
+}
+
+@MainActor @Test func aFoldersDrawingsAreImported() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    for (name, inside) in [("good", "<rect width='9' height='9'/>"), ("half", "<image href='x.png' width='9' height='9'/>")] {
+        try "![](\(name).svg)".write(to: dir.appending(path: "\(name).md"), atomically: true, encoding: .utf8)
+        try svg("width='30' height='10'", inside).write(to: dir.appending(path: "\(name).svg"))
+    }
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    await model.run(options: ImportOptionsRecord())
+    let r = try done(model)
+    #expect(r.created == 2 && r.issues.map(\.noteTitle) == ["half"])
+    #expect(try picture(try await media(lib, in: "good")).width == 60)
 }
 
 // MARK: Folders and vaults
@@ -597,6 +695,24 @@ extension ImportModel {
     #expect(lib.count(.allNotes) == 3)
 }
 
+/// The notes are all here by then.
+@MainActor @Test func cancelWhileTheLogIsWrittenCancelsNothing() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    try "![](gone.png)".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    let watch = model.$step.sink { step in
+        guard case .running(1, 1) = step else { return }
+        // Once the loop is over.
+        Task { while model.source != nil { await Task.yield() }; model.cancel() }
+    }
+    await model.run(options: ImportOptionsRecord())
+    watch.cancel()
+    #expect(!model.cancelled && lib.allNotes.count == 2)
+    #expect(try done(model).created == 1)
+    #expect(try await !body(lib, await model.saveLog()).contains("Cancelled"))
+}
+
 @MainActor @Test func aClosedSheetLetsGoOfWhatItWasReading() async throws {
     let lib = await openLibrary(), dir = try tempDir()
     try "Text".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
@@ -609,7 +725,7 @@ extension ImportModel {
     #expect(model.step == .connect && model.source == nil && model.error == nil)
     // Ids count up: every scan before this one is closed, the late one too.
     let next = try await lib.run { try $0.scanMarkdownFolder(path: dir.path) }.scanId
-    for id in max(1, next - 1)..<next {
+    for id in 1..<next {
         await #expect(throws: WaymarkError.self) { _ = try await lib.run { try $0.importPreview(scanId: id) } }
     }
 }

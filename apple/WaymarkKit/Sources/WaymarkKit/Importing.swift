@@ -4,38 +4,39 @@ import Foundation
 extension Library {
     /// Writes the notes of an open import one by one, then lets go of it. Each is whole or not
     /// made. Cancelling the task finishes the note being written and begins no other. `stopped`
-    /// is why it had to end before the last note, `cancelled` that it did for that. All of it off the vault's queue: saving what
-    /// is typed would wait there for every picture. What the scan itself couldn't read is in
-    /// `scan.issues`, not here.
-    func importNotes(_ scan: ScanRecord, options: ImportOptionsRecord, maxPixels: Int? = 4096,
-                     progress: (Int) -> Void = { _ in }) async -> (ids: [String], issues: [ImportIssue], stopped: String?, cancelled: Bool) {
-        let id = scan.scanId
-        var ids: [String] = [], issues: [ImportIssue] = [], stopped: String?, cancelled = false
+    /// is why it had to end before the last note, `cancelled` that it did for that, `already` how
+    /// many notes are here. All of it off the vault's queue: saving what is typed would wait there
+    /// for every picture. What the scan itself couldn't read is in `scan.issues`, not here.
+    func importNotes(_ scan: ScanRecord, options: ImportOptionsRecord, progress: (Int) -> Void = { _ in }) async
+        -> (ids: [String], issues: [ImportIssue], already: Int, stopped: String?, cancelled: Bool) {
+        let id = scan.scanId, drawings = Drawings()
+        var ids: [String] = [], issues: [ImportIssue] = [], already = 0, stopped: String?, cancelled = false
         do {
             // What is in the trash comes after the rest.
             for i in 0..<scan.count + (options.includeTrashed ? scan.trashed : 0) {
                 let files = try await runNetwork { try $0.scanAttachments(scanId: id, index: i) }
-                var pictures = [Data?](repeating: nil, count: files.count)
                 // One after the other: a photo takes 50 MB and more while it is converted.
                 for (n, file) in files.enumerated() where file.isImage {
-                    pictures[n] = try await unlessCancelled { [self] in
-                        try await runNetwork { session in
-                            try autoreleasepool {
-                                if let path = file.path { return importedPicture(path, maxPixels: maxPixels) }
+                    let picture = try await unlessCancelled { [self] in
+                        let (photo, drawing) = try await runNetwork { session in
+                            try autoreleasepool { () -> (Data?, Data?) in
                                 // No file: Inkdrop may have it. What the vault takes, the core has stored now.
-                                return try session.fetchImage(scanId: id, index: i, attachment: UInt32(n))
-                                    .flatMap { importedPicture($0, maxPixels: maxPixels) }
+                                let bytes = if let path = file.path { try? Data(contentsOf: URL(filePath: path), options: .mappedIfSafe) }
+                                    else { try session.fetchImage(scanId: id, index: i, attachment: UInt32(n)) }
+                                guard let bytes else { return (nil, nil) }
+                                return isDrawing(bytes) ? (nil, bytes) : (jpegIfNeeded(bytes), nil)
                             }
                         }
+                        return if let drawing { await drawings.png(drawing) } else { photo }
                     }
+                    // Stored now: those of a note are never in memory together.
+                    if let picture { try await runNetwork { try $0.giveImage(scanId: id, index: i, attachment: UInt32(n), bytes: picture) } }
                 }
                 try Task.checkCancellation()
-                let written = try await runNetwork { [pictures] in
-                    try $0.importOne(scanId: id, index: i, opts: options, attachmentBytes: pictures)
-                }
+                let written = try await runNetwork { try $0.importOne(scanId: id, index: i, opts: options) }
                 switch written {
                 case .created(let note, let more): ids.append(note); issues += more
-                case .alreadyImported: break
+                case .alreadyImported: already += 1
                 case .failed(let issue): issues.append(issue)
                 }
                 progress(Int(i) + 1)
@@ -45,6 +46,7 @@ extension Library {
         } catch {
             stopped = describe(error)
         }
+        drawings.close()
         // In a task of its own: this one may be cancelled.
         await Task { [made = !ids.isEmpty] in
             try? await run { $0.dropScan(scanId: id) }
@@ -53,7 +55,7 @@ extension Library {
             // Imported images and recordings get their text now, not at the next launch; not waited for.
             if made { Task(priority: .utility) { await mediaText.backfill() } }
         }.value
-        return (ids, issues, stopped, cancelled)
+        return (ids, issues, already, stopped, cancelled)
     }
 
     /// Before quitting: every import ends before its next note, and its log is written.
@@ -97,6 +99,8 @@ extension ImportIssue {
         ImportIssue(noteTitle: "Cancelled", message: rest, noteId: nil)
     }
     public var isStop: Bool { noteTitle == "Import stopped" && noteId == nil }
+    /// The title for the screen. Inkdrop allows an empty one.
+    public var title: String { noteTitle.isEmpty ? "Untitled" : noteTitle }
     /// The message for the screen.
     public var words: String { plain(message) }
 }
@@ -116,15 +120,14 @@ extension Browser {
     /// New notes from .md / .txt files, in the selected notebook (Inbox otherwise).
     public func importFiles(_ urls: [URL]) async -> (ids: [String], issues: [ImportIssue]) {
         let book: String? = if case .notebook(let b) = selection { b } else { nil }
-        // They are new here, so they get today's date and stand at the top of the list.
-        let options = ImportOptionsRecord(rootName: nil, keepDates: false, notebookId: book)
+        let options = ImportOptionsRecord(rootName: nil, notebookId: book)
         do {
             let scan = try await library.runNetwork { try $0.scanMarkdownFiles(paths: urls.map(\.path)) }
             let loop = Task { await library.importNotes(scan, options: options) }
             let key = UUID()
             library.stopImport[key] = loop.cancel
             defer { library.stopImport[key] = nil }
-            let (ids, found, stopped, cancelled) = await loop.value
+            let (ids, found, _, stopped, cancelled) = await loop.value
             var issues = scan.issues + found
             if cancelled {
                 // Only quitting does that, and an alert would hold it up: the log tells.

@@ -347,6 +347,60 @@ fn images_are_let_go_one_by_one() {
     assert_eq!(body(&rt, &note).matches("wm-img://").count(), 3);
 }
 
+/// The app converts a photo and hands it over: neither of them keeps it until the note is made.
+#[test]
+fn a_given_image_is_stored_before_its_note() {
+    let (d, f) = (dir(), dir());
+    let rt = open(d.path());
+    fs::write(f.path().join("a.md"), "![](a.heic) ![](b.heic)").unwrap();
+    for photo in ["a.heic", "b.heic"] {
+        fs::write(f.path().join(photo), "a photo").unwrap();
+    }
+    let id = rt.imports().scan_folder(f.path()).unwrap().scan_id;
+    let give = |n, bytes| rt.imports().give_image(id, 0, n, bytes).unwrap();
+    give(0, png("a"));
+    assert_eq!((count(&rt), images(d.path())), (0, 1));
+    give(1, b"no picture".to_vec());
+    give(9, png("no such attachment"));
+    let (note, issues) = created(write(&rt, id, 0).unwrap());
+    let refused = "Image not imported: b.heic (invalid: only PNG";
+    assert!(
+        issues.len() == 1 && issues[0].starts_with(refused),
+        "{issues:?}"
+    );
+    let text = body(&rt, &note);
+    assert!(
+        text.starts_with("![](wm-img://") && text.ends_with(" ![](b.heic)"),
+        "{text}"
+    );
+    assert_eq!(images(d.path()), 1);
+}
+
+/// Locking a note takes the open copy of its images away, also of one given for the next note.
+#[test]
+fn a_given_image_a_lock_took_away_is_listed() {
+    let (d, f) = (dir(), dir());
+    let rt = open(d.path());
+    for n in ["a", "b"] {
+        fs::write(f.path().join(format!("{n}.md")), "![](p.heic)").unwrap();
+    }
+    fs::write(f.path().join("p.heic"), "a photo").unwrap();
+    let id = rt.imports().scan_folder(f.path()).unwrap().scan_id;
+    let give = |i| rt.imports().give_image(id, i, 0, png("p")).unwrap();
+    give(0);
+    let (a, issues) = created(write(&rt, id, 0).unwrap());
+    assert!(issues.is_empty(), "{issues:?}");
+    give(1);
+    let vault = rt.vault();
+    let set_up = |v: &mut Vault| v.set_up_lock("correct horse", None, None).map(drop);
+    set_up(&mut vault.lock().unwrap()).unwrap();
+    vault.lock().unwrap().lock_note(&a).unwrap();
+    assert_eq!(images(d.path()), 0);
+    let (b, issues) = created(write(&rt, id, 1).unwrap());
+    assert_eq!(issues, ["Image not found: p.heic"]);
+    assert_eq!(body(&rt, &b), "![](p.heic)");
+}
+
 /// The system's own words mean nothing to a person.
 #[cfg(unix)]
 #[test]
@@ -942,6 +996,28 @@ mod inkdrop {
         assert!(body(&rt, &made).starts_with("![Again](wm-img://"));
         assert!(server.asked().is_empty());
         assert_eq!(images(d.path()), 2);
+    }
+
+    /// One that was converted for a note is there for the next one too.
+    #[test]
+    fn a_given_image_is_for_every_note_that_shows_it() {
+        let d = dir();
+        let rt = open(d.path());
+        let link = "![](inkdrop://file:photo)";
+        let server = Inkdrop::new(vec![note("a", link), note("b", link)], |_| {
+            attached("IMG_1.HEIC", &heic())
+        });
+        let id = server.scan(&rt).scan_id;
+        assert_eq!(rt.imports().fetch_image(id, 0, 0).unwrap(), Some(heic()));
+        rt.imports().give_image(id, 0, 0, png("photo")).unwrap();
+        assert_eq!((count(&rt), images(d.path())), (0, 1));
+        assert_eq!(rt.imports().fetch_image(id, 1, 0).unwrap(), None);
+        for i in 0..2 {
+            let (made, issues) = created(write(&rt, id, i).unwrap());
+            assert!(issues.is_empty(), "{issues:?}");
+            assert!(body(&rt, &made).starts_with("![](wm-img://"));
+        }
+        assert_eq!(server.asked(), ["photo"]);
     }
 
     /// Windows and Linux: nobody converts, so the photo is listed and the note keeps its link.

@@ -105,8 +105,9 @@ fn scan_and_import_one_through_ffi() {
     assert!(path.is_none_or(|p| !Path::new(&p).exists()));
     let opts = options();
     let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
+    s.give_image(id, 0, 0, png).unwrap();
     let WriteOutcomeRecord::Created { note_id, issues } =
-        s.import_one(id, 0, opts.clone(), vec![Some(png)]).unwrap()
+        s.import_one(id, 0, opts.clone()).unwrap()
     else {
         panic!("not created")
     };
@@ -115,13 +116,13 @@ fn scan_and_import_one_through_ffi() {
     assert!(note.body.contains("wm-img://"), "{}", note.body);
     assert_eq!(note.meta.source.as_deref(), Some("applenotes:N-PHOTO"));
     assert_eq!(
-        s.import_one(id, 0, opts.clone(), vec![]).unwrap(),
+        s.import_one(id, 0, opts.clone()).unwrap(),
         WriteOutcomeRecord::AlreadyImported
     );
 
     s.drop_scan(id);
     assert!(matches!(
-        s.import_one(id, 1, opts, vec![]),
+        s.import_one(id, 1, opts),
         Err(WaymarkError::NotFound { .. })
     ));
     s.shutdown();
@@ -143,7 +144,7 @@ fn recently_deleted_is_walked_after_the_rest() {
         include_trashed: true,
         ..options()
     };
-    let made = s.import_one(scan.scan_id, 3, opts, vec![]).unwrap();
+    let made = s.import_one(scan.scan_id, 3, opts).unwrap();
     let WriteOutcomeRecord::Created { note_id, .. } = made else {
         panic!("not created: {made:?}")
     };
@@ -164,7 +165,7 @@ fn a_folder_goes_into_a_notebook_and_leaves_a_log() {
         notebook_id: Some(work.clone()),
         ..options()
     };
-    let made = s.import_one(found.unwrap().scan_id, 0, opts, vec![]);
+    let made = s.import_one(found.unwrap().scan_id, 0, opts);
     let made = made.unwrap();
     let WriteOutcomeRecord::Created { note_id, issues } = made else {
         panic!("not created: {made:?}")
@@ -189,13 +190,13 @@ fn a_note_that_cant_be_saved_stops_the_import() {
     let s = session(vault.path());
     let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
     let id = found.unwrap().scan_id;
-    let stopped = s.import_one(id, 0, options(), vec![]);
+    let stopped = s.import_one(id, 0, options());
     assert!(
         matches!(stopped, Err(WaymarkError::Io { .. })),
         "{stopped:?}"
     );
     std::fs::remove_file(&media).unwrap();
-    let made = s.import_one(id, 0, options(), vec![]).unwrap();
+    let made = s.import_one(id, 0, options()).unwrap();
     assert!(
         matches!(made, WriteOutcomeRecord::Created { .. }),
         "{made:?}"
@@ -232,7 +233,7 @@ fn attachment_files_are_read_without_the_vault_lock() {
 
     let importer = {
         let s = s.clone();
-        thread::spawn(move || s.import_one(id, 0, options(), vec![None]).unwrap())
+        thread::spawn(move || s.import_one(id, 0, options()).unwrap())
     };
     // Returns once the importer has the file open for reading.
     let mut pipe = std::fs::OpenOptions::new()
@@ -272,7 +273,7 @@ fn loose_files_through_ffi() {
         notebook_id: Some(work.clone()),
         ..options()
     };
-    let made = s.import_one(found.scan_id, 0, opts, vec![]).unwrap();
+    let made = s.import_one(found.scan_id, 0, opts).unwrap();
     let WriteOutcomeRecord::Created { note_id, .. } = made else {
         panic!("not created")
     };

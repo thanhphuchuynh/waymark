@@ -244,7 +244,7 @@ impl Imports {
 
     /// Gets one image of a note from Inkdrop, before `write_one`, so that the app can stop
     /// between two. Gives bytes only if the app has to convert them (HEIC, HEIF, SVG) and pass
-    /// them to `write_one`; else the image is in the vault, or the note's issues will name it.
+    /// them to `give_image`; else the image is in the vault, or the note's issues will name it.
     /// Nothing happens for an image that isn't Inkdrop's. `Err` stops the import, as there.
     pub fn fetch_image(&self, id: u64, index: u32, attachment: u32) -> Result<Option<Vec<u8>>> {
         let scan = self.scan(id)?;
@@ -375,6 +375,21 @@ impl Imports {
         Ok(bytes)
     }
 
+    /// The app's version of an image that the core can't keep: a converted photo or drawing. It is
+    /// stored here, so that a note's images are never in memory together.
+    pub fn give_image(&self, id: u64, index: u32, attachment: u32, bytes: Vec<u8>) -> Result<()> {
+        let scan = self.scan(id)?;
+        let scan = &mut *lock(&scan);
+        let item = scan.items.get_mut(index as usize).ok_or_else(closed)?;
+        let Some(a) = item.attachments.get_mut(attachment as usize) else {
+            return Ok(());
+        };
+        match &mut scan.inkdrop {
+            Some(r) => self.store_fetched(r, &[], a, Some(bytes)),
+            None => self.store(a, Some(bytes), None),
+        }
+    }
+
     /// Writes one note. `bytes[n]` replaces attachment `n`'s file (converted images); where None
     /// or missing, the file is read here, or fetched if `fetch_image` wasn't asked for it. `Err`
     /// stops the import: this note wasn't made, and the next run starts with it.
@@ -412,6 +427,12 @@ impl Imports {
             let mut bytes = bytes.into_iter();
             for a in &mut item.attachments {
                 let given = bytes.next().flatten().or(a.bytes.take());
+                // Given, but a note that shows it too was locked since, and took the open copy away.
+                if let AttachmentKind::Stored(_, hash) = &a.kind
+                    && !lock(&self.vault).has_plain_media(hash)
+                {
+                    a.kind = AttachmentKind::Image;
+                }
                 match &mut scan.inkdrop {
                     Some(r) => self.store_fetched(r, &scan.items[index as usize..], a, given)?,
                     None => self.store(a, given, scan.folder.as_deref())?,

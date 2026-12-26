@@ -33,8 +33,8 @@ import Testing
     #expect(r.ids.count == 1 && n.meta.title == "The plan" && n.meta.tags == ["work"] && n.meta.notebookId == nil)
     let hash = try #require(n.body.firstMatch(of: /^!\[\]\(wm-img:\/\/([0-9a-f]{64})\)/)).1
     #expect(try #require(await lib.image(String(hash))).starts(with: [0xFF, 0xD8, 0xFF]))
-    // A new note, as before: at the top of the list however old the file is.
-    #expect(n.meta.createdAt > 1_700_000_000_000 && n.meta.updatedAt > 1_700_000_000_000)
+    // The file's own date, as from a folder.
+    #expect(n.meta.updatedAt == 1_000_000_000_000)
     #expect(lib.phase == .ready)
 }
 

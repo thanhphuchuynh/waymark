@@ -28,6 +28,8 @@ public final class ImportModel: ObservableObject {
     /// While importing: Cancel was pressed, and the note at hand is still being finished.
     /// When done: so the rest wasn't imported.
     @Published public private(set) var cancelled = false
+    /// When done: how many notes were passed over, because they are here.
+    @Published public private(set) var already = 0
     /// Nobody will see Done: the log is all that tells.
     private var unseen = false
 
@@ -150,23 +152,23 @@ public final class ImportModel: ObservableObject {
         }
         let total = Int(scan.count) + (options.includeTrashed ? Int(scan.trashed) : 0)
         step = .running(done: 0, total: total)
-        // Photos from Apple Notes come as large as they are.
-        let loop = Task { [scan, maxPixels = isAppleNotes ? nil : 4096] in
-            await library.importNotes(scan, options: options, maxPixels: maxPixels) { step = .running(done: $0, total: total) }
+        let loop = Task { [scan] in
+            await library.importNotes(scan, options: options) { step = .running(done: $0, total: total) }
         }
         stop = loop.cancel
         if cancelled { loop.cancel() }
-        let (ids, found, stopped, cut) = await loop.value
-        (stop, source, cancelled) = (nil, nil, cut)
+        let (ids, found, here, stopped, cut) = await loop.value
+        (stop, source) = (nil, nil)
         var issues = scan.issues + locked.map { ImportIssue(noteTitle: $0, message: "Locked note skipped", noteId: nil) } + found
         if let stopped { issues.insert(.stop(stopped, goOn: "Import again to go on: notes already here are skipped."), at: 0) }
         // Saved before Done shows: opening one issue closes the sheet, and the list must survive that.
-        if !issues.isEmpty || (cancelled && unseen) { await writeLog(ids.count, issues) }
-        step = .done(created: ids.count, issues: issues)
+        if !issues.isEmpty || (cut && unseen) { await writeLog(ids.count, issues, cut: cut) }
+        // Cancel may have been pressed since, and cancelled nothing.
+        (cancelled, already, step) = (cut, here, .done(created: ids.count, issues: issues))
     }
 
-    private func writeLog(_ created: Int, _ issues: [ImportIssue]) async {
-        logId = await library.saveImportLog(created: created, issues: (cancelled ? [.cancelled()] : []) + issues)
+    private func writeLog(_ created: Int, _ issues: [ImportIssue], cut: Bool) async {
+        logId = await library.saveImportLog(created: created, issues: (cut ? [.cancelled()] : []) + issues)
     }
 
     /// Stops before the next note; the ones written stay. Doesn't wait for a picture.
@@ -181,7 +183,7 @@ public final class ImportModel: ObservableObject {
     /// The id of the note holding the result, writing it if there is none yet ("" if it couldn't).
     public func saveLog() async -> String {
         guard case .done(let created, let issues) = step else { return "" }
-        if logId == nil { await writeLog(created, issues) }
+        if logId == nil { await writeLog(created, issues, cut: cancelled) }
         return logId ?? ""
     }
 }
