@@ -22,6 +22,10 @@ test('setting up sync shows the recovery key once and needs confirmation before 
   expect(await screen.findByText(/don't match/)).toBeTruthy()
   fireEvent.input(screen.getByLabelText('Repeat passphrase'), { target: { value: 'correct horse' } })
   fireEvent.click(screen.getByText('Create encrypted vault'))
+  // Closing while the key is on its way would lose it.
+  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.mouseDown(screen.getByRole('dialog').parentElement!)
+  expect(closed).toBe(false)
   expect(await screen.findByText('ABCD-EFGH-JKMN-PQRS')).toBeTruthy()
   const done = screen.getByText('Done') as HTMLButtonElement
   expect(done.disabled).toBe(true)
@@ -95,6 +99,17 @@ test('cancelling the confirmation keeps the folder device', async () => {
   fireEvent.click(await screen.findByLabelText('Forget Old-PC'))
   await new Promise((r) => setTimeout(r, 20))
   expect(calls('sync_forget_device')).toHaveLength(0)
+})
+
+test('a device that is gone with unread files leaves the list, and the panel says so', async () => {
+  vault.sync.status = { ...vault.sync.status, folder: '/shared' }
+  vault.sync.devices = [{ id: 'old', name: 'Old-PC', lastSeen: Date.now(), thisDevice: false }]
+  vault.sync.forgetError = 'The device is removed. 1 of its file(s) could not be read'
+  vi.spyOn(window, 'confirm').mockResolvedValue(true as never)
+  render(() => <SettingsPanel start="sync" onClose={() => {}} />)
+  fireEvent.click(await screen.findByLabelText('Forget Old-PC'))
+  expect((await screen.findByRole('alert')).textContent).toBe(vault.sync.forgetError)
+  await waitFor(() => expect(screen.queryByText(/Old-PC/)).toBeNull())
 })
 
 test('signing_in_to_a_server_with_a_setup_code_shows_the_recovery_key_once', async () => {

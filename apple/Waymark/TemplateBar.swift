@@ -35,6 +35,6 @@ struct TemplateBar: View {
     }
 
     private var button: some View {
-        Button("New Note from This") { Task { await browser.newNote(from: id) } }.fixedSize()
+        Button("New Note from This") { Task { await browser.newNote(from: id, fromBanner: true) } }.fixedSize()
     }
 }

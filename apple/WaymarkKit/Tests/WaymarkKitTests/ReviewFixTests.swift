@@ -258,6 +258,35 @@ func oneDeviceLinesUpWhileTheOtherAddsAColumn(_ delimiter: String) async throws 
     }
 }
 
+private let days = [["Day", "Sum", "What"], ["2026-12-23", "40", "tea"], ["2026-12-24", "100", "milk"], ["2026-12-25", "5", "rice"], ["2026-12-26", "7", "salt"]]
+private func table(_ rows: [[String]]) -> String {
+    let lines = rows.map { "| " + $0.joined(separator: " | ") + " |" }
+    return ([lines[0], "| --- | --- | --- |"] + lines.dropFirst()).joined(separator: "\n") + "\n\nafter"
+}
+
+/// One device deletes the row of 2026-12-24, the other changes that row or one beside it, or also leaves the table.
+/// What it wrote in the deleted row may be left at the end of the row above, never in the figures of the next.
+@MainActor @Test(arguments: [("100", "1000"), ("milk", "oat milk"), ("40", "400"), (" 5 ", " 55 "), ("tea", "a longer tea")], [false, true])
+func aRowDeletedWhileTheOtherDeviceTypesInTheTable(_ change: (String, String), _ linesUp: Bool) async throws {
+    let old = table(days), without = table(days.filter { $0[0] != "2026-12-24" })
+    var other = old.replacingOccurrences(of: change.0, with: change.1)
+    if linesUp { other = try linedUp(other) }
+    let expected = tableRows(without.replacingOccurrences(of: change.0, with: change.1))
+    for merged in try await merges(old, without, other) {
+        #expect(tableRows(merged).map { Array($0.prefix(3)) } == expected && merged.hasSuffix("\n\nafter"), "\(merged)")
+    }
+}
+
+@MainActor @Test(arguments: 1...4, 1...4) func aRowDeletedWhileTheOtherDeviceAddsOne(_ deleted: Int, _ below: Int) async throws {
+    var fewer = days, more = days
+    fewer.remove(at: deleted)
+    more.insert(["2026-12-31", "9", "new"], at: below + 1)
+    let expected = more.filter { $0 != days[deleted] }
+    for merged in try await merges(table(days), table(fewer), table(more)) {
+        #expect(tableRows(merged) == expected && merged.hasSuffix("\n\nafter"), "\(merged)")
+    }
+}
+
 /// Lines that were rewritten must not be merged letter by letter: both texts stay, to be tidied by hand.
 @MainActor @Test(arguments: [
     ("- milk\n- eggs\n- bread", "- apples\n- pears\n- plums", "- soap\n- towels\n- paper"),
@@ -298,12 +327,26 @@ func aColumnDeletedOnOneDeviceOrBoth(_ both: Bool) async throws {
     // A small change beside what goes, on the same line.
     ("the very long old 10 apples\nthe very long old 4 pears", "The 10 apples\nThe 4 pears",
      "the very long old 12 apples\nthe very long old 6 pears", "The 12 apples\nThe 6 pears"),
+    // A line more in a list, and something at the end of the line above it.
+    ("- milk\n- bread", "- milk\n- eggs\n- bread", "- milk, 2 l\n- bread", "- milk, 2 l\n- eggs\n- bread"),
+    // A line less, and the same above it and below it.
+    ("- milk\n- eggs\n- bread", "- milk\n- bread", "- milk, 2 l\n- eggs\n- rye bread", "- milk, 2 l\n- rye bread"),
     // No spaces around the cells.
     ("|item|who|price|\n|-|-|-|\n|tea|Ana|10|\n|cake|Ana|4|", "|item|who|price|\n|-|-|-|\n|tea|Eve|10|\n|cake|Eve|4|",
      "|item|who|price|\n|-|-|-|\n|tea|Ana|12|\n|cake|Ana|6|", "|item|who|price|\n|-|-|-|\n|tea|Eve|12|\n|cake|Eve|6|"),
 ])
 func changesBesideEachOtherMergeCleanly(_ old: String, _ one: String, _ two: String, _ expected: String) async throws {
     #expect(try await merges(old, one, two) == [expected])
+}
+
+/// What another device writes at the end of a deleted line may not end up in the line above: 500 would read 5000.
+@MainActor @Test(arguments: [
+    ("- rent 500\n- food 105\n- fun 30", "- rent 500\n- fun 30", "- rent 500\n- food 1050\n- fun 30"),
+    ("- [ ] call An\n- [ ] call Bo\n- [ ] eat", "- [ ] call An\n- [ ] eat", "- [ ] call An\n- [ ] call Bo at 5\n- [ ] eat"),
+    ("rent 500\r\nfood 105\r\nfun 30", "rent 500\r\nfun 30", "rent 500\r\nfood 1050\r\nfun 30"),
+])
+func aDeletedLineLeavesTheLineAbove(_ old: String, _ one: String, _ two: String) async throws {
+    for text in try await merges(old, one, two) { #expect(text.split(whereSeparator: \.isNewline).first == old.split(whereSeparator: \.isNewline).first, "\(text)") }
 }
 
 @MainActor @Test func anAgentEditsACellWhileColumnsLineUp() async throws {

@@ -11,6 +11,7 @@ import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
 import { loadSettings, updateSettings } from './lib/settings'
+import { saves } from './lib/saves'
 import { formatKeys, keysOf, SHORTCUTS } from './lib/shortcuts'
 import { installFakeVault } from './test/fakeVault'
 import { FakeWorker } from './test/fakeWorker'
@@ -189,6 +190,49 @@ test('changes arriving from elsewhere keep the cursor where the user is typing',
   expect(view.state.selection.main.head).toBe(8)
 })
 
+test('a note with Windows line ends is saved as the editor shows it', async () => {
+  const meta = { id: 'w', title: 'From Windows', notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 1, updatedAt: 1, template: false, due: null, reminder: null }
+  const n = { meta, body: '# List\r\n\r\n| Item | Kg |\r\n|---|---|\r\n| tea | 12 |\r\n| milk | 8 |\r\n\r\nend\r\nlast' }
+  vault.notes.set('w', n)
+  render(() => <App />)
+  fireEvent.click(await library().findByText('Unfiled'))
+  fireEvent.click(await library().findByText('From Windows'))
+  const view = await waitFor(() => {
+    const v = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    expect(v.state.doc.lines).toBe(9)
+    return v
+  })
+  const text = () => view.state.doc.toString()
+  const type = (from: number, to: number, insert: string) => view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' })
+  const isSaved = () => waitFor(() => {
+    expect(n.body.replace(/\r\n/g, '\n')).toBe(text())
+    expect(n.body).not.toMatch(/\r(?!\n)/)
+  })
+  const inTea = text().indexOf('tea') + 3
+  type(inTea, inTea, 's')
+  view.dispatch({ selection: { anchor: 0 }, userEvent: 'select' }) // out of the table
+  await new Promise((r) => setTimeout(r, 50))
+  expect(text()).toMatch(/^\| teas +\| 12 +\|$/m)
+  await isSaved()
+  const end = () => view.state.doc.lineAt(text().indexOf('end')).to
+  type(end(), end(), '.') // at the end of a line, and more while that is being saved
+  await Promise.resolve()
+  type(end(), end(), '\nmore')
+  await isSaved()
+  const join = text().indexOf('\nlast')
+  type(join, join + 1, ' ') // two lines become one
+  await isSaved()
+  expect(text().endsWith('\n\nend.\nmore last')).toBe(true)
+  expect(n.body.startsWith('# List\r\n\r\n| Item')).toBe(true)
+  // A sync that brings nothing new leaves the cursor and the undo steps.
+  const { head } = view.state.selection.main
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(view.state.selection.main.head).toBe(head)
+  fireEvent.keyDown(view.contentDOM, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  await isSaved()
+})
+
 test('clicking a reminder notification opens its note', async () => {
   const { emit } = await import('@tauri-apps/api/event')
   render(() => <App />)
@@ -250,7 +294,7 @@ test('refused typing leaves a message that the reload does not replace', async (
   const view = await newNote()
   const id = [...vault.notes.keys()][0]
   vault.away.push(id)
-  vault.locks.refuse = true
+  vault.locks.refuse = 'the note is locked'
   view.dispatch({ changes: { from: 0, insert: 'secret' } })
   await screen.findByText(/recent typing was not kept/)
   await new Promise((r) => setTimeout(r, 50)) // the reload fails too
@@ -375,6 +419,129 @@ test('the version history closes, with its text, when its note locks away', asyn
   await emit('waymark://synced')
   await screen.findByPlaceholderText('Untitled')
   expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+})
+
+test('a locked note deleted for good elsewhere leaves nothing on the screen after a lock', async () => {
+  await updateSettings({ editor: { vim: true } })
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  await waitFor(() => expect(vault.notes.get(id)!.body).toBe('secret'))
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Version History…' }))
+  await within(await screen.findByRole('dialog', { name: 'Version History' })).findByText('secret')
+  // The deletion and the emptied Trash arrive in one round: it is never in the Trash here.
+  vault.notes.delete(id)
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  await emit('waymark://synced') // the lock, or the next look at it
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+  expect(document.body.textContent).not.toContain('secret')
+  expect(screen.queryByRole('button', { name: 'Version History…' })).toBeNull()
+  const other = await newNote()
+  Vim.handleKey(getCM(other)!, 'p', 'user')
+  expect(other.state.doc.toString()).toBe('')
+})
+
+test('of a locked note deleted for good elsewhere no drawing stays, nor the text its saves go by', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  const forget = vi.spyOn(saves, 'forget')
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  const drawn = draw('inline', 'secret')
+  FakeWorker.all[FakeWorker.all.length - 1].answer({ html: 'secret' })
+  await drawn
+  expect(cachedDrawing('inline', 'secret')).toBeTruthy()
+  vault.notes.delete(id)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(cachedDrawing('inline', 'secret')).toBeUndefined()
+  expect(forget).toHaveBeenCalledWith([id])
+  forget.mockRestore()
+  vi.unstubAllGlobals()
+})
+
+test('a note deleted for good elsewhere while typed in gives one message', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  await waitFor(() => expect(vault.notes.get(id)!.body).toBe('secret'))
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, title: 'Diary', locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' })) // with the links
+  vault.notes.delete(id)
+  view.dispatch({ changes: { from: 0, insert: 'more ' } })
+  const said = "Couldn't save your last typing: the note was deleted for good."
+  await screen.findByText(said)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  await new Promise((r) => setTimeout(r, 400)) // the links load a moment after a change
+  expect(screen.getAllByRole('alert').map((a) => a.firstChild!.textContent)).toEqual([said])
+  for (const word of ['secret', 'Diary', id]) expect(document.body.textContent).not.toContain(word)
+})
+
+test('typing in a note from the Trash that is deleted, its file stuck, says the same and stays to be copied', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  vault.locks.refuse = 'invalid: This note was deleted for good on all devices'
+  editor().dispatch({ changes: { from: 0, insert: 'late words' } })
+  await screen.findByText("Couldn't save your last typing: the note was deleted for good.")
+  await new Promise((r) => setTimeout(r, 50))
+  expect(editor().state.doc.toString()).toContain('late words')
+})
+
+test('a note deleted for good elsewhere closes without a message, also before the lists say so', async () => {
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  const { listNotes } = api
+  let answer = () => {}
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' }))
+  await screen.findByText('No notes link here yet')
+  vault.notes.delete(id)
+  // The live notes answer last, and late.
+  const slow = vi.spyOn(api, 'listNotes').mockImplementation(async (f) => {
+    if (!f.trashed) await new Promise<void>((r) => { answer = r })
+    return listNotes(f)
+  })
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 400))
+  expect(screen.queryByRole('alert')).toBeNull()
+  answer()
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(screen.queryByRole('alert')).toBeNull()
+  slow.mockRestore()
+})
+
+test('a note not in the lists yet keeps its tab', async () => {
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  // The lists were read before the note was made.
+  const { meta } = vault.notes.get(id)!
+  vault.notes.get(id)!.meta = { ...meta, trashed: undefined as unknown as boolean }
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.getByRole('tab')).toBeTruthy()
 })
 
 test('typing in the open note does not ask for its mentions again', async () => {
@@ -530,6 +697,21 @@ test("Today's Note pressed twice quickly makes one note and opens it", async () 
   await screen.findByRole('tab', { selected: true })
   expect(calls('daily_note')).toHaveLength(1)
   expect(vault.notes.size).toBe(1)
+})
+
+test('the cursor of a template goes into its cell of a table, also with Windows line ends', async () => {
+  const sheet = ['Intro', '', '| Day | What |', '| --- | --- |', '| x | {{cursor}} |', 'end']
+  for (const end of ['\n', '\r\n']) {
+    seed('t1', { title: 'Sheet', template: true }, sheet.join(end))
+    vault.daily.template = 't1'
+    const { unmount } = render(() => <App />)
+    await library().findByText('Sheet')
+    today()
+    await waitFor(() => expect(editor().state.doc.toString()).toContain('| x |  |'))
+    await waitFor(() => expect(editor().state.selection.main.head).toBe(editor().state.doc.toString().indexOf('| x |  |') + 6))
+    unmount()
+    vault.notes.clear()
+  }
 })
 
 test("today's note from the daily template has the cursor in the text", async () => {
@@ -714,15 +896,16 @@ test('two quick presses on New Note from This make one note', async () => {
   expect(screen.getAllByRole('tab')).toHaveLength(2)
 })
 
-test('a restored template has its button and Stop Using as Template at once', async () => {
+test('a template in the Trash has no banner; restored, it has one, its button and Stop Using as Template at once', async () => {
   seed('t1', { title: 'Log', template: true, trashed: true })
   render(() => <App />)
   fireEvent.click(screen.getByLabelText('Trash'))
   fireEvent.click(await library().findByText('Log'))
-  await screen.findByRole('note')
-  expect(screen.queryByRole('button', { name: 'New Note from This' })).toBeNull()
+  await waitFor(() => expect(title().value).toBe('Log'))
+  expect(screen.queryByRole('note')).toBeNull()
   fireEvent.click(library().getByLabelText('Restore Log'))
   expect(await screen.findByRole('button', { name: 'New Note from This' })).toBeTruthy()
+  expect(screen.getByRole('note').textContent).toContain('This is a template.')
   expect(panel().getByText('Stop Using as Template')).toBeTruthy()
 })
 
@@ -784,6 +967,36 @@ test('a note opened from the Trash loses its tab when another device deletes it 
   await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old two×']))
 })
 
+test('an Empty Trash that fails for one note shows what is left, and closes the tabs of the others', async () => {
+  for (const id of ['a', 'b', 'c']) seed(id, { title: `Old ${id}`, trashed: true })
+  vault.stuck.add('b')
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  for (const id of ['a', 'b']) fireEvent.click(await library().findByText(`Old ${id}`))
+  await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+  const empty = () => { fireEvent.click(library().getByText('Empty Trash')); fireEvent.click(library().getByText('Empty')) }
+  empty()
+  expect((await screen.findByRole('alert')).textContent).toContain('The file is in use')
+  await waitFor(() => expect(library().queryByText('Old a')).toBeNull())
+  expect(library().queryByText('Old c')).toBeNull()
+  expect(library().getByText('Old b')).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old b×']))
+  vault.stuck.clear()
+  empty()
+  await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
+  expect(library().queryByText('Old b')).toBeNull()
+})
+
+test("a template's title is selected in the new note, so that typing replaces it; an ordinary note's isn't", async () => {
+  seed('t1', { title: 'Meeting', template: true }, 'Agenda')
+  render(() => <App />)
+  await palette('New Note from Template: Meeting')
+  await waitFor(() => expect(document.activeElement).toBe(title()))
+  expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(['Meeting', 0, 7])
+  await newNote()
+  expect(document.activeElement).not.toBe(title())
+})
+
 const editors = () => screen.getAllByRole('region').map((r) => r.querySelector<HTMLElement>('.cm-editor')).filter((e) => !!e).map((e) => EditorView.findFromDOM(e)!)
 
 test('Vim is switched for both panes with one press, and saved', async () => {
@@ -843,7 +1056,7 @@ test('the pane events act on the focused pane only', async () => {
 test("a settings notice doesn't replace the message about lost typing", async () => {
   render(() => <App />)
   const view = await newNote()
-  vault.locks.refuse = true
+  vault.locks.refuse = 'the note is locked'
   view.dispatch({ changes: { from: 0, insert: 'lost' } })
   await screen.findByText(/recent typing was not kept/, {}, { timeout: 3000 })
   vault.settings.refuse = true

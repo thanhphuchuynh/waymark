@@ -84,8 +84,9 @@ export default function EditorPane(props: {
   /** A command of Vim's `:` line, typed in this pane's editor. */
   onVim: (command: VimCommand, arg?: string) => void
   onError?: (e: unknown) => void
-  /** Shows the banner and the placeholder chips. */
+  /** Shows the placeholder chips, and the banner if a note can be made from it (`onNewFromThis`). */
   template: boolean
+  /** Not for one in the Trash. */
   onNewFromThis?: () => void
   /** For a note just made: where its cursor goes, and whether the title is typed first. Without a cursor it only takes the keyboard. */
   takeStart?: (id: string) => { cursor?: number | null; title: boolean; quiet?: boolean } | undefined
@@ -228,10 +229,10 @@ export default function EditorPane(props: {
     }
     if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
-    let body = n.body
-    saves.setVersion(id, n.version)
+    let body = n.body.replace(/\r\n?/g, '\n') // as the editor keeps it
+    saves.setVersion(id, n.version, n.body)
     const p = saves.pending(id)
-    if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
+    if (p) try { body = p.apply(Text.of(body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
     setLocked(!!n.meta.locked)
     batch(() => { setShownId(id); setText(body) })
@@ -258,9 +259,11 @@ export default function EditorPane(props: {
     // Behind a dialog or the palette it only puts the cursor.
     if (start.cursor === undefined) return !start.quiet && document.activeElement === document.body ? (mode() === 'source' ? view : article)?.focus() : undefined
     if (!start.quiet && mode() !== 'source') pickMode('source')
-    view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
+    // The core counts a Windows line end as two characters, the editor as one.
+    const cursor = start.cursor == null ? body.length : n.body.slice(0, start.cursor).replace(/\r\n/g, '\n').length
+    view.dispatch({ selection: { anchor: Math.min(cursor, view.state.doc.length) }, scrollIntoView: true })
     if (start.quiet) return
-    if (start.title) titleInput.focus()
+    if (start.title) { titleInput.focus(); titleInput.select() } // typing replaces the template's title
     else view.focus()
   }
 
@@ -372,14 +375,12 @@ export default function EditorPane(props: {
               style={{ width: 'auto', 'min-width': '26px', padding: '0 4px', 'font-size': '12px', 'font-weight': f.weight ?? 400, 'font-style': f.kind === 'italic' ? 'italic' : 'normal' }}>{f.glyph}</button>}</For>
         </div>
       </Show>
-      <Show when={props.template}>
+      <Show when={props.template && props.onNewFromThis}>
         <div role="note" class="template-banner">
           <span style={{ flex: 1, 'min-width': '180px' }}>
             <b>This is a template.</b> New notes made from it copy its text, tags and status, and fill in <code>{'{{date}}'}</code>, <code>{'{{time}}'}</code>, <code>{'{{title}}'}</code> and <code>{'{{cursor}}'}</code>.
           </span>
-          <Show when={props.onNewFromThis}>
-            <button class="field" style={{ height: '24px', 'font-size': '12px' }} onClick={() => props.onNewFromThis!()}>New Note from This</button>
-          </Show>
+          <button class="field" style={{ height: '24px', 'font-size': '12px' }} onClick={() => props.onNewFromThis!()}>New Note from This</button>
         </div>
       </Show>
       <label style={{ display: 'flex', padding: '14px 22px 4px' }}>

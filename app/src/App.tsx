@@ -1,5 +1,5 @@
 import { batch, createComputed, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js'
-import { api, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary, type OpenedNote } from './api'
+import { api, isGone, isSignedOut, serverLine, type Notebook, type NoteMeta, type NoteSummary, type OpenedNote } from './api'
 import EditorPane, { type Cursor, PANE_EVENT, RELOAD_EVENT } from './components/EditorPane'
 import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
@@ -107,10 +107,12 @@ export default function App() {
     // Vim's registers are shared by every editor: they must not outlive a lock.
     // Pictures of diagrams and formulas hold a note's text too.
     if (ids.some((id) => !away().has(id))) { Vim.resetVimGlobalState_(); clearDrawings() }
+    saves.forget(ids)
     // Its history closes, and stays closed after an unlock.
     if (ids.includes(historyOf()!)) setHistoryOf(undefined)
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
     if (ids.some((id) => id in bodies())) setBodies((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))))
+    dropGone()
   }, fail)
   refreshLock()
   const afterLockChange = () => { refreshLock(); refetchNotes(); refetchTrash(); bump() }
@@ -194,16 +196,27 @@ export default function App() {
     updatePane(where, () => ({ id: where, tabs, active }))
   }
   const closeEverywhere = (noteId: string) => panes().forEach((p) => { if (p.tabs.includes(noteId)) closeTab(p.id, noteId) })
-  // Notes that land in Trash (directly or with their notebook) lose their tabs. One opened from there stays.
+  // A note deleted for good elsewhere is in neither list: nothing of it stays, so nothing outlives
+  // a lock. The core is asked too, as a new note isn't in the lists at once.
+  const dropGone = () => new Set([...panes().flatMap((p) => p.tabs), ...Object.keys(bodies())]).forEach((id) => {
+    if (summaryOf(id)) return
+    api.note(id).catch((e) => {
+      if (!isGone(e)) return
+      if (metas()[id]?.locked) { Vim.resetVimGlobalState_(); clearDrawings() }
+      if (historyOf() === id) setHistoryOf(undefined)
+      saves.forget([id])
+      closeEverywhere(id)
+      setBodies((all) => Object.fromEntries(Object.entries(all).filter(([other]) => other !== id)))
+    })
+  })
+  // Notes that land in Trash (directly or with their notebook) lose their tabs. One opened from there
+  // stays, until it is deleted for good.
   createEffect(on(trash, (t, before) => {
     const old = new Set(before?.map((n) => n.meta.id))
     t.forEach((n) => { if (!old.has(n.meta.id)) closeEverywhere(n.meta.id) })
-    // Gone from the Trash: restored, or deleted for good on another device, which leaves nothing to show.
-    const now = new Set(t.map((n) => n.meta.id))
-    old.forEach((id) => {
-      if (!now.has(id) && panes().some((p) => p.tabs.includes(id))) api.note(id).catch((e) => { if (String(e).includes('not found')) closeEverywhere(id) })
-    })
   }, { defer: true }))
+  // Either list can be the last to say that a note is gone.
+  createEffect(on([notes, trash], () => dropGone(), { defer: true }))
   const tellPane = (detail: 'preview' | 'focus') => window.dispatchEvent(new CustomEvent(PANE_EVENT, { detail }))
   // Before another note is the open one: a half-typed tag belongs to the old one, and typing must not go on there.
   const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
@@ -548,6 +561,8 @@ export default function App() {
   }
   onCleanup(saves.onHeld(() => setError('Your last typing is kept and will be added when you unlock this note.')))
   onCleanup(saves.onFailed((id, e) => {
+    // Its tab closes by itself: this is all that is said, and nothing of a locked note is in it.
+    if (isGone(e) || String(e).includes('deleted for good')) return setError("Couldn't save your last typing: the note was deleted for good.")
     setError(`Couldn't save “${titleOf(id) || 'Untitled'}”: ${e}. Showing the last saved version; recent typing was not kept.`)
     window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
   }))
@@ -608,7 +623,8 @@ export default function App() {
             templates={listed().templates} onNewFrom={newFrom} onNewTemplate={newTemplate} onToday={openToday}
             onMeta={onSaved} onRemind={remind} onError={fail}
             onRestore={(id) => api.restoreNote(id).then((m) => { onSaved(m); refreshAll() }).catch(fail)}
-            onEmptyTrash={() => api.emptyTrash().then(() => { trash().forEach((n) => closeEverywhere(n.meta.id)); refreshAll() }).catch(fail)}
+            // Also after a failure, which may mean all but one: the new list closes the tabs of those that are gone.
+            onEmptyTrash={() => api.emptyTrash().catch(fail).finally(refreshAll)}
             onNoteDropped={(id, nb) => api.updateMeta(id, { notebookId: nb }).then(onSaved).catch(fail)} />
           <Resizer label="Resize sidebar" grows="right" value={fit().sidebar!} min={PANEL_MIN} max={fit().sidebarMax} text={`${fit().sidebar} px`}
             onChange={(px) => batch(() => { setAskedPanel('sidebar'); setDraft({ sidebarWidth: px }) })} onCommit={commit}

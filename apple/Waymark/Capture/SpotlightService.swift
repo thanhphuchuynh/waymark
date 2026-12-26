@@ -8,7 +8,9 @@ enum SpotlightService {
     private static var pending: Task<Void, Never>?
 
     static func start() {
-        sync = SpotlightSync(library: library, index: CoreSpotlightIndex())
+        guard let index = CoreSpotlightIndex(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
+        else { return }
+        sync = SpotlightSync(library: library, index: index)
         library.onRefresh = { syncSoon() }
     }
 

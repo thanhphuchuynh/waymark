@@ -59,9 +59,12 @@ func tableCells(_ s: NSString, _ l: NSRange) -> [NSRange] {
 
 /// The tables, Mermaid fences and `$$` blocks of a note, in order. One pass over the lines.
 // ponytail: HTML blocks and comments aren't tracked, so a table inside one is found here though GFM keeps it HTML.
-public func noteBlocks(_ text: String) -> [NoteBlock] {
-    let s = text as NSString
-    var out: [NoteBlock] = []
+public func noteBlocks(_ text: String) -> [NoteBlock] { scanBlocks(text).blocks }
+
+/// `fences`: every fenced code block, whole lines, whatever its language and also one that never ends.
+func scanBlocks(_ text: String) -> (blocks: [NoteBlock], fences: [NSRange]) {
+    let s = flat(text as NSString), text = s as String
+    var out: [NoteBlock] = [], fences: [NSRange] = []
 
     /// The contents of the line that starts at `pos`, and where the next one starts.
     func line(at pos: Int) -> (NSRange, next: Int) {
@@ -97,6 +100,7 @@ public func noteBlocks(_ text: String) -> [NoteBlock] {
                     out.append(NoteBlock(range: NSRange(location: open.start, length: NSMaxRange(l) - open.start),
                                          kind: .mermaid(source: open.body.joined(separator: "\n"))))
                 }
+                fences.append(NSRange(location: open.start, length: next - open.start))
                 fence = nil
             } else if open.open.info.lowercased() == "mermaid" {
                 var t = s.substring(with: l)[...]
@@ -183,5 +187,6 @@ public func noteBlocks(_ text: String) -> [NoteBlock] {
         let table = Table(header: Table.Row(line: l, cells: header), delimiter: d, aligns: aligns, body: body)
         out.append(NoteBlock(range: NSRange(location: l.location, length: NSMaxRange(end) - l.location), kind: .table(table)))
     }
-    return out
+    if let fence { fences.append(NSRange(location: fence.start, length: s.length - fence.start)) }
+    return (out, fences)
 }

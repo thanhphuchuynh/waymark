@@ -70,6 +70,24 @@ func runs(_ t: String) -> [(String, MDStyle)] {
     #expect(restyleRange(old: "a\n``\nc", new: fenced, edited: NSRange(location: 4, length: 1)) == NSRange(location: 0, length: 7))
 }
 
+@Test func aSplitParagraphIsRestyledOnBothSides() {
+    // ↩ in a heading: the rest of it is a line of its own.
+    let new = "a\n# He\nading\nb"
+    #expect(restyleRange(old: "a\n# Heading\nb", new: new, edited: NSRange(location: 6, length: 1)) == NSRange(location: 2, length: 11))
+    // Behind the last line, and at a line's end, there is nothing more.
+    #expect(restyleRange(old: "a", new: "a\n", edited: NSRange(location: 1, length: 1)) == NSRange(location: 0, length: 2))
+    #expect(restyleRange(old: "a\nb", new: "ax\nb", edited: NSRange(location: 1, length: 1)) == NSRange(location: 0, length: 3))
+}
+
+@Test func manyRangesAreTheWholeNoteOnce() {
+    func r(_ from: Int, _ length: Int) -> NSRange { NSRange(location: from, length: length) }
+    #expect(restyleRanges([r(10, 5), r(0, 3), r(12, 6), r(3, 2), r(40, 0)], length: 100) == [r(0, 5), r(10, 8)])
+    #expect(restyleRanges([r(90, 50)], length: 100) == [r(90, 10)])
+    #expect(restyleRanges((0..<20).map { r($0 * 4, 2) }, length: 100).count == 20)
+    #expect(restyleRanges((0..<21).map { r($0 * 4, 2) }, length: 100) == [r(0, 100)])
+    #expect(restyleRanges([], length: 0) == [])
+}
+
 @Test func tenThousandWordsStyleQuickly() {
     let para = "## Heading\nSome **bold** and *italic* text with `code` and [[a link]] here.\n- [ ] task\n\n"
     let text = String(repeating: para, count: 700)

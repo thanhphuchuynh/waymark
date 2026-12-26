@@ -149,7 +149,10 @@ import Testing
         await a.syncRound(); await b.syncRound()
         await bb.selectNote(id)
         let hash = String(image.dropFirst("![](wm-img://".count).dropLast())
-        #expect(await b.image(hash) != nil && b.imageCache.object(forKey: hash as NSString) != nil)
+        #expect(await b.image(hash) == png)
+        // By hand: macOS may empty the cache at any time, and there must be one to drop.
+        b.imageCache.setObject(png as NSData, forKey: hash as NSString)
+        #expect(b.imageCache.object(forKey: hash as NSString) != nil)
         bb.panel = .image(hash)
         await b.audio.toggle(hash: audio)
         #expect(b.audio.current == audio && bb.openNote != nil)

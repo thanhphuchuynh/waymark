@@ -49,6 +49,20 @@ private func version(_ token: String, at: Int64?, device: String? = nil, agent: 
     #expect(other == "old")
 }
 
+/// The agent bar would list lines that are gone, and refuse to undo them.
+@MainActor @Test func historyRestoreAcceptsTheAgentsEdit() async throws {
+    let (lib, b, id, shown) = try await agentSetup()
+    var editor = shown
+    #expect(b.agentReview != nil)
+    // The version before the agent's.
+    let old = try await lib.run { try $0.history(id: id, before: nil)[1].version }
+    await b.restoreVersion(old)
+    #expect(b.agentReview == nil)
+    try await settle(b, &editor)
+    #expect(editor == "a\nb\nc")
+    #expect(try await lib.run { try $0.agentReview(id) } == nil)
+}
+
 @MainActor @Test func historyLoadSendsQueuedTypingFirst() async throws {
     let (_, b, id, _) = try await historySetup()
     b.showHistory()

@@ -13,13 +13,15 @@ export function installFakeVault() {
   const away: string[] = []
   /** An older text of a note, to give it a second version. */
   const older = new Map<string, string>()
-  const locks = { refuse: false }
+  const locks = { refuse: '' }
+  /** Notes whose file can't be removed: Empty Trash fails, but deletes the others. */
+  const stuck = new Set<string>()
   const daily = { template: null as string | null }
   // `notice` is answered once, by whichever settings call comes next.
   const settings = { value: structuredClone(DEFAULTS), notice: null as string | null, refuse: false }
   const takeNotice = () => { const n = settings.notice; settings.notice = null; return n }
   let seq = 0
-  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
+  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
   const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
   const tree = (parent: string | null): Notebook[] =>
@@ -80,7 +82,7 @@ export function installFakeVault() {
         return { meta: get(a.id).meta, body: get(a.id).body, version: String(seq) }
       case 'apply_edit': {
         const n = get(a.id)
-        if (locks.refuse) throw 'the note is locked'
+        if (locks.refuse) throw locks.refuse
         for (const c of [...(a.changes as TextChange[])].reverse()) n.body = n.body.slice(0, c.from) + c.insert + n.body.slice(c.to)
         return { meta: touch(a.id), version: String(seq), held: away.includes(a.id) }
       }
@@ -102,7 +104,12 @@ export function installFakeVault() {
         get(a.id).meta = { ...m, trashed: false, notebookId: orphan ? null : m.notebookId }
         return touch(a.id)
       }
-      case 'empty_trash': { const gone = [...notes.values()].filter((n) => n.meta.trashed); gone.forEach((n) => notes.delete(n.meta.id)); return gone.length }
+      case 'empty_trash': {
+        const gone = [...notes.values()].filter((n) => n.meta.trashed && !stuck.has(n.meta.id))
+        gone.forEach((n) => notes.delete(n.meta.id))
+        if (stuck.size) throw 'io: The file is in use'
+        return gone.length
+      }
       case 'list_notes': {
         const f = a.filter as NoteFilter
         const inBooks = f.notebookId ? desc(f.notebookId) : null
@@ -115,7 +122,7 @@ export function installFakeVault() {
       }
       // No links: tests that need them mock the calls themselves.
       case 'backlinks':
-      case 'unlinked_mentions': return []
+      case 'unlinked_mentions': get(a.id); return []
       case 'link_mention': return false
       case 'history': return a.before ? [] : ['v1', ...(older.has(a.id) ? ['v0'] : [])].map((version) => ({ version, at: get(a.id).meta.updatedAt, device: null, agent: null, import: null, added: 0, removed: 0 }))
       case 'version_text': return a.version === 'v0' ? older.get(a.id) : get(a.id).body
@@ -147,7 +154,10 @@ export function installFakeVault() {
       case 'save_status': return sync.saveError
       case 'vault_problems': return sync.unreadable
       case 'sync_devices': return sync.devices
-      case 'sync_forget_device': sync.devices = sync.devices.filter((d) => d.id !== a.id); return null
+      case 'sync_forget_device':
+        sync.devices = sync.devices.filter((d) => d.id !== a.id)
+        if (sync.forgetError) throw sync.forgetError
+        return null
       case 'export_stop_mirror': sync.mirror = null; return null
       case 'sync_inspect': return sync.existing
       case 'sync_setup': sync.status = { ...sync.status, folder: a.folder, lastSync: Date.now() }; return 'ABCD-EFGH-JKMN-PQRS'
@@ -155,7 +165,7 @@ export function installFakeVault() {
         if (a.secret !== 'correct horse') throw 'wrong passphrase or recovery key'
         sync.status = { ...sync.status, folder: a.folder, locked: false, lastSync: Date.now() }
         return null
-      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0 }
+      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0, stuck: null }
       case 'sync_disconnect': sync.status = { server: null, user: null, folder: null, locked: false, lastSync: null, error: null }; return null
       case 'change_passphrase': if (a.old !== 'correct horse') throw 'the current passphrase is wrong'; return null
       case 'server_sign_in':
@@ -169,5 +179,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks, older, daily, settings }
+  return { notes, books, sync, away, locks, older, daily, settings, stuck }
 }

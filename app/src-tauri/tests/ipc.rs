@@ -624,6 +624,27 @@ fn template_commands_take_camel_case_args() {
     let n = invoke(&w, "note", json!({ "id": made["id"] }));
     assert_eq!(n["body"], "2026-12-25 09:05 .");
 
+    let nb = invoke(
+        &w,
+        "create_notebook",
+        json!({ "name": "Work", "parent": null }),
+    );
+    let made = invoke(
+        &w,
+        "new_from_template",
+        json!({ "templateId": id, "title": "Monday", "notebookId": nb, "date": "2026-12-25", "time": "09:05" }),
+    );
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["meta"]["title"], "Monday");
+    assert_eq!(n["meta"]["notebookId"], nb);
+    let made = invoke(
+        &w,
+        "daily_note",
+        json!({ "date": "2026-12-24", "time": "09:05", "notebookId": nb }),
+    );
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["meta"]["notebookId"], nb);
+
     assert_eq!(invoke(&w, "daily_template", json!({})), Value::Null);
     invoke(&w, "set_daily_template", json!({ "id": id }));
     assert_eq!(invoke(&w, "daily_template", json!({})), id.as_str());

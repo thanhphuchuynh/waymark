@@ -87,7 +87,8 @@ export default function ServerSync(props: {
   })
   const revoke = (id: string, name: string) => props.act(async () => {
     if (!await window.confirm(`Sign out “${name}”? It stops syncing and its files are removed from the server; its notes stay.`)) return
-    await api.serverRevokeDevice(id); await refetchDevices()
+    // An error can also come once it is signed out: the list shows which.
+    try { await api.serverRevokeDevice(id) } finally { await refetchDevices() }
   })
 
   const clearNew = () => { setOld(''); setNext(''); setNext2(''); setRecoveryKey(''); setAdminCode('') }

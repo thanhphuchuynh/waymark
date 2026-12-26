@@ -98,6 +98,25 @@ fn without_a_title_the_templates_is_filled_in() {
 }
 
 #[test]
+fn a_template_has_versions_like_any_note() {
+    let (_d, mut v) = vault();
+    let id = template(&mut v, None, "Form", "one {{date}}");
+    v.set_now_for_tests(Some(T + 3_600_000));
+    let typed = TextChange {
+        from: 0,
+        to: 0,
+        insert: "two ".into(),
+    };
+    v.apply_edit(&id, &[typed]).unwrap();
+    let all = v.history(&id, None).unwrap();
+    assert_eq!(all.len(), 2);
+    let first = &all[1].version;
+    assert_eq!(v.version_text(&id, first).unwrap(), "one {{date}}");
+    assert!(v.restore_version(&id, first).unwrap().template);
+    assert_eq!(v.note(&id).unwrap().1, "one {{date}}");
+}
+
+#[test]
 fn a_new_note_has_one_version_of_its_own() {
     let (_d, mut v) = vault();
     v.set_device_name("Test Mac");
@@ -244,7 +263,9 @@ fn a_note_is_kept_when_its_recognised_text_cant_be_saved() {
     let text = MediaText::Image { lines: vec![] };
     v.set_media_text(&id, &hash, &text).unwrap();
     let before = count(&v);
-    let db = fail(d.path(), "INSERT ON unsent");
+    // Once the note itself is saved.
+    let when = "INSERT ON unsent WHEN EXISTS (SELECT 1 FROM notes WHERE id = NEW.id)";
+    let db = fail(d.path(), when);
     let new = make(&mut v, &id, None, None);
     db.execute_batch("DROP TRIGGER fail").unwrap();
     assert_eq!(count(&v), before + 1);
@@ -452,6 +473,25 @@ fn any_day_works_and_a_bad_one_does_not() {
         assert!(matches!(err, Error::Invalid(_)), "{date:?}");
     }
     assert_eq!(count(&v), before);
+}
+
+#[test]
+fn a_bad_time_makes_no_note() {
+    let (_d, mut v) = vault();
+    let id = template(&mut v, None, "Day", "{{time}}");
+    let before = count(&v);
+    for time in ["9:05", "24:00", "09:60", "0905", "09:05:00", " 09:05", ""] {
+        for made in [
+            v.daily_note(DATE, time, None),
+            v.new_from_template(&id, None, None, DATE, time),
+        ] {
+            assert!(matches!(made, Err(Error::Invalid(_))), "{time:?}");
+        }
+    }
+    assert_eq!(count(&v), before);
+    daily(&mut v, DATE);
+    let err = v.daily_note(DATE, "9:05", None).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "also with the note there");
 }
 
 #[test]
