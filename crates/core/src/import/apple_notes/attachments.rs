@@ -118,6 +118,10 @@ pub fn resolve(conn: &Connection, container: &Path, id: &str, uti: &str) -> Reso
         name,
         path,
         bytes: None,
+        // It is no link in the text there.
+        original: String::new(),
+        alt: String::new(),
+        remote: None,
     };
     let one = match uti {
         "com.apple.notes.table" => {

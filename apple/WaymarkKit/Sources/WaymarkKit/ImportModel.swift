@@ -102,7 +102,8 @@ public final class ImportModel: ObservableObject {
             do { scan = try await read(.appleNotes(includeTrashed: true)) } catch { return fail(error) }
             if step == .unsupported { return }
         }
-        let total = Int(scan.count), id = scan.scanId
+        // What is in the trash comes after the rest.
+        let total = Int(scan.count) + (options.includeTrashed ? Int(scan.trashed) : 0), id = scan.scanId
         var created = 0
         var issues = scan.issues + locked.map { ImportIssue(noteTitle: $0, message: "Locked note skipped", noteId: nil) }
         step = .running(done: 0, total: total)

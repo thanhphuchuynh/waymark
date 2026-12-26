@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use waymark_core::import::*;
-use waymark_core::{NewNote, NoteFilter, NoteMeta, Vault};
+use waymark_core::{MediaKind, NewNote, NoteFilter, NoteMeta, Notebook, Status, Vault};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 const M4A: &[u8] = b"\0\0\0\x18ftypM4A fixture";
@@ -17,8 +17,8 @@ fn opts(root: Option<&str>) -> ImportOptions {
     ImportOptions {
         root_name: root.map(Into::into),
         keep_dates: true,
-        include_trashed: false,
         commit_message: "import:applenotes".into(),
+        ..Default::default()
     }
 }
 
@@ -37,6 +37,9 @@ fn att(kind: AttachmentKind, name: &str, bytes: Option<&[u8]>) -> ImportAttachme
         name: name.into(),
         path: None,
         bytes: bytes.map(<[u8]>::to_vec),
+        original: String::new(),
+        alt: String::new(),
+        remote: None,
     }
 }
 
@@ -210,11 +213,15 @@ fn fixture() -> PathBuf {
 
 #[test]
 fn folder_reader_front_matter_tags_images() {
-    let (items, issues) = read_markdown_folder(&fixture(), "Vault").unwrap();
+    let found = read_markdown_folder(&fixture()).unwrap();
+    assert_eq!((found.trashed, found.tag_colors.len()), (0, 0));
+    assert_eq!(found.root_name, "From md-export");
+    assert_eq!(found.commit_message, "import:folder");
+    let Found { items, issues, .. } = found;
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(items.len(), 2);
     let a = &items[0];
-    assert_eq!(a.source, "folder:Vault/a.md");
+    assert_eq!(a.source, "folder:md-export/a.md");
     assert_eq!(a.title, "Alpha note");
     assert_eq!(a.tags, ["x", "y"]);
     assert_eq!(
@@ -224,7 +231,7 @@ fn folder_reader_front_matter_tags_images() {
     assert!(a.folder_path.is_empty());
     assert!(a.created_at.is_some() && a.updated_at.is_some());
     let b = &items[1];
-    assert_eq!(b.source, "folder:Vault/sub/b.md");
+    assert_eq!(b.source, "folder:md-export/sub/b.md");
     assert_eq!(b.title, "b");
     assert_eq!(b.folder_path, ["sub"]);
     assert_eq!(b.tags, ["inline"]);
@@ -263,12 +270,12 @@ fn folder_reader_embeds_and_limits() {
     );
     w("rule.md", b"---\nnot front matter\n---\ntext");
 
-    let (items, issues) = read_markdown_folder(&root, "F").unwrap();
+    let Found { items, issues, .. } = read_markdown_folder(&root).unwrap();
     let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, ["n", "rule"]);
     let mut skipped: Vec<_> = issues.iter().map(|i| i.note_title.as_str()).collect();
     skipped.sort();
-    assert_eq!(skipped, ["bad.md", "big.txt"]);
+    assert_eq!(skipped, ["bad.md", "big.txt", "root"]); // and `image.png.bak`
     assert_eq!(items[1].body, "---\nnot front matter\n---\ntext");
 
     let n = &items[0];
@@ -309,7 +316,7 @@ fn preview_counts() {
     c.trashed = true;
     let items = [item("applenotes:1", "Seen", &[]), a, b, c];
     assert_eq!(
-        preview(&v, &items, 5),
+        preview(&mut v, &items, 5).unwrap(),
         ImportPreview {
             notes: 3,
             notebooks: 2,
@@ -327,7 +334,7 @@ fn preview_counts() {
 #[test]
 fn folder_preview_warns_about_possible_duplicates() {
     let (_d, mut v) = vault();
-    let (items, _) = read_markdown_folder(&fixture(), "Vault").unwrap();
+    let items = read_markdown_folder(&fixture()).unwrap().items;
     v.create_complete_note(&NewNote {
         title: "Alpha note".into(),
         created_at: items[0].created_at,
@@ -335,7 +342,7 @@ fn folder_preview_warns_about_possible_duplicates() {
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(preview(&v, &items, 0).possible_duplicates, 1);
+    assert_eq!(preview(&mut v, &items, 0).unwrap().possible_duplicates, 1);
     let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
     created(s.write(&mut v, items[0].clone()).unwrap());
 }
@@ -353,8 +360,11 @@ fn read_note(body: &str) -> (tempfile::TempDir, ImportItem) {
         fs::write(dir.path().join("files").join(name), bytes).unwrap();
     }
     fs::write(dir.path().join("n.md"), body).unwrap();
-    let (items, issues) = read_markdown_folder(dir.path(), "F").unwrap();
-    assert!(issues.is_empty(), "{issues:?}");
+    let Found { items, issues, .. } = read_markdown_folder(dir.path()).unwrap();
+    // The files that `body` has no link to are counted in one.
+    let mut others = issues.iter().map(|i| i.message.as_str());
+    let counted = |m: &str| m.starts_with("Not imported: ");
+    assert!(others.all(counted), "{issues:?}");
     let n = items.into_iter().find(|i| i.title == "n").unwrap();
     (dir, n)
 }
@@ -477,4 +487,528 @@ fn folder_reader_link_labels_survive() {
         "See the signed floor plan \u{FFFC}0\u{FFFC}. \u{FFFC}1\u{FFFC}\n\
          [\u{FFFC}3\u{FFFC}](files/p.png)"
     );
+}
+
+/// The app dying: nothing held in memory is written.
+fn crash(v: Vault) {
+    std::mem::forget(v);
+}
+
+fn write(v: &mut Vault, i: ImportItem) -> WriteOutcome {
+    let mut s = ImportSession::new(v, opts(None)).unwrap();
+    s.write(v, i).unwrap()
+}
+
+/// Writes a note whose body is `body`: its text once written, and what there is to check.
+fn written(body: &str, attachments: Vec<ImportAttachment>) -> (String, Vec<String>) {
+    let (_d, mut v) = vault();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    let mut i = item("inkdrop:1", "N", &[]);
+    i.body = body.into();
+    i.attachments = attachments;
+    let m = created(s.write(&mut v, i).unwrap());
+    let issues = s.issues.into_iter().map(|i| i.message).collect();
+    (v.note(&m.id).unwrap().1, issues)
+}
+
+fn from(original: &str, a: ImportAttachment) -> ImportAttachment {
+    ImportAttachment {
+        original: original.into(),
+        ..a
+    }
+}
+
+#[test]
+fn the_imported_set_is_saved_once_per_flush() {
+    let (d, mut v) = vault();
+    v.create_notebook("Any", None).unwrap();
+    let workspace = || fs::read(d.path().join("workspace.loro")).unwrap();
+    let before = workspace();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    for n in 0..50 {
+        created(
+            s.write(&mut v, item(&format!("inkdrop:{n}"), "N", &[]))
+                .unwrap(),
+        );
+    }
+    assert!(workspace() == before, "saved again");
+    assert!(v.has_unsaved());
+    v.flush().unwrap();
+    assert!(!v.has_unsaved());
+    crash(v);
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(count(&v), 50);
+    assert!((0..50).all(|n| v.was_imported(&format!("inkdrop:{n}"))));
+}
+
+#[test]
+fn a_crash_before_the_flush_makes_no_duplicates() {
+    let (d, mut v) = vault();
+    let items: Vec<_> = (0..3)
+        .map(|n| item(&format!("inkdrop:{n}"), "N", &["Work"]))
+        .collect();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    for i in &items {
+        created(s.write(&mut v, i.clone()).unwrap());
+    }
+    crash(v);
+
+    let mut v = Vault::open(d.path()).unwrap();
+    assert!(!v.was_imported("inkdrop:0"), "saved before the flush");
+    assert_eq!(preview(&mut v, &items, 0).unwrap().already_imported, 3);
+    crash(v);
+    // Without a preview too.
+    let mut v = Vault::open(d.path()).unwrap();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    for i in items {
+        let o = s.write(&mut v, i).unwrap();
+        assert!(matches!(o, WriteOutcome::AlreadyImported), "{o:?}");
+    }
+    assert_eq!(count(&v), 3);
+}
+
+#[test]
+fn a_note_deleted_for_good_stays_away() {
+    for crashed in [false, true] {
+        let (d, mut v) = vault();
+        let m = created(write(&mut v, item("inkdrop:1", "N", &[])));
+        if crashed {
+            // The set wasn't saved, and the note that says where it came from goes.
+            crash(v);
+            v = Vault::open(d.path()).unwrap();
+        }
+        v.trash_note(&m.id).unwrap();
+        v.empty_trash().unwrap();
+        drop(v);
+        let mut v = Vault::open(d.path()).unwrap();
+        let o = write(&mut v, item("inkdrop:1", "N", &[]));
+        assert!(
+            matches!(o, WriteOutcome::AlreadyImported),
+            "crashed: {crashed}, {o:?}"
+        );
+        assert_eq!(count(&v), 0);
+    }
+}
+
+#[test]
+fn a_missing_file_keeps_its_link() {
+    let gone = att(AttachmentKind::Image, "gone.png", None);
+    let body = "a \u{FFFC}0\u{FFFC} b";
+    let (kept, issues) = written(body, vec![from("![x](gone.png)", gone.clone())]);
+    assert_eq!(kept, "a ![x](gone.png) b");
+    assert_eq!(issues, ["Image not found: gone.png"]);
+    // Apple Notes has no link to keep.
+    let (kept, issues) = written(body, vec![gone]);
+    assert_eq!((kept.as_str(), issues.len()), ("a  b", 1));
+}
+
+#[test]
+fn a_refused_file_keeps_its_link() {
+    let mut big = PNG.to_vec();
+    big.resize(21 * 1024 * 1024, 0);
+    let (kept, issues) = written(
+        "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC} \u{FFFC}2\u{FFFC}",
+        vec![
+            from(
+                "![[big.png]]",
+                att(AttachmentKind::Image, "big.png", Some(&big)),
+            ),
+            from(
+                "<img src=\"text.png\">",
+                att(AttachmentKind::Image, "text.png", Some(b"only text")),
+            ),
+            from(
+                "![[Lease.pdf]]",
+                att(AttachmentKind::Unsupported("PDF".into()), "Lease.pdf", None),
+            ),
+        ],
+    );
+    assert_eq!(kept, "![[big.png]] <img src=\"text.png\"> ![[Lease.pdf]]");
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    assert!(issues[0].contains("big.png") && issues[0].contains("20 MB"));
+    assert!(issues[1].contains("text.png"));
+    assert_eq!(issues[2], "PDF not imported: Lease.pdf");
+}
+
+/// A media folder that can't be written stands in for a full disk.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_stops_the_import() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut v) = vault();
+    let media = d.path().join("images");
+    fs::create_dir_all(&media).unwrap();
+    let allow = |mode| fs::set_permissions(&media, fs::Permissions::from_mode(mode)).unwrap();
+    let mut i = item("inkdrop:1", "N", &["Work"]);
+    i.body = "\u{FFFC}0\u{FFFC}".into();
+    i.attachments = vec![from(
+        "![](p.png)",
+        att(AttachmentKind::Image, "p.png", Some(PNG)),
+    )];
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    allow(0o555);
+    let stopped = s.write(&mut v, i.clone());
+    allow(0o755);
+    assert!(
+        matches!(stopped, Err(waymark_core::Error::Io(_))),
+        "{stopped:?}"
+    );
+    assert_eq!(count(&v), 0);
+    assert_eq!(fs::read_dir(d.path().join("notes")).unwrap().count(), 0);
+    assert!(!v.was_imported("inkdrop:1"));
+    assert!(s.issues.is_empty());
+    // The next run starts with it.
+    let m = created(write(&mut v, i));
+    assert!(v.note(&m.id).unwrap().1.contains("wm-img://"));
+}
+
+#[test]
+fn placeholders_in_kept_text_are_text() {
+    let (body, _) = written(
+        "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC} \u{FFFC}7\u{FFFC} \u{FFFC}",
+        vec![
+            from(
+                "![\u{FFFC}1\u{FFFC}](gone.png)",
+                att(AttachmentKind::Image, "gone.png", None),
+            ),
+            att(AttachmentKind::Link("https://e.com".into()), "Site", None),
+        ],
+    );
+    // Nor is what looks like a marker, but names no attachment.
+    assert_eq!(
+        body,
+        "![\u{FFFC}1\u{FFFC}](gone.png) [Site](https://e.com) \u{FFFC}7\u{FFFC} \u{FFFC}"
+    );
+}
+
+#[test]
+fn alt_text_is_kept() {
+    let (_d, mut v) = vault();
+    let img = v.add_image(PNG).unwrap();
+    let audio = v.add_media(M4A).unwrap().0;
+    let alt = |alt: &str, a: ImportAttachment| ImportAttachment {
+        alt: alt.into(),
+        ..a
+    };
+    let png = || att(AttachmentKind::Image, "p.png", Some(PNG));
+    let stored = |kind, hash: &str| att(AttachmentKind::Stored(kind, hash.into()), "s", None);
+    for (a, want) in [
+        (alt("A map", png()), format!("![A map](wm-img://{img})")),
+        (
+            alt("A [big]\n map", png()),
+            format!("![A big map](wm-img://{img})"),
+        ),
+        // A backslash at the end would take the bracket for itself.
+        (
+            alt("see \\[1\\]", png()),
+            format!("![see \\1](wm-img://{img})"),
+        ),
+        (
+            alt("Talk", att(AttachmentKind::Audio, "m.m4a", Some(M4A))),
+            format!("![Talk](wm-audio://{audio})"),
+        ),
+        (
+            alt("A map", stored(MediaKind::Image, &img)),
+            format!("![A map](wm-img://{img})"),
+        ),
+        (
+            stored(MediaKind::Audio, &audio),
+            format!("![s](wm-audio://{audio})"),
+        ),
+    ] {
+        let (body, issues) = written("\u{FFFC}0\u{FFFC}", vec![a]);
+        assert_eq!(body, want);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+}
+
+#[test]
+fn status_and_tag_colours_come_across() {
+    let (d, mut v) = vault();
+    v.set_tag_color("work", "#111111").unwrap();
+    let mut o = opts(None);
+    o.tag_colors = [("Work", "#222222"), ("Home", "#333333"), ("x", "#444444")]
+        .map(|(t, c)| (t.to_string(), c.to_string()))
+        .into();
+    let mut s = ImportSession::new(&mut v, o).unwrap();
+    let mut i = item("inkdrop:1", "N", &[]);
+    i.status = Some(Status::OnHold);
+    i.tags = vec!["Work".into(), "Home ".into()];
+    let m = created(s.write(&mut v, i).unwrap());
+    assert_eq!(m.status, Some(Status::OnHold));
+    drop(v);
+    let v = Vault::open(d.path()).unwrap();
+    let tags = v.tags();
+    let tags: Vec<_> = (tags.iter())
+        .map(|t| (t.name.as_str(), t.color.as_str()))
+        .collect();
+    assert_eq!(tags, [("home", "#333333"), ("work", "#111111")]);
+}
+
+#[test]
+fn notebooks_match_in_any_case() {
+    let (_d, mut v) = vault();
+    let work = v.create_notebook("Work", None).unwrap();
+    let sub = v.create_notebook("Công việc", Some(&work)).unwrap();
+    let m = created(write(&mut v, item("inkdrop:1", "N", &["work"])));
+    assert_eq!(m.notebook_id.as_ref(), Some(&work));
+    // As a Mac's file name spells it.
+    let m = created(write(
+        &mut v,
+        item(
+            "inkdrop:2",
+            "N",
+            &["WORK", "Co\u{302}ng vie\u{323}\u{302}c"],
+        ),
+    ));
+    assert_eq!(m.notebook_id, Some(sub));
+    assert_eq!(v.notebooks().len(), 1);
+
+    let (_d, mut v) = vault();
+    let work = v.create_notebook("Work", None).unwrap();
+    v.set_notebook_personal(&work, true).unwrap();
+    let m = created(write(&mut v, item("inkdrop:1", "N", &["work"])));
+    assert_eq!(m.notebook_id, Some(work));
+    assert!(v.hidden_from_agents(&m));
+}
+
+/// The app keeps an open and a Personal notebook of one name apart, and agents read the open one.
+#[test]
+fn a_folder_goes_into_the_notebook_of_its_exact_name_else_the_personal_one() {
+    // The notebooks in order, `true` for Personal; the one the folder "Work" goes into.
+    type Case = (&'static [(&'static str, bool)], usize);
+    let cases: [Case; 5] = [
+        (&[("work", false), ("Work", true)], 1),
+        (&[("WORK", true), ("Work", false)], 1),
+        (&[("work", false), ("WORK", true)], 1),
+        (&[("Work", false), ("Work", true)], 1),
+        (&[("work", false), ("WORK", false)], 0),
+    ];
+    for (names, wanted) in cases {
+        let (_d, mut v) = vault();
+        let mut ids = vec![];
+        for &(name, personal) in names {
+            let id = v.create_notebook(name, None).unwrap();
+            v.set_notebook_personal(&id, personal).unwrap();
+            ids.push(id);
+        }
+        let m = created(write(&mut v, item("folder:1", "N", &["Work"])));
+        assert_eq!(m.notebook_id.as_ref(), Some(&ids[wanted]), "{names:?}");
+        assert_eq!(v.hidden_from_agents(&m), names[wanted].1, "{names:?}");
+        assert_eq!(v.notebooks().len(), 2, "{names:?}");
+    }
+}
+
+/// Every other note of the import was going there too. The next run makes it again.
+#[test]
+fn a_notebook_deleted_meanwhile_stops_the_import() {
+    let (_d, mut v) = vault();
+    let given = v.create_notebook("Given", None).unwrap();
+    let mut o = opts(None);
+    o.notebook_id = Some(given.clone());
+    let mut into_given = ImportSession::new(&mut v, o).unwrap();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    let first = created(s.write(&mut v, item("folder:1", "A", &["Work"])).unwrap());
+    v.delete_notebook(&first.notebook_id.unwrap()).unwrap();
+    v.delete_notebook(&given).unwrap();
+    let before = v.notebooks();
+    for (given, folders) in [
+        (false, &["Work"][..]),
+        (false, &["Work", "Sub"]),
+        (true, &[]),
+        (true, &["Sub"]),
+    ] {
+        let s = if given { &mut into_given } else { &mut s };
+        let stopped = s.write(&mut v, item("folder:2", "B", folders));
+        assert!(
+            matches!(&stopped, Err(waymark_core::Error::NotFound(m)) if m.starts_with("notebook ")),
+            "{folders:?}: {stopped:?}"
+        );
+    }
+    assert_eq!(v.notebooks(), before);
+    assert!(!v.was_imported("folder:2"));
+    created(write(&mut v, item("folder:2", "B", &["Work"])));
+}
+
+#[test]
+fn loose_items_repeat_and_go_to_the_given_notebook() {
+    let (_d, mut v) = vault();
+    let inbox = v.create_notebook("Drop here", None).unwrap();
+    let mut o = opts(None);
+    o.notebook_id = Some(inbox.clone());
+    let mut s = ImportSession::new(&mut v, o).unwrap();
+    for _ in 0..2 {
+        let m = created(s.write(&mut v, item("", "Loose", &[])).unwrap());
+        assert_eq!((m.notebook_id.as_ref(), m.source), (Some(&inbox), None));
+    }
+    // A folder of theirs goes in it too.
+    let m = created(s.write(&mut v, item("", "Loose", &["Sub"])).unwrap());
+    let books = v.notebooks();
+    assert_eq!(m.notebook_id.as_ref(), Some(&books[0].children[0].id));
+    assert_eq!((count(&v), books.len()), (3, 1));
+    assert!(v.imported_sources().is_empty());
+}
+
+#[test]
+fn possible_duplicates_for_every_source() {
+    let (_d, mut v) = vault();
+    let day = 24 * 3600 * 1000;
+    v.create_complete_note(&NewNote {
+        title: "Plan".into(),
+        created_at: Some(10 * day),
+        ..Default::default()
+    })
+    .unwrap();
+    let at = |source: &str, title: &str, created: i64| ImportItem {
+        created_at: Some(created),
+        ..item(source, title, &[])
+    };
+    let items = [
+        at("inkdrop:1", "Plan", 10 * day + 5000),
+        at("inkdrop:2", "Plan", 11 * day),
+        at("inkdrop:3", "Other", 10 * day),
+    ];
+    let p = preview(&mut v, &items, 0).unwrap();
+    assert_eq!((p.notes, p.possible_duplicates), (3, 1));
+}
+
+#[test]
+fn the_log_lists_everything_to_check() {
+    let (_d, mut v) = vault();
+    // Already the next day where the person is.
+    v.set_time_zone("Asia/Ho_Chi_Minh").unwrap();
+    v.set_now_for_tests(Some(1_798_228_800_000)); // 2026-12-25 20:00 UTC
+    let issue = |title: &str, note_id: Option<&String>| ImportIssue {
+        note_title: title.into(),
+        message: "Image not found: a.png".into(),
+        note_id: note_id.cloned(),
+    };
+    let open = v.create_note(None).unwrap().id;
+    let issues = [issue("Plan", Some(&open)), issue("Two\nlines", None)];
+    let log = write_log(&mut v, 2, &issues).unwrap();
+    assert_eq!(log.title, "Import log 2026-12-26");
+    assert_eq!((log.notebook_id.as_ref(), log.source), (None, None));
+    assert_eq!(
+        v.note(&log.id).unwrap().1,
+        "Imported 2 notes\n\n## Things to check\n\n\
+         - Plan: Image not found: a.png\n- Two lines: Image not found: a.png\n"
+    );
+    let log = write_log(&mut v, 1, &[]).unwrap();
+    assert_eq!(v.note(&log.id).unwrap().1, "Imported 1 note\n");
+
+    let many: Vec<_> = (0..2003).map(|n| issue(&format!("N{n}"), None)).collect();
+    let log = write_log(&mut v, 0, &many).unwrap();
+    let body = v.note(&log.id).unwrap().1;
+    assert_eq!(body.matches("\n- N").count(), 2000);
+    assert!(body.contains("- N1999: ") && body.ends_with("\nand 3 more\n"));
+
+    // It names a private note, one past the last line written, so it is private itself.
+    let home = v.create_notebook("Home", None).unwrap();
+    v.set_notebook_personal(&home, true).unwrap();
+    let secret = v.create_note(Some(&home)).unwrap().id;
+    let mut some = many;
+    some.push(issue("Secret", Some(&secret)));
+    for issues in [&some[..], &some[2003..]] {
+        let log = write_log(&mut v, 1, issues).unwrap();
+        let books = v.notebooks();
+        let home = |b: &&Notebook| b.name == "Personal" && b.personal;
+        let personal = books.iter().find(home).unwrap();
+        assert_eq!(log.notebook_id.as_ref(), Some(&personal.id));
+        assert!(v.hidden_from_agents(&log));
+    }
+}
+
+/// Agents read what is in Inbox: the log is only there when all it names is known to be open.
+#[test]
+fn a_log_that_may_name_a_private_note_is_private() {
+    let issue = |note_id: Option<&String>| ImportIssue {
+        note_title: "2019 diary.md".into(),
+        message: "Skipped: the file isn't UTF-8 text".into(),
+        note_id: note_id.cloned(),
+    };
+    let hidden = |v: &mut Vault, issues: &[ImportIssue]| {
+        let log = write_log(v, 1, issues).unwrap();
+        v.hidden_from_agents(&log)
+    };
+    let (_d, mut v) = vault();
+    let open = v.create_note(None).unwrap().id;
+    let locked = v.create_note(None).unwrap().id;
+    let gone = v.create_note(None).unwrap().id;
+    assert!(!hidden(&mut v, &[issue(None)]), "nothing here is Personal");
+
+    let journal = v.create_notebook("Journal", None).unwrap();
+    v.set_notebook_personal(&journal, true).unwrap();
+    assert!(!hidden(&mut v, &[]));
+    assert!(!hidden(&mut v, &[issue(Some(&open))]));
+    // A file that was skipped, or a note that wasn't made: it may have been for Personal.
+    assert!(hidden(&mut v, &[issue(Some(&open)), issue(None)]));
+    v.set_up_lock("correct horse", None, None).unwrap();
+    v.lock_note(&locked).unwrap();
+    assert!(hidden(&mut v, &[issue(Some(&locked))]));
+    v.trash_note(&gone).unwrap();
+    v.empty_trash().unwrap();
+    assert!(hidden(&mut v, &[issue(Some(&gone))]));
+
+    // The only Personal notebook was deleted during the import: what it held is in the Trash.
+    let (_d, mut v) = vault();
+    let journal = v.create_notebook("Journal", None).unwrap();
+    v.set_notebook_personal(&journal, true).unwrap();
+    v.create_note(Some(&journal)).unwrap();
+    v.delete_notebook(&journal).unwrap();
+    assert!(hidden(&mut v, &[issue(None)]));
+}
+
+#[test]
+fn issues_and_previews_cross_to_the_app() {
+    let issue = ImportIssue {
+        note_title: "Plan".into(),
+        message: "m".into(),
+        note_id: None,
+    };
+    let json = serde_json::to_string(&issue).unwrap();
+    assert_eq!(json, r#"{"noteTitle":"Plan","message":"m","noteId":null}"#);
+    assert_eq!(serde_json::from_str::<ImportIssue>(&json).unwrap(), issue);
+    let json = serde_json::to_value(ImportPreview::default()).unwrap();
+    assert_eq!(json["alreadyImported"], 0);
+}
+
+#[test]
+fn folder_reader_keeps_the_original_and_the_alt_text() {
+    let (_d, n) = read_note(
+        "![A map|300](files/p.png) ![2024](files/p.png) ![[p.png|300x200]] ![[p.png|A map|300]]\n\
+         ![a][pic] <img alt=\"x &amp; y\" src=\"files/p.png\"> ![[m.m4a]] [photo](files/p.png)\n\n\
+         [pic]: files/p.png\n",
+    );
+    let got: Vec<_> = (n.attachments.iter())
+        .map(|a| (a.original.as_str(), a.alt.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("![A map|300](files/p.png)", "A map"),
+            ("![2024](files/p.png)", "2024"),
+            ("![[p.png|300x200]]", ""),
+            ("![[p.png|A map|300]]", "A map"),
+            ("![a][pic]", "a"),
+            ("<img alt=\"x &amp; y\" src=\"files/p.png\">", "x & y"),
+            ("![[m.m4a]]", ""),
+            ("[photo](files/p.png)", ""), // its words are in the text
+        ]
+    );
+}
+
+/// What can't come across is as it was, a plain link's words said once.
+#[test]
+fn a_folder_keeps_the_links_it_cant_bring() {
+    let text = "![x](gone.png) ![[Lease.pdf]] ![y](files/bad.png) see [the *plan*](files/bad.png) \
+                [](files/bad.png) [![t](gone.png)](files/bad.png) [lease](files/Lease.pdf)\n";
+    let (d, _) = read_note(text);
+    fs::write(d.path().join("files/bad.png"), "not a picture").unwrap();
+    let items = read_markdown_folder(d.path()).unwrap().items;
+    let n = items.into_iter().find(|i| i.title == "n").unwrap();
+    let (_v, mut v) = vault();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    let m = created(s.write(&mut v, n).unwrap());
+    assert_eq!(v.note(&m.id).unwrap().1, text);
+    assert_eq!(s.issues.len(), 8, "{:?}", s.issues);
 }

@@ -133,8 +133,9 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         #expect(made == nil)
     }
 
-    /// The editor holds the note a moment longer than the first drop, and may still ask.
-    @Test func aPictureAskedForAsTheNoteLocksIsDropped() async throws {
+    /// The editor holds the note a moment longer than the first drop, and may still ask. With
+    /// typing that can't be saved the note even stays open.
+    @Test(arguments: [false, true]) func aPictureAskedForAsTheNoteLocksIsDropped(unsaved: Bool) async throws {
         let lib = await lockLibrary()
         let (b, id) = try await lockedNote(lib, body: "$x^2$")
         await b.selectNote(id)
@@ -147,12 +148,25 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         lib.onRefresh = {
             guard let asking = caller, lib.lockedAway.contains(id) else { return }
             (caller, stillOpen) = (nil, b.openNote != nil)
+            if unsaved { b.type(text: "$x^2$, typed late", in: id) }
             lib.renderer.ask(key, asking)
         }
         await lib.lockNow()
         #expect(await editor.value == nil)
-        #expect(stillOpen && b.openNote == nil)
+        #expect(stillOpen && (b.openNote != nil) == unsaved)
         #expect(lib.renderer.cached(key) == nil && lib.renderer.drawn == 0)
+    }
+
+    /// What an editor looks at before it asks for a picture again: false before the note is closed.
+    @Test func aLockedNoteIsNotReadableAtOnce() async throws {
+        let lib = await lockLibrary()
+        let (b, id) = try await lockedNote(lib)
+        await b.selectNote(id)
+        #expect(b.isReadable(id) && !b.isReadable("another"))
+        var atTheLock: [Bool] = []
+        lib.onRefresh = { if lib.lockedAway.contains(id), b.openNote != nil { atTheLock.append(b.isReadable(id)) } }
+        await lib.lockNow()
+        #expect(atTheLock.first == false && !b.isReadable(id))
     }
 
     @Test func idleLockArrivesThroughListener() async throws {
@@ -295,6 +309,8 @@ private func lockedNote(_ lib: Library, body: String = "secret words") async thr
         await lib.refresh()
         await b.flush()
         #expect(b.latestText(for: id) == "secret words, typed late" && lib.saveError != nil)
+        await lib.saveNow()   // the core has nothing left to save: this typing is still not
+        #expect(lib.saveError != nil)
         try await lib.unlock(password: password)
         await b.flush()
         #expect(try await body(lib, id) == "secret words, typed late")

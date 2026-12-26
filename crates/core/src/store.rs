@@ -38,11 +38,21 @@ pub(crate) fn pending_gen(path: &Path) -> Option<String> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    fs::rename(&tmp, path)?;
+    write_through(Path::new(&tmp), path, bytes)
+}
+
+/// `write_atomic` with a temp file of the caller's choice, in the same folder.
+pub(crate) fn write_through(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let write = || {
+        let mut f = fs::File::create(tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(tmp, path)
+    };
+    if let Err(e) = write() {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
     // Make the rename itself durable: without this a power cut can bring back the old file.
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
@@ -80,12 +90,27 @@ impl Store {
         }
     }
 
+    /// The note's plain file, and what a write of it that a crash cut short left behind.
+    fn plain_paths(&self, id: &str) -> [PathBuf; 2] {
+        let path = self.note_path(id);
+        let tmp = path.with_extension("loro.tmp");
+        [path, tmp]
+    }
+
     pub fn delete_note(&self, id: &str) -> Result<()> {
         check_id(id)?;
-        match fs::remove_file(self.note_path(id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        for path in self.plain_paths(id) {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
+        Ok(())
+    }
+
+    /// Whether `delete_note` has something to delete.
+    pub(crate) fn has_plain(&self, id: &str) -> bool {
+        check_id(id).is_ok() && self.plain_paths(id).iter().any(|p| p.exists())
     }
 
     fn locked_path(&self, id: &str) -> PathBuf {
@@ -119,7 +144,8 @@ impl Store {
         self.root.join("pending").join(id)
     }
 
-    /// Changes to a locked note waiting to be merged: `pending/<id>/<new id>.sealed|.plain`.
+    /// Changes to a note waiting to be merged, for its lock key or for a change that isn't here
+    /// yet: `pending/<id>/<new id>.sealed|.plain`.
     /// The same bytes twice (an entry read again from a snapshot) are kept once.
     pub fn add_pending(&self, id: &str, kind: PendingKind, bytes: &[u8]) -> Result<()> {
         self.add_pending_gen(id, kind, bytes, None)
@@ -152,6 +178,16 @@ impl Store {
 
     /// Oldest first.
     pub fn pending(&self, id: &str) -> Result<Vec<(PendingKind, PathBuf, Vec<u8>)>> {
+        let mut out = vec![];
+        for (kind, path) in self.pending_files(id)? {
+            let bytes = fs::read(&path)?;
+            out.push((kind, path, bytes));
+        }
+        Ok(out)
+    }
+
+    /// `pending` without reading the files.
+    pub(crate) fn pending_files(&self, id: &str) -> Result<Vec<(PendingKind, PathBuf)>> {
         check_id(id)?;
         let entries = match fs::read_dir(self.pending_dir(id)) {
             Ok(e) => e,
@@ -169,12 +205,7 @@ impl Store {
             paths.push((kind, path));
         }
         paths.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut out = vec![];
-        for (kind, path) in paths {
-            let bytes = fs::read(&path)?;
-            out.push((kind, path, bytes));
-        }
-        Ok(out)
+        Ok(paths)
     }
 
     /// Ids with pending entries.
@@ -224,17 +255,28 @@ impl Store {
 
     /// Whether any file of the note is here: plain, sealed or pending.
     pub(crate) fn has_note_files(&self, id: &str) -> bool {
-        check_id(id).is_ok()
-            && (self.note_path(id).exists()
-                || self.locked_path(id).exists()
-                || self.pending_dir(id).exists())
+        check_id(id).is_ok() && (self.has_note(id) || self.pending_dir(id).exists())
+    }
+
+    /// Whether the note itself is here, plain or sealed.
+    pub(crate) fn has_note(&self, id: &str) -> bool {
+        self.note_path(id).exists() || self.locked_path(id).exists()
     }
 
     pub fn note_ids(&self) -> Result<Vec<String>> {
+        self.note_files(".loro")
+    }
+
+    /// Ids with a sealed file (`write_locked`).
+    pub(crate) fn sealed_ids(&self) -> Result<Vec<String>> {
+        self.note_files(".locked")
+    }
+
+    fn note_files(&self, ext: &str) -> Result<Vec<String>> {
         let mut ids = vec![];
         for entry in fs::read_dir(self.root.join("notes"))? {
             let name = entry?.file_name();
-            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".loro")) {
+            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(ext)) {
                 ids.push(id.to_string());
             }
         }
@@ -255,6 +297,27 @@ impl Store {
 
     pub fn read_workspace(&self) -> Result<Option<Vec<u8>>> {
         match fs::read(self.root.join("workspace.loro")) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Workspace changes from other devices that build on one not here yet (`workspace.pending`);
+    /// `None` once there are none.
+    pub(crate) fn write_workspace_waiting(&self, updates: Option<&[u8]>) -> Result<()> {
+        let path = self.root.join("workspace.pending");
+        match updates {
+            Some(u) => write_atomic(&path, u),
+            None => match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    pub(crate) fn read_workspace_waiting(&self) -> Result<Option<Vec<u8>>> {
+        match fs::read(self.root.join("workspace.pending")) {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),

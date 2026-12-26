@@ -70,16 +70,39 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         #expect(center.added.count == before)
     }
 
+    /// Every copy of the app has the same notifications: trying it on another folder leaves the
+    /// person's alone.
+    @Test func onlyTheSharedNotesFolderSchedules() async throws {
+        let runs: [([String], [String: String], Bool)] = [
+            (["Waymark", "--data-dir", "/tmp/x"], [:], false),
+            (["Waymark"], ["WAYMARK_DATA_DIR": "/tmp/y"], false),
+            (["Waymark"], [:], true),
+        ]
+        for (arguments, environment, shared) in runs {
+            let center = FakeNotificationCenter(auth: .allowed)
+            try await center.add(ReminderRequest(id: "reminder.old.key", noteId: "old", key: "key", fireAt: minutes(60),
+                                                 title: "", subtitle: "", body: ""))
+            let lib = Library(defaults: suite(), notifications: center)
+            lib.reminders.start(arguments: arguments, environment: environment)
+            await lib.open(dataDir: tempVault(), keychain: false)
+            let id = try await note(lib, "Trying")
+            await lib.setReminder(id: id, at: minutes(90), repeat: .none, message: nil)
+            await lib.reminders.summarizeMissed()
+            #expect(center.requests.values.map(\.noteId) == [shared ? id : "old"], "\(arguments) \(environment)")
+            #expect(lib.notificationsOff == false)
+        }
+    }
+
     @Test func repeatingSchedulesItsNextEight() async throws {
         let center = FakeNotificationCenter(auth: .allowed)
         let lib = await reminderLibrary(center)
-        let id = try await note(lib, "Weekly")
-        await lib.setReminder(id: id, at: minutes(60), repeat: .weekly, message: "Bins")
+        let id = try await note(lib, "Weekly"), at = minutes(60)   // once: in a whole run a minute ends before the check
+        await lib.setReminder(id: id, at: at, repeat: .weekly, message: "Bins")
         let rs = reqs(center, id)
         #expect(rs.count == 8)
         #expect(rs.allSatisfy { $0.id == "reminder.\(id).\($0.key)" && $0.body == "Bins" })
         #expect(Set(rs.map(\.key)).count == 8)
-        #expect(rs[0].key == summary(lib, id)?.reminder?.nextKey && rs[0].fireAt == minutes(60))
+        #expect(rs[0].key == summary(lib, id)?.reminder?.nextKey && rs[0].fireAt == at)
         // Done of the first drops only that one (and the one after the last comes in).
         await lib.markDone(id: id, key: rs[0].key)
         let after = reqs(center, id)

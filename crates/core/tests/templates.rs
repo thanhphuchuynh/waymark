@@ -98,6 +98,25 @@ fn without_a_title_the_templates_is_filled_in() {
 }
 
 #[test]
+fn a_template_has_versions_like_any_note() {
+    let (_d, mut v) = vault();
+    let id = template(&mut v, None, "Form", "one {{date}}");
+    v.set_now_for_tests(Some(T + 3_600_000));
+    let typed = TextChange {
+        from: 0,
+        to: 0,
+        insert: "two ".into(),
+    };
+    v.apply_edit(&id, &[typed]).unwrap();
+    let all = v.history(&id, None).unwrap();
+    assert_eq!(all.len(), 2);
+    let first = &all[1].version;
+    assert_eq!(v.version_text(&id, first).unwrap(), "one {{date}}");
+    assert!(v.restore_version(&id, first).unwrap().template);
+    assert_eq!(v.note(&id).unwrap().1, "one {{date}}");
+}
+
+#[test]
 fn a_new_note_has_one_version_of_its_own() {
     let (_d, mut v) = vault();
     v.set_device_name("Test Mac");
@@ -244,7 +263,9 @@ fn a_note_is_kept_when_its_recognised_text_cant_be_saved() {
     let text = MediaText::Image { lines: vec![] };
     v.set_media_text(&id, &hash, &text).unwrap();
     let before = count(&v);
-    let db = fail(d.path(), "INSERT ON unsent");
+    // Once the note itself is saved.
+    let when = "INSERT ON unsent WHEN EXISTS (SELECT 1 FROM notes WHERE id = NEW.id)";
+    let db = fail(d.path(), when);
     let new = make(&mut v, &id, None, None);
     db.execute_batch("DROP TRIGGER fail").unwrap();
     assert_eq!(count(&v), before + 1);
@@ -291,10 +312,9 @@ fn a_failed_import_can_be_done_again() {
     use waymark_core::import::*;
     let (d, mut v) = vault();
     let opts = ImportOptions {
-        root_name: None,
         keep_dates: true,
-        include_trashed: false,
         commit_message: "import:folder".into(),
+        ..Default::default()
     };
     let mut session = ImportSession::new(&mut v, opts).unwrap();
     let item = ImportItem {
@@ -303,8 +323,8 @@ fn a_failed_import_can_be_done_again() {
         ..Default::default()
     };
     let db = fail(d.path(), "INSERT ON notes");
-    let out = session.write(&mut v, item.clone()).unwrap();
-    assert!(matches!(out, WriteOutcome::Failed(_)));
+    let out = session.write(&mut v, item.clone());
+    assert!(matches!(out, Err(Error::Sqlite(_))), "stops the import");
     assert_eq!((count(&v), note_files(d.path())), (0, 0));
     assert!(!v.was_imported("folder:a.md"));
     db.execute_batch("DROP TRIGGER fail").unwrap();
@@ -313,23 +333,30 @@ fn a_failed_import_can_be_done_again() {
     assert!(v.was_imported("folder:a.md"));
 }
 
-/// Once the note is saved, an import keeps it: its source is saved with the workspace later.
+/// An import keeps its note: its source is saved with the workspace later.
 #[test]
 fn an_import_keeps_its_note_when_the_workspace_cant_be_saved() {
     let (d, mut v) = vault();
     let tmp = d.path().join("workspace.loro.tmp");
     std::fs::create_dir(&tmp).unwrap();
-    let new = NewNote {
-        source: Some("folder:a.md".into()),
+    let new = |source: &str, tag: &str| NewNote {
+        source: Some(source.into()),
+        tags: vec![tag.into()],
         ..Default::default()
     };
-    assert!(v.create_complete_note(&new).is_err());
+    v.create_complete_note(&new("folder:a.md", "")).unwrap();
+    assert!(v.flush().is_err());
+    assert!(v.has_unsaved(), "tried again");
+    // A new tag needs saving at once: without it there is no note, and the next run makes it.
+    assert!(v.create_complete_note(&new("folder:b.md", "b")).is_err());
+    assert!(!v.was_imported("folder:b.md"));
     std::fs::remove_dir(tmp).unwrap();
-    v.create_notebook("Any", None).unwrap();
-    drop(v);
+    v.flush().unwrap();
+    assert!(!v.has_unsaved());
+    std::mem::forget(v);
     let v = Vault::open(d.path()).unwrap();
-    assert_eq!(count(&v), 1);
-    assert!(v.was_imported("folder:a.md"));
+    assert_eq!((count(&v), note_files(d.path())), (1, 1));
+    assert!(v.was_imported("folder:a.md") && !v.was_imported("folder:b.md"));
 }
 
 fn daily(v: &mut Vault, date: &str) -> OpenedNote {
@@ -452,6 +479,25 @@ fn any_day_works_and_a_bad_one_does_not() {
         assert!(matches!(err, Error::Invalid(_)), "{date:?}");
     }
     assert_eq!(count(&v), before);
+}
+
+#[test]
+fn a_bad_time_makes_no_note() {
+    let (_d, mut v) = vault();
+    let id = template(&mut v, None, "Day", "{{time}}");
+    let before = count(&v);
+    for time in ["9:05", "24:00", "09:60", "0905", "09:05:00", " 09:05", ""] {
+        for made in [
+            v.daily_note(DATE, time, None),
+            v.new_from_template(&id, None, None, DATE, time),
+        ] {
+            assert!(matches!(made, Err(Error::Invalid(_))), "{time:?}");
+        }
+    }
+    assert_eq!(count(&v), before);
+    daily(&mut v, DATE);
+    let err = v.daily_note(DATE, "9:05", None).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "also with the note there");
 }
 
 #[test]

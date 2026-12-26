@@ -5,7 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use support::notestore::{Builder, Note, body, gz, note_text, rich, table_data};
-use waymark_core::Error;
 use waymark_core::import::apple_notes::proto::{
     self, AttachmentInfo, AttributeRun, Checklist, ParagraphStyle,
 };
@@ -13,6 +12,7 @@ use waymark_core::import::apple_notes::*;
 use waymark_core::import::{
     AttachmentKind, ImportItem, ImportOptions, ImportSession, WriteOutcome,
 };
+use waymark_core::{Error, FolderStore, crypto};
 
 fn scan_of(container: &Path, include_trashed: bool) -> AppleNotesScan {
     let tmp = tempfile::tempdir().unwrap();
@@ -700,8 +700,8 @@ fn session(v: &mut waymark_core::Vault) -> ImportSession {
         ImportOptions {
             root_name: Some("From Apple Notes".into()),
             keep_dates: true,
-            include_trashed: false,
             commit_message: "import:applenotes".into(),
+            ..Default::default()
         },
     )
     .unwrap()
@@ -881,6 +881,44 @@ fn scan_then_write_imports_everything() {
         again.write(&mut v, s.items[0].clone()).unwrap(),
         WriteOutcome::AlreadyImported
     ));
+}
+
+/// The usual way here: this device and another one sync already, then Apple Notes is imported.
+#[test]
+fn an_import_reaches_a_device_that_synced_before() {
+    let parts = [
+        ("Trip\n", plain()),
+        ("\u{FFFC}", att("IMG-1", "public.png")),
+        ("\u{FFFC}", att("REC-1", "com.apple.m4a-audio")),
+    ];
+    let (_d, s, _) = scan_with(&parts, |b| {
+        let img = b.attachment("IMG-1", "public.png");
+        b.media(img, "photo.png", Some(PNG));
+        let rec = b.attachment("REC-1", "com.apple.m4a-audio");
+        b.media(rec, "Audio.m4a", Some(M4A));
+    });
+    let ((_a, mut a), (_b, mut b)) = (vault(), vault());
+    let shared = tempfile::tempdir().unwrap();
+    let store = FolderStore::new(shared.path());
+    let key = crypto::Key([7; 32]);
+    a.sync(&store, &key, "Mac").unwrap();
+    b.sync(&store, &key, "iPhone").unwrap();
+
+    let WriteOutcome::Created(meta) = session(&mut a).write(&mut a, s.items[0].clone()).unwrap()
+    else {
+        panic!("not created");
+    };
+    a.sync(&store, &key, "Mac").unwrap();
+    b.sync(&store, &key, "iPhone").unwrap();
+    assert_eq!(b.notebooks()[0].name, "From Apple Notes");
+    let (got, body) = b.note(&meta.id).unwrap();
+    assert_eq!(got.updated_at, s.items[0].updated_at.unwrap());
+    assert_eq!(body, a.note(&meta.id).unwrap().1);
+    let media: Vec<_> = body.split("://").skip(1).map(|r| &r[..64]).collect();
+    assert_eq!(media.len(), 2, "{body}");
+    for hash in media {
+        assert_eq!(b.media(hash).unwrap(), a.media(hash).unwrap());
+    }
 }
 
 #[test]

@@ -131,7 +131,7 @@ impl Default for Net {
 
 /// Proxies from the environment (`HTTPS_PROXY`…) only for https: plain http is
 /// allowed to this machine only, and a proxy would carry it (token, keys) off it.
-fn agent_config(
+pub(crate) fn agent_config(
     base_url: &str,
     stall: Duration,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
@@ -493,6 +493,11 @@ impl ServerStore {
     /// Signs another device out and deletes its files; an unknown id is `NotFound`.
     pub fn revoke(&self, id: &str) -> Result<(), StoreError> {
         Ok(self.delete(&format!("devices/{id}"))?)
+    }
+
+    /// Signs another device out; its files stay. `NotFound`: the server is too old for this.
+    pub fn sign_out_device(&self, id: &str) -> Result<(), StoreError> {
+        Ok(self.delete(&format!("devices/{id}/session"))?)
     }
 
     /// Signs this device out; its files stay.

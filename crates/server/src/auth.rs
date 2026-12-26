@@ -596,14 +596,34 @@ pub async fn revoke_device(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `DELETE /v1/devices/<id>/session`: signs another device out; its files stay. For one that may
+/// be stolen while its last changes aren't safe elsewhere yet.
+pub async fn sign_out_device(
+    State(state): State<AppState>,
+    who: Authed,
+    UrlPath(id): UrlPath<String>,
+) -> Result<StatusCode, ApiError> {
+    if !valid_device_id(&id) {
+        return Err(bad("not a device id"));
+    }
+    if id == who.device_id {
+        return Err(bad("that is this device: sign out with DELETE /v1/session"));
+    }
+    end_session(state, who.user_id, id).await
+}
+
 /// `DELETE /v1/session`: signs this device out; its files stay.
 pub async fn sign_out(State(state): State<AppState>, who: Authed) -> Result<StatusCode, ApiError> {
+    end_session(state, who.user_id, who.device_id).await
+}
+
+async fn end_session(state: AppState, user: i64, device: String) -> Result<StatusCode, ApiError> {
     blocking(move || {
         state.db.conn().execute(
             "DELETE FROM devices WHERE user_id = ?1 AND id = ?2",
-            params![who.user_id, who.device_id],
+            params![user, device],
         )?;
-        state.events.disconnect(who.user_id, &who.device_id);
+        state.events.disconnect(user, &device);
         Ok(StatusCode::NO_CONTENT)
     })
     .await

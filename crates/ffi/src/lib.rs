@@ -1,6 +1,5 @@
 //! The Swift-facing surface: UniFFI objects and records over `waymark-core` and
 //! `waymark-runtime`. Conversion and locking only; the rules live in those crates.
-use std::collections::HashMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use waymark_core::import::{self, apple_notes};
 use waymark_core::{MetaPatch, Status, TextChange, Vault};
+use waymark_runtime::import::{ScanInfo, WriteOptions, Written};
 use waymark_runtime::{OpenError, Options, Runtime, Source};
 use zeroize::Zeroizing;
 
@@ -533,6 +533,108 @@ pub struct TextEdit {
     pub insert: String,
 }
 
+impl From<TextEdit> for TextChange {
+    fn from(e: TextEdit) -> Self {
+        TextChange {
+            from: e.from as usize,
+            to: e.to as usize,
+            insert: e.insert,
+        }
+    }
+}
+
+impl From<TextChange> for TextEdit {
+    fn from(c: TextChange) -> Self {
+        TextEdit {
+            from: c.from as u32,
+            to: c.to as u32,
+            insert: c.insert,
+        }
+    }
+}
+
+/// What to do about the links to a note the user renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OnRename {
+    Ask,
+    Always,
+    Never,
+}
+
+impl From<waymark_core::OnRename> for OnRename {
+    fn from(on: waymark_core::OnRename) -> Self {
+        use waymark_core::OnRename as C;
+        match on {
+            C::Ask => OnRename::Ask,
+            C::Always => OnRename::Always,
+            C::Never => OnRename::Never,
+        }
+    }
+}
+
+impl From<OnRename> for waymark_core::OnRename {
+    fn from(on: OnRename) -> Self {
+        use waymark_core::OnRename as C;
+        match on {
+            OnRename::Ask => C::Ask,
+            OnRename::Always => C::Always,
+            OnRename::Never => C::Never,
+        }
+    }
+}
+
+/// What a rename changed in one note, for `undo_rename_links`.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct LinkEdit {
+    pub id: String,
+    /// What its links say now.
+    pub title: String,
+    /// The note right after the change.
+    pub version: String,
+    /// One per changed link, against the text at `version`.
+    pub undo: Vec<TextEdit>,
+}
+
+impl From<waymark_core::LinkEdit> for LinkEdit {
+    fn from(e: waymark_core::LinkEdit) -> Self {
+        LinkEdit {
+            id: e.id,
+            title: e.title,
+            version: e.version,
+            undo: e.undo.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<LinkEdit> for waymark_core::LinkEdit {
+    fn from(e: LinkEdit) -> Self {
+        waymark_core::LinkEdit {
+            id: e.id,
+            title: e.title,
+            version: e.version,
+            undo: e.undo.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What to show once a rename is finished; nothing when both are empty.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Renamed {
+    /// How many notes link to the old title: ask the user.
+    pub ask: u32,
+    /// Changed already, by "Always update".
+    pub edits: Vec<LinkEdit>,
+}
+
+impl From<waymark_core::Renamed> for Renamed {
+    fn from(r: waymark_core::Renamed) -> Self {
+        Renamed {
+            ask: r.ask,
+            edits: r.edits.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct AgentEdit {
     pub agent: String,
@@ -774,8 +876,6 @@ pub struct SessionOptions {
 pub struct Session {
     rt: Arc<Runtime>,
     vault: Arc<Mutex<Vault>>,
-    /// Scanned imports by id. Locked before the vault, never after it.
-    scans: Mutex<HashMap<u64, Scan>>,
 }
 
 impl Session {
@@ -833,7 +933,6 @@ impl Session {
         Ok(Arc::new(Session {
             vault: rt.vault(),
             rt,
-            scans: Default::default(),
         }))
     }
 
@@ -885,14 +984,7 @@ impl Session {
         edits: Vec<TextEdit>,
         base_version: Option<String>,
     ) -> Res<String> {
-        let changes: Vec<TextChange> = edits
-            .into_iter()
-            .map(|e| TextChange {
-                from: e.from as usize,
-                to: e.to as usize,
-                insert: e.insert,
-            })
-            .collect();
+        let changes: Vec<TextChange> = edits.into_iter().map(Into::into).collect();
         Ok(self
             .v()
             .apply_edit_at(&id, &changes, base_version.as_deref())?
@@ -1306,6 +1398,36 @@ impl Session {
         Ok(self.v().link_mention(&src, &target)?)
     }
 
+    /// The user finished renaming `id` from `old_title`. `None`: a link can't hold the new
+    /// title, so keep `old_title` for the next change.
+    pub fn renamed(&self, id: String, old_title: String) -> Res<Option<Renamed>> {
+        Ok(self.v().renamed(&id, &old_title)?.map(Into::into))
+    }
+
+    /// Makes the notes that link to `old_title` link to the title `id` has now.
+    pub fn rename_links(&self, id: String, old_title: String) -> Res<Vec<LinkEdit>> {
+        Ok(self
+            .v()
+            .rename_links(&id, &old_title)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Puts the links back and keeps what was typed since; the ids of the notes it changed.
+    pub fn undo_rename_links(&self, edits: Vec<LinkEdit>) -> Res<Vec<String>> {
+        let edits: Vec<_> = edits.into_iter().map(Into::into).collect();
+        Ok(self.v().undo_rename_links(&edits)?)
+    }
+
+    pub fn on_rename(&self) -> OnRename {
+        self.v().on_rename().into()
+    }
+
+    pub fn set_on_rename(&self, on: OnRename) -> Res<()> {
+        Ok(self.v().set_on_rename(on.into())?)
+    }
+
     /// The note's versions, newest first, a page at a time; `before` is the oldest version
     /// already shown.
     pub fn history(&self, id: String, before: Option<String>) -> Res<Vec<NoteVersion>> {
@@ -1530,16 +1652,7 @@ impl Session {
     }
 }
 
-// Imports. A scan stays here (by id) so note bodies don't cross to Swift and back.
-
-struct Scan {
-    items: Vec<import::ImportItem>,
-    locked: u32,
-    trashed: u32,
-    commit_message: &'static str,
-    /// Made by the first `import_one`: it remembers the notebooks it created.
-    session: Option<import::ImportSession>,
-}
+// Imports. A scan stays in the runtime (by id) so note bodies don't cross to Swift and back.
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ImportIssue {
@@ -1551,6 +1664,16 @@ pub struct ImportIssue {
 impl From<import::ImportIssue> for ImportIssue {
     fn from(i: import::ImportIssue) -> Self {
         ImportIssue {
+            note_title: i.note_title,
+            message: i.message,
+            note_id: i.note_id,
+        }
+    }
+}
+
+impl From<ImportIssue> for import::ImportIssue {
+    fn from(i: ImportIssue) -> Self {
+        import::ImportIssue {
             note_title: i.note_title,
             message: i.message,
             note_id: i.note_id,
@@ -1583,7 +1706,26 @@ pub struct ScanRecord {
     pub scan_id: u64,
     /// How many notes `import_one` takes (indexes `0..count`).
     pub count: u32,
+    /// Notes in the source's trash: their indexes follow, to walk with `include_trashed`.
+    pub trashed: u32,
+    /// The notebook offered for everything.
+    pub root_name: String,
+    /// Of the program that was asked, if one was.
+    pub version: Option<String>,
     pub issues: Vec<ImportIssue>,
+}
+
+impl From<ScanInfo> for ScanRecord {
+    fn from(s: ScanInfo) -> Self {
+        ScanRecord {
+            scan_id: s.scan_id,
+            count: s.count,
+            trashed: s.trashed,
+            root_name: s.root_name,
+            version: s.version,
+            issues: s.issues.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -1603,6 +1745,9 @@ pub struct ImportOptionsRecord {
     pub keep_dates: bool,
     #[uniffi(default = false)]
     pub include_trashed: bool,
+    /// Where the top level is; None = the vault's.
+    #[uniffi(default = None)]
+    pub notebook_id: Option<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -1649,30 +1794,6 @@ impl Drop for TempDir {
     }
 }
 
-impl Session {
-    fn scans(&self) -> MutexGuard<'_, HashMap<u64, Scan>> {
-        self.scans.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn keep(&self, scan: Scan, issues: Vec<import::ImportIssue>) -> ScanRecord {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let scan_id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let count = scan.items.len() as u32;
-        self.scans().insert(scan_id, scan);
-        ScanRecord {
-            scan_id,
-            count,
-            issues: issues.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-fn no_scan() -> WaymarkError {
-    WaymarkError::NotFound {
-        message: "that import is no longer open".into(),
-    }
-}
-
 #[uniffi::export]
 impl Session {
     /// Reads a copy of the Notes store in `container`; the copy is deleted before returning.
@@ -1686,15 +1807,21 @@ impl Session {
         let copy = apple_notes::copy_store(container, &tmp.0)?;
         let opts = apple_notes::ScanOptions { include_trashed };
         let found = apple_notes::scan(&copy, container, &opts)?;
-        let scan = Scan {
-            items: found.items,
-            locked: found.locked.len() as u32,
-            trashed: found.trashed as u32,
-            commit_message: "import:applenotes",
-            session: None,
+        let left_out = match include_trashed {
+            true => 0,
+            false => found.trashed as u32,
         };
+        let notes = import::Found {
+            items: found.items,
+            trashed: found.trashed - left_out as usize,
+            issues: found.issues,
+            root_name: "From Apple Notes".into(),
+            commit_message: "import:applenotes",
+            ..Default::default()
+        };
+        let locked = found.locked.len() as u32;
         Ok(AppleNotesScanRecord {
-            scan: self.keep(scan, found.issues),
+            scan: self.rt.imports().keep(notes, locked, left_out).into(),
             accounts: found
                 .accounts
                 .into_iter()
@@ -1710,23 +1837,26 @@ impl Session {
     }
 
     pub fn scan_markdown_folder(&self, path: String) -> Res<ScanRecord> {
-        let dir = Path::new(&path);
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        let (items, issues) = import::read_markdown_folder(dir, &name.unwrap_or_default())?;
-        let scan = Scan {
-            items,
-            locked: 0,
-            trashed: 0,
-            commit_message: "import:folder",
-            session: None,
-        };
-        Ok(self.keep(scan, issues))
+        Ok(self.rt.imports().scan_folder(Path::new(&path))?.into())
     }
 
+    /// Files somebody picked or dropped, wherever they are. They have no source id: picked again,
+    /// they come again.
+    pub fn scan_markdown_files(&self, paths: Vec<String>) -> Res<ScanRecord> {
+        let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+        Ok(self.rt.imports().scan_files(&paths)?.into())
+    }
+
+    /// Reads all but the images from Inkdrop's local server, on this Mac only. The password
+    /// goes with `drop_scan`. An error's message is meant for the person.
+    pub fn scan_inkdrop(&self, address: String, user: String, password: String) -> Res<ScanRecord> {
+        let info = (self.rt.imports()).scan_inkdrop(&address, &user, &password)?;
+        Ok(info.into())
+    }
+
+    /// Counts what isn't in the source's trash.
     pub fn import_preview(&self, scan_id: u64) -> Res<ImportPreview> {
-        let scans = self.scans();
-        let scan = scans.get(&scan_id).ok_or_else(no_scan)?;
-        let p = import::preview(&self.v(), &scan.items, scan.locked as usize);
+        let p = self.rt.imports().preview(scan_id)?;
         Ok(ImportPreview {
             notes: p.notes as u32,
             notebooks: p.notebooks as u32,
@@ -1735,32 +1865,32 @@ impl Session {
             tags: p.tags as u32,
             already_imported: p.already_imported as u32,
             skipped_locked: p.skipped_locked as u32,
-            // The scan's count: trashed notes are only in `items` when asked for.
-            trashed_available: scan.trashed,
+            trashed_available: p.trashed_available as u32,
             possible_duplicates: p.possible_duplicates as u32,
         })
     }
 
     pub fn scan_attachments(&self, scan_id: u64, index: u32) -> Res<Vec<ImportAttachmentRecord>> {
-        let scans = self.scans();
-        let item = scans
-            .get(&scan_id)
-            .and_then(|s| s.items.get(index as usize))
-            .ok_or_else(no_scan)?;
-        Ok(item
-            .attachments
-            .iter()
-            .map(|a| ImportAttachmentRecord {
-                path: (a.path.as_ref())
-                    .filter(|_| a.bytes.is_none())
-                    .map(|p| p.to_string_lossy().into_owned()),
-                is_image: a.kind == import::AttachmentKind::Image,
+        let all = self.rt.imports().attachments(scan_id, index)?;
+        Ok(all
+            .into_iter()
+            .map(|(path, is_image)| ImportAttachmentRecord {
+                path: path.map(|p| p.to_string_lossy().into_owned()),
+                is_image,
             })
             .collect())
     }
 
+    /// Gets one image from Inkdrop, before `import_one`. If Inkdrop can't give it, the next ones
+    /// are tried too: where it hangs, that can take 100 seconds. Gives bytes only if the app has
+    /// to convert them (HEIC, HEIF, SVG) and pass them to `import_one`. None for any other image,
+    /// one from a folder or Apple Notes too. An error stops the import.
+    pub fn fetch_image(&self, scan_id: u64, index: u32, attachment: u32) -> Res<Option<Vec<u8>>> {
+        Ok((self.rt.imports()).fetch_image(scan_id, index, attachment)?)
+    }
+
     /// Writes one note. `attachment_bytes[n]` replaces attachment `n`'s file (converted
-    /// images); where None or missing, the core reads the file itself.
+    /// images); where None or missing, the core reads the file itself. An error stops the import.
     pub fn import_one(
         &self,
         scan_id: u64,
@@ -1768,65 +1898,33 @@ impl Session {
         opts: ImportOptionsRecord,
         attachment_bytes: Vec<Option<Vec<u8>>>,
     ) -> Res<WriteOutcomeRecord> {
-        let mut scans = self.scans();
-        let scan = scans.get_mut(&scan_id).ok_or_else(no_scan)?;
-        let mut item = scan
-            .items
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(no_scan)?;
-        for (a, bytes) in item.attachments.iter_mut().zip(attachment_bytes) {
-            a.bytes = bytes.or(a.bytes.take());
-        }
-        // Files are read before the vault is locked: saves, sync and agents mustn't wait on a
-        // large attachment. One that's too big or unreadable keeps its path for the core to report.
-        if !self.v().was_imported(&item.source) {
-            for a in &mut item.attachments {
-                use import::AttachmentKind::{Audio, Image};
-                if a.bytes.is_none()
-                    && matches!(a.kind, Image | Audio)
-                    && let Some(path) = &a.path
-                    && std::fs::metadata(path)
-                        .is_ok_and(|m| m.len() <= waymark_core::MAX_AUDIO_BYTES as u64)
-                {
-                    a.bytes = std::fs::read(path).ok();
-                }
-            }
-        }
-        let title = item.title.clone();
-        let mut v = self.v();
-        let session = match &mut scan.session {
-            Some(s) => s,
-            none => none.insert(import::ImportSession::new(
-                &mut v,
-                import::ImportOptions {
-                    root_name: opts.root_name,
-                    keep_dates: opts.keep_dates,
-                    include_trashed: opts.include_trashed,
-                    commit_message: scan.commit_message.into(),
-                },
-            )?),
+        let opts = WriteOptions {
+            root_name: opts.root_name,
+            keep_dates: opts.keep_dates,
+            include_trashed: opts.include_trashed,
+            notebook_id: opts.notebook_id,
         };
-        Ok(match session.write(&mut v, item) {
-            Ok(import::WriteOutcome::Created(meta)) => WriteOutcomeRecord::Created {
-                note_id: meta.id,
-                issues: session.issues.drain(..).map(Into::into).collect(),
+        let written = (self.rt.imports()).write_one(scan_id, index, &opts, attachment_bytes)?;
+        Ok(match written {
+            Written::Created { note_id, issues } => WriteOutcomeRecord::Created {
+                note_id,
+                issues: issues.into_iter().map(Into::into).collect(),
             },
-            Ok(import::WriteOutcome::AlreadyImported) => WriteOutcomeRecord::AlreadyImported,
-            Ok(import::WriteOutcome::Failed(i)) => WriteOutcomeRecord::Failed { issue: i.into() },
-            // The title is only known here, so report it with the note instead of throwing.
-            Err(e) => WriteOutcomeRecord::Failed {
-                issue: ImportIssue {
-                    note_title: title,
-                    message: e.to_string(),
-                    note_id: None,
-                },
+            Written::AlreadyImported => WriteOutcomeRecord::AlreadyImported,
+            Written::Failed { issue } => WriteOutcomeRecord::Failed {
+                issue: issue.into(),
             },
         })
     }
 
+    /// The result of an import as a note; returns its id.
+    pub fn save_import_log(&self, created: u32, issues: Vec<ImportIssue>) -> Res<String> {
+        let issues: Vec<_> = issues.into_iter().map(Into::into).collect();
+        Ok(self.rt.imports().write_log(created, &issues)?.id)
+    }
+
     pub fn drop_scan(&self, scan_id: u64) {
-        self.scans().remove(&scan_id);
+        self.rt.imports().drop_scan(scan_id);
     }
 }
 

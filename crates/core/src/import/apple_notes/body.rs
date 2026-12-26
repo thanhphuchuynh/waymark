@@ -7,7 +7,7 @@ use prost::Message;
 
 use super::attachments::{HASHTAG, INLINE, Resolved};
 use super::proto::{self, AttributeRun, NoteStoreProto, ParagraphStyle};
-use crate::import::folder::is_tag_char;
+use crate::import::text::is_tag_char;
 use crate::import::{AttachmentKind, ImportAttachment};
 use crate::{Error, Result};
 
@@ -389,6 +389,7 @@ fn attach(run: &AttributeRun, cx: &mut Cx, esc: bool) -> String {
                     AttachmentKind::Image => "Image",
                     AttachmentKind::Audio => "Recording",
                     AttachmentKind::Unsupported(what) => what,
+                    AttachmentKind::Stored(..) => "File", // no scan makes one
                 };
                 sink.push(format!("{what} in a table not imported: {}", f.name));
                 names.push(escape(&f.name));

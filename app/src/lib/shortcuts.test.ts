@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { EditorView } from '@codemirror/view'
+import { EditorState } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import { afterEach, expect, test, vi } from 'vitest'
 import { formatKeys, keysOf, matchShortcut, SHORTCUTS } from './shortcuts'
+import { tableEditing } from './tables'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -55,6 +57,13 @@ test('a key that an input method has used is not ours', () => {
 test('no key is used twice', () => {
   const all = SHORTCUTS.flatMap((s) => s.keys)
   expect(all.filter((k, i) => all.indexOf(k) !== i)).toEqual([])
+})
+
+test('the keys in a table are listed', () => {
+  const keys = EditorState.create({ extensions: tableEditing(() => true) }).facet(keymap).flat()
+    .flatMap(({ key, shift }) => [key!, ...(shift ? [`Shift-${key}`] : [])])
+  expect(keys).toEqual(['Tab', 'Shift-Tab', 'Enter', 'Shift-Enter', 'Alt-Enter'])
+  expect(SHORTCUTS.flatMap((s) => s.keys)).toEqual(expect.arrayContaining(keys))
 })
 
 test('the Vim marks are what Vim takes', () => {

@@ -230,7 +230,17 @@ public func restyleRange(old: String, new: String, edited: NSRange) -> NSRange {
         return t.contains("```") || t.contains("~~~")
     }
     if touchesFence(n, e) || touchesFence(o, oe) { return all }
-    return n.paragraphRange(for: e)
+    // With the character after it: behind a new line break that is another paragraph, which was part of this one.
+    return n.paragraphRange(for: clamp(NSRange(location: e.location, length: e.length + 1), n.length))
+}
+
+/// The same lines in order, none twice. Each range costs a look at the whole note (the fences above
+/// it), so instead of many it is all of the note, once.
+public func restyleRanges(_ ranges: [NSRange], length: Int) -> [NSRange] {
+    let out = ranges.map { clamp($0, length) }.filter { $0.length > 0 }.sorted { $0.location < $1.location }.reduce(into: [NSRange]()) { out, r in
+        if let last = out.last, r.location <= NSMaxRange(last) { out[out.count - 1] = NSUnionRange(last, r) } else { out.append(r) }
+    }
+    return out.count > 20 ? [NSRange(location: 0, length: length)] : out
 }
 
 private func clamp(_ r: NSRange, _ len: Int) -> NSRange {

@@ -435,7 +435,22 @@
   "name": "delete row, the next one takes its place",
   "action": "deleteRow",
   "before": "| a | b |\n|---|---|\n| 1 | 2‸ |\n| 3 | 4 |",
-  "after": "| a | b |\n|---|---|\n| 3 | 4‸ |"
+  "after": "| a | b |\n|---|---|\n| 3 | 4‸ |",
+  "sends": [{ "from": 19, "to": 29, "insert": "" }]
+ },
+ {
+  "name": "delete row, the next one starts the same: it goes with the line break before it",
+  "action": "deleteRow",
+  "before": "| day | n |\n|---|---|\n| 12-24 | 1‸ |\n| 12-25 | 5 |\n| 12-26 | 5 |\n",
+  "after": "| day | n |\n|---|---|\n| 12-25 | 5‸ |\n| 12-26 | 5 |\n",
+  "sends": [{ "from": 21, "to": 35, "insert": "" }]
+ },
+ {
+  "name": "delete row, with Windows line ends",
+  "action": "deleteRow",
+  "before": "| a |\r\n|---|\r\n| 1‸ |\r\n| 12 |",
+  "after": "| a |\r\n|---|\r\n| 12‸ |",
+  "sends": [{ "from": 12, "to": 19, "insert": "" }]
  },
  {
   "name": "delete the last row, caret goes up",
@@ -898,5 +913,101 @@
   "action": "lineUp",
   "before": "| a | b |\n|---|---|\n| 1 | 2 | ‸",
   "after": "| a   | b   |\n| --- | --- |\n| 1   | 2   |‸"
+ },
+ {
+  "name": "an acute accent right after a pipe: line up",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|\u0301|acute‸",
+  "after": "| a   | b     |\n| --- | ----- |\n| \u0301   | acute‸ |"
+ },
+ {
+  "name": "an acute accent right after a pipe: line up, with outer pipes",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|\u0301|acute‸|",
+  "after": "| a   | b     |\n| --- | ----- |\n| \u0301   | acute‸ |"
+ },
+ {
+  "name": "an acute accent after a space: next cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| \u0301‸",
+  "after": "| a | b |\n|---|---|\n| \u0301 | ‸ |"
+ },
+ {
+  "name": "an acute accent right after a pipe: delete column",
+  "action": "deleteColumn",
+  "before": "| a | b |\n|---|---|\n|\u0301a‸|acute|",
+  "after": "| b |\n| --- |\n| acute‸ |"
+ },
+ {
+  "name": "an acute accent after the last pipe: next cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| 1‸ |\u0301",
+  "after": "| a | b |\n|---|---|\n| 1 |\u0301‸"
+ },
+ {
+  "name": "an acute accent after the space of a short row: delete the row above",
+  "action": "deleteRow",
+  "before": "| a | b |\n|---|---|\n| 1 | 2‸ |\n| 3 | \u0301",
+  "after": "| a | b |\n|---|---|\n| 3 | \u0301‸"
+ },
+ {
+  "name": "a line with only a space and an acute accent: insert table",
+  "action": "insertTable",
+  "before": " \u0301‸",
+  "after": " \u0301\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+ },
+ {
+  "name": "a line with only a space and an acute accent above: insert table",
+  "action": "insertTable",
+  "before": " \u0301\n‸",
+  "after": " \u0301\n\n| ‸ |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+ },
+ {
+  "name": "a joiner right after a pipe: line up",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|\u200d|acute‸",
+  "after": "| a   | b     |\n| --- | ----- |\n| \u200d   | acute‸ |"
+ },
+ {
+  "name": "a joiner after a space: next cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| \u200d‸",
+  "after": "| a | b |\n|---|---|\n| \u200d | ‸ |"
+ },
+ {
+  "name": "a Devanagari sign right after a pipe: line up",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|\u093f|acute‸",
+  "after": "| a   | b     |\n| --- | ----- |\n| \u093f   | acute‸ |"
+ },
+ {
+  "name": "a Devanagari sign after a space: next cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| \u093f‸",
+  "after": "| a | b |\n|---|---|\n| \u093f | ‸ |"
+ },
+ {
+  "name": "a Thai sign right after a pipe: line up",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|\u0e31|acute‸",
+  "after": "| a   | b     |\n| --- | ----- |\n| \u0e31   | acute‸ |"
+ },
+ {
+  "name": "a Thai sign after a space: next cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| \u0e31‸",
+  "after": "| a | b |\n|---|---|\n| \u0e31 | ‸ |"
+ },
+ {
+  "name": "a variation selector right after a pipe: line up",
+  "action": "lineUp",
+  "before": "| a | b |\n|---|---|\n|\ufe0f|acute‸",
+  "after": "| a   | b     |\n| --- | ----- |\n| \ufe0f   | acute‸ |"
+ },
+ {
+  "name": "a variation selector after a space: next cell",
+  "action": "nextCell",
+  "before": "| a | b |\n|---|---|\n| \ufe0f‸",
+  "after": "| a | b |\n|---|---|\n| \ufe0f | ‸ |"
  }
 ]

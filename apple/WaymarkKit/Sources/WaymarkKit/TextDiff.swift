@@ -3,9 +3,23 @@ import Foundation
 /// The one replacement that turns `old` into `new`, in UTF-16 offsets (what the core and
 /// NSTextView use). Never splits a surrogate pair. `nil` when they're equal.
 public func singleEdit(from old: String, to new: String) -> TextEdit? {
-    let a = Array(old.utf16), b = Array(new.utf16)
+    let a = units(old as NSString), b = units(new as NSString)
     guard let (p, s) = commonEnds(a[...], b[...]) else { return nil }
     return replacement(a[...], b[...], p, s)
+}
+
+/// The characters in one piece. The text of a text view is in many: slow to read one by one, and to compare.
+func units(_ s: NSString) -> [unichar] {
+    [unichar](unsafeUninitializedCapacity: s.length) { buffer, count in
+        count = s.length
+        if let start = buffer.baseAddress { s.getCharacters(start, range: NSRange(location: 0, length: count)) }
+    }
+}
+
+/// The same text in one piece.
+func flat(_ s: NSString) -> NSString {
+    let units = units(s)
+    return NSString(characters: units, length: units.count)
 }
 
 /// `old` to `new` as the edits a save sends, in order, with offsets in `old`; empty when equal.
@@ -13,9 +27,10 @@ public func singleEdit(from old: String, to new: String) -> TextEdit? {
 /// same time: one replacement over two devices' line-up of a table would leave it there twice.
 /// No edit cuts a character made of several (an accent, a flag): half of one would merge broken.
 public func smallEdits(from old: String, to new: String) -> [TextEdit] {
-    let a = Array(old.utf16), b = Array(new.utf16)
+    let a = units(old as NSString), b = units(new as NSString)
     guard var (p, s) = commonEnds(a[...], b[...]) else { return [] }
     if let edits = lineEdits(a, b, p, s) { return edits }
+    if let edit = wholeLines(a, b, p) { return [edit] }
     let o = old as NSString, n = new as NSString
     func start(_ t: NSString, _ i: Int) -> Int { i < t.length ? t.rangeOfComposedCharacterSequence(at: i).location : i }
     func end(_ t: NSString, _ i: Int) -> Int {
@@ -27,6 +42,21 @@ public func smallEdits(from old: String, to new: String) -> [TextEdit] {
     while case let q = min(start(o, p), start(n, p)), q < p { p = q }
     while case let t = min(o.length - end(o, o.length - s), n.length - end(n, n.length - s)), t < s { s = t }
     return [replacement(a[...], b[...], p, s)]
+}
+
+/// Table rows that only went or only came, from the line break before them to the next one. `p` units in,
+/// where the texts first differ, is often inside the next line, when that starts the same: what another device
+/// writes in a deleted row would then be in the figures of the next. `nil` for any other change.
+private func wholeLines(_ a: [UInt16], _ b: [UInt16], _ p: Int) -> TextEdit? {
+    let (long, short) = a.count > b.count ? (a, b) : (b, a), more = long.count - short.count
+    guard more > 0, var at = long[...p].lastIndex(of: 10) else { return nil }
+    if at > 0, long[at - 1] == 13 { at -= 1 }
+    // Only below a table's row, where a pipe keeps the two apart: elsewhere what another device writes at the end of a
+    // deleted line would join the line above, and its 500 read 5000.
+    guard at > 0, long[at - 1] == 124 else { return nil }   // |
+    let rest = short[at...]
+    guard rest.isEmpty || rest.first == 10 || rest.first == 13, long[(at + more)...] == rest else { return nil }
+    return replacement(a[...], b[...], at, rest.count)
 }
 
 /// How many units `a` and `b` share at the start and at the end. `nil` when they're equal.
@@ -55,8 +85,9 @@ private func replacement(_ a: ArraySlice<UInt16>, _ b: ArraySlice<UInt16>, _ p: 
 // under 100 ms in the debug build: 5 for each character of a changed line, and the square of what `diff`
 // has to search. A line that doesn't fit, or was rewritten, is one edit; a real line diff, off the main
 // actor, would lift that.
-// Known limits, where two devices can still break a table: lining up one with no outer pipes or with `|-|-|`,
-// and one device deleting a column while the other lines the table up.
+// Known limits, where two devices can still break a table: one with no outer pipes or with `|-|-|`, an alignment set
+// on one, the first body row deleted on one while the other types in it, and a column deleted on one while the other
+// changes the table. That last one can also put a figure in the next column: 100 made 1000 there turns 105 into 1005.
 private func lineEdits(_ a: [UInt16], _ b: [UInt16], _ p: Int, _ s: Int) -> [TextEdit]? {
     let first = a[..<p].lastIndex(of: 10).map { $0 + 1 } ?? 0
     let last = a[(a.count - s)...].firstIndex(of: 10) ?? a.count

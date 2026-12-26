@@ -624,6 +624,27 @@ fn template_commands_take_camel_case_args() {
     let n = invoke(&w, "note", json!({ "id": made["id"] }));
     assert_eq!(n["body"], "2026-12-25 09:05 .");
 
+    let nb = invoke(
+        &w,
+        "create_notebook",
+        json!({ "name": "Work", "parent": null }),
+    );
+    let made = invoke(
+        &w,
+        "new_from_template",
+        json!({ "templateId": id, "title": "Monday", "notebookId": nb, "date": "2026-12-25", "time": "09:05" }),
+    );
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["meta"]["title"], "Monday");
+    assert_eq!(n["meta"]["notebookId"], nb);
+    let made = invoke(
+        &w,
+        "daily_note",
+        json!({ "date": "2026-12-24", "time": "09:05", "notebookId": nb }),
+    );
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["meta"]["notebookId"], nb);
+
     assert_eq!(invoke(&w, "daily_template", json!({})), Value::Null);
     invoke(&w, "set_daily_template", json!({ "id": id }));
     assert_eq!(invoke(&w, "daily_template", json!({})), id.as_str());
@@ -955,6 +976,15 @@ fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
     invoke(&w, "recovery_key_shown", json!({ "on": true }));
     // Saving ends the sync round that may be bringing the key, so it must not have begun.
     assert_eq!(close(false), (false, vec![question.into()]));
+    // Cancelled while the key is on its way: it still comes, and the new folder is in use.
+    let folder = tempfile::tempdir().unwrap();
+    let to = json!({ "folder": folder.path(), "passphrase": "correct horse" });
+    assert!(invoke(&w, "sync_setup", to).as_str().unwrap().len() > 20);
+    invoke(&w, "sync_now", json!({}));
+    assert_eq!(
+        invoke(&w, "sync_status", json!({}))["folder"],
+        json!(folder.path())
+    );
     assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
     invoke(&w, "recovery_key_shown", json!({ "on": false }));
     assert_eq!(close(false), (true, vec!["saving".into()]));

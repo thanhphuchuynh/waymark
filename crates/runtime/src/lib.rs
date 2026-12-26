@@ -2,6 +2,8 @@
 //! and sync and export scheduling. The Tauri app and the Mac app (through `waymark-ffi`) share it.
 mod events;
 mod export;
+pub mod import;
+pub mod inkdrop;
 mod server_store;
 mod sync;
 
@@ -89,6 +91,7 @@ pub struct Runtime {
     listener: Arc<dyn Listener>,
     sync: sync::SyncCtl,
     export: export::ExportCtl,
+    imports: import::Imports,
     save_error: Mutex<Option<String>>,
     started: AtomicBool,
     auto_sync: bool,
@@ -144,6 +147,7 @@ impl Runtime {
             sync: sync::SyncCtl::load(dir, opts.keychain_service, device_name),
             auto_sync: opts.auto_sync,
             export: export::ExportCtl::load(dir),
+            imports: import::Imports::new(vault.clone()),
             agent_running,
             vault,
             listener,
@@ -160,6 +164,10 @@ impl Runtime {
 
     pub fn vault(&self) -> Arc<Mutex<Vault>> {
         self.vault.clone()
+    }
+
+    pub fn imports(&self) -> &import::Imports {
+        &self.imports
     }
 
     fn lock_vault(&self) -> std::sync::MutexGuard<'_, Vault> {
