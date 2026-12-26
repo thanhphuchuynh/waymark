@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if library.recoveryKeyAtRisk {
             let alert = NSAlert()
             alert.messageText = "Save your recovery key"
-            alert.informativeText = "Waymark shows it only once, in Settings › Sync. Quit without saving it?"
+            alert.informativeText = "You need it if you forget your password. It's in Settings › Sync. Quit without saving it?"
             alert.addButton(withTitle: "Cancel")
             alert.addButton(withTitle: "Quit")
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
