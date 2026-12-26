@@ -50,8 +50,10 @@ import WebKit
         }
 
         /// Whether it is painted in a second, tried at about the size it is shown. Each time it shows, the main thread
-        /// paints it, and nothing can stop that. Counted is the processor's time for this thread: however busy other
-        /// programs keep the Mac, it is the same. In parts, so that a slow one stops soon after its second.
+        /// paints it, and nothing can stop that. Counted is the processor's time for this thread, not the time other
+        /// programs take. A slow core still needs 3 to 4 times as long as a fast one: a Sankey diagram of roughly 300 to
+        /// 1,500 links may be drawn on one Mac, or one day, and refused on another. In parts, so that a slow one stops
+        /// soon after its second.
         func isQuickToPaint() -> Bool {
             let k = min(1, 800 / size.width, 2000 / size.height), height = size.height / 16
             guard let context = CGContext(data: nil, width: Int((size.width * k).rounded(.up)), height: Int((height * k).rounded(.up)), bitsPerComponent: 8,

@@ -175,6 +175,21 @@ private let added = (0..<30).map { "new \($0)\n" }.joined()
     }
 }
 
+/// Two weeks with the same tasks. One is ticked at the top and one in the week that is read, in one change: the words
+/// that are read now stand only in the other week.
+@MainActor @Test func aTextThatStoodTwiceIsNotFollowedToTheOther() throws {
+    let week = (0..<200).map { "- [ ] task \($0)\n" }.joined(), text = "This week\n\(week)Next week\n\(week)" as NSString
+    let page = Page(lines: 1), at = text.range(of: "- [ ] task 100\n", options: .backwards).location
+    try page.take(text as String)
+    for _ in 0..<5 { page.tv.scroll(NSPoint(x: 0, y: page.tv.top(of: at)!)); page.show() }
+    var new = text
+    for tick in [text.range(of: "- [ ] task 0\n"), text.range(of: "- [ ] task 101\n", options: .backwards)] {
+        new = new.replacingCharacters(in: NSRange(location: tick.location + 3, length: 1), with: "x") as NSString
+    }
+    try page.take(new as String)
+    #expect(page.tv.line(at: page.tv.visibleRect.minY + 1)?.location == at)
+}
+
 @MainActor @Test func aTextPutInAtTheTopShowsAtTheTop() throws {
     let page = Page(lines: 430)
     try page.take(added + page.tv.string)

@@ -23,7 +23,8 @@ import AppKit
     }
 
     /// The text at `old` in `text` became `new`: the line that is held moves along when it is below. When it is inside,
-    /// as when an agent changed something above it and below it, it goes where `new` has the same words, if only there.
+    /// as when an agent changed something above it and below it, it goes where `new` has the same words, if they stand
+    /// once in both: of a text that stood twice, the one that is left can be the other.
     /// The note's first line stays the first: what comes in above it shows.
     public mutating func moved(_ old: NSRange, to new: String, in text: String) {
         let new = new as NSString, end = NSMaxRange(old)
@@ -31,8 +32,11 @@ import AppKit
             if line > 0 { line += new.length - old.length }
         } else if old.location < line {
             let words = (text as NSString).substring(with: NSRange(location: line, length: min(80, end - line)))
-            let found = new.range(of: words, options: .literal), last = new.range(of: words, options: [.literal, .backwards])
-            if found.location != NSNotFound, found == last { line = old.location + found.location }
+            func only(in text: NSString, _ range: NSRange) -> Int? {
+                let found = text.range(of: words, options: .literal, range: range)
+                return found.location != NSNotFound && found == text.range(of: words, options: [.literal, .backwards], range: range) ? found.location : nil
+            }
+            if only(in: text as NSString, old) != nil, let at = only(in: new, NSRange(location: 0, length: new.length)) { line = old.location + at }
         }
     }
 
