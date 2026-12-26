@@ -2,7 +2,12 @@ import Foundation
 import Testing
 @testable import WaymarkKit
 
-private struct Case: Decodable { let name: String, action: String, before: String, after: String? }
+private struct Case: Decodable {
+    struct Edit: Decodable, Equatable { let from: UInt32, to: UInt32, insert: String }
+    let name: String, action: String, before: String, after: String?
+    /// The edits that go to the core, where they matter for a merge.
+    let sends: [Edit]?
+}
 
 /// The cases the Tauri app runs too.
 private func sharedCases() throws -> [Case] {
@@ -101,6 +106,9 @@ private func shown(_ text: String, _ selection: NSRange) -> String {
         let got = result.map { shown(apply(text, $0), $0.selection) }
         #expect(got == c.after, "\(c.name)")
         if let result { checkKept(text, apply(text, result), action, c.name) }
+        if let result, let sends = c.sends {
+            #expect(smallEdits(from: text, to: apply(text, result)).map { Case.Edit(from: $0.from, to: $0.to, insert: $0.insert) } == sends, "\(c.name)")
+        }
     }
 }
 

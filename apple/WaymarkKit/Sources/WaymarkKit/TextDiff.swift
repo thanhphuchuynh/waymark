@@ -30,6 +30,7 @@ public func smallEdits(from old: String, to new: String) -> [TextEdit] {
     let a = units(old as NSString), b = units(new as NSString)
     guard var (p, s) = commonEnds(a[...], b[...]) else { return [] }
     if let edits = lineEdits(a, b, p, s) { return edits }
+    if let edit = wholeLines(a, b, p) { return [edit] }
     let o = old as NSString, n = new as NSString
     func start(_ t: NSString, _ i: Int) -> Int { i < t.length ? t.rangeOfComposedCharacterSequence(at: i).location : i }
     func end(_ t: NSString, _ i: Int) -> Int {
@@ -41,6 +42,21 @@ public func smallEdits(from old: String, to new: String) -> [TextEdit] {
     while case let q = min(start(o, p), start(n, p)), q < p { p = q }
     while case let t = min(o.length - end(o, o.length - s), n.length - end(n, n.length - s)), t < s { s = t }
     return [replacement(a[...], b[...], p, s)]
+}
+
+/// Lines that only went, or table rows that only came, from the line break before them to the next one. `p` units in,
+/// where the texts first differ, is often inside the next line, when that starts the same: what another device
+/// writes in a deleted row would then be in the figures of the next. `nil` for any other change.
+private func wholeLines(_ a: [UInt16], _ b: [UInt16], _ p: Int) -> TextEdit? {
+    let (long, short) = a.count > b.count ? (a, b) : (b, a), more = long.count - short.count
+    guard more > 0, var at = long[...p].lastIndex(of: 10) else { return nil }
+    if at > 0, long[at - 1] == 13 { at -= 1 }
+    let rest = short[at...]
+    guard rest.isEmpty || rest.first == 10 || rest.first == 13, long[(at + more)...] == rest else { return nil }
+    // Outside a table a new line stays where it was typed, after the line break: the end of the line above is
+    // where another device adds its words.
+    guard a.count > b.count || (at > 0 && long[at - 1] == 124) else { return nil }   // |
+    return replacement(a[...], b[...], at, rest.count)
 }
 
 /// How many units `a` and `b` share at the start and at the end. `nil` when they're equal.

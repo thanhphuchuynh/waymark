@@ -23,6 +23,8 @@ test.each(cases)('the shared case: $action, $name', (c) => {
   expect(e && apply(text, e)).toBe(want.text)
   expect(e!.cursor).toBe(want.at)
   for (const change of e!.changes) expect(change.from < change.to || change.insert !== '').toBe(true)
+  // Where the edit starts and ends decides what a merge makes of it: every app sends the same.
+  if ('sends' in c) expect(e!.changes).toEqual(c.sends)
 })
 
 test('lining up changes only spaces, dashes, colons and missing pipes', () => {

@@ -307,9 +307,9 @@ function tableAt(text: string, offset: number) {
       if (p === next.length - q) return null
       return p < lines.length ? { from: starts[p], to: starts[p], insert: insert + eol } : { from: end(p - 1), to: end(p - 1), insert: eol + insert }
     }
-    if (p === next.length - q) { // lines go, each with one line break
-      return q > 0 ? { from: starts[p], to: starts[stop], insert: '' } : { from: end(p - 1), to: end(lines.length - 1), insert: '' }
-    }
+    // Lines go, each with the line break before it: what another device writes in one before it knows is then left at
+    // the end of the row above. With the one after it, that would be in the next row's first cell.
+    if (p === next.length - q) return { from: end(p - 1), to: end(stop - 1), insert: '' }
     return { from: starts[p], to: end(stop - 1), insert }
   }
   const applied = (c: Change | null) => (c ? text.slice(0, c.from) + c.insert + text.slice(c.to) : text)
