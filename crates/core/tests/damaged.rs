@@ -137,6 +137,28 @@ impl Devices {
         });
         all
     }
+    /// The files of changes device `i` sent that are still in the folder.
+    fn sent(&self, i: usize) -> Vec<PathBuf> {
+        let dir = self.folder.root().join("devices").join(self.device_id(i));
+        let mut sent = files(&dir);
+        sent.retain(|f| f.extension().is_some_and(|e| e == "bin"));
+        sent
+    }
+    /// Takes the last file device `i` sent out of the folder. The result puts it back.
+    fn hold_back(&self, i: usize) -> impl FnOnce() + use<> {
+        let last = self.sent(i).pop().unwrap();
+        let aside = self.data(i).join("aside");
+        std::fs::rename(&last, &aside).unwrap();
+        move || std::fs::rename(&aside, &last).unwrap()
+    }
+    /// Its next round is the first after an update from v0.1.0: nothing says what was sent.
+    fn as_from_v0_1_0(&self, i: usize) {
+        let path = self.data(i).join("sync.json");
+        let state = std::fs::read(&path).unwrap();
+        let mut state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        state["version"] = 0.into();
+        std::fs::write(&path, state.to_string()).unwrap();
+    }
     /// Sets up the lock on `A`, which holds its key; the others do from `unlock` on.
     fn set_up_lock(&mut self) {
         let path = self.data(A).join("workspace.loro");
@@ -457,6 +479,7 @@ fn what_else_was_changed_here_and_not_sent_holds() {
     t.v[A].set_due(&plans, Some("2030-01-02"), None).unwrap();
     t.v[A].update_meta(&gone, &status(Status::OnHold)).unwrap();
     t.edit(A, &plans, "elsewhere ");
+    t.v[A].update_meta(&plans, &tags("old food")).unwrap();
     // It was Personal when it went to the Trash there, and stays so.
     t.put(A, &secret, &diary);
     t.v[A].trash_note(&secret).unwrap();
@@ -471,7 +494,7 @@ fn what_else_was_changed_here_and_not_sent_holds() {
         let (m, body) = t.v[i].note(&plans).unwrap();
         assert_eq!(body, "elsewhere zanzibar", "device {i}");
         assert_eq!(m.notebook_id.as_ref(), Some(&work), "device {i}");
-        assert_eq!(m.tags, ["trip", "sea"], "device {i}");
+        assert_eq!(m.tags, ["food", "trip", "sea"], "device {i}");
         assert_eq!((m.status, m.pinned), (Some(Status::Active), true));
         assert_eq!(m.due.as_deref(), Some("2030-01-02"), "device {i}");
         let m = t.v[i].note(&gone).unwrap().0;
@@ -493,21 +516,148 @@ fn a_change_that_waited_is_not_undone() {
     t.sync(C);
     t.v[C].trash_note(&plans).unwrap(); // knowing A's change
     t.sync(C);
-    // Which is still on its way to B.
-    let sent = t.folder.root().join("devices").join(t.device_id(A));
-    let last = files(&sent)
-        .into_iter()
-        .rfind(|f| f.extension().is_some_and(|e| e == "bin"));
-    let (last, aside) = (last.unwrap(), t.data(A).join("aside"));
-    std::fs::rename(&last, &aside).unwrap();
+    let back = t.hold_back(A); // it is still on its way to B
     t.sync(B);
     assert_eq!(titles(&t.v[B]), ["Plans"]);
     t.damage(B, &loro(&plans), one_bit);
-    std::fs::rename(&aside, &last).unwrap();
+    back();
     t.sync(B);
     t.all();
     for i in [A, B, C] {
         assert!(t.v[i].note(&plans).unwrap().0.trashed, "device {i}");
+    }
+}
+
+/// The same with something of its own not sent yet: the move that waits is into Personal.
+#[test]
+fn a_move_into_personal_that_waited_is_not_undone() {
+    let mut t = devices(3);
+    let work = t.v[A].create_notebook("Work", None).unwrap();
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.put(A, &plans, &work);
+    t.all();
+    t.edit(A, &plans, "sunny ");
+    t.sync(A);
+    t.sync(C);
+    t.put(C, &plans, &diary); // knowing A's change
+    t.sync(C);
+    let back = t.hold_back(A);
+    t.sync(B);
+    t.edit(B, &plans, "typed offline ");
+    t.damage(B, &loro(&plans), one_bit);
+    back();
+    t.sync(B);
+    for round in 0..2 {
+        for i in [B, A, C].into_iter().take(1 + 2 * round) {
+            let found = agent(&mut t.v[i], "search_notes", "query", "zanzibar");
+            assert_eq!(found, "No notes match.", "device {i}");
+            let all = t.v[i].list_notes(&NoteFilter::default()).unwrap();
+            assert!((all.iter()).all(|s| s.meta.notebook_id.as_ref() == Some(&diary)));
+            assert_eq!(titles(&t.v[i]), ["Plans", "Plans (recovered)"]);
+        }
+        t.all();
+    }
+}
+
+/// The first round after an update from v0.1.0 knows nothing of what was sent. The damaged note had
+/// stopped sync there, and the person went on elsewhere.
+#[test]
+fn an_old_row_does_not_undo_what_was_changed_elsewhere() {
+    for case in ["older", "older, Personal", "newer"] {
+        let mut t = devices(2);
+        let [work, club] = ["Work", "Club"].map(|n| t.v[A].create_notebook(n, None).unwrap());
+        let diary = t.v[A].create_notebook("Diary", None).unwrap();
+        t.v[A].set_notebook_personal(&diary, true).unwrap();
+        let plans = t.add(A, "Plans", "zanzibar");
+        let set = |notebook: &str, tag: &str, status| MetaPatch {
+            tags: Some(vec![tag.into()]),
+            status: Some(Some(status)),
+            ..to(notebook)
+        };
+        t.v[A]
+            .update_meta(&plans, &set(&work, "one", Status::Active))
+            .unwrap();
+        t.all();
+        let here = set(
+            if case.ends_with("Personal") {
+                &diary
+            } else {
+                &club
+            },
+            "two",
+            Status::OnHold,
+        );
+        if case != "newer" {
+            t.v[B].update_meta(&plans, &here).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.v[A]
+            .update_meta(&plans, &set(&work, "done", Status::Completed))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if case == "newer" {
+            t.v[B].update_meta(&plans, &here).unwrap();
+        }
+        t.damage(B, &loro(&plans), one_bit);
+        t.as_from_v0_1_0(B);
+        t.sync(A);
+        assert!(t.sync(B).unreadable.is_empty(), "{case}");
+        t.all();
+        for i in [A, B] {
+            let m = t.v[i].note(&plans).unwrap().0;
+            let (nb, tags, status) = match case {
+                "older" => (&work, vec!["done"], Status::Completed),
+                // Nobody can tell which move was the last.
+                "older, Personal" => (&diary, vec!["done"], Status::Completed),
+                _ => (&club, vec!["done", "two"], Status::OnHold),
+            };
+            assert_eq!(m.notebook_id.as_ref(), Some(nb), "{case}, device {i}");
+            assert_eq!(
+                (m.tags, m.status),
+                (tags.iter().map(|t| t.to_string()).collect(), Some(status)),
+                "{case}, device {i}"
+            );
+        }
+    }
+}
+
+/// Without the lock key the damaged file is sealed with the vault key. It keeps the note's place
+/// also when the lock is removed before what it had has come again.
+#[test]
+fn a_note_does_not_start_anew_once_its_lock_is_removed() {
+    for reopened in [false, true] {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.all();
+        t.edit(B, &plans, "typed on B ");
+        t.sync(B);
+        t.damage(B, &loro(&plans), one_bit);
+        let back = t.hold_back(B); // on its way to A
+        t.v[A].lock_note(&plans).unwrap();
+        t.sync(A);
+        t.v[A].remove_lock(&plans).unwrap();
+        back();
+        t.sync(B);
+        if reopened {
+            t.reopen(B);
+        }
+        for n in 0..4 {
+            t.sync(A);
+            t.edit(A, &plans, &format!("{n} "));
+            t.sync(A);
+            t.sync(B);
+        }
+        assert!(t.v[B].unreadable().is_empty(), "reopened: {reopened}");
+        for i in [A, B] {
+            let body = t.body(i, &plans);
+            assert_eq!(
+                body, "3 2 1 0 typed on B zanzibar",
+                "reopened: {reopened}, device {i}"
+            );
+        }
     }
 }
 
@@ -1523,6 +1673,42 @@ fn a_locked_notes_plain_file_that_cannot_go_stops_nothing() {
     }
 }
 
+/// Its old fields are taken in once. Each time the key goes they are no news.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_plain_file_that_cannot_go_does_not_undo_a_late_change() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    let _pinned = Pinned::new(t.data(B).join("notes").join(loro(&plans)));
+    t.unlock(B);
+    t.v[B].lock_note(&plans).unwrap();
+    let late = MetaPatch {
+        status: Some(Some(Status::Active)),
+        ..to(&diary)
+    };
+    t.v[A].update_meta(&plans, &late).unwrap(); // not knowing of the lock
+    for cycle in 0..3 {
+        t.all();
+        for (i, held) in [(B, true), (B, false), (A, true)] {
+            if (i, held) == (B, false) {
+                t.v[B].lock_now().unwrap();
+                t.sync(B);
+                t.sync(A);
+            }
+            let all = t.v[i].list_notes(&NoteFilter::default()).unwrap();
+            let m = &all[0].meta;
+            let case = format!("cycle {cycle}, device {i}, key held: {held}");
+            assert_eq!(m.notebook_id.as_ref(), Some(&diary), "{case}");
+            assert_eq!(m.status, Some(Status::Active), "{case}");
+        }
+        t.unlock(B);
+    }
+}
+
 /// One that can't be read either, as nobody can see what is in it.
 #[test]
 fn a_plain_file_of_a_locked_note_that_cannot_be_read_or_removed_stops_no_round() {
@@ -1763,10 +1949,20 @@ fn damage_at_random(seed: u64) {
     let keys_held = rnd(2) == 0;
     let mut bad = [false; 3];
     let mut moved = [false; 3];
+    // In every third story one device hears of nothing until the end.
+    let away = (rnd(3) == 0).then_some(C);
+    // The last file a device sent, still on its way: changes that build on it wait.
+    let mut held: Option<(usize, Box<dyn FnOnce()>)> = None;
     let mut copied = BTreeSet::new();
     for step in 0..14 {
         let i = rnd(3);
-        let act = rnd(15);
+        let act = rnd(18);
+        // A device never misses its own file.
+        if ((3..=5).contains(&act) || act == 9)
+            && let Some((_, back)) = held.take_if(|(of, _)| *of == i)
+        {
+            back();
+        }
         log.push(format!("{step}: device {i} act {act}"));
         let case = format!("seed {seed} {log:#?}");
         match act {
@@ -1777,6 +1973,7 @@ fn damage_at_random(seed: u64) {
                     waiting[i].push(word);
                 }
             }
+            3..=5 if away == Some(i) => {}
             3..=5 => {
                 let r = t.try_sync(i);
                 let r = r.unwrap_or_else(|e| panic!("{e}: {case}"));
@@ -1824,6 +2021,15 @@ fn damage_at_random(seed: u64) {
                     t.unlock(i);
                 }
             }
+            14 if held.is_none() && away != Some(i) => {
+                let before = t.sent(i);
+                t.try_sync(i).unwrap_or_else(|e| panic!("{e}: {case}"));
+                if t.sent(i).last() > before.last() {
+                    held = Some((i, Box::new(t.hold_back(i))));
+                }
+            }
+            14 => drop(held.take().map(|(_, back)| back())),
+            15 => t.as_from_v0_1_0(i),
             // Nobody moves it out again.
             _ => {
                 let _ = t.v[i].update_meta(&id, &to(&diary));
@@ -1846,6 +2052,9 @@ fn damage_at_random(seed: u64) {
         }
     }
     let case = format!("seed {seed} {log:#?}");
+    if let Some((_, back)) = held.take() {
+        back();
+    }
     [A, B, C].into_iter().for_each(|i| t.unlock(i));
     for _ in 0..6 {
         for i in [A, B, C] {

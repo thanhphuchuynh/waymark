@@ -1738,8 +1738,9 @@ impl Vault {
                 state.snapshot_due |= new || !sealed_here;
             } else if !self.pending_holds(&id, &plain, key)? {
                 // What this device changed before it knew of the lock is in here, and it may be the
-                // only one to have both without the lock key.
-                if let Ok(doc) = doc {
+                // only one to have both without the lock key. (Once sealed, the note has it: a file
+                // that is stuck is no news.)
+                if !sealed_here && let Ok(doc) = doc {
                     self.notes.insert(id.clone(), doc);
                     let carried = self.carry(&id);
                     self.notes.remove(&id);
@@ -1870,7 +1871,17 @@ impl Vault {
                     true => NoteDoc::empty(),
                     false => doc.at(&had)?,
                 };
-                self.take_unsent(&doc, &row, &then.meta())?;
+                let mut was = then.meta();
+                let now = doc.meta();
+                if had.is_empty() && row.updated_at <= now.updated_at {
+                    // Older than what the store has: nothing says that it was changed here. Only a
+                    // Personal notebook is taken, as nobody can tell.
+                    was = row.clone();
+                    if self.is_private_book(row.notebook_id.as_deref()) {
+                        was.notebook_id = now.notebook_id;
+                    }
+                }
+                self.take_unsent(&doc, &row, &was)?;
                 recovered = self.recover_typing(row, body, &doc, &then)?;
             }
         }
@@ -1937,14 +1948,19 @@ impl Vault {
         }
         let (now, f) = (doc.meta(), doc.fields());
         let at = row.updated_at.max(now.updated_at);
-        // Moved elsewhere too, to Personal: that wins, as in `import_fields`.
-        let stays = now.notebook_id != then.notebook_id
-            && self.is_private_book(now.notebook_id.as_deref())
+        // In Personal by now: that wins, as in `import_fields`. (`then` has it already if the move
+        // came here and still waits for another change.)
+        let stays = self.is_private_book(now.notebook_id.as_deref())
             && !self.is_private_book(row.notebook_id.as_deref());
+        // Tags added elsewhere stay, too.
+        let mut tags = now.tags.clone();
+        tags.retain(|t| row.tags.contains(t) || !then.tags.contains(t));
+        let added = |t: &&String| !then.tags.contains(t) && !now.tags.contains(t);
+        tags.extend(row.tags.iter().filter(added).cloned());
         let patch = MetaPatch {
             notebook_id: (row.notebook_id != then.notebook_id && !stays)
                 .then(|| row.notebook_id.clone()),
-            tags: (row.tags != then.tags).then(|| row.tags.clone()),
+            tags: (tags != now.tags).then_some(tags),
             status: (row.status != then.status).then_some(row.status),
             pinned: (row.pinned != then.pinned).then_some(row.pinned),
         };
@@ -2033,8 +2049,11 @@ impl Vault {
     }
 
     fn damaged_sealed(&self, id: &str, sealed: &[u8]) -> bool {
+        // A damaged plain file, sealed while the lock key wasn't held (see `seal_piece`).
+        let late = |key: &Key| open(key, &pending_aad(id), sealed).is_ok();
         match self.open_held(id, sealed) {
             Some(u) => !decodes(&u),
+            None if self.late_key.as_ref().is_some_and(late) => true,
             None => self.is_unlocked() && self.holds_every_key(),
         }
     }
