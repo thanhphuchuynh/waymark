@@ -615,7 +615,8 @@ impl Vault {
         for hash in references(&doc.body()) {
             let _ = self.unseal_for_plain(hash); // else `media` tries again
         }
-        self.index.clear_dirty(id)?;
+        // Saved, and its row is right: a mark left behind only has it read again at the next open.
+        let _ = self.index.clear_dirty(id);
         Ok(meta)
     }
 
@@ -880,15 +881,15 @@ impl Vault {
     ) -> Result<NoteMeta> {
         self.check_notebook(n.notebook_id.as_deref())?;
         let (tags, new_tag) = self.clean_tags(&n.tags);
+        if new_tag {
+            // Before the note: on a full disk its row can't be taken back either.
+            self.save_workspace()?;
+        }
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
         let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
         let meta = self.save_new(&id)?;
-        if new_tag && let Err(e) = self.save_workspace() {
-            let _ = self.purge_local(&id);
-            return Err(e);
-        }
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
             self.sources_unsaved = true;

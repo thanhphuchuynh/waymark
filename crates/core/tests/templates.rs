@@ -276,9 +276,25 @@ fn a_note_is_kept_when_its_recognised_text_cant_be_saved() {
     assert_eq!(v.media_text(&new.id, &hash).unwrap(), Some(text));
 }
 
-/// The new note is taken back, and taking it back fails halfway: it must not sync.
+/// The disk got full once the note and its row were there. It counts as saved.
 #[test]
-fn a_purge_cut_short_sends_nothing() {
+fn a_saved_note_whose_mark_stays_is_there() {
+    let (d, mut v) = vault();
+    let db = fail(d.path(), "DELETE ON dirty");
+    let id = v.create_note(None).unwrap().id;
+    v.set_title(&id, "typed").unwrap();
+    v.flush().unwrap();
+    assert!(!v.has_unsaved());
+    assert_eq!((count(&v), note_files(d.path())), (1, 1));
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    drop(v);
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.note(&id).unwrap().0.title, "typed");
+}
+
+/// Taking the new note back could fail halfway: it isn't begun.
+#[test]
+fn a_note_whose_tag_cant_be_saved_is_not_there() {
     let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
     let mut a = Vault::open(dirs[0].path()).unwrap();
     let mut b = Vault::open(dirs[1].path()).unwrap();
@@ -298,6 +314,7 @@ fn a_purge_cut_short_sends_nothing() {
         ..Default::default()
     };
     assert!(a.create_complete_note(&new).is_err());
+    assert_eq!(count(&a), 0, "in the list, without a file");
     db.execute_batch("DROP TRIGGER fail").unwrap();
     std::fs::remove_dir(tmp).unwrap();
     a.sync(&folder, &key, "A").unwrap();
