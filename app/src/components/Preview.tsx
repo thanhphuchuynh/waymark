@@ -4,7 +4,7 @@ import { renderMarkdown } from '../lib/render'
 
 const SETTLE_MS = 600
 
-export default function Preview(props: { source: string; noteId?: string; locked?: boolean; onWikilink: (title: string) => void }) {
+export default function Preview(props: { source: string; noteId?: string; locked?: boolean; onWikilink: (title: string) => void; ref?: (el: HTMLElement) => void }) {
   const [html, setHtml] = createSignal('')
   // What this note shows, held here too: a full cache must not make it ask again and again.
   const held = new Map<string, Drawing>()
@@ -80,6 +80,6 @@ export default function Preview(props: { source: string; noteId?: string; locked
   }
   // A locked note's images never leave the vault plain: no drag-out, no Save/Copy Image menu.
   const onImage = (e: Event) => { if (props.locked && (e.target as HTMLElement).closest('img')) e.preventDefault() }
-  return <article class="preview" classList={{ locked: !!props.locked }} style={{ flex: 1, 'min-width': 0 }} onClick={onClick}
+  return <article ref={props.ref} tabIndex={-1} class="preview" classList={{ locked: !!props.locked }} style={{ flex: 1, 'min-width': 0 }} onClick={onClick}
     onDragStart={onImage} onContextMenu={onImage} innerHTML={html()} />
 }
