@@ -126,6 +126,8 @@ impl Walk<'_> {
 struct Files {
     /// The folder's own name.
     top: String,
+    /// Obsidian's, with its rules for a name that several files have.
+    vault: bool,
     paths: Vec<String>,
     keys: Vec<String>,
     by_path: HashMap<String, Vec<usize>>,
@@ -146,6 +148,7 @@ impl Files {
         }
         Files {
             top: top.into(),
+            vault: false,
             paths,
             keys,
             by_path,
@@ -171,10 +174,16 @@ impl Files {
     }
 
     /// From the note's folder, then from the top, else from above it: such a path has the name
-    /// of this folder in it.
+    /// of this folder in it. With a `/` in front only from the top. Obsidian writes a path from
+    /// the top where the name isn't enough, so in a vault the top comes first.
     fn by_path(&self, note_dir: &str, target: &str) -> Vec<usize> {
-        let mut all = self.at(note_dir, target);
-        all.extend(self.at("", target));
+        let (near, from_top) = (self.at(note_dir, target), self.at("", target));
+        let whole_path = self.vault && target.contains('/') && !target.starts_with('.');
+        let mut all = match (target.starts_with('/'), whole_path) {
+            (true, _) => from_top,
+            (_, true) => [from_top, near].concat(),
+            _ => [near, from_top].concat(),
+        };
         let whole = format!("/{target}");
         if all.is_empty()
             && let Some((_, below)) = whole.rsplit_once(&format!("/{}/", self.top))
@@ -185,8 +194,8 @@ impl Files {
     }
 
     /// Wherever it is, by the name alone or with the end of its path.
-    // ponytail: goes through every file of that name. 100,000 of one name, each linked to with a
-    // wrong path, would take minutes.
+    // ponytail: goes through every file of that name. 100,000 of one name, each linked to from
+    // another folder, would take minutes.
     fn by_name(&self, target: &str) -> impl Iterator<Item = usize> {
         let target = key(target);
         let all = self.by_name.get(split(&target).1);
@@ -197,17 +206,22 @@ impl Files {
         })
     }
 
-    /// The file an embed or a plain link goes to. Of several with its name, the one Obsidian
-    /// takes: in the note's folder, then the shortest path.
-    fn find(&self, note_dir: &str, target: &str) -> Option<usize> {
-        let near = self.by_path(note_dir, target).first().copied();
-        near.or_else(|| {
-            let (name, under) = (split(target).1, format!("{note_dir}/"));
-            self.by_name(target).min_by_key(|&i| {
-                let path = &self.paths[i];
-                (!path.ends_with(name), !path.starts_with(&under), path.len())
-            })
-        })
+    /// The file an embed or a plain link goes to. Of several with its name the nearest: under the
+    /// note's folder, then in a vault the shortest path. All of them, if several are as near.
+    fn find(&self, note_dir: &str, target: &str) -> Vec<usize> {
+        if let Some(&near) = self.by_path(note_dir, target).first() {
+            return vec![near];
+        }
+        let (name, under) = (split(target).1, format!("{note_dir}/"));
+        let rank = |i: usize| {
+            let path = &self.paths[i];
+            let length = if self.vault { path.chars().count() } else { 0 };
+            (!path.ends_with(name), !path.starts_with(&under), length)
+        };
+        let Some(best) = self.by_name(target).map(rank).min() else {
+            return vec![];
+        };
+        self.by_name(target).filter(|&i| rank(i) == best).collect()
     }
 
     /// The note a link names, if it is only one: another could be the wrong one.
@@ -272,12 +286,13 @@ fn alt<'a>(r: &Reference<'a>) -> &'a str {
     }
 }
 
-/// What a link, embed or picture becomes. `find` gives the file a target names, `note` the path
-/// and the title of the note it names.
+/// What a link, embed or picture becomes. `find` gives the file a target names, or all that it
+/// may be, `note` the path and the title of the note it names.
 fn resolve<'a>(
     r: &Reference,
-    find: &mut dyn FnMut(&str) -> Option<PathBuf>,
+    find: &mut dyn FnMut(&str) -> Vec<PathBuf>,
     note: &dyn Fn(&str) -> Option<(&'a str, &'a str)>,
+    issues: &mut Vec<String>,
 ) -> Becomes {
     let wiki = r.original.starts_with("![[");
     let target = match wiki {
@@ -289,6 +304,7 @@ fn resolve<'a>(
     };
     // Words of its own would be lost: `[see this](plan.md)` stays.
     if !r.embed
+        && r.title.is_empty()
         && links::holds(r.label)
         && let Some((path, title)) = note(&target)
         && [title, split(path).1, stem(split(path).1)]
@@ -298,22 +314,27 @@ fn resolve<'a>(
         return Becomes::Text(format!("[[{title}]]"));
     }
     let mut found = find(&target);
-    if found.is_none()
+    if found.is_empty()
         && let Some((path, _)) = target.split_once('#')
     {
         found = find(path);
-        if found.is_some() || kind_of(&target, None).is_none() {
+        if !found.is_empty() || kind_of(&target, None).is_none() {
             target.truncate(path.len());
         }
     }
-    if !r.embed && found.is_none() {
+    if !r.embed && found.is_empty() {
         return Becomes::Unchanged;
     }
-    match kind_of(&target, found.as_deref()) {
+    let name = split(&target).1.to_string();
+    match kind_of(&target, found.first().map(PathBuf::as_path)) {
+        Some(_) if found.len() > 1 => {
+            issues.push(several(&name));
+            Becomes::Unchanged
+        }
         Some(kind) => Becomes::Attachment(ImportAttachment {
             kind,
-            name: split(&target).1.to_string(),
-            path: found,
+            name,
+            path: found.pop(),
             bytes: None,
             original: r.original.to_string(),
             alt: match r.embed {
@@ -322,10 +343,19 @@ fn resolve<'a>(
             },
             remote: None,
         }),
+        // `![[#Heading]]` is in the note itself.
+        None if found.is_empty() && !target.is_empty() => {
+            issues.push(format!("Not found: {name}"));
+            Becomes::Unchanged
+        }
         // An embedded note becomes a link to it.
         None if wiki => Becomes::Text(r.original[1..].to_string()),
         None => Becomes::Unchanged,
     }
+}
+
+fn several(name: &str) -> String {
+    format!("Several files are called {name}")
 }
 
 fn unquote(s: &str) -> String {
@@ -337,6 +367,19 @@ fn unquote(s: &str) -> String {
         Some(inner) => inner.replace("''", "'"),
         None => s.to_string(),
     }
+}
+
+/// A value without its quotes, or without the comment behind it.
+fn plain(s: &str) -> String {
+    let s = s.trim();
+    let text = unquote(s);
+    if text != s {
+        return text;
+    }
+    // A `#` inside the quotes starts none.
+    let quote = s.chars().next().filter(|c| "\"'".contains(*c));
+    let end = quote.and_then(|q| s[1..].find(q)).map_or(0, |n| n + 2);
+    unquote(s[end..].find(" #").map_or(s, |n| &s[..end + n]))
 }
 
 /// The lines between a leading `---` and its closing line, and the text after. None unless they
@@ -400,14 +443,7 @@ fn read_tags(value: &str, more: &[&str]) -> Option<Vec<String>> {
             false => whole.split_whitespace().collect(),
         }
     };
-    let tag = |t: &str| {
-        let t = t.trim();
-        let mut text = unquote(t);
-        if text == t {
-            text = unquote(t.split(" #").next().unwrap_or(t)); // a comment
-        }
-        text.trim_start_matches('#').trim().to_string()
-    };
+    let tag = |t: &str| plain(t).trim_start_matches('#').trim().to_string();
     Some(
         tags.into_iter()
             .map(tag)
@@ -428,11 +464,15 @@ fn read_front_matter<'a>(lines: &[&'a str]) -> (String, Vec<String>, Vec<&'a str
         {
             tags.extend(found);
         } else if name.trim_end() == "title"
+            && title.is_empty() // a second one stays
             && more.iter().all(|l| l.trim().is_empty())
             // A block (`|`, `>`) stays with the other lines.
             && !value.trim().starts_with(['|', '>'])
         {
-            title = unquote(value);
+            title = match value.trim() {
+                "null" | "~" => String::new(),
+                value => plain(value).trim().into(),
+            };
         } else {
             other.extend(entry);
         }
@@ -484,25 +524,31 @@ struct Note {
     item: ImportItem,
 }
 
-/// Reads the notes among `files`, each at its `path`. `loose`: files somebody picked one by one.
+/// Reads the notes among `files`, each at its `path`. `folder`: the only place to read from,
+/// without symbolic links. None: files somebody picked one by one.
 fn read_notes(
     files: &Files,
     path: impl Fn(usize) -> PathBuf,
-    loose: bool,
+    folder: Option<&Path>,
     limits: &Limits,
     issues: &mut Vec<ImportIssue>,
 ) -> Result<Vec<Note>> {
     let mut notes = vec![];
     let mut left = limits.text;
     for (file, rel) in files.paths.iter().enumerate() {
-        if !loose && !is_note(rel) {
+        if folder.is_some() && !is_note(rel) {
             continue;
         }
         let (path, name) = (path(file), split(rel).1);
-        // A file of the folder may have become a link since it was listed.
-        let info = match loose {
-            true => fs::metadata(&path),
-            false => fs::symlink_metadata(&path),
+        // A file of the folder, or a folder in it, may have become a link since it was listed.
+        let info = match folder {
+            None => fs::metadata(&path),
+            Some(folder) => path
+                .canonicalize()
+                .and_then(|real| match real.starts_with(folder) {
+                    true => fs::symlink_metadata(&path),
+                    false => Err(io::Error::other("it is outside the folder")),
+                }),
         };
         let read = info.map_err(|e| format!("File not read: {e}"));
         let (text, info) = match read.and_then(|info| Ok((read_text(&path, &info)?, info))) {
@@ -525,7 +571,7 @@ fn read_notes(
             body = after.trim_start_matches('\n');
         }
         if title.is_empty() {
-            let heading = heading(body).filter(|_| loose);
+            let heading = heading(body).filter(|_| folder.is_none());
             title = heading.unwrap_or(stem(name)).into();
         }
         let mut yaml = yaml.join("\n");
@@ -553,11 +599,11 @@ fn read_notes(
 }
 
 /// Resolves the links of the notes, now that every title is known. `find` gives the file that a
-/// target in a note names. Also returns the files that are linked to.
+/// target in a note names, or all that it may be. Also returns the files that are linked to.
 fn follow_links(
     notes: Vec<Note>,
     files: &Files,
-    find: &mut dyn FnMut(usize, &str) -> Option<PathBuf>,
+    find: &mut dyn FnMut(usize, &str) -> Vec<PathBuf>,
     issues: &mut Vec<ImportIssue>,
 ) -> (Vec<ImportItem>, HashSet<PathBuf>) {
     let titles: HashMap<usize, String> = (notes.iter())
@@ -569,7 +615,7 @@ fn follow_links(
     }
     // Titles that several notes have, and files that are linked to by `[[name]]`, with their note.
     let (mut shared, mut named) = (BTreeMap::new(), BTreeMap::new());
-    let (mut items, mut linked) = (vec![], HashSet::new());
+    let (mut items, mut linked, mut tied) = (vec![], HashSet::new(), HashSet::new());
     for Note {
         file,
         yaml,
@@ -577,14 +623,20 @@ fn follow_links(
     } in notes
     {
         let note_dir = split(&files.paths[file]).0;
-        let mut find = |target: &str| find(file, target);
+        let mut find = |target: &str| {
+            let found = find(file, target);
+            if found.len() > 1 {
+                tied.extend(found.iter().cloned());
+            }
+            found
+        };
         let note = |target: &str| {
             let n = files.note(note_dir, target)?;
             let title = titles.get(&n)?.as_str();
             links::holds(title).then_some((files.paths[n].as_str(), title))
         };
         let (body, attachments) = rewrite(&item.body, Some(&mut item.tags), &mut |r| {
-            resolve(&r, &mut find, &note)
+            resolve(&r, &mut find, &note, &mut item.issues)
         });
         linked.extend(attachments.iter().filter_map(|a| a.path.clone()));
         item.attachments = attachments;
@@ -592,8 +644,10 @@ fn follow_links(
         let code = code_ranges(&body);
         let mut at = 0;
         for link in links::wiki_links(&body) {
-            // The editors don't see every block of code as one.
-            if code_at(&code, link.start).is_some() {
+            // The editors don't see every block of code as one. An embed was asked about already.
+            let before = &body[..link.start];
+            let embed = before.ends_with('!') && !before.ends_with("\\!");
+            if embed || code_at(&code, link.start).is_some() {
                 continue;
             }
             let target = &body[link.start + 2..link.end - 2];
@@ -608,12 +662,18 @@ fn follow_links(
             } else {
                 let path = target.split(['|', '#']).next().unwrap_or(target);
                 let path = path.trim_end_matches('\\');
-                if !extension(path).is_empty()
-                    && let Some(found) = find(path)
-                    && let Some(kind) = kind_of(path, Some(&found))
-                {
-                    let message = format!("{} not imported: {}", what(&kind), split(path).1);
-                    named.entry((items.len(), found)).or_insert(message);
+                let mut found = match extension(path).is_empty() {
+                    true => vec![],
+                    false => find(path),
+                };
+                if let Some(kind) = found.first().and_then(|f| kind_of(path, Some(f))) {
+                    let name = split(path).1;
+                    if found.len() > 1 {
+                        item.issues.push(several(name));
+                    } else if let Some(found) = found.pop() {
+                        let message = format!("{} not imported: {name}", what(&kind));
+                        named.entry((items.len(), found)).or_insert(message);
+                    }
                 }
             }
             let key = key(name);
@@ -629,6 +689,7 @@ fn follow_links(
         let message = format!("{n} notes are called “{title}”: links to it open one of them");
         issues.push(issue(&title, message));
     }
+    linked.extend(tied);
     // Such a link stays as it is, so its file comes only with another link to it.
     named.retain(|(_, path), _| !linked.contains(path));
     for ((item, path), message) in named {
@@ -669,9 +730,13 @@ fn read_folder(dir: &Path, limits: &Limits) -> Result<Found> {
     let (mut paths, mut issues) = (walk.files, walk.issues);
     paths.sort();
     issues.sort_by(|a, b| a.note_title.cmp(&b.note_title));
-    let files = Files::new(&folder_name, paths);
+    let files = Files {
+        vault: kind == "obsidian",
+        ..Files::new(&folder_name, paths)
+    };
     let path = |file: usize| dir.join(&files.paths[file]);
-    let mut notes = read_notes(&files, path, false, limits, &mut issues)?;
+    let folder = dir.canonicalize()?;
+    let mut notes = read_notes(&files, path, Some(&folder), limits, &mut issues)?;
     for n in &mut notes {
         let rel = &files.paths[n.file];
         n.item.source = format!("{kind}:{folder_name}/{rel}");
@@ -680,7 +745,8 @@ fn read_folder(dir: &Path, limits: &Limits) -> Result<Found> {
     }
     let mut find = |note: usize, target: &str| {
         let note_dir = split(&files.paths[note]).0;
-        files.find(note_dir, target).map(path)
+        let found = files.find(note_dir, target);
+        found.into_iter().map(path).collect()
     };
     let (items, linked) = follow_links(notes, &files, &mut find, &mut issues);
     let shown = match &*folder_name {
@@ -711,14 +777,16 @@ pub fn read_markdown_files(paths: &[PathBuf]) -> Result<Found> {
     let files = Files::new("", paths.iter().map(name).collect());
     let mut issues = vec![];
     let path = |file: usize| paths[file].clone();
-    let notes = read_notes(&files, path, true, &LIMITS, &mut issues)?;
+    let notes = read_notes(&files, path, None, &LIMITS, &mut issues)?;
     // Listed at the first link that may need it: the system may ask the person about a folder.
     let mut beside: HashMap<&Path, Files> = HashMap::new();
     let mut find = |note: usize, target: &str| {
-        let dir = paths[note].parent()?;
+        let Some(dir) = paths[note].parent() else {
+            return vec![];
+        };
         let files = beside.entry(dir).or_insert_with(|| plain_files(dir));
-        let found = files.find("", target)?;
-        Some(dir.join(&files.paths[found]))
+        let found = files.find("", target);
+        found.iter().map(|&i| dir.join(&files.paths[i])).collect()
     };
     let (items, _) = follow_links(notes, &files, &mut find, &mut issues);
     Ok(Found {
@@ -754,20 +822,46 @@ mod tests {
     #[test]
     fn names_that_differ_only_in_case() {
         let f = files(&["Plan.png", "plan.png", "x/Map.png", "y/map.png"]);
-        let find = |target: &str| f.find("", target).map(|i| f.paths[i].as_str());
-        assert_eq!(find("Plan.png"), Some("Plan.png"));
-        assert_eq!(find("plan.png"), Some("plan.png"));
-        assert_eq!(find("PLAN.PNG"), Some("Plan.png"));
-        assert_eq!(find("map.png"), Some("y/map.png"));
-        assert_eq!(find("MAP.PNG"), Some("x/Map.png"));
+        let find = |target: &str| -> Vec<&str> {
+            (f.find("", target).into_iter())
+                .map(|i| f.paths[i].as_str())
+                .collect()
+        };
+        assert_eq!(find("Plan.png"), ["Plan.png"]);
+        assert_eq!(find("plan.png"), ["plan.png"]);
+        assert_eq!(find("PLAN.PNG"), ["Plan.png"]);
+        assert_eq!(find("map.png"), ["y/map.png"]);
+        assert_eq!(find("MAP.PNG"), ["x/Map.png", "y/map.png"]);
         // However many there are, the one in the note's folder.
         let many: Vec<_> = (0..3000).map(|n| format!("{n}/img/a.png")).collect();
         let f = files(&many.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!(f.find("2999", "a.png"), Some(2999));
+        assert_eq!(f.find("2999", "a.png"), [2999]);
         // A note is the one that is meant only if there is no other.
         let f = files(&["Plan.md", "plan.md", "x/E\u{301}te\u{301}.md"]);
         assert_eq!(f.note("", "plan"), None);
         assert_eq!(f.note("", "\u{e9}t\u{e9}"), Some(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_isnt_read() {
+        let top = tempfile::tempdir().unwrap();
+        let (dir, out) = (top.path().join("Notes"), top.path().join("out"));
+        for (at, text) in [(&dir, "mine"), (&out, "private")] {
+            fs::create_dir(at).unwrap();
+            fs::write(at.join("a.md"), text).unwrap();
+        }
+        // Since the files were listed.
+        std::os::unix::fs::symlink(&out, dir.join("sub")).unwrap();
+        let f = files(&["a.md", "sub/a.md"]);
+        let folder = dir.canonicalize().unwrap();
+        let path = |file: usize| dir.join(&f.paths[file]);
+        let mut issues = vec![];
+        let notes = read_notes(&f, path, Some(&folder), &LIMITS, &mut issues).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].item.body, "mine");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].message, "File not read: it is outside the folder");
     }
 
     #[test]

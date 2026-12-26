@@ -283,7 +283,7 @@ fn folder_reader_embeds_and_limits() {
     assert_eq!(
         n.body,
         "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC}\n\
-         \u{FFFC}2\u{FFFC} [[Other note]] \u{FFFC}3\u{FFFC} ![w](https://e.com/a.png)\n\
+         \u{FFFC}2\u{FFFC} ![[Other note]] \u{FFFC}3\u{FFFC} ![w](https://e.com/a.png)\n\
          ```\n#no ![[My Pic.png]]\n```\n[x](#anchor) #2024 #Công-việc\n"
     );
     let pic = Some(root.join("files/My Pic.png"));
@@ -309,9 +309,16 @@ fn preview_counts() {
         att(AttachmentKind::Image, "1", None),
         att(AttachmentKind::Image, "2", None),
         att(AttachmentKind::Audio, "3", None),
+        att(AttachmentKind::Audio, "gone", None),
+        att(AttachmentKind::Image, "gone", None),
     ];
+    a.attachments[0].path = Some("1.png".into());
+    a.attachments[1].remote = Some("file:2".into());
+    a.attachments[2].path = Some("3.m4a".into());
     let mut b = item("applenotes:3", "B", &["Work"]);
     b.tags = vec!["x".into()];
+    // The same ones again.
+    b.attachments = a.attachments.clone();
     let mut c = item("applenotes:4", "C", &["Bin"]);
     c.trashed = true;
     let items = [item("applenotes:1", "Seen", &[]), a, b, c];

@@ -93,9 +93,10 @@ fn scan_and_import_one_through_ffi() {
     assert_eq!(found.locked, ["Secret"]);
     assert!(!found.unsupported_version);
     let p = s.import_preview(id).unwrap();
+    // The photo's file isn't in this container.
     assert_eq!(
         (p.notes, p.images, p.skipped_locked, p.trashed_available),
-        (3, 1, 1, 1)
+        (3, 0, 1, 1)
     );
 
     let attachments = s.scan_attachments(id, 0).unwrap();

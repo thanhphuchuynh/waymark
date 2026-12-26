@@ -1,7 +1,8 @@
 //! Imports: a source is read into `ImportItem`s, and each is written as one complete note.
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +138,8 @@ pub fn preview(
         ..Default::default()
     };
     let (mut books, mut tags) = (BTreeSet::new(), BTreeSet::new());
+    // One that is in several notes is stored once.
+    let mut files: HashSet<&OsStr> = HashSet::new();
     for i in items {
         let seen = vault.was_imported(&i.source);
         p.already_imported += usize::from(seen);
@@ -148,6 +151,11 @@ pub fn preview(
         books.extend((1..=i.folder_path.len()).map(|n| &i.folder_path[..n]));
         tags.extend(i.tags.iter().map(|t| t.trim().to_lowercase()));
         for a in &i.attachments {
+            let path = a.path.as_deref().map(Path::as_os_str);
+            let id = path.or(a.remote.as_deref().map(OsStr::new));
+            if a.bytes.is_none() && !id.is_some_and(|id| files.insert(id)) {
+                continue;
+            }
             match a.kind {
                 AttachmentKind::Image => p.images += 1,
                 AttachmentKind::Audio => p.recordings += 1,
