@@ -155,17 +155,15 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
     for _ in 0..<4 { await b.createNote(); ids.append(try #require(b.selectedNoteId)) }
     await linksSettled(b)
     let asked = b.linkLoads
-    var slowest = Duration.zero
+    // Longer than a held key repeats, and here than a busy Mac takes from one note to the next.
+    #expect(b.linksDelay >= .milliseconds(100))
+    b.linksDelay = .seconds(3)
     for id in ids.dropFirst() + [beta] {
-        slowest = max(slowest, await ContinuousClock().measure {
-            await b.selectNote(id)
-            try? await Task.sleep(for: .milliseconds(1))   // lets a load start between two keys
-        })
+        await b.selectNote(id)
+        try await Task.sleep(for: .milliseconds(30))   // an arrow key held down
     }
     await linksSettled(b)
-    // A step slower than the delay is not going through a list.
-    if slowest < .milliseconds(250) { #expect(b.linkLoads == asked + 1) }
-    #expect(b.links.linked.map(\.id) == [other])
+    #expect(b.linkLoads == asked + 1 && b.links.linked.map(\.id) == [other])
 }
 
 @MainActor @Test func backlinksLinkPressedTwiceLinksOnce() async throws {

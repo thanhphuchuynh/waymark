@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS links_target ON links(target);
 CREATE TRIGGER IF NOT EXISTS links_gone AFTER DELETE ON notes BEGIN DELETE FROM links WHERE src = old.id; END;
 CREATE TABLE IF NOT EXISTS dirty(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS unsent(id TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS scrub_due(x INTEGER PRIMARY KEY); -- 2: with a VACUUM
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, body, image_text, transcript, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
@@ -96,7 +96,7 @@ fn delete_rows(conn: &Connection, id: &str) -> Result<()> {
 
 /// Replaces an older version's tables with empty ones, for the vault to rebuild.
 fn upgrade(conn: &Connection) -> Result<()> {
-    // `unsent` stays: it can't be rebuilt from the notes.
+    // `unsent` stays: it can't be rebuilt for locked notes.
     conn.execute_batch(
         "DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS note_tags; DROP TABLE IF EXISTS notes_fts; DROP TABLE IF EXISTS links;",
     )?;
@@ -280,13 +280,24 @@ impl Index {
         Ok(())
     }
 
-    /// Removes deleted text from the file itself: merges the search segments (old ones still
-    /// hold deleted rows' words) and empties the write-ahead log. For after a note is locked.
+    /// Removes deleted text from the file itself: writes the search segments again (old ones
+    /// still hold deleted rows' words) and empties the write-ahead log. For after a note is
+    /// locked. Not `optimize`: when a small index was once larger, it keeps those words.
     /// Clears the `mark_scrub` mark only once it has worked: a reader of an older snapshot
     /// (another process) keeps the log from being emptied.
     pub fn scrub(&self) -> Result<()> {
         self.conn
-            .execute_batch("INSERT INTO notes_fts(notes_fts) VALUES('optimize');")?;
+            .execute_batch("INSERT INTO notes_fts(notes_fts) VALUES('rebuild');")?;
+        let vacuum: bool =
+            self.conn
+                .query_row("SELECT count(*) FROM scrub_due WHERE x = 2", [], |r| {
+                    r.get(0)
+                })?;
+        // If it fails (a full disk), the rest is still worth doing.
+        let vacuumed = match vacuum {
+            true => self.conn.execute_batch("VACUUM"),
+            false => Ok(()),
+        };
         let busy: i64 = self
             .conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
@@ -295,6 +306,7 @@ impl Index {
                 "the index is in use; it is cleaned later".into(),
             ));
         }
+        vacuumed?;
         self.conn.execute("DELETE FROM scrub_due", [])?;
         Ok(())
     }
@@ -306,11 +318,46 @@ impl Index {
         Ok(())
     }
 
+    /// The same for rows an older build wrote: it didn't zero what it deleted, which only a
+    /// VACUUM clears. Before those rows are read again, as nothing tells of them after that.
+    pub(crate) fn mark_older_rows(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO scrub_due(x) SELECT 2 FROM notes WHERE template IS NULL LIMIT 1",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn scrub_if_due(&self) -> Result<()> {
         let due: i64 = self
             .conn
             .query_row("SELECT count(*) FROM scrub_due", [], |r| r.get(0))?;
         if due > 0 { self.scrub() } else { Ok(()) }
+    }
+
+    /// The note's row as `upsert` writes it for one in the Trash, without needing the note.
+    pub(crate) fn trash(&self, id: &str) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute("DELETE FROM links WHERE src = ?", [id])?;
+        tx.execute(
+            "UPDATE notes SET trashed = 1, reminder_json = NULL,
+             meta_json = json_set(meta_json, '$.trashed', json('true')) WHERE id = ?",
+            [id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The title in the note's row; `None` without a row.
+    pub(crate) fn title(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(meta_json, '$.title') FROM notes WHERE id = ?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Whether the note's row is a locked note's; `None` without a row.
@@ -353,12 +400,20 @@ impl Index {
         Ok(rows)
     }
 
-    /// For changes that leave `updated_at` alone: keeps the note in `changed_since` until `sent`.
-    // ponytail: not rebuildable from the notes (`clear` leaves it); if index.db is deleted first,
-    // the change goes out with the note's next edit.
+    /// Keeps the note in `changed_since` until `sent`, whatever its `updated_at` says: `save`
+    /// calls it for whatever there is to send.
+    // ponytail: a rebuilt index marks plain notes again, from the sync state; a locked one's
+    // change goes out with its next edit if index.sqlite is deleted first.
     pub fn mark_unsent(&self, id: &str) -> Result<()> {
         self.conn
             .execute("INSERT OR IGNORE INTO unsent(id) VALUES (?)", [id])?;
+        Ok(())
+    }
+
+    /// Every note in the index, trashed and locked ones too.
+    pub(crate) fn mark_all_unsent(&self) -> Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO unsent(id) SELECT id FROM notes", [])?;
         Ok(())
     }
 
@@ -379,8 +434,8 @@ impl Index {
         Ok(())
     }
 
-    /// Every row's id, and those to read again at startup: marked dirty, or written by a build
-    /// that knows no templates.
+    /// The notes with a row, and those to read again at startup: marked dirty, or written by an
+    /// older build, which leaves the note's links out, or whether it is a template.
     pub fn ids(&self) -> Result<(Vec<String>, Vec<String>)> {
         let col = |sql: &str| -> Result<Vec<String>> {
             let mut st = self.conn.prepare(sql)?;
@@ -391,7 +446,9 @@ impl Index {
         };
         Ok((
             col("SELECT id FROM notes")?,
-            col("SELECT id FROM dirty UNION SELECT id FROM notes WHERE template IS NULL")?,
+            col(
+                "SELECT id FROM dirty UNION SELECT id FROM notes WHERE fts IS NULL OR template IS NULL",
+            )?,
         ))
     }
 
@@ -757,6 +814,13 @@ mod tests {
 
     fn count(index: &Index, sql: &str) -> i64 {
         index.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// A changed `SCHEMA` needs a higher `VERSION`: `IF NOT EXISTS` leaves an older table as it is.
+    #[test]
+    fn a_changed_schema_has_a_new_version() {
+        let hash = crate::images::sha256_hex(&[SCHEMA.as_bytes()]);
+        assert_eq!((VERSION, &hash[..16]), (5, "734d9965899b6e6e"));
     }
 
     #[test]

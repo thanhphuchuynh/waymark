@@ -54,8 +54,7 @@ struct MainView: View {
             library.openRequest = nil
             opening = id
             Task {
-                if !browser.visibleNotes.contains(where: { $0.meta.id == id }) { await browser.select(.allNotes) }
-                await browser.selectNote(id)
+                await browser.show(id)
                 opening = nil
             }
         }

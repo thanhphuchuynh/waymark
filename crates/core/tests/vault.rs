@@ -121,6 +121,69 @@ fn unknown_notebook_is_rejected() {
 }
 
 #[test]
+fn empty_trash_goes_on_after_a_note_that_cannot_be_removed() {
+    let trash = NoteFilter {
+        trashed: true,
+        ..Default::default()
+    };
+    for stuck in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let ids = [(); 3].map(|_| v.create_note(None).unwrap().id);
+        for id in &ids {
+            v.trash_note(id).unwrap();
+        }
+        let file = |id: &str| dir.path().join(format!("notes/{id}.loro"));
+        // A folder in its place can't be deleted as a file.
+        std::fs::remove_file(file(&ids[stuck])).unwrap();
+        std::fs::create_dir(file(&ids[stuck])).unwrap();
+        match v.empty_trash() {
+            Err(Error::Invalid(m)) => assert!(m.starts_with("“Untitled” was deleted"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        let left = v.list_notes(&trash).unwrap();
+        assert_eq!(left.len(), 1, "note {stuck} can't be removed");
+        assert_eq!(left[0].meta.id, ids[stuck]);
+        assert_eq!(ids.iter().filter(|id| file(id).exists()).count(), 1);
+        std::fs::remove_dir(file(&ids[stuck])).unwrap();
+        assert_eq!(v.empty_trash().unwrap(), 1);
+        assert!(v.list_notes(&trash).unwrap().is_empty());
+    }
+}
+
+/// Its file couldn't be removed. Restored, it would be deleted at a later sync, with all that was
+/// written in it since.
+#[test]
+fn a_note_deleted_for_good_is_not_restored() {
+    let trash = NoteFilter {
+        trashed: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.trash_note(&id).unwrap();
+    v.flush().unwrap();
+    let file = dir.path().join(format!("notes/{id}.loro"));
+    let bytes = std::fs::read(&file).unwrap();
+    // A folder in its place can't be deleted as a file; then the file is back.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(v.empty_trash().is_err());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    match v.restore_note(&id) {
+        Err(Error::Invalid(m)) => assert_eq!(m, "This note was deleted for good on all devices"),
+        other => panic!("{other:?}"),
+    }
+    let left = v.list_notes(&trash).unwrap();
+    assert_eq!(left.len(), 1, "it stays in Trash");
+    assert!(v.note(&id).unwrap().0.trashed);
+    assert_eq!(v.empty_trash().unwrap(), 1);
+    assert!(!file.exists());
+}
+
+#[test]
 fn empty_trash_deletes_for_good() {
     let dir = tempfile::tempdir().unwrap();
     let mut v = Vault::open(dir.path()).unwrap();

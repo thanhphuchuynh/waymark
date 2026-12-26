@@ -64,8 +64,10 @@ final class MarkdownTextView: NSTextView {
 
     override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: 8) }
 
-    /// Takes the keyboard once it is in a window, and shows the cursor.
+    /// Takes the keyboard once it is in a window.
     var takesFocus = false
+    /// Scrolls to the cursor when it first gets the keyboard: a cursor placed below the fold.
+    var showsCaret = false
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -75,7 +77,6 @@ final class MarkdownTextView: NSTextView {
         DispatchQueue.main.async { [weak self] in
             guard let self, let window else { return }
             window.makeFirstResponder(self)
-            scrollRangeToVisible(selectedRange())
         }
     }
 
@@ -179,7 +180,14 @@ final class MarkdownTextView: NSTextView {
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
         // Next turn: a click that gives the focus goes on to `mouseDown`, and moves the caret first.
-        DispatchQueue.main.async { [weak self] in self?.onSelect?() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            onSelect?()
+            guard showsCaret else { return }
+            showsCaret = false
+            layoutSubtreeIfNeeded()   // a table that opens there holds the place, and would scroll back
+            scrollRangeToVisible(selectedRange())
+        }
         return true
     }
 

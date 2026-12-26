@@ -495,6 +495,11 @@ impl ServerStore {
         Ok(self.delete(&format!("devices/{id}"))?)
     }
 
+    /// Signs another device out; its files stay. `NotFound`: the server is too old for this.
+    pub fn sign_out_device(&self, id: &str) -> Result<(), StoreError> {
+        Ok(self.delete(&format!("devices/{id}/session"))?)
+    }
+
     /// Signs this device out; its files stay.
     pub fn sign_out(&self) -> Result<(), StoreError> {
         Ok(self.delete("session")?)

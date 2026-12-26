@@ -106,7 +106,7 @@ export interface NoteFilter {
 
 export interface Device { id: string; name: string; lastSeen: number; thisDevice: boolean }
 export interface SyncStatus { folder: string | null; server: string | null; user: string | null; locked: boolean; lastSync: number | null; error: string | null }
-export interface SyncReport { sent: number; received: number; skipped: number }
+export interface SyncReport { sent: number; received: number; skipped: number; stuck: string | null }
 
 /** The device's date and time, as the core takes them. */
 const now = () => {
@@ -198,6 +198,9 @@ export const api = {
   serverChangePassword: (old: string, next: string, signOutOthers: boolean) => invoke<void>('server_change_password', { old, new: next, signOutOthers }),
   serverResetPassword: (url: string, user: string, recoveryKey: string, next: string, code: string | null) => invoke<void>('server_reset_password', { url, user, recoveryKey, new: next, code }),
 }
+
+/** The note was deleted for good, here or on another device. */
+export const isGone = (e: unknown) => String(e).includes('not found: note')
 
 /** A server account this computer can no longer use until the user signs in again. */
 export const isSignedOut = (s: SyncStatus) => !!s.server && (s.locked || !!s.error?.includes('signed out of the server'))

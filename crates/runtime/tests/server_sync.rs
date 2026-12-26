@@ -57,6 +57,8 @@ struct Server {
     drop_setup_reply: Arc<AtomicBool>,
     /// The next /login answers 500 without signing in.
     fail_login: Arc<AtomicBool>,
+    /// Like v0.1.0, it can't sign another device out without deleting its files.
+    old: Arc<AtomicBool>,
     /// Image uploads (PUT blobs/…) wait this many ms first.
     slow_blobs: Arc<AtomicI64>,
     /// Image uploads begun and finished.
@@ -78,6 +80,7 @@ impl Server {
             puts_left: Arc::new(AtomicI64::new(i64::MAX)),
             drop_setup_reply: Arc::new(AtomicBool::new(false)),
             fail_login: Arc::new(AtomicBool::new(false)),
+            old: Arc::default(),
             slow_blobs: Arc::new(AtomicI64::new(0)),
             blob_puts: Arc::default(),
             slow_change: Arc::default(),
@@ -107,6 +110,7 @@ impl Server {
         let puts_left = self.puts_left.clone();
         let drop_setup = self.drop_setup_reply.clone();
         let fail_login = self.fail_login.clone();
+        let old = self.old.clone();
         let (slow_blobs, blob_puts) = (self.slow_blobs.clone(), self.blob_puts.clone());
         let slow_change = self.slow_change.clone();
         let t = std::thread::spawn(move || {
@@ -119,6 +123,9 @@ impl Server {
                             && drop_setup.swap(false, Ordering::SeqCst);
                         let refuse = req.uri().path() == "/v1/login"
                             && fail_login.swap(false, Ordering::SeqCst);
+                        let unknown = req.uri().path().starts_with("/v1/devices/")
+                            && req.uri().path().ends_with("/session")
+                            && old.load(Ordering::SeqCst);
                         let image = req.method() == axum::http::Method::PUT
                             && req.uri().path().starts_with("/v1/blob/blobs/");
                         let (slow, puts) = (slow_blobs.load(Ordering::SeqCst), blob_puts.clone());
@@ -135,6 +142,9 @@ impl Server {
                             if refuse {
                                 return axum::http::StatusCode::INTERNAL_SERVER_ERROR
                                     .into_response();
+                            }
+                            if unknown {
+                                return axum::http::StatusCode::NOT_FOUND.into_response();
                             }
                             if full {
                                 return axum::http::StatusCode::INSUFFICIENT_STORAGE
@@ -324,7 +334,7 @@ fn two_vaults_sync_notes_through_the_server() {
     assert_eq!(signed_in.len(), 2);
 
     // Forgetting B signs it out and deletes its files.
-    a.forget_device(&sa, &idb).unwrap();
+    a.forget_device(&sa, &k, "A", &idb).unwrap();
     assert_eq!(sa.devices().unwrap(), [ida.as_str()]);
     assert_eq!(other(sb.list("blobs")), "signed out of the server");
     let bogus = ServerStore::new(&s.url(), &"00".repeat(32));
@@ -495,6 +505,97 @@ fn server_dropping_mid_round_prunes_nothing_and_next_round_completes() {
     assert_eq!(titles(&b).len(), SNAPSHOT_EVERY as usize + 1);
 }
 
+/// The round is cut off after the files of `first` and before those of `cut`, as the iPhone does
+/// when the app goes to the background.
+struct CutBetween<'a> {
+    inner: &'a ServerStore,
+    first: &'a str,
+    cut: &'a str,
+}
+
+impl SyncStore for CutBetween<'_> {
+    fn write(&self, rel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(rel, bytes)
+    }
+    fn read(&self, rel: &str) -> Result<Vec<u8>, StoreError> {
+        match rel.contains(self.cut) {
+            true => Err(StoreError::Other("cancelled".into())),
+            false => self.inner.read(rel),
+        }
+    }
+    fn remove(&self, rel: &str) -> Result<(), StoreError> {
+        self.inner.remove(rel)
+    }
+    fn list(&self, dir: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(dir)
+    }
+    fn devices(&self) -> Result<Vec<String>, StoreError> {
+        let mut ids = self.inner.devices()?;
+        ids.sort_by_key(|id| id != self.first);
+        Ok(ids)
+    }
+    fn remove_device(&self, id: &str) -> Result<(), StoreError> {
+        self.inner.remove_device(id)
+    }
+}
+
+/// The Mac's change builds on the iPad's. The phone gets the Mac's, then iOS ends the app.
+#[test]
+fn a_round_cut_between_two_devices_files_loses_nothing() {
+    for (locked, new) in [(false, false), (true, false), (false, true)] {
+        let case = format!("locked: {locked}, first seen by the phone: {new}");
+        let s = Server::spawn();
+        let ((_dm, mut mac, idm), (_dp, mut pad, idp)) = (vault(), vault());
+        let (d, mut phone, idh) = vault();
+        let (sm, sp, sh) = (s.setup(&idm), s.login(&idp), s.login(&idh));
+        let k = key();
+        const PW: &str = "open sesame";
+        mac.set_up_lock(PW, None, None).unwrap();
+        let note = |v: &mut Vault| {
+            let id = v.create_note(None).unwrap().id;
+            v.set_title(&id, "Plans").unwrap();
+            v.apply_edit(&id, &ins(0, "x")).unwrap();
+            id
+        };
+        let mut id = note(&mut pad);
+        for lock in [false, locked] {
+            if lock {
+                mac.lock_note(&id).unwrap();
+            }
+            for _ in 0..2 {
+                pad.sync(&sp, &k, "iPad").unwrap();
+                mac.sync(&sm, &k, "Mac").unwrap();
+                phone.sync(&sh, &k, "iPhone").unwrap();
+            }
+        }
+        for v in [&mut pad, &mut phone] {
+            v.unlock(PW).unwrap();
+        }
+        if new {
+            id = note(&mut pad);
+        }
+        pad.apply_edit(&id, &ins(0, "pad ")).unwrap();
+        pad.create_notebook("from iPad", None).unwrap();
+        pad.sync(&sp, &k, "iPad").unwrap();
+        mac.sync(&sm, &k, "Mac").unwrap();
+        mac.apply_edit(&id, &ins(0, "mac ")).unwrap();
+        mac.create_notebook("from Mac", None).unwrap();
+        mac.sync(&sm, &k, "Mac").unwrap();
+        let cut = CutBetween {
+            inner: &sh,
+            first: &idm,
+            cut: &idp,
+        };
+        assert!(phone.sync(&cut, &k, "iPhone").is_err());
+        drop(phone);
+        let mut phone = Vault::open(d.path()).unwrap();
+        phone.unlock(PW).unwrap();
+        phone.sync(&sh, &k, "iPhone").unwrap();
+        assert_eq!(phone.note(&id).unwrap().1, "mac pad x", "{case}");
+        assert_eq!(phone.notebooks().len(), 2, "{case}");
+    }
+}
+
 #[test]
 fn plain_http_to_a_remote_host_is_refused() {
     for url in [
@@ -643,6 +744,7 @@ fn fresh_device_creates_account_and_gets_a_recovery_key() {
         .unwrap()
         .expect("a new account shows its recovery key");
     assert!(recovery.len() > 20);
+    a.sync_now().unwrap();
     // The server's vault.json vouches for it as a lock recovery key.
     assert_eq!(
         a.set_up_lock("password1", None, Some("not a key"))
@@ -748,6 +850,7 @@ fn local_notes_merge_into_an_existing_account() {
     note(&a, Some(&work), "account note");
     a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap();
+    a.sync_now().unwrap();
     let (_dd, d) = device();
     let local = d
         .vault()
@@ -872,6 +975,7 @@ fn forgot_password_reset_with_recovery_key_and_admin_code() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .unwrap();
+    a.sync_now().unwrap();
     // A device that never signed in: only the recovery key and the admin's code.
     let (_dc, c) = device();
     assert!(
@@ -928,6 +1032,7 @@ fn lost_setup_reply_still_returns_the_recovery_key() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .expect("the account was made with this device's recovery key");
+    a.sync_now().unwrap();
     a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
         .expect("the key opens the account (signed in: the token is the second proof)");
     let (_dc, c) = device();
@@ -947,6 +1052,7 @@ fn lost_setup_reply_and_a_failing_round_still_return_the_recovery_key() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .expect("the account exists with this device's recovery key");
+    a.sync_tick();
     assert!(a.sync_status().error.is_some(), "the failed round is shown");
     s.puts_left.store(i64::MAX, Ordering::SeqCst);
     let code = Db::open(s.data()).unwrap().reset_login(USER).unwrap();
@@ -1066,6 +1172,77 @@ fn revoking_a_device_keeps_its_notes_for_new_devices() {
     assert_eq!(rt_titles(&c), ["from A", "late"], "A never comes back");
 }
 
+/// A wrote its last note while C was off. B signs A out.
+#[test]
+fn signing_a_device_out_keeps_its_last_notes_for_the_others() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b), (_dc, c)) = (device(), device(), device());
+    note(&a, None, "from A");
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    b.sync_now().unwrap();
+    note(&a, None, "late");
+    a.sync_now().unwrap();
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    b.server_revoke_device(&ida).unwrap();
+    c.sync_now().unwrap();
+    assert_eq!(rt_titles(&c), ["from A", "late"]);
+}
+
+/// The server has no space for B's snapshot. A may be stolen: it is signed out all the same, but
+/// what it wrote stays until B got it out.
+#[test]
+fn a_device_is_signed_out_even_if_its_notes_cannot_be_kept_yet() {
+    let s = Server::spawn();
+    let ((_da, a), (_db, b), (_dc, c)) = (device(), device(), device());
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    c.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "late");
+    a.sync_now().unwrap();
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    s.puts_left.store(0, Ordering::SeqCst);
+    let error = b.server_revoke_device(&ida).unwrap_err();
+    assert!(
+        error.starts_with("The device is signed out. Its files stay on the server for now: ")
+            && error.ends_with("the server is out of space"),
+        "{error}"
+    );
+    assert!(a.sync_now().unwrap_err().contains("signed out"));
+    let listed = |b: &Runtime| b.server_devices().unwrap().iter().any(|d| d.id == ida);
+    assert!(listed(&b), "so that it can be tried again");
+    s.puts_left.store(i64::MAX, Ordering::SeqCst);
+    b.server_revoke_device(&ida).unwrap();
+    assert!(!listed(&b));
+    assert!(s.files(&format!("devices/{ida}")).is_empty());
+    c.sync_now().unwrap();
+    assert_eq!(rt_titles(&c), ["late"]);
+}
+
+#[test]
+fn an_older_server_signs_a_device_out_once_its_notes_are_kept() {
+    let s = Server::spawn();
+    s.old.store(true, Ordering::SeqCst);
+    let ((_da, a), (_db, b)) = (device(), device());
+    a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+        .unwrap();
+    b.server_sign_in(&s.url(), USER, PASSWORD, None).unwrap();
+    note(&a, None, "late");
+    a.sync_now().unwrap();
+    let ida = a.vault().lock().unwrap().sync_device_id().unwrap();
+    s.puts_left.store(0, Ordering::SeqCst);
+    let error = b.server_revoke_device(&ida).unwrap_err();
+    assert!(!error.contains("signed out"), "{error}");
+    s.puts_left.store(i64::MAX, Ordering::SeqCst);
+    a.sync_now().expect("nothing changed for it");
+    b.server_revoke_device(&ida).unwrap();
+    assert!(a.sync_now().unwrap_err().contains("signed out"));
+    assert_eq!(rt_titles(&b), ["late"]);
+}
+
 #[test]
 fn a_revoked_device_signing_in_again_republishes_its_notes() {
     let s = Server::spawn();
@@ -1108,12 +1285,113 @@ fn lost_setup_reply_and_a_failed_sign_in_keep_the_recovery_key_for_a_retry() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .expect("the retry returns the account's recovery key");
+    a.sync_now().unwrap();
     a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
         .expect("the key opens the account");
     let (_dc, c) = device();
     c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
         .unwrap();
     assert_eq!(rt_titles(&c), ["mine"]);
+}
+
+/// A note with an image in it.
+fn image_note(rt: &Runtime, title: &str) {
+    let h = rt.vault().lock().unwrap().add_image(&png(5)).unwrap();
+    let id = note(rt, None, title);
+    let text = ins(0, &format!("![](wm-img://{h})"));
+    let v = rt.vault();
+    v.lock().unwrap().apply_edit(&id, &text).unwrap();
+}
+
+/// The first round moves every image: the key, shown only once, is there before it.
+#[test]
+fn the_recovery_key_does_not_wait_for_the_first_round() {
+    for lost_reply in [false, true] {
+        let s = Server::spawn();
+        let (_da, a) = device();
+        image_note(&a, "mine");
+        s.drop_setup_reply.store(lost_reply, Ordering::SeqCst);
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+            .unwrap()
+            .expect("a new account shows its recovery key");
+        let sent = |s: &Server| s.blob_puts.1.load(Ordering::SeqCst);
+        assert_eq!((sent(&s), a.sync_status().last_sync), (0, None));
+        assert_eq!(a.sync_status().server, Some(s.url()));
+        a.sync_tick(); // due at once
+        assert_eq!((sent(&s), a.sync_status().error), (1, None));
+    }
+}
+
+/// /setup landed, but neither its reply nor the sign-in after it came through. Whatever is
+/// typed next, the sign-in that works brings the key.
+#[test]
+fn a_new_accounts_key_survives_a_mistyped_password_and_a_retry_without_the_code() {
+    let s = Server::spawn();
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    s.drop_setup_reply.store(true, Ordering::SeqCst);
+    s.fail_login.store(true, Ordering::SeqCst);
+    let code = Some(s.code.as_str());
+    let sign_in = |password, code| a.server_sign_in(&s.url(), USER, password, code);
+    assert!(sign_in(PASSWORD, code).is_err());
+    assert!(sign_in(NEW_PASSWORD, code).is_err(), "not the password set");
+    let recovery = sign_in(PASSWORD, None)
+        .unwrap()
+        .expect("the account was made here, and its key never shown");
+    a.server_reset_password(&s.url(), USER, &recovery, NEW_PASSWORD, None)
+        .expect("the key opens the account");
+    assert_eq!(sign_in(NEW_PASSWORD, None), Ok(None), "shown once");
+}
+
+/// The first try reached no server. By the second, this device has a folder vault to move.
+#[test]
+fn a_folder_set_up_between_two_tries_moves_with_its_own_key() {
+    let s = Server::spawn();
+    let f = tempfile::tempdir().unwrap();
+    let (_da, a) = device();
+    s.stop();
+    assert!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
+            .is_err()
+    );
+    s.start();
+    let key = a
+        .sync_setup(f.path().to_str().unwrap(), "folder passphrase")
+        .unwrap();
+    note(&a, None, "in the folder");
+    a.sync_now().unwrap();
+    assert_eq!(
+        a.server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code)),
+        Ok(None),
+        "moving keeps the folder's recovery key"
+    );
+    a.server_reset_password(&s.url(), USER, &key, NEW_PASSWORD, None)
+        .expect("the folder's key opens the account");
+    let (_dc, c) = device();
+    c.server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
+        .unwrap();
+    assert_eq!(rt_titles(&c), ["in the folder"]);
+    assert_eq!(c.sync_status().error, None, "every file could be read");
+}
+
+/// The server left behind may be gone for good: signing out of it is not waited for.
+#[test]
+fn the_recovery_key_does_not_wait_for_the_server_left_behind() {
+    let (old, new) = (Server::spawn(), Server::spawn());
+    let (proxy, stall) = stalling_proxy(*old.addr.lock().unwrap());
+    let (_da, a) = device();
+    note(&a, None, "mine");
+    a.set_server_stall_timeout(Duration::from_secs(10));
+    a.server_sign_in(&proxy, USER, PASSWORD, Some(&old.code))
+        .unwrap();
+    a.sync_now().unwrap();
+    stall.store(true, Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    a.server_sign_in(&new.url(), USER, PASSWORD, Some(&new.code))
+        .unwrap()
+        .expect("a new account shows its recovery key");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(9), "{took:?}");
 }
 
 /// Forwards to `to` until the flag is set; from then on requests get no answer and

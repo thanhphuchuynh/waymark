@@ -74,8 +74,9 @@ export default function EditorPane(props: {
   onWikilink: (title: string) => void
   onSplit?: () => void
   onError?: (e: unknown) => void
-  /** Shows the banner and the placeholder chips. */
+  /** Shows the placeholder chips, and the banner if a note can be made from it (`onNewFromThis`). */
   template: boolean
+  /** Not for one in the Trash. */
   onNewFromThis?: () => void
   /** For a note just made: where its cursor goes, and whether the title is typed first. */
   takeStart?: (id: string) => { cursor: number | null; title: boolean } | undefined
@@ -201,7 +202,7 @@ export default function EditorPane(props: {
     if (!start || !view) return
     if (mode() !== 'source') pickMode('source')
     view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
-    if (start.title) titleInput.focus()
+    if (start.title) { titleInput.focus(); titleInput.select() } // typing replaces the template's title
     else view.focus()
   }
 
@@ -302,14 +303,12 @@ export default function EditorPane(props: {
               style={{ width: 'auto', 'min-width': '26px', padding: '0 4px', 'font-size': '12px', 'font-weight': f.weight ?? 400, 'font-style': f.kind === 'italic' ? 'italic' : 'normal' }}>{f.glyph}</button>}</For>
         </div>
       </Show>
-      <Show when={props.template}>
+      <Show when={props.template && props.onNewFromThis}>
         <div role="note" class="template-banner">
           <span style={{ flex: 1, 'min-width': '180px' }}>
             <b>This is a template.</b> New notes made from it copy its text, tags and status, and fill in <code>{'{{date}}'}</code>, <code>{'{{time}}'}</code>, <code>{'{{title}}'}</code> and <code>{'{{cursor}}'}</code>.
           </span>
-          <Show when={props.onNewFromThis}>
-            <button class="field" style={{ height: '24px', 'font-size': '12px' }} onClick={() => props.onNewFromThis!()}>New Note from This</button>
-          </Show>
+          <button class="field" style={{ height: '24px', 'font-size': '12px' }} onClick={() => props.onNewFromThis!()}>New Note from This</button>
         </div>
       </Show>
       <label style={{ display: 'flex', padding: '14px 22px 4px' }}>
