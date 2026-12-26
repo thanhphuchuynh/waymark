@@ -491,7 +491,8 @@ fn hostile_lines_are_quick() {
         });
         let took = start.elapsed();
         println!("{name}: {took:?}");
-        assert!(took < Duration::from_secs(5), "{name}: {took:?}");
+        // A busy machine takes 7 seconds here, quadratic time many minutes.
+        assert!(took < Duration::from_secs(60), "{name}: {took:?}");
         let kept: usize = (found.items[0].attachments.iter())
             .map(|a| a.original.len())
             .sum();
@@ -617,6 +618,17 @@ fn a_copy_without_dates_isnt_another_folder() {
     assert_eq!(look_alikes(&mut v, &items).unwrap(), []);
     items[0].body += "more";
     assert_eq!(look_alikes(&mut v, &items).unwrap().len(), 1);
+}
+
+/// The Mac makes a JPEG of it.
+#[test]
+fn an_iphone_photo_is_a_picture_by_either_name() {
+    let (_top, dir) = folder(&[("n.md", "![[a.heic]] ![](b.HEIF)")]);
+    put(&dir, "a.heic", "x");
+    put(&dir, "b.HEIF", "x");
+    let found = read_markdown_folder(&dir).unwrap();
+    let kinds = found.items[0].attachments.iter().map(|a| a.kind.clone());
+    assert!(kinds.eq([AttachmentKind::Image, AttachmentKind::Image]));
 }
 
 #[test]

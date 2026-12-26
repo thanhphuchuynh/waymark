@@ -25,7 +25,7 @@ const DPI_144 = [0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 22, 37, 0, 0, 22, 37, 1, 73
  * that would only be missing. */
 const drawn = async (bytes: ArrayBuffer) => {
   const svg = new TextDecoder().decode(bytes)
-  if (!svg.trimStart().startsWith('<') || /<image[^>]*href\s*=\s*["'](?!data:)/.test(svg)) return null
+  if (!svg.trimStart().startsWith('<') || /<image[^<>]*href\s*=\s*["'](?!data:)/.test(svg)) return null
   try {
     const img = new Image()
     await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` })

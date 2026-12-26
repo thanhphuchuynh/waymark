@@ -54,7 +54,7 @@ private func isCutShort(_ data: Data) -> Bool {
 /// be missing: better listed.
 func isDrawing(_ data: Data) -> Bool {
     guard data.prefix(4096).range(of: Data("<svg".utf8)) != nil, data.count <= 20 << 20 else { return false }
-    let another = #"<image[^>]*href\s*=\s*["'](?!data:)"#
+    let another = #"<image[^<>]*href\s*=\s*["'](?!data:)"#
     return String(decoding: data, as: UTF8.self).range(of: another, options: .regularExpression) == nil
 }
 #endif

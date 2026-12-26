@@ -257,9 +257,8 @@ fn local(dest: &str) -> Option<String> {
 fn kind_of(target: &str, found: Option<&Path>) -> Option<AttachmentKind> {
     let path = found.map_or(target.into(), Path::to_string_lossy);
     Some(match extension(&path).as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "tif" | "tiff" | "bmp" | "svg" => {
-            AttachmentKind::Image
-        }
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "tif" | "tiff" | "bmp"
+        | "svg" => AttachmentKind::Image,
         "m4a" | "mp3" | "wav" | "aac" => AttachmentKind::Audio,
         "pdf" | "mp4" | "mov" | "zip" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => {
             AttachmentKind::Unsupported(extension(&path).to_uppercase())

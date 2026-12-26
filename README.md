@@ -44,7 +44,7 @@ You connect or choose a folder, look at a preview, and press **Import**. Nothing
 
 **The preview** shows the counts and what is already imported. Choose whether the notebooks go inside one named after the source ("From Inkdrop") or at the top level, together with yours of the same name, and whether to **Keep created and edited dates**.
 
-**Import again whenever you like.** Only new notes are added. Notes you already imported aren't updated, and the ones you deleted don't come back. A file you have moved or renamed since counts as a new note.
+**Import again whenever you like.** Only new notes are added. Notes you already imported aren't updated, and the ones you deleted don't come back. A file you have moved or renamed since counts as a new note, and so does every file when you have renamed the vault's own folder.
 
 **Two folders with the same name count as one:** a file with the same path in both comes in only from the first. Rename one folder before you import it. The preview lists the files that stay out this way, as far as Waymark can tell: when the note that is here has another date and another text. It can't tell for notes imported without **Keep created and edited dates**, and it says nothing of deleted or locked notes, or of two notes that differ only in their pictures.
 
@@ -144,6 +144,7 @@ The tests use a made-up Inkdrop, made-up folders and a made-up Apple Notes store
 - Watch the time and the memory in Activity Monitor or the task manager. On the Mac, type in a note meanwhile.
 - A vault in iCloud Drive with files that aren't downloaded; one with images called the same in two folders; one that uses Obsidian's "Relative path to file" links.
 - Diagrams and formulas that were saved as SVG.
+- The same vault, with an accent in its name (“Café”), imported again on a second computer that syncs with the first: nothing is new.
 - Afterwards the vault's folder is as it was (`git status`, if it is in git).
 
 **Mac**

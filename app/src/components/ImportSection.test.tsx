@@ -373,6 +373,13 @@ test('an SVG of Inkdrop is drawn, and what the web view can\'t draw is left to b
   expect(drawn.mock.calls.map((c) => c.slice(1))).toEqual([[0, 0, 600, 300], [0, 0, 600, 300]]) // all of it
 })
 
+test('an SVG made to be slow is not', async () => {
+  stubImage(300, 150)
+  const start = performance.now()
+  await importFiles([text('<svg>' + '<image '.repeat(40_000))])
+  expect(performance.now() - start).toBeLessThan(5000) // it took 20 seconds, on the thread that draws the window
+})
+
 // Without a size of its own the web view gives an SVG 300 pixels: too few to read a large drawing.
 test.each<[string, number, number, string | null]>([
   ['width="100%" viewBox="0 0 1234 567"', 300, 137, '2468x1134'],

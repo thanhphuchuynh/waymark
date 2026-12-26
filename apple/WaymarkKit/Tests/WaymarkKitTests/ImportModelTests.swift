@@ -484,6 +484,9 @@ private func svg(_ attributes: String, _ inside: String = "<rect width='30' heig
         #expect(!isDrawing(svg("", half)))
     }
     #expect(!isDrawing(Data("\u{89}PNG".utf8)))
+    // One made to be slow: this took half a minute, and 20 MB of it days.
+    let took = ContinuousClock().measure { _ = isDrawing(svg("", String(repeating: "<image ", count: 10_000))) }
+    #expect(took < .seconds(5))
 }
 
 /// Eight levels of ten: a hundred million shapes.
