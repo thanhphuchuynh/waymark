@@ -27,9 +27,9 @@ const drawn = async (bytes: ArrayBuffer) => {
     await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` })
     const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
     const [, , across, down] = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number)
-    if (across === 0 || down === 0) return null // nothing of it shows
+    if (across === 0 || down === 0 || Math.max(across, down) > 1e7) return null // drawn wrong, or not at all
     const sized = ['width', 'height'].some((a) => /^\s*[\d.]+[^%]*$/.test(root.getAttribute(a) ?? ''))
-    const boxed = !sized && down > 0 && across > img.naturalWidth && across < Infinity
+    const boxed = !sized && down > 0 && across > img.naturalWidth
     const [w, h] = boxed ? [across, down] : [img.naturalWidth, img.naturalHeight]
     const scale = Math.min(2, 8192 / Math.max(w, h))
     const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(w * scale), height: Math.round(h * scale) })
@@ -48,6 +48,8 @@ const inPlainWords = (text: string, choosing = false) => text
       : ['2', '3'].includes(code) ? `The ${what} isn't there any more.` : `The ${what} can't be read.`
   })
   .replace(/(^|\()invalid: /, '$1')
+  // A stop of Inkdrop's says itself how to go on.
+  .replace(/(import again .*\.) Import again .*/, '$1')
 
 /** Closing the window: ends the import that runs, with its log. Rust waits 5 seconds for the whole of closing. */
 export const stopImport = () => Promise.race([endRun(), new Promise<void>((ok) => { setTimeout(ok, 4000) })])
@@ -170,13 +172,15 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
     let cut = false
     let over!: () => void
     const ended = new Promise<void>((ok) => { over = ok })
+    let closing = ''
     // The disk may hang. An image isn't waited for at all.
     let leave = (_: string) => {}
-    endRun = () => { cancel(); setTimeout(() => leave('Waymark was closing'), 2000); return ended }
+    endRun = () => { closing = 'Waymark was closing'; cancel(); setTimeout(() => leave(closing), 2000); return ended }
     setStep({ kind: 'running', done: 0, total })
     try {
       for (let i = 0; i < total; i++) {
         const images = scan.version ? await fetchImages(scan.scanId, i) : []
+        if (closing) throw closing
         if (cancelled()) { cut = true; break }
         const w = await new Promise<Imported>((ok, no) => { leave = no; api.importOne(scan.scanId, i, options, images).then(ok, no) })
         if (w.kind === 'created') { created++; issues.push(...w.issues) }
