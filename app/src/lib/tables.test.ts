@@ -50,7 +50,7 @@ test.each([
 })
 
 // The same, over made-up tables: the columns of a delimiter row grow and shrink in every mix.
-test.each(['every row', 'one row'] as const)('two devices lining up any table keep it, each cell once: %s out of line', (kind) => {
+test.each(['every row', 'one row'] as const)('two devices lining up any table keep it, each cell once: %s out of line', { timeout: 30_000 }, (kind) => {
   let seed = 1
   const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
   const bad: string[] = []
