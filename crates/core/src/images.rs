@@ -145,6 +145,21 @@ pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind
     Ok((hash, kind_of(i)))
 }
 
+/// Removes what `store_media` left in `dir` when a crash cut it off: a plain file, which locking
+/// its note wouldn't seal. Not a young one, that another process may be writing.
+pub(crate) fn sweep_unfinished(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let hash = (name.to_str())
+            .and_then(|n| n.strip_prefix('.')?.strip_suffix(".tmp"))
+            .filter(|h| is_hash(h));
+        let age = || e.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if hash.is_some() && age().is_some_and(|a| a > Duration::from_secs(3600)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
 pub(crate) fn media_aad(blob_id: &str) -> Vec<u8> {
     format!("waymark locked media {blob_id}").into_bytes()
 }

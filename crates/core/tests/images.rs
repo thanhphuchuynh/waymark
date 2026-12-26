@@ -355,3 +355,50 @@ fn a_locked_notes_still_plain_image_is_not_collected() {
     assert!(v.collect_images(now_ms() + 62 * DAY).unwrap().is_empty());
     assert!(v.image(&hash).is_ok());
 }
+
+/// A crash leaves the half-written file, plain: locking the note later wouldn't seal it.
+#[test]
+fn opening_the_vault_sweeps_what_a_cut_off_image_write_left() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    let hash = v.add_media(&png(1)).unwrap().0;
+    drop(v);
+    let images = d.path().join("images");
+    let minutes = |n: u64| std::time::Duration::from_secs(n * 60);
+    let put = |path: &Path, age| {
+        std::fs::write(path, b"half").unwrap();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::SystemTime::now() - age).unwrap();
+    };
+    let of = |c: &str| c.repeat(64);
+    let (old, young) = (format!(".{}.tmp", of("a")), format!(".{}.tmp", of("b")));
+    put(&images.join(&old), minutes(61));
+    put(&images.join(&young), minutes(55)); // another process may be writing it
+    let similar = [
+        format!(".{}.tmp", of("D")), // `A` would be `old` itself where case doesn't count
+        format!(".{}.tmp", "a".repeat(63)),
+        format!(".{}.tmp", of("g")),
+        format!("{}.tmp", of("a")),
+        format!(".{}.png.tmp", of("a")),
+        format!(".{}.tmp.txt", of("a")),
+        ".tmp".to_string(),
+    ];
+    for name in &similar {
+        put(&images.join(name), minutes(600));
+    }
+    let elsewhere = d.path().join("notes").join(&old);
+    put(&elsewhere, minutes(600));
+    // Can't be deleted as a file, which is no reason not to open.
+    std::fs::create_dir(images.join(format!(".{}.tmp", of("c")))).unwrap();
+    let dir = std::fs::File::open(images.join(format!(".{}.tmp", of("c")))).unwrap();
+    let _ = dir.set_modified(std::time::SystemTime::now() - minutes(600));
+
+    let v = Vault::open(d.path()).unwrap();
+    assert!(!images.join(&old).exists());
+    assert!(images.join(&young).exists());
+    for name in &similar {
+        assert!(images.join(name).exists(), "{name}");
+    }
+    assert!(elsewhere.exists());
+    assert_eq!(v.image(&hash).unwrap().0, png(1));
+}

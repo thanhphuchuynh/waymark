@@ -10,7 +10,7 @@ use crate::{
     Snooze, Store, TagDef, TextChange, WorkspaceDoc, check_local,
     crypto::{Key, keyed_hash, open, seal},
     due_bucket,
-    images::{MediaKind, references, typed_references},
+    images::{MediaKind, references, sweep_unfinished, typed_references},
     links, new_id,
     note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
@@ -198,6 +198,7 @@ impl Vault {
         }
         let _ = v.index.scrub_if_due(); // an earlier lock's scrub that didn't finish
         let _ = v.drop_marked_media(); // and its plain media
+        sweep_unfinished(&v.images_dir());
         Ok(v)
     }
 
