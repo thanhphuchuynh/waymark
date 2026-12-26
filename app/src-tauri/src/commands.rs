@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use tauri::State;
 use waymark_core::{
     Backlink, DiffLine, Error, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary,
-    NoteVersion, Notebook, Repeat, TagDef, TextChange, Vault,
+    NoteVersion, Notebook, OpenedNote, Repeat, TagDef, TextChange, Vault,
 };
 
 use crate::Rt;
@@ -249,6 +249,58 @@ pub fn restore_version(v: State<VaultState>, id: String, version: String) -> Res
         v.restore_version(&id, &version)
             .and_then(|m| accept(v, &id, m))
     })
+}
+
+// Templates and the daily note. `date` is `YYYY-MM-DD` and `time` `HH:MM`, both local.
+
+#[tauri::command(async)]
+pub fn set_template(v: State<VaultState>, id: String, on: bool) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.set_template(&id, on).and_then(|m| accept(v, &id, m))
+    })
+}
+
+/// With no `title`, the template's own.
+#[tauri::command(async)]
+pub fn new_from_template(
+    v: State<VaultState>,
+    template_id: String,
+    title: Option<String>,
+    notebook_id: Option<String>,
+    date: String,
+    time: String,
+) -> Res<OpenedNote> {
+    with(&v, |v| {
+        v.new_from_template(
+            &template_id,
+            title.as_deref(),
+            notebook_id.as_deref(),
+            &date,
+            &time,
+        )
+    })
+}
+
+/// The note titled `date`, made from the daily template if there is none yet.
+#[tauri::command(async)]
+pub fn daily_note(
+    v: State<VaultState>,
+    date: String,
+    time: String,
+    notebook_id: Option<String>,
+) -> Res<OpenedNote> {
+    with(&v, |v| v.daily_note(&date, &time, notebook_id.as_deref()))
+}
+
+/// As chosen, also when that note can't be used any more.
+#[tauri::command(async)]
+pub fn daily_template(v: State<VaultState>) -> Res<Option<String>> {
+    with(&v, |v| Ok(v.daily_template()))
+}
+
+#[tauri::command(async)]
+pub fn set_daily_template(v: State<VaultState>, id: Option<String>) -> Res<()> {
+    with(&v, |v| v.set_daily_template(id.as_deref()))
 }
 
 #[tauri::command(async)]

@@ -50,6 +50,32 @@ final class MarkdownTextView: NSTextView {
 
     override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: 8) }
 
+    /// Takes the keyboard once it is in a window.
+    var takesFocus = false
+    /// Scrolls to the cursor when it first gets the keyboard: a cursor placed below the fold.
+    var showsCaret = false
+
+    override func becomeFirstResponder() -> Bool {
+        let taken = super.becomeFirstResponder()
+        if taken, showsCaret {
+            showsCaret = false
+            // After a click has put the cursor where it landed.
+            DispatchQueue.main.async { [weak self] in if let self { scrollRangeToVisible(selectedRange()) } }
+        }
+        return taken
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesFocus, window != nil else { return }
+        takesFocus = false
+        // After the list has had the click, and the text its width.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
     /// The text column's width, nil for the whole window.
     var lineWidth: CGFloat? { didSet { if lineWidth != oldValue { needsLayout = true } } }
 

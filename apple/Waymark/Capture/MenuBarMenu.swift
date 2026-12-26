@@ -9,6 +9,14 @@ struct MenuBarMenu: View {
 
     var body: some View {
         Button("New Quick Note") { QuickCaptureWindow.show() }
+        Button("Today's Note") {
+            Task {
+                // The window opens also when it failed: it says why.
+                if let id = await library.todaysNote(in: nil) { library.openRequest = id }
+                openMain()
+            }
+        }
+        .disabled(!library.canMakeNotes)
         Divider()
         ForEach(library.recentNotes(3), id: \.meta.id) { n in
             Button(n.meta.title.isEmpty ? "Untitled" : n.meta.title) {

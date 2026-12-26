@@ -4,6 +4,7 @@ import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { api, type NoteMeta } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { installFakeVault } from './test/fakeVault'
@@ -242,7 +243,7 @@ test('refused typing leaves a message that the reload does not replace', async (
   const view = await newNote()
   const id = [...vault.notes.keys()][0]
   vault.away.push(id)
-  vault.locks.refuse = true
+  vault.locks.refuse = 'the note is locked'
   view.dispatch({ changes: { from: 0, insert: 'secret' } })
   await screen.findByText(/recent typing was not kept/)
   await new Promise((r) => setTimeout(r, 50)) // the reload fails too
@@ -315,6 +316,64 @@ test('a locked note deleted for good elsewhere leaves nothing on the screen afte
   expect(other.state.doc.toString()).toBe('')
 })
 
+test('a note deleted for good elsewhere while typed in gives one message', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  await waitFor(() => expect(vault.notes.get(id)!.body).toBe('secret'))
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, title: 'Diary', locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' })) // with the links
+  vault.notes.delete(id)
+  view.dispatch({ changes: { from: 0, insert: 'more ' } })
+  const said = "Couldn't save your last typing: the note was deleted for good."
+  await screen.findByText(said)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  await new Promise((r) => setTimeout(r, 400)) // the links load a moment after a change
+  expect(screen.getAllByRole('alert').map((a) => a.firstChild!.textContent)).toEqual([said])
+  for (const word of ['secret', 'Diary', id]) expect(document.body.textContent).not.toContain(word)
+})
+
+test('typing in a note from the Trash that is deleted, its file stuck, says the same and stays to be copied', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  vault.locks.refuse = 'invalid: This note was deleted for good on all devices'
+  editor().dispatch({ changes: { from: 0, insert: 'late words' } })
+  await screen.findByText("Couldn't save your last typing: the note was deleted for good.")
+  await new Promise((r) => setTimeout(r, 50))
+  expect(editor().state.doc.toString()).toContain('late words')
+})
+
+test('a note deleted for good elsewhere closes without a message, also before the lists say so', async () => {
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  const { listNotes } = api
+  let answer = () => {}
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' }))
+  await screen.findByText('No notes link here yet')
+  vault.notes.delete(id)
+  // The live notes answer last, and late.
+  const slow = vi.spyOn(api, 'listNotes').mockImplementation(async (f) => {
+    if (!f.trashed) await new Promise<void>((r) => { answer = r })
+    return listNotes(f)
+  })
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 400))
+  expect(screen.queryByRole('alert')).toBeNull()
+  answer()
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(screen.queryByRole('alert')).toBeNull()
+  slow.mockRestore()
+})
+
 test('a note not in the lists yet keeps its tab', async () => {
   render(() => <App />)
   await newNote()
@@ -378,4 +437,372 @@ test('a change to another note leaves an open history alone', async () => {
   await library().findByText('Elsewhere')
   await new Promise((r) => setTimeout(r, 50))
   expect(reads()).toBe(before)
+})
+
+const calls = (cmd: string) => vault.sync.calls.filter((c) => c.cmd === cmd)
+const panel = () => within(screen.getByRole('complementary', { name: 'Note details' }))
+const notebookRow = (name: string) => library().getByText(name, { selector: 'button.row span' }).closest('button')!
+const editor = () => EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+const title = () => screen.getByPlaceholderText('Untitled') as HTMLInputElement
+/** A note that is in the vault before the app starts. */
+const seed = (id: string, over: Partial<NoteMeta> = {}, body = '') => {
+  vault.notes.set(id, { body, meta: { id, title: id, notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 0, updatedAt: 1, ...over } })
+}
+const palette = async (label: string) => {
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.click(await within(await screen.findByRole('dialog', { name: 'Command palette' })).findByText(label))
+}
+const today = (over: Partial<KeyboardEventInit> = {}, target: Element | Window = window) =>
+  fireEvent.keyDown(target, { key: 'D', code: 'KeyD', keyCode: 68, ctrlKey: true, shiftKey: true, ...over })
+
+test('Make Template takes the note out of its notebook and the footer count, and back', async () => {
+  render(() => <App />)
+  fireEvent.click(await screen.findByLabelText('New notebook'))
+  await typeName('Work')
+  fireEvent.click(await library().findByLabelText('New note in Work'))
+  await screen.findByPlaceholderText('Untitled')
+  await screen.findByText('1 notes')
+  const loads = calls('list_notes').length
+  fireEvent.click(await panel().findByText('Make Template'))
+  // No sync is needed: tree, count, pane and panel follow the answer.
+  await screen.findByText('0 notes')
+  await waitFor(() => expect(calls('list_notes').length).toBeGreaterThan(loads))
+  expect(notebookRow('Work').textContent).toBe('▾Work')
+  expect(screen.getByRole('button', { name: /^Templates/ }).textContent).toBe('▾Templates1')
+  expect(screen.getByRole('note').textContent).toContain('This is a template. New notes made from it copy its text, tags and status, and fill in {{date}}, {{time}}, {{title}} and {{cursor}}.')
+  expect(panel().queryByText('Lock Note')).toBeNull()
+  fireEvent.keyDown(window, { key: 'r', code: 'KeyR', metaKey: true, shiftKey: true })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(panel().getByText('Stop Using as Template'))
+  await screen.findByText('1 notes')
+  expect(screen.queryByRole('note')).toBeNull()
+  await waitFor(() => expect(notebookRow('Work').textContent).toBe('▾Work1'))
+})
+
+test('a template has chips, and no links under its outline', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: '{{date}} {{date:X}}' } })
+  expect(view.dom.querySelector('.cm-placeholder')).toBeNull()
+  fireEvent.click(panel().getByText('Make Template'))
+  await waitFor(() => expect([...view.dom.querySelectorAll('.cm-placeholder')].map((e) => e.textContent)).toEqual(['{{date}}']))
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' }))
+  await new Promise((r) => setTimeout(r, 400))
+  expect(calls('backlinks')).toEqual([])
+  expect(screen.queryByText('No notes link here yet')).toBeNull()
+})
+
+test('New Note from This saves the held typing first, and puts the cursor where the template says', async () => {
+  render(() => <App />)
+  fireEvent.click(await screen.findByLabelText('New notebook'))
+  await typeName('Work')
+  fireEvent.click(await library().findByLabelText('New note in Work'))
+  await waitFor(() => expect(editor()).toBeTruthy())
+  await new Promise((r) => setTimeout(r, 20))
+  fireEvent.click(panel().getByText('Make Template'))
+  const fromThis = await screen.findByRole('button', { name: 'New Note from This' })
+  editor().dispatch({ changes: { from: 0, insert: 'Bug: {{cursor}}\nSteps' } })
+  fireEvent.click(fromThis)
+  await waitFor(() => expect(editor().state.doc.toString()).toBe('Bug: \nSteps'))
+  const order = vault.sync.calls.map((c) => c.cmd).filter((c) => c === 'apply_edit' || c === 'new_from_template')
+  expect(order).toEqual(['apply_edit', 'new_from_template'])
+  expect(calls('new_from_template')[0].args).toMatchObject({ notebookId: null, title: null })
+  await waitFor(() => expect(document.activeElement).toBe(title()))
+  expect(editor().state.selection.main.head).toBe(5)
+  expect(screen.queryByRole('note')).toBeNull()
+})
+
+test('without {{cursor}} the cursor goes to the end, also in a pane that shows the preview', async () => {
+  localStorage.setItem('waymark.mode.p1', 'preview')
+  seed('t1', { title: 'Log', template: true }, 'one\ntwo')
+  render(() => <App />)
+  await palette('New Note from Template: Log')
+  await waitFor(() => expect(editor().state.doc.toString()).toBe('one\ntwo'))
+  await waitFor(() => expect(editor().state.selection.main.head).toBe(7))
+  expect(screen.getByLabelText('Markdown source').getAttribute('aria-pressed')).toBe('true')
+})
+
+test("Ctrl+Shift+D opens today's note once, also with Vim on, and not with Alt", async () => {
+  localStorage.setItem('waymark.vim', '1')
+  render(() => <App />)
+  const view = await newNote()
+  today({ altKey: true })
+  expect(calls('daily_note')).toEqual([])
+  today({}, view.contentDOM)
+  await waitFor(() => expect(screen.getByRole('tab', { selected: true }).textContent).toMatch(/^\d{4}-\d\d-\d\d/))
+  expect(calls('daily_note')).toHaveLength(1)
+})
+
+test("Today's Note pressed twice quickly makes one note and opens it", async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  today()
+  today()
+  await screen.findByRole('tab', { selected: true })
+  expect(calls('daily_note')).toHaveLength(1)
+  expect(vault.notes.size).toBe(1)
+})
+
+test("today's note from the daily template has the cursor in the text", async () => {
+  vault.daily.template = 't1'
+  seed('t1', { title: 'Daily', template: true }, 'Done: {{cursor}}\nNext:')
+  render(() => <App />)
+  await palette("Today's Note")
+  await waitFor(() => expect(editor().state.doc.toString()).toBe('Done: \nNext:'))
+  await waitFor(() => expect(editor().state.selection.main.head).toBe(6))
+  expect(editor().contentDOM.contains(document.activeElement)).toBe(true)
+})
+
+test('an answer that comes after the person opened another note does not take over', async () => {
+  seed('other', { title: 'Other' })
+  render(() => <App />)
+  await library().findByText('Unfiled')
+  today()
+  fireEvent.click(library().getByText('Unfiled'))
+  fireEvent.click(library().getByText('Other'))
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Other')
+  expect(screen.getAllByRole('tab')).toHaveLength(1)
+  // It is made all the same, and listed.
+  expect(vault.notes.size).toBe(2)
+  await waitFor(() => expect(screen.getByText('2 notes')).toBeTruthy())
+})
+
+test('the + of Templates makes an empty template with its title ready', async () => {
+  render(() => <App />)
+  fireEvent.click(await library().findByRole('button', { name: /^Templates/ }))
+  fireEvent.click(library().getByLabelText('New Template'))
+  await screen.findByRole('note')
+  await waitFor(() => expect(document.activeElement).toBe(title()))
+  expect([...vault.notes.values()].map((n) => [n.meta.template, n.meta.notebookId])).toEqual([[true, null]])
+  expect(screen.getByText('0 notes')).toBeTruthy()
+})
+
+test('with a template open, Ctrl+N makes an unfiled note', async () => {
+  seed('t1', { title: 'Bug report', template: true, notebookId: 'b1' })
+  render(() => <App />)
+  fireEvent.click(await library().findByRole('button', { name: /^Templates/ }))
+  fireEvent.click(await library().findByText('Bug report', { selector: 'button.row span' }))
+  await screen.findByRole('note')
+  fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
+  await waitFor(() => expect(calls('create_note')[0]?.args).toEqual({ notebookId: null }))
+})
+
+test('[[ with nothing typed offers no template', async () => {
+  seed('t1', { title: 'Bug report', template: true })
+  seed('n1', { title: 'Plain' })
+  render(() => <App />)
+  const view = await newNote()
+  view.focus()
+  view.dispatch({ changes: { from: 0, insert: '[[' }, selection: { anchor: 2 }, userEvent: 'input.type' })
+  await waitFor(() => expect(document.querySelector('.cm-tooltip-autocomplete')).toBeTruthy(), { timeout: 2000 })
+  const offered = document.querySelector('.cm-tooltip-autocomplete')!.textContent
+  expect(offered).toContain('Plain')
+  expect(offered).not.toContain('Bug report')
+})
+
+test('the daily template is chosen in the tree and read again after a sync', async () => {
+  seed('t1', { title: 'Daily log', template: true })
+  render(() => <App />)
+  fireEvent.click(await library().findByRole('button', { name: /^Templates/ }))
+  const picker = library().getByLabelText('Daily note template') as HTMLSelectElement
+  await within(picker).findByText('Daily log')
+  fireEvent.change(picker, { target: { value: 't1' } })
+  await waitFor(() => expect(vault.daily.template).toBe('t1'))
+  expect(picker.value).toBe('t1')
+  vault.daily.template = null // another device chose Blank
+  await emit('waymark://synced')
+  await waitFor(() => expect(picker.value).toBe(''))
+})
+
+test('one click opens a note in the Trash and it stays open, also when another is restored', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  seed('b', { title: 'Old two', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Old one')
+  fireEvent.click(library().getByLabelText('Restore Old two'))
+  await screen.findByText('1 notes')
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Old one')
+})
+
+/** A Work notebook whose new, ordinary note is the open one. */
+const inWork = async () => {
+  fireEvent.click(await screen.findByLabelText('New notebook'))
+  await typeName('Work')
+  fireEvent.click(await library().findByLabelText('New note in Work'))
+  await waitFor(() => expect(editor()).toBeTruthy())
+  await new Promise((r) => setTimeout(r, 20))
+}
+const tab = () => screen.getByRole('tab', { selected: true })
+
+test("the open note's notebook is not a choice for a template's note or for today's", async () => {
+  seed('t1', { title: 'Therapy', template: true })
+  render(() => <App />)
+  await inWork()
+  await palette('New Note from Template: Therapy')
+  await waitFor(() => expect(calls('new_from_template')).toHaveLength(1))
+  await new Promise((r) => setTimeout(r, 50))
+  fireEvent.click(library().getByText('Work', { selector: 'button.row span' }))
+  fireEvent.change(library().getByLabelText('New note, or from a template'), { target: { value: 'from:t1' } })
+  await waitFor(() => expect(calls('new_from_template')).toHaveLength(2))
+  fireEvent.click(await library().findByLabelText('New note in Work'))
+  await waitFor(() => expect(calls('create_note')).toHaveLength(2))
+  await new Promise((r) => setTimeout(r, 50))
+  today()
+  await waitFor(() => expect(calls('daily_note')).toHaveLength(1))
+  expect([...calls('new_from_template'), ...calls('daily_note')].map((c) => c.args.notebookId)).toEqual([null, null, null])
+})
+
+test("Today's Note pressed right after Ctrl+N is the one that opens", async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  fireEvent.keyDown(window, { key: 'n', ctrlKey: true })
+  today()
+  await new Promise((r) => setTimeout(r, 50))
+  expect(tab().textContent).toMatch(/^\d{4}-\d\d-\d\d/)
+})
+
+test('choosing another list while an answer is on its way keeps it shut', async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  today()
+  fireEvent.click(screen.getByLabelText('Trash'))
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.queryByRole('tab')).toBeNull()
+  expect(screen.getByLabelText('Trash').getAttribute('aria-pressed')).toBe('true')
+})
+
+test('a late answer does not take the focus from the other pane', async () => {
+  seed('t1', { title: 'Log', template: true })
+  render(() => <App />)
+  await newNote()
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  const right = await screen.findByRole('region', { name: 'Right pane' })
+  fireEvent.mouseDown(screen.getByRole('region', { name: 'Left pane' }))
+  await palette('New Note from Template: Log')
+  fireEvent.mouseDown(right)
+  await new Promise((r) => setTimeout(r, 50))
+  expect(calls('new_from_template')).toHaveLength(1)
+  expect(screen.queryByRole('tab', { name: /Log/ })).toBeNull()
+  expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Untitled×', 'Untitled×'])
+})
+
+test('two quick presses on New Note from This make one note', async () => {
+  seed('t1', { title: 'Log', template: true })
+  render(() => <App />)
+  fireEvent.click(await library().findByRole('button', { name: /^Templates/ }))
+  fireEvent.click(await library().findByText('Log', { selector: 'button.row span' }))
+  const fromThis = await screen.findByRole('button', { name: 'New Note from This' })
+  fireEvent.click(fromThis)
+  fireEvent.click(fromThis)
+  await new Promise((r) => setTimeout(r, 50))
+  expect(calls('new_from_template')).toHaveLength(1)
+  expect(screen.getAllByRole('tab')).toHaveLength(2)
+})
+
+test('a template in the Trash has no banner; restored, it has one, its button and Stop Using as Template at once', async () => {
+  seed('t1', { title: 'Log', template: true, trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Log'))
+  await waitFor(() => expect(title().value).toBe('Log'))
+  expect(screen.queryByRole('note')).toBeNull()
+  fireEvent.click(library().getByLabelText('Restore Log'))
+  expect(await screen.findByRole('button', { name: 'New Note from This' })).toBeTruthy()
+  expect(screen.getByRole('note').textContent).toContain('This is a template.')
+  expect(panel().getByText('Stop Using as Template')).toBeTruthy()
+})
+
+test("Ctrl+Shift+D closes the palette, so that typing doesn't go on behind it", async () => {
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  await screen.findByRole('dialog', { name: 'Command palette' })
+  today()
+  await screen.findByRole('tab', { selected: true })
+  expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
+})
+
+test('no global key acts behind an open dialog, and the dialog stays', async () => {
+  render(() => <App />)
+  await newNote()
+  const made = () => calls('create_note').length + calls('daily_note').length
+  const before = made()
+  const keys = () => {
+    today()
+    today({ altKey: true })
+    for (const key of ['n', 'k', 'w', '\\']) expect(fireEvent.keyDown(window, { key, ctrlKey: true }), key).toBe(false)
+    fireEvent.keyDown(window, { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true })
+  }
+  const behind = async (name: string) => {
+    keys()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(made()).toBe(before)
+    expect(screen.getAllByRole('dialog').map((d) => d.getAttribute('aria-label'))).toEqual([name])
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    // What the dialog's own fields do with a key is left alone.
+    expect(fireEvent.keyDown(window, { key: 'v', ctrlKey: true })).toBe(true)
+  }
+  fireEvent.click(screen.getByLabelText('Sync settings'))
+  await screen.findByRole('dialog', { name: 'Sync' })
+  await behind('Sync')
+  cleanup()
+  render(() => <App />)
+  await newNote()
+  fireEvent.keyDown(window, { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true })
+  await screen.findByRole('dialog', { name: 'Remind Me' })
+  const again = made()
+  keys()
+  await new Promise((r) => setTimeout(r, 50))
+  expect(made()).toBe(again)
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+})
+
+test('a note opened from the Trash loses its tab when another device deletes it for good', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  seed('b', { title: 'Old two', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  fireEvent.click(library().getByText('Old two'))
+  await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+  await new Promise((r) => setTimeout(r, 50))
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old two×']))
+})
+
+test('an Empty Trash that fails for one note shows what is left, and closes the tabs of the others', async () => {
+  for (const id of ['a', 'b', 'c']) seed(id, { title: `Old ${id}`, trashed: true })
+  vault.stuck.add('b')
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  for (const id of ['a', 'b']) fireEvent.click(await library().findByText(`Old ${id}`))
+  await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+  const empty = () => { fireEvent.click(library().getByText('Empty Trash')); fireEvent.click(library().getByText('Empty')) }
+  empty()
+  expect((await screen.findByRole('alert')).textContent).toContain('The file is in use')
+  await waitFor(() => expect(library().queryByText('Old a')).toBeNull())
+  expect(library().queryByText('Old c')).toBeNull()
+  expect(library().getByText('Old b')).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Old b×']))
+  vault.stuck.clear()
+  empty()
+  await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
+  expect(library().queryByText('Old b')).toBeNull()
+})
+
+test("a template's title is selected in the new note, so that typing replaces it; an ordinary note's isn't", async () => {
+  seed('t1', { title: 'Meeting', template: true }, 'Agenda')
+  render(() => <App />)
+  await palette('New Note from Template: Meeting')
+  await waitFor(() => expect(document.activeElement).toBe(title()))
+  expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(['Meeting', 0, 7])
+  await newNote()
+  expect(document.activeElement).not.toBe(title())
 })

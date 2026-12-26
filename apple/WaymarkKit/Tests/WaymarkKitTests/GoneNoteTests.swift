@@ -232,3 +232,62 @@ private let deletedSentence = "This note was deleted on another device. Copy you
     await b.flush()
     #expect(b.openNote?.body == "here" && b.latestText(for: id) == "here")
 }
+
+/// The window's alert says it once, and the question at quit in the same words.
+@MainActor @Test func goneNoteTypedInGivesOneMessage() async throws {
+    for titleFirst in [false, true] {
+        let lib = await openLibrary(); let b = Browser(library: lib)
+        await b.createNote()
+        let id = try #require(b.selectedNoteId)
+        await b.edit(text: "first")
+        await lib.refresh()
+        try await purge(lib, id)
+        if titleFirst { b.queueTitle("Plan", for: id) }
+        b.type(text: "first, typed late", in: id)
+        await b.flush()
+        #expect(lib.actionError == deletedSentence)
+        lib.actionError = nil   // the window took it
+        await lib.refresh()
+        b.type(text: "first, typed later", in: id)
+        b.queueTitle("Plans", for: id)
+        await b.flush()
+        await lib.refresh()
+        #expect(lib.actionError == nil && lib.saveError == deletedSentence)
+        #expect(b.latestText(for: id) == "first, typed later")
+    }
+}
+
+/// Not typed in, it just goes.
+@MainActor @Test func goneNoteNotTypedInGivesNoMessage() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: "first")
+    await lib.refresh()
+    try await purge(lib, id)
+    await lib.refresh()
+    await b.flush()
+    #expect(b.openNote == nil && lib.actionError == nil && lib.saveError == nil)
+}
+
+/// Its file can't be removed here yet, so it is still in the Trash: typing in it is said the same
+/// way, and asked about at quit.
+@MainActor @Test func goneNoteWhoseFileIsStuckSaysTheSame() async throws {
+    let dir = tempVault()
+    let lib = Library(defaults: suite()); let b = Browser(library: lib)
+    await lib.open(dataDir: dir, keychain: false)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: "first")
+    try await lib.run { _ = try $0.trashNote(id: id); _ = $0.saveNow() }
+    let notes = dir.appending(path: "notes").path
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: notes)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: notes) }
+    _ = try? await lib.run { try $0.emptyTrash() }
+    await lib.refresh()
+    #expect(lib.allNotes.contains { $0.meta.id == id && $0.meta.trashed })
+    b.type(text: "first, typed late", in: id)
+    await b.flush()
+    #expect(lib.actionError == deletedSentence)
+    #expect(await lib.unsavedBeforeQuit() == deletedSentence)
+}

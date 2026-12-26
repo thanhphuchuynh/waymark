@@ -11,13 +11,14 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 - **Editor:** CodeMirror 6 with Markdown highlighting, live preview, Vim mode, `[[note links]]`, and split panes with tabs.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
+- **Links and history:** see [which notes link to a note](#links-between-notes), and bring back an [earlier version](#version-history) of its text. Not in the iPhone app yet.
+- **Templates and Today's Note:** [start a note from any note you made a template](#templates-and-todays-note), and open today's note with one shortcut. Not in the iPhone app yet.
 - **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
-- **Links and history:** see [which notes link to a note](#links-between-notes), and bring back an [earlier version](#version-history) of its text.
 - **Personal and locked notes:** a [Personal](#personal) section that agents and export skip, and [locked notes](#locked-notes) encrypted with their own password.
 - **Images:** paste or drop screenshots. They're stored locally and synced encrypted.
 - **Sync:** choose a folder that another app already syncs between your computers. Waymark writes only encrypted files there (XChaCha20-Poly1305, key from your passphrase via Argon2id). Edits from different computers merge automatically (CRDTs, via [Loro](https://loro.dev)). If you lose both your passphrase and your recovery key, your synced notes can't be decrypted, by anyone.
-- **Agents:** the `waymark-mcp` server gives agents ten tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags. They never see locked notes, and see [Personal](#personal) ones only if you allow it. Notes an agent changed get an amber dot.
-- **Export:** every note outside Personal that isn't locked, as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
+- **Agents:** the `waymark-mcp` server gives agents eleven tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags, list templates. They never see locked notes, and see [Personal](#personal) ones only if you allow it. Notes an agent changed get an amber dot.
+- **Export:** every note outside Personal that isn't locked or a template, as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
 
 ## Install
 
@@ -163,7 +164,7 @@ Pick a version to read it. **Highlight changes since this version** shows what h
 ### Known limits of version history
 
 - Text written before this version of Waymark shows as one entry, "Earlier".
-- Edits from an older Waymark have no time or computer of their own. Update every device.
+- Edits from an older Waymark have no time or computer of their own.
 - Times are exact to about a minute, and follow each computer's own clock. If one computer's clock is ahead, edits made after its own can't get an earlier time, on any device: until the real time catches up, a day of them can show as one version. The note's text is safe, but the texts in between can't be restored.
 - Only the text has a history, not the title, tags or status.
 - A locked note's history opens only while it is unlocked.
@@ -189,6 +190,58 @@ The automated tests don't click through these screens.
 - **Mac, history:** edit, let an agent edit through `waymark-mcp`, edit again: three versions, the agent's in amber. Restore the first, then press ⌘Z: the later text is back. Type and press ⌥⌘Y at once: the new text is in the newest version. Try the menus, **Done**, **Copy Text** and **Show older versions**, in light and dark. Lock the note, open its history and press ⌃⌘L: the sheet closes and "This note is locked" shows.
 - **Windows and Linux:** in the real app window, open the list on the **Outline** tab, press **Link**, then open **Version History…**, restore a version and undo it with Ctrl+Z. Repeat the lock check with **Lock Now**.
 - **iPhone, with the Vietnamese keyboard:** open a note, tap right after a word and type. The word must not be replaced.
+
+## Templates and Today's Note
+
+A **template** is an ordinary note that new notes can start from. You can make and use templates on the Mac, Windows and Linux. The iPhone app has no templates screens yet: templates are left out of its lists (except Trash), and one you find by typing `template:yes` in **Search all notes** opens there as an ordinary note. A template you restore from Trash on the iPhone is in none of its lists: find it on your computer, in **Templates**.
+
+**Making one.** On the Mac choose **Note › Make Template**, or **Make Template** in a note's right-click menu or the toolbar's More menu. In the Windows and Linux app it's **Make Template** in the panel beside the note. **Stop Using as Template** turns it back into a note. You can also start an empty one: on the Mac open **Templates** in the sidebar and press ⌘N; in the Windows and Linux app press **+** next to **Templates**. A template has a banner above its title with **New Note from This**, and you edit it like any note.
+
+**Using one.**
+
+- **Mac:** the arrow on the New Note button, **File › New Note from Template**, or ⌥⌘1 to ⌥⌘9 for the first nine templates in title order. The note goes into the notebook that's selected, otherwise into Inbox.
+- **Windows and Linux:** the ▾ beside **New note**, or "New Note from Template" in the Ctrl+K palette. The note goes to Unfiled.
+
+A note from a Personal template stays in Personal when no notebook is selected. On the Mac, **New Note from This** in the banner keeps it in Personal also when a work notebook is selected. **In the Mac's menus and with ⌥⌘1 to ⌥⌘9, a selected notebook wins:** use a Personal template there while a work notebook is selected and the new note, with the template's text, is a work note that agents can read and export writes.
+
+**What is copied:** the text (with its images and recordings), the tags and the status. **Not copied:** the notebook, the pin, the reminder, the due date and the version history. The new note takes the template's title (today's note takes the date).
+
+**Placeholders** are filled in once, when the note is made. Write them exactly like this; anything else in braces stays as written. They are filled in inside code too.
+
+| Write | You get |
+|-------|---------|
+| `{{title}}` | the title the new note starts with (changing the title later doesn't change the text) |
+| `{{date}}` | today's date, like 2026-12-25 |
+| `{{time}}` | the time, 24-hour, like 14:05 |
+| `{{cursor}}` | nothing: it marks where you start typing |
+
+`{{date}}` and `{{time}}` also work in the template's title.
+
+**Today's Note.** ⇧⌘D (Ctrl+Shift+D on Windows and Linux), also in the New Note menu, the Mac's File menu and menu bar icon, and the Ctrl+K palette. It opens the note whose title is today's date (`2026-12-25`), in any notebook; if there are several, the one created last. Trashed notes and templates don't count. If there is none, it makes one: on the Mac in the selected notebook, otherwise Inbox (always Inbox from the menu bar icon); on Windows and Linux in Unfiled.
+
+**Daily template.** Choose which template today's note is made from: **Settings › General › Daily note template** on the Mac; **Daily note template** under **Templates** in the Windows and Linux sidebar. The choice syncs. The default is **Blank**. If the chosen template goes to Trash or stops being a template, the picker says **Blank (template missing)** and today's note is blank. A Personal daily template keeps today's note in Personal unless a notebook is selected, even when the note comes out blank; so does a chosen template that has been deleted for good.
+
+**Where templates don't show.** They have their own list, **Templates**. They are left out of All Notes, Inbox, notebooks, tags, statuses, "Edited by agents" and their counts, search, `[[` suggestions and links, backlinks and mentions, export, Spotlight and the menu bar's recent notes. Trashed ones are in Trash. To search them, search in the **Templates** list on the Mac, or add `template:yes` to a search in All Notes or the Ctrl+K palette.
+
+**Agents** have `list_templates`, and `create_note` takes a `template` (its title; upper or lower case doesn't matter). The title the agent gives fills `{{title}}`, its `body` is added after the template's text, its `tags` are added and its `status` replaces the template's. A new note from a Personal template stays in Personal unless the agent names a notebook. Personal templates are hidden from agents like the rest of Personal, unless you [let agents see Personal](#personal).
+
+### Known limits of templates
+
+- An older Waymark shows templates as ordinary notes: an older app also to agents and in its export, an older `waymark-mcp` while the app is closed. An older app also ignores `template` when an agent asks for one. [Update them all](#before-you-update-from-v010).
+- A locked note can't be a template, and a template can't be locked.
+- A template shows no reminder and no due date. They come back when you stop using it as a template.
+- A tag that only templates have is still in the tag list.
+- Two devices that each make today's note while offline make two.
+- A mirrored export folder removes the file of a note you make a template, at its next export. On another computer that happens once it has synced.
+
+### Check templates by hand
+
+- **Mac, a template:** make a note titled `Bug:` with `{{title}}`, `{{cursor}}` and a code block with `{{date}}` a template. Chips and banner appear, and go with **Stop Using as Template**. Type inside a chip, undo, and copy it: plain characters. Look in light and dark, narrow and full width, and use Find over a chip.
+- **Mac, a new note:** **New Note from This** selects the whole title; typing replaces it, Tab goes to the text at `{{cursor}}`. Try Vietnamese Telex in the title and ⌘Z after it, and ⌘Z in the find bar while the caret was in a title. Right after launch, try ⌥⌘1 to ⌥⌘9.
+- **Mac on macOS 15:** in a new note the whole title is selected, and ⌘Z in a title is saved (leave the note and reopen it).
+- **Mac, menus:** **Make Template** is off for a locked or trashed note, **Stop Using as Template** for a trashed template (also in the toolbar's More menu). With one note open in two windows, **Make Template** in one shows in both. A failure from the menu bar icon or Settings shows an alert.
+- **Mac, accessibility:** VoiceOver reads the banner sensibly and in order; the arrow on the New Note button works with VoiceOver and Full Keyboard Access, and opening it makes no note.
+- **Windows and Linux:** Ctrl+Shift+D from the tree, the editor and in Vim mode. The menu beside **New note** opens with the arrow keys without making a note, and works twice in a row. **New Note from This** selects the whole title, and typing replaces it; today's note puts the caret at `{{cursor}}`. Chips stay visible while selecting and under the Vim cursor. Type `{` and `}` on a keyboard that uses AltGr. After a sync, the daily template picker is right, and shows **Blank (template missing)** after you trash that template. Drag a template onto a notebook; trash one and restore it.
 
 ## Personal
 
@@ -304,6 +357,8 @@ The automated tests can't type with a composing keyboard or judge colours. After
 | Notes, search index, images | macOS `~/Library/Application Support/app.waymark.desktop/vault`, Windows `%APPDATA%\app.waymark.desktop\vault`, Linux `~/.local/share/app.waymark.desktop/vault` |
 | Sync passphrase-derived key | your OS keychain (only once sync is set up) |
 | Sync folder | wherever you chose; it holds only encrypted files |
+
+**Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there and can't be edited or restored. Waymark names it when you sync or empty the Trash, and tries again each time and at every start.
 
 ## Develop
 
