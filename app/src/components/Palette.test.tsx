@@ -17,3 +17,8 @@ test('a hit found in an image or recording says so under its title', async () =>
   expect(rows[1].textContent).toBe('StandupFound in recordingsnippet of Standup')
   expect(rows[2].textContent).toBe('Plansnippet of Plan')
 })
+
+test('a command shows its key, and one without a key only its name', () => {
+  render(() => <Palette commands={[{ label: 'New note', hint: 'Ctrl+N', run: () => {} }, { label: 'Lock Now', run: () => {} }]} onOpen={() => {}} onClose={() => {}} />)
+  expect(screen.getAllByRole('option').map((o) => [...o.querySelectorAll('span')].filter((s) => !s.children.length).map((s) => s.textContent))).toEqual([['New note', 'Ctrl+N'], ['Lock Now']])
+})

@@ -149,27 +149,29 @@ struct UnlockView: View {
     }
 }
 
-/// Shown once, right after sync is set up.
+/// Shown after sync is set up, until the person says they saved it.
 struct RecoveryKeySheet: View {
-    let key: String
-    var note = "If you forget your passphrase, this key is the only way back into your synced notes. Waymark can’t recover it for you."
-    @Environment(\.dismiss) private var dismiss
+    let key: RecoveryKey
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Save your recovery key").font(.title3.weight(.semibold))
+            if let account = key.account { Text(account).foregroundStyle(.secondary) }
             HStack {
-                Text(key).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                Text(key.key).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 Spacer()
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(key, forType: .string)
+                    NSPasteboard.general.setString(key.key, forType: .string)
                 }
             }
             .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-            Text(note)
+            Text(key.account == nil
+                ? "If you forget your passphrase, this key is the only way back into your synced notes. Waymark can’t recover it for you."
+                : "Save this recovery key. Waymark can't show it again.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack { Spacer(); Button("I’ve saved it") { dismiss() }.keyboardShortcut(.defaultAction) }
+            // No Return: this comes to the front by itself, and a Return typed for a note would delete the key.
+            HStack { Spacer(); Button("I’ve saved it") { library.recoveryKeySaved() } }
         }
         .padding(20).frame(width: 440)
     }

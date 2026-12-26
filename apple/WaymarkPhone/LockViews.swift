@@ -48,7 +48,7 @@ struct SetLockPasswordSheet: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         switch step {
         case .password:
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(false) } }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(false) }.disabled(busy) }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Set") {
                     guard password.unicodeScalars.count >= minLockPassword else { error = shortPassword; return }
@@ -201,7 +201,7 @@ struct ChangeLockPasswordSheet: View {
             .navigationTitle("Change Lock Password")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Change") {
                         guard new.unicodeScalars.count >= minLockPassword else { error = shortPassword; return }
@@ -217,6 +217,7 @@ struct ChangeLockPasswordSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(busy)   // the password changes all the same
         .modifier(PrivacyCover(library: library))
     }
 }

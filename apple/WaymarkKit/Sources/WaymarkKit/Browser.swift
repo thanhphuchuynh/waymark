@@ -194,7 +194,16 @@ public final class Browser {
         pendingReload = nil
         agentReview = nil
         guard let id else { openNote = nil; return }
-        guard let n = try? await library.run({ try $0.note(id: id) }) else { openNote = nil; return }
+        let n: NoteWithVersion
+        do { n = try await library.run { try $0.note(id: id) } } catch {
+            openNote = nil
+            // Its file can't be read: the list says so once it has `unreadable` anew.
+            switch error as? WaymarkError {
+            case .Invalid, .Io: await library.refresh()
+            default: break
+            }
+            return
+        }
         guard id == selectedNoteId else { return }
         openNote = n
         sent[id] = n.body

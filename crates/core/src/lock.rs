@@ -12,7 +12,7 @@ use crate::last_word::{COPIED, commit_copied, last_words};
 use crate::note::{META_KEYS, TEXT_KEYS, as_str, token};
 use crate::store::pending_gen;
 use crate::sync::landed;
-use crate::vault::locked_aad;
+use crate::vault::{locked_aad, pending_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
@@ -254,11 +254,7 @@ impl Vault {
             ));
         }
         self.change_workspace(|w| w.set_locked_key_id(id, to))?;
-        let was_dirty = self.dirty.contains(id);
-        if let Err(e) = self.save(id) {
-            if was_dirty {
-                self.dirty.insert(id.to_string());
-            }
+        if let Err(e) = self.save_again(id) {
             self.change_workspace(|w| w.set_locked_key_id(id, from))?;
             return Err(e);
         }
@@ -298,7 +294,9 @@ impl Vault {
             changed |= match self.keeper(&under) {
                 Some(to) => self.move_note(&id, &under, &to).is_ok(),
                 None => {
-                    self.has_retired_media(&id) && self.doc(&id).is_ok() && self.save(&id).is_ok()
+                    self.has_retired_media(&id)
+                        && self.doc(&id).is_ok()
+                        && self.save_again(&id).is_ok()
                 }
             };
         }
@@ -393,6 +391,52 @@ impl Vault {
         !self.unlocked.is_empty()
     }
 
+    /// Whether every lock password's key is held: then a sealed file that none opens is damaged.
+    pub(crate) fn holds_every_key(&self) -> bool {
+        let live = self.workspace.lock_keys().into_iter().map(|(id, _)| id);
+        let retired = (self.workspace.retired_lock_keys().into_iter()).map(|(id, _)| id);
+        (live.chain(retired)).all(|id| self.unlocked.contains_key(&id))
+    }
+
+    /// Seals the damaged files kept of a note that is locked now, as they can still show text:
+    /// with its lock key, or the vault key until that is held.
+    pub(crate) fn seal_damaged(&self, id: &str, vault_key: Option<&Key>) -> Result<()> {
+        for path in self.store.damaged_files(id, "loro").iter().rev() {
+            let bytes = std::fs::read(path)?;
+            if !self.has_sealed(id, vault_key, &bytes) {
+                let sealed = self.seal_piece(id, vault_key, &bytes)?;
+                self.store.keep_damaged(id, "locked", &sealed)?;
+            }
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the note's sealed file, or a damaged one kept beside it, is these bytes sealed: the
+    /// file they came from can't be removed, and is read again each round.
+    pub(crate) fn has_sealed(&self, id: &str, vault_key: Option<&Key>, b: &[u8]) -> bool {
+        let kept = self.store.damaged_files(id, "locked");
+        let kept = kept.iter().filter_map(|path| std::fs::read(path).ok());
+        let own = self.store.read_locked(id).ok().flatten();
+        own.into_iter().chain(kept).any(|sealed| {
+            let late = || open(vault_key?, &pending_aad(id), &sealed).ok();
+            (self.open_held(id, &sealed).or_else(late)).is_some_and(|plain| plain == b)
+        })
+    }
+
+    pub(crate) fn seal_piece(
+        &self,
+        id: &str,
+        vault_key: Option<&Key>,
+        b: &[u8],
+    ) -> Result<Vec<u8>> {
+        match (self.locked_key(id), vault_key) {
+            (Ok(key), _) => Ok(seal(key, &locked_aad(id), b)),
+            (Err(_), Some(key)) => Ok(seal(key, &pending_aad(id), b)),
+            (Err(e), None) => Err(e),
+        }
+    }
+
     /// Locked notes no held key opens: the apps show these as locked.
     pub fn locked_away(&self) -> Vec<String> {
         let held = |id: &String| {
@@ -467,6 +511,7 @@ impl Vault {
     /// Locks the note with the oldest unlocked key: its text goes into a sealed file, its
     /// metadata into a record in the workspace, and its index row keeps the title only.
     pub fn lock_note(&mut self, id: &str) -> Result<NoteMeta> {
+        self.refuse_deleted(id)?;
         if let Some(meta) = self.locked_meta(id) {
             return Ok(meta);
         }
@@ -517,6 +562,7 @@ impl Vault {
         // Locked now. What's left is redone at the next open if it fails here: the plain file
         // goes, and a row still holding text is rewritten and scrubbed.
         let _ = self.store.delete_note(id);
+        let _ = self.seal_damaged(id, None);
         let _ = self.index.mark_unsent(id); // the sealed copy goes out next round
         // The plain files go once this note's row no longer names them.
         let _ = self.index_locked(id).and_then(|_| {
@@ -537,6 +583,11 @@ impl Vault {
             return self.meta_of(id);
         }
         self.doc(id)?;
+        // A damaged file elsewhere may have had the version the lock names.
+        let doc = self.notes.remove(id).expect("just read");
+        let renewed = self.renew_lock_versions(id, &doc);
+        self.notes.insert(id.to_string(), doc);
+        renewed?;
         // As it is on disk: other devices wait for what the note says it knew.
         let seen = self.workspace.doc().oplog_frontiers();
         let (_, judged) = self.carry_late(id); // the last moment for what came late
