@@ -989,3 +989,87 @@ fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
     invoke(&w, "recovery_key_shown", json!({ "on": false }));
     assert_eq!(close(false), (true, vec!["saving".into()]));
 }
+
+#[test]
+fn import_commands_take_camel_case_args() {
+    let (dir, notes) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_app, w) = app(dir.path());
+    let png = |n: u8| [b"\x89PNG\r\n\x1a\n".as_slice(), &[n; 32]].concat();
+    let work = notes.path().join("Work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("a.png"), png(1)).unwrap();
+    std::fs::write(work.join("b.svg"), "<svg/>").unwrap();
+    let plan = work.join("Plan.md");
+    std::fs::write(&plan, "---\ntags: [idea]\n---\n![](a.png) ![](b.svg)").unwrap();
+
+    let scan = invoke(&w, "import_folder", json!({ "path": notes.path() }));
+    let id = &scan["scanId"];
+    let root = &scan["rootName"];
+    assert_eq!((&scan["count"], &scan["trashed"]), (&json!(1), &json!(0)));
+    assert!(root.as_str().unwrap().starts_with("From "), "{scan}");
+    assert_eq!(
+        (&scan["version"], &scan["issues"]),
+        (&json!(null), &json!([]))
+    );
+    let found = invoke(&w, "import_preview", json!({ "scanId": id }));
+    let counts = ["notes", "notebooks", "tags", "images", "alreadyImported"].map(|k| &found[k]);
+    assert_eq!(
+        counts,
+        [&json!(1), &json!(1), &json!(1), &json!(2), &json!(0)]
+    );
+    let one = json!({ "scanId": id, "index": 0 });
+    assert_eq!(invoke(&w, "import_attachments", one), 2);
+    // Only an image of Inkdrop's comes back, as raw bytes.
+    let first = json!({ "scanId": id, "index": 0, "attachment": 0 });
+    assert_eq!(invoke(&w, "import_image", first), json!([]));
+
+    // The web view drew the SVG.
+    let options = json!({ "rootName": root, "keepDates": true, "includeTrashed": false });
+    let write =
+        json!({ "scanId": id, "index": 0, "options": options.clone(), "images": [null, png(2)] });
+    let made = invoke(&w, "import_one", write.clone());
+    assert_eq!(
+        (&made["kind"], &made["issues"]),
+        (&json!("created"), &json!([]))
+    );
+    let listed = invoke(&w, "list_notes", json!({ "filter": { "trashed": false } }));
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["meta"]["id"], made["noteId"]);
+    assert_eq!(listed[0]["meta"]["title"], "Plan");
+    assert_eq!(listed[0]["meta"]["tags"], json!(["idea"]));
+    let note = invoke(&w, "note", json!({ "id": made["noteId"] }));
+    let body = note["body"].as_str().unwrap();
+    assert_eq!(body.matches("wm-img://").count(), 2, "{body}");
+    assert_eq!(invoke(&w, "import_one", write)["kind"], "alreadyImported");
+
+    let issue = json!({ "noteTitle": "Plan", "message": "Look at it", "noteId": made["noteId"] });
+    let log = invoke(&w, "import_log", json!({ "created": 1, "issues": [issue] }));
+    let log = invoke(&w, "note", json!({ "id": log["id"] }));
+    assert!(log["body"].as_str().unwrap().contains("- Plan: Look at it"));
+
+    // Shown to the person as it is.
+    std::fs::write(work.join("Next.md"), "![](a.png)").unwrap();
+    let again = invoke(&w, "import_folder", json!({ "path": notes.path() }));
+    let next = json!({ "scanId": again["scanId"], "index": 0, "options": options, "images": [] });
+    let moved = dir.path().join("moved");
+    std::fs::rename(notes.path(), &moved).unwrap();
+    let stopped = try_invoke(&w, "import_one", next).unwrap_err();
+    std::fs::rename(&moved, notes.path()).unwrap();
+    let name = notes.path().file_name().unwrap().to_str().unwrap();
+    let why = format!("the folder {name} is no longer there");
+    assert_eq!(stopped, format!("String({why:?})"));
+
+    invoke(&w, "import_drop", json!({ "scanId": id }));
+    let gone = try_invoke(&w, "import_preview", json!({ "scanId": id })).unwrap_err();
+    assert!(gone.contains("no longer open"), "{gone}");
+    let files = invoke(&w, "import_files", json!({ "paths": [plan] }));
+    assert_eq!(files["count"], 1);
+
+    // Not sent anywhere: the address isn't on this computer.
+    let (user, password) = ("me-7f3a", "hunter2-9c1d");
+    let account =
+        json!({ "address": "http://example.com:19840", "user": user, "password": password });
+    let refused = try_invoke(&w, "import_inkdrop", account).unwrap_err();
+    let why = "The address must be on this computer, like http://localhost:19840";
+    assert_eq!(refused, format!("String({why:?})"));
+}

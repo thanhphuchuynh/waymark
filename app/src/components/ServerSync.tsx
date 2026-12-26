@@ -24,6 +24,23 @@ export const Message = (p: { text: string; error?: boolean }) => (
       ref={(el) => queueMicrotask(() => el.scrollIntoView?.({ block: 'nearest' }))}>{p.text}</p>
   </Show>
 )
+/** Text to paste somewhere else. Addresses too: this app can't open a browser. */
+export const CopyText = (p: { title: string; text: string }) => {
+  const [said, setSaid] = createSignal('')
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(p.text); setSaid('Copied.') } catch (e) { setSaid(`Couldn't copy: ${e}`) }
+  }
+  return (
+    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
+      <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
+        <h3 style={{ margin: 0, 'font-size': '14px', flex: 1 }}>{p.title}</h3>
+        <span role="status" style={{ color: 'var(--muted)' }}>{said()}</span>
+        <Btn label={`Copy: ${p.title}`} onClick={copy}>Copy</Btn>
+      </div>
+      <pre style={{ margin: 0, padding: '8px 10px', 'border-radius': '6px', background: 'var(--bg)', 'font-family': 'var(--mono)', 'font-size': '12px', 'font-variant-ligatures': 'none', 'user-select': 'all', 'white-space': 'pre-wrap', 'overflow-wrap': 'anywhere' }}>{p.text}</pre>
+    </div>
+  )
+}
 export const ago = (ms: number) => { const d = Math.floor((Date.now() - ms) / 864e5); return !ms ? 'never' : d < 1 ? 'today' : `${d} days ago` }
 
 /** Code points, as the runtime counts them. */

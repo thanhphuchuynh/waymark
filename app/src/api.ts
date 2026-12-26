@@ -84,6 +84,35 @@ export interface NoteVersion {
   removed: number
 }
 export interface DiffLine { kind: 'same' | 'added' | 'removed'; text: string }
+/** Something of an import to look at: `message` about a note, or about a file that isn't one. */
+export interface ImportIssue { noteTitle: string; message: string; noteId: string | null }
+/** An open import. Its notes are `0..count`; those in the source's trash follow. */
+export interface ImportScan {
+  scanId: number
+  count: number
+  trashed: number
+  rootName: string
+  /** Inkdrop's, if it was asked. */
+  version: string | null
+  issues: ImportIssue[]
+}
+export interface ImportPreview {
+  notes: number
+  notebooks: number
+  images: number
+  recordings: number
+  tags: number
+  alreadyImported: number
+  skippedLocked: number
+  trashedAvailable: number
+  possibleDuplicates: number
+}
+/** The same for every note of an import. `rootName` null: at the top level. */
+export interface ImportOptions { rootName: string | null; keepDates: boolean; includeTrashed: boolean }
+export type Imported =
+  | { kind: 'created'; noteId: string; issues: ImportIssue[] }
+  | { kind: 'alreadyImported' }
+  | { kind: 'failed'; issue: ImportIssue }
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
 export interface TextChange { from: number; to: number; insert: string }
@@ -194,6 +223,20 @@ export const api = {
   exportMarkdown: (folder: string, mirror: boolean) => invoke<{ written: number; removed: number }>('export_markdown', { folder, mirror }),
   exportStatus: () => invoke<{ mirror: string | null }>('export_status'),
   exportStopMirror: () => invoke<void>('export_stop_mirror'),
+  importFolder: (path: string) => invoke<ImportScan>('import_folder', { path }),
+  importFiles: (paths: string[]) => invoke<ImportScan>('import_files', { paths }),
+  /** The password goes no further than this call: keep it nowhere. */
+  importInkdrop: (address: string, user: string, password: string) => invoke<ImportScan>('import_inkdrop', { address, user, password }),
+  importPreview: (scanId: number) => invoke<ImportPreview>('import_preview', { scanId }),
+  /** How many attachments a note has. */
+  importAttachments: (scanId: number, index: number) => invoke<number>('import_attachments', { scanId, index }),
+  /** Gets one image from Inkdrop. Empty, unless the vault can't keep it as it is (SVG, HEIC). */
+  importImage: (scanId: number, index: number, attachment: number) => invoke<ArrayBuffer>('import_image', { scanId, index, attachment }),
+  /** Writes one note. `images[n]` replaces attachment `n`. A rejection stops the import: the note wasn't made. */
+  importOne: (scanId: number, index: number, options: ImportOptions, images: (Uint8Array | null)[]) => invoke<Imported>('import_one', { scanId, index, options, images }),
+  /** The result as a note in the vault. */
+  importLog: (created: number, issues: ImportIssue[]) => invoke<NoteMeta>('import_log', { created, issues }),
+  importDrop: (scanId: number) => invoke<void>('import_drop', { scanId }),
   syncInspect: (folder: string) => invoke<boolean>('sync_inspect', { folder }),
   syncSetup: (folder: string, passphrase: string) => invoke<string>('sync_setup', { folder, passphrase }),
   syncUnlock: (folder: string, secret: string) => invoke<void>('sync_unlock', { folder, secret }),
