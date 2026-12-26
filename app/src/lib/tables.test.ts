@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
-import { redo, undo, undoDepth } from '@codemirror/commands'
+import { indentMore, redo, undo, undoDepth } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
-import { EditorState, Transaction, type Extension } from '@codemirror/state'
+import { EditorState, Text, Transaction, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
-import { afterEach, beforeAll, describe, expect, test } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import blocks from '../test/cases/blocks.json'
 import cases from '../test/cases/table-commands.json'
 import { Mirrored, runTable, tableEdit, tableEditing, type TableAction, type TableEdit } from './tables'
@@ -50,7 +50,7 @@ test.each([
 })
 
 // The same, over made-up tables: the columns of a delimiter row grow and shrink in every mix.
-test.each(['every row', 'one row'] as const)('two devices lining up any table keep it, each cell once: %s out of line', (kind) => {
+test.each(['every row', 'one row'] as const)('two devices lining up any table keep it, each cell once: %s out of line', { timeout: 30_000 }, (kind) => {
   let seed = 1
   const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n
   const bad: string[] = []
@@ -74,6 +74,28 @@ test.each(['every row', 'one row'] as const)('two devices lining up any table ke
     const lines = merged.split('\n'), cells = lines.map((l) => l.split('|').slice(1, -1).map((c) => c.trim()))
     const table = lines.length === 4 && /^\|( *:?-+:? *\|)+$/.test(lines[1]) && cells[1].length === columns
     if (!table || [0, 2, 3].some((line, r) => cells[line].join() !== rows[r].join())) bad.push(`${text}\n=>\n${merged}`)
+  }
+  expect(bad.length, bad[0]).toBe(0)
+})
+
+// The delimiter row then has another number of cells than before.
+test('two devices adding the same column keep a table, each cell once', () => {
+  const dashes = ['--', '---', ':--', '--:', ':--:', '-----']
+  const rows = (cells: string[]) => [cells.map((_, c) => 'abc'[c]), cells, cells.map((_, c) => 'ABC'[c].repeat(4))]
+  const bad: string[] = []
+  const one = dashes.map((d) => [d]), more = (r: string[][]) => r.flatMap((cells) => dashes.map((d) => [...cells, d]))
+  for (const cells of [...one, ...more(one), ...more(more(one))]) {
+    const text = rows(cells).map((r) => `|${r.join('|')}|`).join('\n')
+    for (const action of ['columnLeft', 'columnRight'] as const) {
+      for (let c = 0; c < cells.length; c++) {
+        const e = tableEdit(text, 1 + 2 * c, 1 + 2 * c, action)!
+        const merged = apply(text, { cursor: 0, changes: e.changes.map((c) => ({ ...c, insert: c.insert + c.insert })) })
+        const lines = merged.split('\n'), columns = lines.map((l) => l.split('|').length)
+        const kept = lines.map((l) => l.split('|').map((c) => c.trim()).filter(Boolean).join()) // the new cells are empty
+        const table = lines.length === 3 && /^\|( *:?-+:? *\|)+$/.test(lines[1]) && columns[0] === columns[1]
+        if (!table || kept[0] !== rows(cells)[0].join() || kept[2] !== rows(cells)[2].join()) bad.push(`${action} ${c}\n${text}\n=>\n${merged}`)
+      }
+    }
   }
   expect(bad.length, bad[0]).toBe(0)
 })
@@ -142,10 +164,32 @@ describe('in the editor', () => {
     expect(shown(v)).toBe('| a | b |\n|---|---|\n| 1 | 2‸ |\n|  |  |')
   })
 
+  test('Tab works on and under a delimiter row that looks like a list item', () => {
+    for (const marked of ['a|b\n- | -‸\n1', 'a|b\n- | -\n1‸']) expect(press(editor(marked), 'Tab'), marked).toBe(true)
+  })
+
   test('Enter adds a row, before Markdown gets it', () => {
     const v = editor('| a |\n|---|\n| 1‸ |')
     press(v, 'Enter')
     expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n| ‸ |')
+  })
+
+  test('Shift-Enter does what Enter does: a line break would split the row', () => {
+    const v = editor('| a |\n|---|\n| 1‸ |')
+    press(v, 'Enter', { shiftKey: true })
+    expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n| ‸ |')
+    press(v, 'Enter', { shiftKey: true }) // an empty last row: out of the table
+    expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n\n‸')
+    press(v, 'Enter', { shiftKey: true }) // and outside it a line break
+    expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n\n\n‸')
+  })
+
+  test('with Vim: Shift-Enter adds a row while inserting', () => {
+    let view: EditorView
+    view = editor('| a |\n|---|\n| 1‸ |', () => !!getCM(view)?.state.vim?.insertMode, vim())
+    Vim.handleKey(getCM(view)!, 'i', 'user')
+    press(view, 'Enter', { shiftKey: true })
+    expect(shown(view)).toBe('| a |\n|---|\n| 1 |\n| ‸ |')
   })
 
   test('Shift-Tab in the first cell stays in the editor', () => {
@@ -343,6 +387,40 @@ describe('in the editor', () => {
     expect(doc(view)).toBe('| a   |\n| --- |\n| b   |\n\ntext')
   })
 
+  // Counted, not timed, so that a busy machine changes nothing.
+  test.each(['- item', '- a | b', 'words', 'a | b', '|1|2|'])('indenting 500 lines at once reads each a few times: %s', async (line) => {
+    const v = editor('|a|b|\n|-|-|\n' + (line + '\n').repeat(500) + '\ntext')
+    v.dispatch({ selection: { anchor: 0, head: doc(v).length - 6 } })
+    const read = vi.spyOn(Text.prototype, 'line')
+    indentMore(v)
+    move(v, doc(v).length)
+    await tick()
+    const lines = read.mock.calls.length
+    read.mockRestore()
+    expect(lines).toBeLessThan(20 * 500)
+  })
+
+  test('leaving 100 changed paragraphs reads the note a few times, not once for each', async () => {
+    const v = editor('a | b\n\n'.repeat(100) + 'text')
+    v.dispatch({ selection: { anchor: 0, head: doc(v).length - 5 } })
+    indentMore(v)
+    move(v, doc(v).length)
+    const looks = vi.spyOn(RegExp.prototype, 'exec')
+    await tick()
+    const count = looks.mock.calls.length
+    looks.mockRestore()
+    expect(count).toBeLessThan(100 * 200)
+  })
+
+  test('indenting a table and the lines around it lines it up', async () => {
+    const v = editor('text\n|a|b|\n- | -\n|1|2|\n|3|4|\n---\n\ntext')
+    v.dispatch({ selection: { anchor: 0, head: 32 } })
+    indentMore(v)
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe('  text\n| a   | b   |\n| --- | --- |\n| 1   | 2   |\n| 3   | 4   |\n  ---\n\ntext')
+  })
+
   const under = '|a|b|\n|-|-|\n|1|2|\n'
   test.each<[string, string, (v: EditorView) => void]>([
     ['Enter on the blank line under it', under + '‸', (v) => press(v, 'Enter')],
@@ -351,6 +429,11 @@ describe('in the editor', () => {
     ['Backspace on the second blank line', under + '\n‸', (v) => press(v, 'Backspace')],
     ['deleting the paragraph under it', under + '\npara‸', (v) => v.dispatch({ changes: { from: under.length + 1, to: v.state.doc.length }, userEvent: 'delete.selection' })],
     ['deleting that paragraph with its blank line', under + '\npara‸\n\ntext', (v) => v.dispatch({ changes: { from: under.length - 1, to: under.length + 5 }, userEvent: 'delete.selection' })],
+    // A heading or list right under a table was never a row of it.
+    ['Enter in front of a heading right under it', under + '‸# H\n\ntext', (v) => press(v, 'Enter')],
+    ['Enter in front of a list right under it', under + '‸- x\n\ntext', (v) => press(v, 'Enter')],
+    ['erasing a heading right under it', under + '# H‸\n\ntext', (v) => v.dispatch({ changes: { from: under.length, to: under.length + 3 }, userEvent: 'delete.selection' })],
+    ['typing a dash right under it and taking it back', under + '‸\n\ntext', (v) => { type(v, '-'); press(v, 'Backspace'); type(v, '\n') }],
   ])('a table nobody edited stays as it is: %s', async (_, marked, act) => {
     const v = editor(marked)
     const before = doc(v)

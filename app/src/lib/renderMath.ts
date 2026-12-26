@@ -37,7 +37,8 @@ export function renderMath(tex: string, display: boolean): { html: string } | { 
     const { __parse } = katex as unknown as { __parse(tex: string, options: object): unknown };
     if (tooLarge(__parse(tex, options()))) return { error: TOO_LARGE };
     const html = katex.renderToString(tex, options());
-    if ((html.match(MOVED)?.length ?? 0) > 1_000) return { error: TOO_LARGE };
+    // Taking in much html holds the page as well. A 22 x 22 matrix of derivatives has 1,150,000.
+    if (html.length > 1_500_000 || (html.match(MOVED)?.length ?? 0) > 1_000) return { error: TOO_LARGE };
     return { html };
   } catch (e) {
     // Nested so deep that reading it ran out of stack.

@@ -159,6 +159,21 @@ describe("renderMath", () => {
     expect(html(nested.repeat(5))).toContain("katex");
   });
 
+  // The page stands still while it takes the html in: 10 s for 5.7 million characters.
+  it.each(["\\underbrace", "\\overbrace"])("refuses towers that make too much html: %s", (brace) => {
+    const tower = `${brace}{`.repeat(49) + "x" + "}".repeat(49);
+    const macro = `\\def\\a{${tower}}${"\\a".repeat(60)}`;
+    expect(macro.length).toBeLessThan(3000);
+    expect(error(macro)).toBe(TOO_LARGE);
+    expect(html(tower.repeat(10))).toContain("katex");
+  });
+
+  it("draws a large matrix of derivatives", () => {
+    const row = Array(22).fill("\\frac{\\partial f_{i}}{\\partial x_{j}}").join("&");
+    const drawn = html(`\\begin{pmatrix}${Array(22).fill(row).join("\\\\")}\\end{pmatrix}`, true);
+    expect(drawn.length).toBeGreaterThan(1_000_000);
+  });
+
   it("draws a page of rows with brackets, sums and integrals", () => {
     const row = "a&=\\left(\\frac12\\right)\\left(x\\right)\\left[y\\right]\\left|z\\right|+\\sum_i^n\\binom nk+\\int_0^1f\\\\";
     expect(html(`\\begin{aligned}${row.repeat(80)}\\end{aligned}`, true)).toContain("katex");
