@@ -216,6 +216,39 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(b.renameBar == nil)
 }
 
+/// Always, and the vault is busy: a title that is still typed when its turn comes isn't in the links. A note that has
+/// the half title would keep them.
+@MainActor @Test func renameAlwaysWaitsForATitleThatIsTypedOn() async throws {
+    let s = try await renameSetup(), b = s.b
+    let plan = try await addNote(s.lib, "Plan", ""), both = try await addNote(s.lib, "Both", "see [[Old]] and [[Plan]]")
+    _ = try await addNote(s.lib, "Road", "")
+    await s.lib.setOnRename(.always)
+    b.queueTitle("New", for: s.old)
+    await b.selectNote(plan)
+    var release = await busy(s.lib)
+    let left = b.titleDone(s.old)
+    let disappeared = Task { await b.finishRename() }   // the title field of the first note
+    await turns()
+    b.queueTitle("Road", for: plan)
+    release()
+    await left.value
+    await disappeared.value
+    #expect(try await body(s.lib, both) == "see [[New]] and [[Plan]]")
+    // Left, and typed in again.
+    release = await busy(s.lib)
+    b.queueTitle("Road m", for: plan)
+    let again = b.titleDone(plan)
+    await turns()
+    b.queueTitle("Roadma", for: plan)
+    release()
+    await again.value
+    #expect(try await body(s.lib, both) == "see [[New]] and [[Plan]]")
+    await rename(b, plan, to: "Roadmap")
+    #expect(try await body(s.lib, both) == "see [[New]] and [[Roadmap]]")
+    await b.undoLinks()
+    #expect(try await body(s.lib, both) == "see [[New]] and [[Plan]]")
+}
+
 /// Back at the first title there is nothing to ask, but the person types on before that is known.
 @MainActor @Test func renameTypedOnWhileItAsksKeepsTheOldTitle() async throws {
     let s = try await renameSetup(), b = s.b

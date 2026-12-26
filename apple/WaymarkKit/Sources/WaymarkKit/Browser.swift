@@ -685,9 +685,12 @@ public final class Browser {
     /// changes them at once, as the vault is set.
     @discardableResult
     public func titleDone(_ id: String) -> Task<Void, Never> {
-        afterRenames {
-            guard let from = self.renamedFrom[id] else { return }
+        let left = renamedFrom[id]?.change
+        return afterRenames {
+            guard self.renamedFrom[id] != nil else { return }
             await self.library.drain()
+            // Typed on since: that rename isn't over, and ends when the title is left again.
+            guard let from = self.renamedFrom[id], from.change == left else { return }
             do {
                 let found = try await self.library.run { try $0.renamed(id: id, oldTitle: from.title) }
                 if let found, found.ask > 0 { await self.library.refresh() }   // the question can name the new title

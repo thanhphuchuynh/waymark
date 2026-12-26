@@ -169,6 +169,19 @@ test('an update ends the rename: a title an agent gives the note later asks noth
   expect(renamed.mock.calls).toEqual([['n1', 'Old'], ['n1', 'New']])
 })
 
+test('a title that is typed on before its turn comes: nothing until it is left again', async () => {
+  const r = setup(), busy = later<string | null>()
+  vi.spyOn(saves, 'flushAllReporting').mockReturnValueOnce(busy.promise)
+  r.typed('n1', 'Old')
+  const first = r.left('n1', 'p1'), second = r.left('n1', 'p1') // the second waits for the first
+  r.typed('n1', 'New p')
+  busy.answer(null)
+  await Promise.all([first, second])
+  expect(renamed).not.toHaveBeenCalled()
+  await r.left('n1', 'p1')
+  expect(renamed.mock.calls).toEqual([['n1', 'Old']])
+})
+
 test('Undo gives the links back once', async () => {
   const r = setup()
   r.typed('n1', 'Old'); await r.left('n1', 'p1')

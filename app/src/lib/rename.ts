@@ -65,11 +65,13 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
   const gone = (id: string) => { endQuestion(id); renamed.delete(id) }
   const some = (edits: LinkEdit[]) => edits.filter((e) => e.undo.length)
 
-  const left = (id: string, pane: string) => next(async () => {
-    const r = renamed.get(id)
-    if (!r) return
-    const { from, change } = r
+  const left = (id: string, pane: string) => { const was = renamed.get(id)?.change; return next(async () => {
+    if (!renamed.has(id)) return
     const lost = await saves.flushAllReporting()
+    // Typed on since: that rename isn't over, and ends when the title is left again.
+    const r = renamed.get(id)
+    if (!r || r.change !== was) return
+    const { from, change } = r
     try {
       const found = await api.renamed(id, from)
       if (!found) return endQuestion(id)
@@ -88,7 +90,7 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
       if (isGone(e)) gone(id)
       else if (!lost) on.fail(e) // else said already
     }
-  })
+  }) }
 
   return {
     bar,
