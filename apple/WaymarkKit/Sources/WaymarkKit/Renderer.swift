@@ -48,11 +48,28 @@ import WebKit
             context.closePDF()
             return CGDataProvider(data: data).flatMap { CGPDFDocument($0) }
         }
+
+        /// Whether it is painted in a second, tried at about the size it is shown. Each time it shows, the main thread
+        /// paints it, and nothing can stop that. Counted is the processor's time for this thread: however busy other
+        /// programs keep the Mac, it is the same. In parts, so that a slow one stops soon after its second.
+        func isQuickToPaint() -> Bool {
+            let k = min(1, 800 / size.width, 2000 / size.height), height = size.height / 16
+            guard let context = CGContext(data: nil, width: Int((size.width * k).rounded(.up)), height: Int((height * k).rounded(.up)), bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            context.scaleBy(x: k, y: k)
+            for _ in 0..<16 {
+                context.drawPDFPage(page)
+                context.translateBy(x: 0, y: -height)
+                if clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start > 1_000_000_000 { return false }
+            }
+            return true
+        }
     }
 
     public enum Outcome: Sendable { case drawing(Drawing), failed(String) }
 
-    /// For one picture, from its turn to its PDF. Loading the page has as long again: a slow start
+    /// For one picture, from its turn to its answer. Loading the page has as long again: a slow start
     /// isn't the picture's fault.
     public var timeout: Duration = .seconds(5)
     /// Gets each new web view. On the Mac it draws outside a window. An app where it doesn't puts it
@@ -63,11 +80,12 @@ import WebKit
     /// How long the web view stays with nothing to draw.
     var idle: Duration = .seconds(30)
     /// The moments of a picture, for the tests that lock at each.
-    enum Step: CaseIterable { case loading, drawing, printing }
+    enum Step: CaseIterable { case loading, drawing, printing, painting }
     var reached: ((Step) -> Void)?
     /// Off in a test: as on the iPhone (see `Page.close`).
     var endsProcess = true
 
+    private static let tooLong = "This took too long to draw."
     private let given: ((Key) async -> Outcome)?
     private var cache: [Key: (outcome: Outcome, used: Int)] = [:]
     private var uses = 0
@@ -138,7 +156,7 @@ import WebKit
                 // the page never loaded.
                 case .gaveUp(let loaded):
                     if tried.insert(key).inserted { line.append(key) } else {
-                        answer(key, .failed("This took too long to draw."), remember: loaded)
+                        answer(key, .failed(Self.tooLong), remember: loaded)
                     }
                 case .dropped: return
                 }
@@ -236,8 +254,10 @@ import WebKit
         guard let answer = await page?.draw(turn.key), turn === self.turn else { return nil }
         if let error = answer.error { return .failed(error) }
         reached?(.printing)
-        guard let pdf = await page?.pdf(answer.size) else { return nil }
-        return Drawing(pdf: pdf, size: answer.size, baseline: answer.baseline).map { .drawing($0) }
+        guard let pdf = await page?.pdf(answer.size), let drawing = Drawing(pdf: pdf, size: answer.size, baseline: answer.baseline) else { return nil }
+        reached?(.painting)
+        let isQuick = await Task.detached(priority: .userInitiated) { drawing.isQuickToPaint() }.value
+        return isQuick ? .drawing(drawing) : .failed(Self.tooLong)
     }
 }
 

@@ -253,6 +253,25 @@ private func isGone(_ pid: pid_t) async -> Bool { await soon { kill(pid, 0) != 0
         #expect(seen.made == 2 && renderer.drawn == 2 && renderer.failed == 0)
     }
 
+    /// WebKit is quick with it, but each time it shows the main thread would stand still.
+    @Test func aPictureThatTakesLongToPaintIsRefused() async throws {
+        func sankey(_ links: Int) -> Renderer.Key {
+            let rows = (0..<links).map { "a\($0 % 10),b\($0 % 13 + $0 / 130 * 13),\($0 % 9 + 1)" }
+            return .init(kind: .mermaid, source: "sankey-beta\n" + rows.joined(separator: "\n"), dark: false)
+        }
+        let renderer = patient()
+        let seen = Seen(renderer)
+        #expect(message(await renderer.render(sankey(4000))) == tooLong)
+        #expect(message(renderer.cached(sankey(4000))) == tooLong && renderer.failed == 1)
+        let tall = "graph TD\n" + (0..<170).map { "a\($0) --> a\($0 + 1)" }.joined(separator: "\n")
+        let wide = "graph TD\n" + (0..<450).map { "a\($0 % 40) --> b\($0)" }.joined(separator: "\n")
+        let gantt = "gantt\n dateFormat YYYY-MM-DD\n" + (0..<60).map { "section s\($0 / 6)\n t\($0) : 2026-01-\($0 % 18 + 10), 5d" }.joined(separator: "\n")
+        for source in [sankey(100).source, flowchart.source, tall, wide, gantt] {
+            #expect(drawing(await renderer.render(.init(kind: .mermaid, source: source, dark: false))) != nil, "\(source.prefix(20))")
+        }
+        #expect(seen.made == 1)   // a second try would paint no faster
+    }
+
     /// The others don't wait for the second try.
     @Test func theSecondTryGoesToTheEndOfTheLine() async throws {
         var asked: [String] = []
