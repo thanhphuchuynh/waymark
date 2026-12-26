@@ -115,7 +115,7 @@ Where these differ from the text above, these win. The plan (`../plans/2026-12-2
 - A version's author is agent, import source and computer name, not the peer. Agent edits carry `agent:<name>`.
 - A restore is committed as `restore` and always starts a new version. A restored note in the Trash stays there.
 - `Version` and `restore` are `NoteVersion` and `restore_version`; `restore_note` already means "out of the Trash".
-- A mention is a whole word or phrase, outside code, links and addresses. Titles with `[` or `]` have none. At most 200 mentions; the Mac shows "200+", the Windows and Linux app "200".
+- A mention is a whole word or phrase, outside code, links and addresses. Titles with `[` or `]` have none. At most 200 mentions; the apps then show "200+".
 - Two notes with one title both show its links.
 - Backlinks from Personal notes show in the apps. Agents and export get neither backlinks nor history.
 - A locked note's links leave the index with its text, so it is never a source, even while unlocked. It can still be a target. Its history needs the key.

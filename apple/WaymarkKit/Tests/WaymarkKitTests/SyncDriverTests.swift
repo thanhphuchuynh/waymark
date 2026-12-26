@@ -54,6 +54,24 @@ import Testing
     #expect(try noteFile(dir, id).contains("last words"))
 }
 
+@MainActor @Test func aSaveThatWorksTakesTheErrorAway() async throws {
+    let dir = tempVault()
+    let lib = await openLibrary(dir)
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    // A folder where the note's new file is written first: the save fails.
+    let blocker = dir.appending(path: "notes/\(id).loro.tmp")
+    try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+    await b.edit(text: "typed")
+    await lib.saveNow()
+    #expect(lib.saveError != nil)
+    try FileManager.default.removeItem(at: blocker)
+    await lib.saveNow()
+    #expect(lib.saveError == nil)
+    #expect(try noteFile(dir, id).contains("typed"))
+}
+
 /// The note's file as the core wrote it (a Loro snapshot: the text is in it as UTF-8).
 func noteFile(_ dir: URL, _ id: String) throws -> String {
     let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)!

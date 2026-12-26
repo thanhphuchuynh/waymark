@@ -13,7 +13,7 @@ struct NoteDetailView: View {
         detail
             .quickLookPreview($editor.preview)
             // Never beside a locked note's placeholder.
-            .inspector(isPresented: Binding(get: { recorder.state != .idle || (browser.panel != nil && lockedNote == nil) },
+            .inspector(isPresented: Binding(get: { recorder.state != .idle || (browser.panel != nil && browser.lockedNote == nil) },
                                             set: { if !$0 { browser.panel = nil } })) {
                 Group {
                     // A recording under way comes first, whichever note is open.
@@ -60,21 +60,14 @@ struct NoteDetailView: View {
             }
             // Touch ID at once when a locked note is chosen (not when it locks under you).
             .onChange(of: browser.selectedNoteId, initial: true) { _, _ in
-                if lockedNote != nil, library.useTouchID { Task { _ = await library.unlockWithBiometrics() } }
+                if browser.lockedNote != nil, library.useTouchID { Task { _ = await library.unlockWithBiometrics() } }
             }
-    }
-
-    /// The selected note, while it is locked and no held key opens it (it opens again by itself
-    /// once one does).
-    private var lockedNote: NoteMeta? {
-        guard let id = browser.selectedNoteId, library.lockedAway.contains(id) else { return nil }
-        return library.allNotes.first { $0.meta.id == id }?.meta
     }
 
     private var recorder: RecordingModel { browser.library.recorder }
 
     @ViewBuilder private var detail: some View {
-        if let locked = lockedNote {
+        if let locked = browser.lockedNote {
             LockedNoteView(note: locked, browser: browser)
         } else if let note = browser.openNote {
             VStack(alignment: .leading, spacing: 0) {

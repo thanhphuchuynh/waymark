@@ -173,6 +173,28 @@ fn an_index_from_before_links_is_rebuilt() {
 }
 
 #[test]
+fn a_note_an_older_build_wrote_gets_its_backlinks_at_the_next_open() {
+    let (dir, mut v) = vault();
+    let target = note(&mut v, "Plans", "");
+    let id = note(&mut v, "Diary", "see [[Plans]]");
+    drop(v);
+    // As an older build saves the note: a new row without its number, and no links.
+    let index = Store::open(dir.path()).unwrap().index_path();
+    rusqlite::Connection::open(index)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE t AS SELECT * FROM notes WHERE id = '{id}';
+             DELETE FROM notes WHERE id = '{id}';
+             UPDATE t SET fts = NULL;
+             INSERT INTO notes SELECT * FROM t;"
+        ))
+        .unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_eq!(sources(&mut v, &target), [id]);
+    assert_eq!(v.search("see").unwrap().len(), 1);
+}
+
+#[test]
 fn a_synced_note_shows_as_a_backlink() {
     let (_a, mut a) = vault();
     let (_b, mut b) = vault();

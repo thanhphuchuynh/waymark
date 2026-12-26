@@ -79,6 +79,7 @@ export default function App() {
     if (ids.includes(historyOf()!)) setHistoryOf(undefined)
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
     if (ids.some((id) => id in bodies())) setBodies((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))))
+    dropGone()
   }, fail)
   refreshLock()
   const afterLockChange = () => { refreshLock(); refetchNotes(); refetchTrash(); bump() }
@@ -143,6 +144,18 @@ export default function App() {
     updatePane(where, () => ({ id: where, tabs, active }))
   }
   const closeEverywhere = (noteId: string) => panes().forEach((p) => { if (p.tabs.includes(noteId)) closeTab(p.id, noteId) })
+  // A note deleted for good elsewhere is in neither list: nothing of it stays, so nothing outlives
+  // a lock. The core is asked too, as a new note isn't in the lists at once.
+  const dropGone = () => new Set([...panes().flatMap((p) => p.tabs), ...Object.keys(bodies())]).forEach((id) => {
+    if (summaryOf(id)) return
+    api.note(id).catch((e) => {
+      if (!String(e).includes('not found: note')) return
+      if (metas()[id]?.locked) Vim.resetVimGlobalState_()
+      if (historyOf() === id) setHistoryOf(undefined)
+      closeEverywhere(id)
+      setBodies((all) => Object.fromEntries(Object.entries(all).filter(([other]) => other !== id)))
+    })
+  })
   // Notes that land in Trash (directly or with their notebook) lose their tabs.
   createEffect(on(trash, (t) => t.forEach((n) => closeEverywhere(n.meta.id)), { defer: true }))
   const split = () => {

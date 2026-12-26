@@ -168,9 +168,9 @@ impl Vault {
         };
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
         let mut ids = v.store.note_ids()?;
-        for id in ids.iter().filter(|id| locked.contains(*id)) {
+        for id in &locked {
             // Finishes a lock cut short after the sealed copy and the record were saved.
-            if v.store.read_locked(id)?.is_some() {
+            if v.store.has_plain(id) && v.store.read_locked(id)?.is_some() {
                 v.store.delete_note(id)?;
             }
         }

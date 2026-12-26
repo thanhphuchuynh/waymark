@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         library.recorder.onStoppedUnexpectedly = Self.tellIfAway
         // Before launching ends: a notification button that launched Waymark comes to it.
-        library.reminders.start()
+        library.reminders.start(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         Task {
             await library.open(dataDir: dir, keychain: keychain)
             await library.reminders.summarizeMissed()   // looks at the center again, then sums up what was missed
