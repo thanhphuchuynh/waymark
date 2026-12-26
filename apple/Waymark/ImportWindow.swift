@@ -21,7 +21,7 @@ struct ImportWindow: View {
     @State private var includeTrashed = false
     @State private var address = "http://localhost:19840"
     @State private var user = ""
-    /// Only here, and only until Inkdrop let us in.
+    /// Only here, and only until Inkdrop let us in or another source is chosen.
     @State private var password = ""
 
     var body: some View {
@@ -47,14 +47,14 @@ struct ImportWindow: View {
         .background(MayQuit())
         .task { await connect() }
         .onChange(of: tab) {
-            (continued, includeTrashed) = (false, false)
+            (continued, includeTrashed, password) = (false, false, "")
             Task { await model.reset(); await connect() }
         }
         .onChange(of: model.error) { if let e = model.error { announce(e) } }
         .onChange(of: isDone) {
             guard case .done(let created, let issues) = model.step else { return }
             announce(issues.first { $0.isStop }.map { "\($0.noteTitle). \($0.words)" }
-                ?? "Imported \(count(created, "note")). \(model.cancelled ? cancelled : "")")
+                ?? (["Imported \(count(created, "new note"))."] + whyNotAll).joined(separator: " "))
         }
         .onDisappear {
             password = ""
@@ -150,7 +150,7 @@ struct ImportWindow: View {
     }
 
     @ViewBuilder private var vaultChoose: some View {
-        secondary("Folders become notebooks, and tags, images and links between notes come across.")
+        secondary("Choose the vault's folder. Its folders become notebooks, and tags, links and images come across.")
         folderButton("Choose Vault…")
         errorText
     }
@@ -242,19 +242,19 @@ struct ImportWindow: View {
 
     @ViewBuilder private func doneView(_ created: Int, _ issues: [ImportIssue]) -> some View {
         let cut = model.cancelled || issues.first?.isStop == true
-        Label("Imported \(count(created, "note"))", systemImage: cut ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+        Label("Imported \(count(created, "new note"))", systemImage: cut ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
             .font(.headline).foregroundStyle(cut ? .orange : .green)
-        if model.cancelled { Text(cancelled) }
+        ForEach(whyNotAll, id: \.self) { Text($0) }
         toCheck(issues, rest: "more in the import log")
         secondary("Run the import again later to bring in only new notes.")
     }
 
     @ViewBuilder private func toCheck(_ issues: [ImportIssue], rest: String) -> some View {
         if !issues.isEmpty {
-            Text("Things to check · \(issues.count.formatted())").font(.headline)
+            Text("\(count(issues.count, "thing")) to check").font(.headline)
             List(Array(issues.prefix(200).enumerated()), id: \.offset) { _, issue in
                 HStack {
-                    Text("\(Text(issue.noteTitle).bold()) · \(Text(issue.words).foregroundStyle(.secondary))")
+                    Text("\(Text(issue.title).bold()) · \(Text(issue.words).foregroundStyle(.secondary))")
                     Spacer()
                     if let id = issue.noteId { Button("Open") { open(id) }.buttonStyle(.link) }
                 }
@@ -336,7 +336,11 @@ struct ImportWindow: View {
         library.openRequest = id  // RootView shows it
     }
 
-    private let cancelled = "Cancelled. The rest wasn't imported."
+    /// When done.
+    private var whyNotAll: [String] {
+        (model.cancelled ? ["Cancelled. The rest wasn't imported."] : [])
+            + (model.already > 0 ? ["The other \(model.already.formatted()) \(model.already == 1 ? "was" : "were") already here."] : [])
+    }
 
     /// VoiceOver says it: nothing else tells that it waits, or that the answer came.
     private func announce(_ text: String) {
