@@ -73,13 +73,13 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
     @Test func repeatingSchedulesItsNextEight() async throws {
         let center = FakeNotificationCenter(auth: .allowed)
         let lib = await reminderLibrary(center)
-        let id = try await note(lib, "Weekly")
-        await lib.setReminder(id: id, at: minutes(60), repeat: .weekly, message: "Bins")
+        let id = try await note(lib, "Weekly"), at = minutes(60)   // once: in a whole run a minute ends before the check
+        await lib.setReminder(id: id, at: at, repeat: .weekly, message: "Bins")
         let rs = reqs(center, id)
         #expect(rs.count == 8)
         #expect(rs.allSatisfy { $0.id == "reminder.\(id).\($0.key)" && $0.body == "Bins" })
         #expect(Set(rs.map(\.key)).count == 8)
-        #expect(rs[0].key == summary(lib, id)?.reminder?.nextKey && rs[0].fireAt == minutes(60))
+        #expect(rs[0].key == summary(lib, id)?.reminder?.nextKey && rs[0].fireAt == at)
         // Done of the first drops only that one (and the one after the last comes in).
         await lib.markDone(id: id, key: rs[0].key)
         let after = reqs(center, id)
