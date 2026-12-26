@@ -182,18 +182,30 @@ private func container() throws -> URL {
 
 /// Nobody sees Done then, and the next run passes over the notes that are here without a word.
 @MainActor @Test func quittingEndsAnImportAndWritesItsLog() async throws {
-    let lib = await openLibrary()
+    let lib = await openLibrary(), browser = Browser(library: lib)
+    // With Always update a title that still has the cursor is waited for as well.
+    let old = try await addNote(lib, "Old", ""), link = try await addNote(lib, "Link", "[[Old]]")
+    await lib.setOnRename(.always)
+    await browser.selectNote(old)
+    browser.queueTitle("New", for: old)
     let hangs = try await FakeInkdrop([FakeInkdrop.note(1, "One", book: "book:gone"), FakeInkdrop.note(2, "![](inkdrop://file:slow)")])
     let model = ImportModel(library: lib, container: try tempDir())
     await model.connect(hangs)
     let run = Task { await model.run(options: ImportOptionsRecord()) }
     try await soon { hangs.seen.contains { $0.path.hasPrefix("/file:slow") } }
-    #expect(await ContinuousClock().measure { await lib.stopImports() } < .seconds(4))
+    let took = await ContinuousClock().measure {   // in the app's order
+        async let imports: Void = lib.stopImports()
+        await lib.finishRenames()
+        await imports
+    }
+    #expect(took < .seconds(4))
+    #expect(await lib.unsavedBeforeQuit() == nil)
+    #expect(try await body(lib, link) == "[[New]]")
     // Already there, not only soon: Waymark quits now.
     let log = try #require(lib.allNotes.first { $0.meta.title.hasPrefix("Import log ") })
     let text = try await body(lib, log.meta.id)
     #expect(text.contains("- Cancelled: The rest wasn't imported.") && text.contains("- Note 1: "))
-    #expect(imported(lib) == 1)
+    #expect(imported(lib) == 2 + 1)
     await run.value
     #expect(lib.allNotes.filter { $0.meta.title.hasPrefix("Import log ") }.count == 1)
     await lib.stopImports()  // nothing to wait for

@@ -85,7 +85,8 @@ private struct TitleField: View {
             .accessibilityIdentifier("title")
             .padding(.horizontal)
             .onChange(of: title) { _, t in
-                if focused, t != note.meta.title { browser.queueTitle(t, for: note.meta.id) }
+                // Also when it is the saved title again: the letter just taken back can still be on its way there.
+                if focused { browser.queueTitle(t, for: note.meta.id) }
             }
             .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
             .onAppear {

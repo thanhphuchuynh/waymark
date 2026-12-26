@@ -1,5 +1,5 @@
 import { createResource, createSignal, For, type JSX, Show } from 'solid-js'
-import { api, isSignedOut, serverLine, type SyncStatus } from '../api'
+import { api, isSignedOut, serverLine, type SyncStatus, type UnsavedKey } from '../api'
 
 export const Field = (p: { label: string; value: string; onInput: (v: string) => void; type?: string; placeholder?: string; onEnter?: () => void }) => (
   <label style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
@@ -49,10 +49,6 @@ const muted = { margin: 0, color: 'var(--text-2)' } as const
 const column = { display: 'flex', 'flex-direction': 'column', gap: '10px' } as const
 const PASSWORD_CHANGED = 'Password changed. Use the new one from now on.'
 
-/** Accounts whose set-up failed here: it may have made them all the same. Then the next sign-in brings the recovery key,
- * also without the code. The app remembers them until one works, so this outlives the panel too. */
-const unseen = new Set<string>()
-
 /** The "Waymark server" half of the sync panel: the sign-in form, or the signed-in account. */
 export default function ServerSync(props: {
   status: SyncStatus
@@ -61,9 +57,9 @@ export default function ServerSync(props: {
   setNote: (s: string) => void
   refetch: () => unknown
   signingIn: boolean
-  /** `'key'` when a recovery key may come back. */
+  /** `'key'` when a recovery key is being made. */
   setSigningIn: (on: 'key' | 'busy' | false) => void
-  onKey: (recoveryKey: string) => void
+  onKey: (key: UnsavedKey) => void
 }) {
   const [server, setServer] = createSignal(props.status.server ?? '')
   const [user, setUser] = createSignal(props.status.user ?? '')
@@ -92,14 +88,13 @@ export default function ServerSync(props: {
     if (!canSignIn()) return
     const { onKey, refetch, setSigningIn } = props
     void props.act(async () => {
-      const who = `${server().trim().replace(/\/+$/, '')}|${user().trim().toLowerCase()}` // as the app tells accounts apart
-      if (code().trim()) unseen.add(who)
-      setSigningIn(unseen.has(who) ? 'key' : 'busy')
+      // Without a code one can come too, from a set-up that broke off: the app keeps that one, or asks by itself.
+      setSigningIn(code().trim() ? 'key' : 'busy')
       try {
+        const to = { server: server().trim(), user: user().trim() }
         const key = await api.serverSignIn(server(), user(), password(), code().trim() ? code() : null)
-        unseen.delete(who)
         setPassword(''); setCode(''); setConfirm('')
-        if (key) onKey(key)
+        if (key) onKey({ key, ...to })
         await refetch()
       } finally { setSigningIn(false) }
     })

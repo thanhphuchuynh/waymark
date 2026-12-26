@@ -50,6 +50,27 @@ func body(_ lib: Library, _ id: String) async throws -> String {
     #expect(b.openNote?.version == saved)
 }
 
+/// The list's warning comes with the click that shows no note, not at the next start.
+@MainActor @Test func openingADamagedNoteSaysSo() async throws {
+    let dir = tempVault(), copy = tempVault()
+    let first = await openLibrary(dir)
+    let b1 = Browser(library: first)
+    await b1.createNote()
+    let id = try #require(b1.selectedNoteId)
+    await b1.edit(text: "zanzibar")
+    await first.saveNow()
+    try FileManager.default.copyItem(at: dir, to: copy)
+    let file = copy.appending(path: "notes/\(id).loro")
+    try Data().write(to: file)
+    let lib = await openLibrary(copy)
+    let b = Browser(library: lib)
+    #expect(lib.unreadable.isEmpty)
+    await b.selectNote(id)
+    #expect(b.openNote == nil && lib.unreadable == [id])
+    await b.edit(text: "typed into nothing")
+    #expect(try Data(contentsOf: file).isEmpty, "left as it was")
+}
+
 @MainActor @Test func searchIsScopedToTheSelection() async throws {
     let lib = await openLibrary()
     let b = Browser(library: lib)

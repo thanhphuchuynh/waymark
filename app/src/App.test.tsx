@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/te
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { PANE_EVENT } from './components/EditorPane'
-import { api, type NoteMeta } from './api'
+import { api, serverLine, type NoteMeta } from './api'
 import { isolateHistory } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
@@ -251,6 +251,19 @@ test('notes that could not be read are reported when the app opens', async () =>
   vault.sync.unreadable = ['0198-bad']
   render(() => <App />)
   expect(await screen.findByText(/1 note couldn't be read/)).toBeTruthy()
+  // Sync put it right. The other one was found since: it is in the lists, not hidden.
+  vault.sync.unreadable = ['0198-other']
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryByText(/couldn't be read/)).toBeNull())
+})
+
+test('a damaged note is not called a failed sync', () => {
+  const status = { folder: null, server: 'https://notes.example.com', user: 'ana', locked: false, lastSync: 1, error: '' }
+  const damaged = "Couldn't read the note “Plans” on this computer. The rest is synced."
+  expect(serverLine({ ...status, error: damaged })).toBe(damaged)
+  const left = "Couldn't remove the readable copy of “Plans” on this computer."
+  expect(serverLine({ ...status, error: left })).toBe(left)
+  expect(serverLine({ ...status, error: 'disk full' })).toBe('Sync failed · disk full')
 })
 
 test('a note no held key opens shows the placeholder and its text is gone', async () => {
@@ -2457,6 +2470,25 @@ test('a page that starts has no recovery key on it', async () => {
   expect(calls('recovery_key_shown').map((c) => c.args.on)).toEqual([false])
 })
 
+test('a recovery key that nobody said they saved is shown again when the app starts', async () => {
+  vault.sync.unsavedKey = { key: 'WXYZ-2345', server: 'https://notes.example.com', user: 'alice' }
+  render(() => <App />)
+  const settings = within(await screen.findByRole('dialog', { name: 'Settings' }))
+  expect(await settings.findByText('WXYZ-2345')).toBeTruthy()
+  expect(settings.getByText('alice on https://notes.example.com')).toBeTruthy() // it may be another account than today's
+  expect(document.activeElement).toBe(screen.getByRole('dialog')) // on no button: a Return typed for a note saves nothing
+  expect(settings.getByRole('heading', { level: 2 }).textContent).toBe('Sync')
+  expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(true)
+  esc()
+  expect(dialogs()).toHaveLength(1)
+  expect(calls('recovery_key_saved')).toEqual([])
+  fireEvent.click(settings.getByText('I’ve saved it'))
+  expect(calls('recovery_key_saved').map((c) => c.args)).toEqual([{ key: 'WXYZ-2345' }])
+  expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(false)
+  esc()
+  expect(dialogs()).toEqual([])
+})
+
 test('leaving the palette without a choice gives the keyboard back', async () => {
   threeNotes()
   render(() => <App />)
@@ -2969,6 +3001,25 @@ test('the reminder dialog of a note that is deleted for good elsewhere closes, a
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('typing goes on into no other note when the reminder of a note in a tab behind goes with its note', async () => {
+  threeNotes()
+  const { listNotes } = api
+  vi.spyOn(api, 'listNotes').mockImplementation(async (f) => (await listNotes(f)).map((n) =>
+    n.meta.title === 'One' ? { ...n, reminder: { dueAt: null, dueKey: null, nextAt: 9e15, nextKey: 'k', missed: 0, bucket: 'upcoming' } } : n))
+  render(() => <App />)
+  await openAll('One', 'Two')
+  fireEvent.click(screen.getByLabelText('Reminders'))
+  fireEvent.click(await screen.findByLabelText('Edit reminder for One'))
+  within(await screen.findByRole('dialog', { name: 'Remind Me' })).getByLabelText('Message').focus()
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(dialogs()).toEqual([]))
+  nobody()
+  await waitFor(() => expect(tabs()).toEqual(['Two']))
+  await pause()
+  nobody()
+})
+
 test('a picture that can no longer be put into its note is reported', async () => {
   threeNotes()
   render(() => <App />)
@@ -3033,4 +3084,349 @@ test.each<[string, () => unknown, () => HTMLElement]>([
     expect(document.activeElement, keys).toBe(from)
     await pause()
   }
+})
+
+/** The bar under a pane's title: what it says and its buttons. */
+const linkBar = (pane = 'Left pane') => {
+  const el = screen.queryByRole('region', { name: pane })?.querySelector<HTMLElement>('.rename-bar')
+  return el ? { text: el.querySelector('span')!.textContent, buttons: within(el).queryAllByRole('button').map((b) => b.textContent), press: (name: string) => fireEvent.click(within(el).getByRole('button', { name })) } : undefined
+}
+const titleIn = (pane: string) => within(screen.getByRole('region', { name: pane })).getByLabelText('Title') as HTMLInputElement
+const textIn = (pane: string) => EditorView.findFromDOM(screen.getByRole('region', { name: pane }).querySelector<HTMLElement>('.cm-editor')!)!
+/** Types a title, letter by letter, and stays in it. */
+const typeTitle = (field: HTMLInputElement, text: string) => {
+  field.focus()
+  for (let i = 1; i <= text.length; i++) fireEvent.input(field, { target: { value: text.slice(0, i) } })
+}
+
+test('after a rename the pane asks about the links to the old title, once the title is left', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  // The window lost the focus, not the title.
+  fireEvent.blur(title())
+  await pause()
+  expect(linkBar()).toBeUndefined()
+  expect(calls('renamed')).toHaveLength(0)
+  editor().focus()
+  await waitFor(() => expect(linkBar()).toMatchObject({ text: '1 note links to “Old”.', buttons: ['Update Links', 'Not Now'] }))
+  expect(calls('renamed').map((c) => c.args)).toEqual([{ id: 'a', oldTitle: 'Old' }])
+  expect(screen.getByRole('region', { name: 'Left pane' }).querySelector('.rename-bar')!.getAttribute('role')).toBe('status')
+  // By the keyboard: the button goes, and the note has the keyboard again.
+  within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Not Now' }).focus()
+  linkBar()!.press('Not Now')
+  expect(linkBar()).toBeUndefined()
+  expect(document.activeElement).toBe(editor().contentDOM)
+  title().focus()
+  editor().focus()
+  await pause()
+  expect(calls('renamed')).toHaveLength(1)
+  expect(vault.notes.get('b')!.body).toBe('see [[Old]] now')
+})
+
+test('Update Links takes the typing in the other pane first, and shows both there; Undo keeps it', async () => {
+  localStorage.setItem('waymark.mode.p2', 'source')
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] and then [[Old]]')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  pressKeys('\\')
+  await screen.findByRole('region', { name: 'Right pane' })
+  await openAll('Plan')
+  await waitFor(() => expect(textIn('Right pane').state.doc.toString()).toContain('see'))
+  typeTitle(titleIn('Left pane'), 'New')
+  const right = textIn('Right pane')
+  right.focus()
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”.'))
+  expect(linkBar('Right pane')).toBeUndefined()
+  vault.sync.calls.length = 0
+  const at = right.state.doc.toString().indexOf(' and')
+  right.dispatch({ changes: { from: at, insert: ', typed' }, selection: { anchor: at + 7 }, userEvent: 'input.type' })
+  linkBar()!.press('Update Links')
+  await waitFor(() => expect(right.state.doc.toString()).toBe('see [[New]], typed and then [[New]]'))
+  expect(vault.sync.calls.map((c) => c.cmd).filter((c) => ['apply_edit', 'rename_links'].includes(c))).toEqual(['apply_edit', 'rename_links'])
+  expect(vault.notes.get('b')!.body).toBe('see [[New]], typed and then [[New]]')
+  expect(right.state.selection.main.head).toBe('see [[New]], typed'.length)
+  expect(document.activeElement).toBe(right.contentDOM)
+  expect(linkBar()).toMatchObject({ text: 'Updated 2 links', buttons: ['Undo'] })
+  linkBar()!.press('Undo')
+  expect(linkBar()).toBeUndefined()
+  await waitFor(() => expect(right.state.doc.toString()).toBe('see [[Old]], typed and then [[Old]]'))
+  expect(right.state.selection.main.head).toBe('see [[Old]], typed'.length)
+})
+
+test('with another note opened at once, the question is there, names both titles, and goes left with its pane', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  seed('c', { title: 'Safe', locked: true })
+  render(() => <App />)
+  await openAll('Plan')
+  pressKeys('\\')
+  await screen.findByRole('region', { name: 'Right pane' })
+  await openAll('Old')
+  await waitFor(() => expect(titleIn('Right pane').value).toBe('Old'))
+  typeTitle(titleIn('Right pane'), 'New')
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar('Right pane')?.text).toBe("1 note links to “Old”, now “New”. Locked notes aren't checked."))
+  expect(titleIn('Right pane').value).toBe('Plan')
+  expect(linkBar()).toBeUndefined()
+  pressKeys('\\')
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Right pane' })).toBeNull())
+  expect(linkBar()?.text).toContain('now “New”')
+  // By the keyboard: the button goes, and the note has the keyboard again.
+  within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Update Links' }).focus()
+  linkBar()!.press('Update Links')
+  await waitFor(() => expect(linkBar()?.text).toBe('Updated 1 link'))
+  expect(document.activeElement).toBe(editor().contentDOM)
+})
+
+test('Always update changes the links also when the app closes with the cursor in the title', async () => {
+  vault.rename.on = 'always'
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  await emit('waymark://quit')
+  await waitFor(() => expect(calls('quit_ready').map((c) => c.args)).toEqual([{ lost: null }]))
+  expect(vault.notes.get('b')!.body).toBe('see [[New]] now')
+  expect(calls('rename_links')).toHaveLength(0)
+  expect(linkBar()).toMatchObject({ text: 'Updated 1 link', buttons: ['Undo'] })
+})
+
+test('the bar waits for the mouse button and for a second press: it would move the text, and select what passes', async () => {
+  seed('a', { title: 'Old' }, 'text')
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  const text = editor().scrollDOM
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    typeTitle(title(), 'New')
+    fireEvent.mouseDown(text) // `buttons` can still say what it was before the event
+    editor().focus()
+    await vi.waitFor(() => expect(calls('renamed')).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(linkBar()).toBeUndefined()
+    fireEvent.mouseUp(text)
+    await vi.advanceTimersByTimeAsync(300)
+    fireEvent.mouseMove(text)
+    expect(linkBar()).toBeUndefined()
+    fireEvent.mouseDown(text, { detail: 2 })
+    await vi.advanceTimersByTimeAsync(300)
+    fireEvent.mouseUp(text)
+    // A letter over the word that is selected now: the question neither comes sooner nor is lost.
+    editor().dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(linkBar()).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(linkBar()?.text).toBe('1 note links to “Old”.')
+    // Nor does it go then: no link can hold this title, so the question ends.
+    title().focus()
+    fireEvent.input(title(), { target: { value: 'New]]' } })
+    fireEvent.mouseDown(text)
+    editor().focus()
+    await vi.waitFor(() => expect(calls('renamed')).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(linkBar()?.text).toBe('1 note links to “Old”.')
+    fireEvent.blur(window) // let go in another app
+    await vi.advanceTimersByTimeAsync(600)
+    expect(linkBar()).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+test('Undo pressed before its time is over counts, and only what is pressed on the bar shows at once', async () => {
+  vault.rename.on = 'always'
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    typeTitle(title(), 'New')
+    editor().focus()
+    await vi.waitFor(() => expect(linkBar()?.text).toBe('Updated 1 link'))
+    await vi.advanceTimersByTimeAsync(9_500)
+    const undo = within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Undo' })
+    fireEvent.mouseDown(undo)
+    await vi.advanceTimersByTimeAsync(1000)
+    fireEvent.mouseUp(undo)
+    fireEvent.click(undo)
+    await vi.waitFor(() => expect(vault.notes.get('b')!.body).toBe('see [[Old]] now'))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(linkBar()).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+test.each(['Update Links', 'Not Now'])('two notes renamed, the second just now: %s about the first is no answer about the second', async (name) => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' })
+  seed('c', { title: 'Both' }, '[[Old]] and [[Plan]]')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”, now “New”.'))
+  await waitFor(() => expect(title().value).toBe('Plan'))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    /** Leaves the title with a click in the text, and presses a button of the bar before the hold ends. */
+    const leaveAndPress = async (to: string, name: string) => {
+      const asked = calls('renamed').length, said = linkBar()?.text
+      typeTitle(title(), to)
+      fireEvent.mouseDown(editor().scrollDOM)
+      editor().focus()
+      fireEvent.mouseUp(editor().scrollDOM)
+      await vi.waitFor(() => expect(calls('renamed')).toHaveLength(asked + 1))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(linkBar()?.text).toBe(said)
+      const button = within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name })
+      fireEvent.mouseDown(button)
+      fireEvent.mouseUp(button)
+      fireEvent.click(button)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await leaveAndPress('Next', name)
+    expect(vault.notes.get('c')!.body).toBe('[[Old]] and [[Plan]]')
+    expect(linkBar()?.text).toBe('1 note links to “Plan”.')
+    // The same note, asked about again: the press counts.
+    await leaveAndPress('Next one', name)
+    if (name === 'Not Now') expect(linkBar()).toBeUndefined()
+    else await vi.waitFor(() => expect(vault.notes.get('c')!.body).toBe('[[Old]] and [[Next one]]'))
+  } finally { vi.useRealTimers() }
+})
+
+test('the renamed note is deleted for good elsewhere: there is no question', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”, now “New”.'))
+  fireEvent.click(await screen.findByLabelText('Close New'))
+  await waitFor(() => expect(tabs()).toEqual(['Plan']))
+  const real = api.note, said: unknown[] = []
+  vi.spyOn(api, 'note').mockImplementation(async (id) => { said.push(linkBar()?.text); return real(id) })
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(linkBar()).toBeUndefined())
+  expect(said.join()).not.toContain('“”')
+})
+
+test('a word that an input method ends after the title was left is in the links too', async () => {
+  vault.rename.on = 'always'
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'Ho')
+  editor().focus()
+  await waitFor(() => expect(vault.notes.get('b')!.body).toBe('see [[Ho]] now'))
+  fireEvent.input(title(), { target: { value: 'Hộp' } })
+  await waitFor(() => expect(vault.notes.get('b')!.body).toBe('see [[Hộp]] now'))
+})
+
+test('the question goes to the pane that shows a note', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  pressKeys('\\')
+  await screen.findByRole('region', { name: 'Right pane' })
+  await openAll('Plan')
+  await waitFor(() => expect(titleIn('Right pane').value).toBe('Plan'))
+  typeTitle(titleIn('Left pane'), 'New')
+  fireEvent.click(await within(screen.getByRole('region', { name: 'Left pane' })).findByLabelText('Close New'))
+  await waitFor(() => expect(tabs()).toEqual([]))
+  await waitFor(() => expect(linkBar('Right pane')?.text).toBe('1 note links to “Old”, now “New”.'))
+})
+
+test('the question names the title the note has now, also when another device gave it that', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”, now “New”.'))
+  const n = vault.notes.get('a')!
+  n.meta = { ...n.meta, title: 'Newest' }
+  await emit('waymark://synced')
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”, now “Newest”.'))
+})
+
+test('a press on the bar leaves the other pane the one that is worked in', async () => {
+  localStorage.setItem('waymark.mode.p2', 'source')
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  pressKeys('\\')
+  await screen.findByRole('region', { name: 'Right pane' })
+  await openAll('Plan')
+  await waitFor(() => expect(titleIn('Right pane').value).toBe('Plan'))
+  typeTitle(titleIn('Left pane'), 'New')
+  fireEvent.mouseDown(screen.getByRole('region', { name: 'Right pane' }))
+  textIn('Right pane').focus()
+  fireEvent.mouseUp(textIn('Right pane').scrollDOM)
+  await waitFor(() => expect(linkBar()).toBeTruthy())
+  const button = within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Not Now' })
+  expect(fireEvent.mouseDown(button)).toBe(false) // the keyboard stays where it is
+  fireEvent.click(button)
+  press('w')
+  await waitFor(() => expect(tabs('Right pane')).not.toContain('Plan'))
+  expect(tabs()).toEqual(['New'])
+})
+
+test('when the bar goes by itself, the note has the keyboard its button had, and only then', async () => {
+  vault.rename.on = 'always'
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    for (const [name, focused] of [['New', true], ['Newer', false]] as const) {
+      typeTitle(title(), name)
+      editor().focus()
+      await vi.waitFor(() => expect(linkBar()?.text).toBe('Updated 1 link'))
+      if (focused) within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Undo' }).focus()
+      else editor().contentDOM.blur()
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(linkBar()).toBeUndefined()
+      expect(document.activeElement).toBe(focused ? editor().contentDOM : document.body)
+    }
+  } finally { vi.useRealTimers() }
+})
+
+test('closing says when the last typing could not be saved', async () => {
+  seed('a', { title: 'Old' }, 'text')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(editor().state.doc.toString()).toBe('text'))
+  vi.spyOn(api, 'applyEdit').mockRejectedValueOnce('disk full')
+  editor().dispatch({ changes: { from: 0, insert: 'my ' }, userEvent: 'input.type' })
+  await emit('waymark://quit')
+  await waitFor(() => expect(calls('quit_ready').map((c) => c.args)).toEqual([{ lost: 'disk full' }]))
+})
+
+test('⌘K: When renaming a note… opens its setting', async () => {
+  render(() => <App />)
+  await palette('When renaming a note…')
+  expect(await within(await screen.findByRole('dialog', { name: 'Settings' })).findByLabelText('When renaming a note')).toBeTruthy()
 })

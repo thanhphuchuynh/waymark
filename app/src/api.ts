@@ -116,6 +116,12 @@ export type Imported =
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
 export interface TextChange { from: number; to: number; insert: string }
+/** What to do about the links to a note that was renamed. */
+export type OnRename = 'ask' | 'always' | 'never'
+/** What Update Links changed in one note, for its Undo. `title`: what its links say now. */
+export interface LinkEdit { id: string; title: string; version: string; undo: TextChange[] }
+/** How many notes link to the old title, or what "Always update" changed already. */
+export interface Renamed { ask: number; edits: LinkEdit[] }
 export interface MetaPatch {
   notebookId?: string | null
   tags?: string[]
@@ -136,6 +142,8 @@ export interface NoteFilter {
 
 export interface Device { id: string; name: string; lastSeen: number; thisDevice: boolean }
 export interface SyncStatus { folder: string | null; server: string | null; user: string | null; locked: boolean; lastSync: number | null; error: string | null }
+/** A recovery key to show, and the account it opens. */
+export interface UnsavedKey { key: string; server: string; user: string }
 export interface SyncReport { sent: number; received: number; skipped: number; stuck: string | null }
 
 /** The device's date and time, as the core takes them. */
@@ -179,6 +187,15 @@ export const api = {
   versionChanges: (id: string, version: string) => invoke<DiffLine[]>('version_changes', { id, version }),
   /** Writes the text at `version` back as a new edit. */
   restoreVersion: (id: string, version: string) => invoke<NoteMeta>('restore_version', { id, version }),
+  /** The person has renamed `id` from `oldTitle`. Null: no link can hold the new title, so the old one still counts. */
+  renamed: (id: string, oldTitle: string) => invoke<Renamed | null>('renamed', { id, oldTitle }),
+  /** Every link to `oldTitle` gets the title `id` has now. */
+  renameLinks: (id: string, oldTitle: string) => invoke<LinkEdit[]>('rename_links', { id, oldTitle }),
+  /** The ids of the notes whose links are back. */
+  undoRenameLinks: (edits: LinkEdit[]) => invoke<string[]>('undo_rename_links', { edits }),
+  /** Follows the person to their other devices. */
+  onRename: () => invoke<OnRename>('on_rename'),
+  setOnRename: (on: OnRename) => invoke<void>('set_on_rename', { on }),
   setTemplate: (id: string, on: boolean) => invoke<NoteMeta>('set_template', { id, on }),
   newFromTemplate: (templateId: string, notebookId: string | null) => invoke<OpenedNote>('new_from_template', { templateId, title: null, notebookId, ...now() }),
   /** Today's note, made from the daily template if there is none yet. */
@@ -244,6 +261,9 @@ export const api = {
   syncDisconnect: () => invoke<void>('sync_disconnect'),
   changePassphrase: (old: string, next: string) => invoke<void>('change_passphrase', { old, new: next }),
   serverSignIn: (url: string, user: string, password: string, setupCode: string | null) => invoke<string | null>('server_sign_in', { url, user, password, setupCode }),
+  /** The recovery key of an account made here that the person hasn't said they saved. */
+  unsavedRecoveryKey: () => invoke<UnsavedKey | null>('unsaved_recovery_key'),
+  recoveryKeySaved: (key: string) => invoke<void>('recovery_key_saved', { key }),
   serverDevices: () => invoke<Device[]>('server_devices'),
   serverRevokeDevice: (id: string) => invoke<void>('server_revoke_device', { id }),
   serverChangePassword: (old: string, next: string, signOutOthers: boolean) => invoke<void>('server_change_password', { old, new: next, signOutOthers }),
@@ -259,6 +279,7 @@ export const isSignedOut = (s: SyncStatus) => !!s.server && (s.locked || !!s.err
 /** A server account's status, worded as in the Mac app. */
 export function serverLine(s: SyncStatus, now = Date.now()) {
   if (isSignedOut(s)) return 'Signed out — sign in again'
+  if (/^Couldn't (read the note|remove the readable)/.test(s.error ?? '')) return s.error! // the round worked, but for that
   if (s.error) return `Sync failed · ${s.error}`
   const secs = (now - (s.lastSync ?? 0)) / 1000
   const when = !s.lastSync ? 'never' : secs < 60 ? 'just now' : secs < 3600 ? `${Math.floor(secs / 60)} min ago` : new Date(s.lastSync).toLocaleString()

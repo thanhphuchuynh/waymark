@@ -789,6 +789,14 @@ pub struct SyncReport {
     pub skipped: u32,
 }
 
+/// A recovery key to show, and the account it opens.
+#[derive(uniffi::Record)]
+pub struct UnsavedKey {
+    pub key: String,
+    pub server: String,
+    pub user: String,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeviceInfo {
     pub id: String,
@@ -1404,7 +1412,9 @@ impl Session {
         Ok(self.v().renamed(&id, &old_title)?.map(Into::into))
     }
 
-    /// Makes the notes that link to `old_title` link to the title `id` has now.
+    /// Makes the notes that link to `old_title` link to the title `id` has now. Empty when none
+    /// was changed: the links still work, a link can't hold the new title, or no note that has
+    /// them can be read. `renamed` tells which; on its `None` keep `old_title`.
     pub fn rename_links(&self, id: String, old_title: String) -> Res<Vec<LinkEdit>> {
         Ok(self
             .v()
@@ -1576,7 +1586,7 @@ impl Session {
 
     // Waymark server. These talk to the network and derive keys: seconds, never on the main thread.
 
-    /// Returns a new recovery key, to show once, when this sign-in made a new vault.
+    /// Returns the recovery key of an account made here until `recovery_key_saved`: show it.
     pub fn server_sign_in(
         &self,
         url: String,
@@ -1587,6 +1597,26 @@ impl Session {
         self.rt
             .server_sign_in(&url, &user, &password, setup_code.as_deref())
             .map_err(sync_err)
+    }
+
+    /// The recovery key of an account made here that nobody said they saved. Ask at launch.
+    pub fn unsaved_recovery_key(&self) -> Option<UnsavedKey> {
+        let k = self.rt.unsaved_recovery_key()?;
+        Some(UnsavedKey {
+            key: k.key,
+            server: k.server,
+            user: k.user,
+        })
+    }
+
+    /// The person saved this recovery key: nothing of it stays here.
+    pub fn recovery_key_saved(&self, key: String) {
+        self.rt.recovery_key_saved(&key);
+    }
+
+    /// Whether quitting would lose a recovery key that the Keychain didn't take.
+    pub fn recovery_key_at_risk(&self) -> bool {
+        self.rt.recovery_key_at_risk()
     }
 
     pub fn server_devices(&self) -> Res<Vec<DeviceInfo>> {

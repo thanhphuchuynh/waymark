@@ -685,36 +685,51 @@ fn a_refused_file_keeps_its_link() {
     assert_eq!(issues[2], "PDF not imported: Lease.pdf");
 }
 
-/// A media folder that can't be written stands in for a full disk.
+/// A folder that can't be written stands in for a full disk.
 #[cfg(unix)]
 #[test]
 fn a_full_disk_stops_the_import() {
     use std::os::unix::fs::PermissionsExt;
-    let (d, mut v) = vault();
-    let media = d.path().join("images");
-    fs::create_dir_all(&media).unwrap();
-    let allow = |mode| fs::set_permissions(&media, fs::Permissions::from_mode(mode)).unwrap();
-    let mut i = item("inkdrop:1", "N", &["Work"]);
-    i.body = "\u{FFFC}0\u{FFFC}".into();
-    i.attachments = vec![from(
-        "![](p.png)",
-        att(AttachmentKind::Image, "p.png", Some(PNG)),
-    )];
-    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
-    allow(0o555);
-    let stopped = s.write(&mut v, i.clone());
-    allow(0o755);
-    assert!(
-        matches!(stopped, Err(waymark_core::Error::Io(_))),
-        "{stopped:?}"
-    );
-    assert_eq!(count(&v), 0);
-    assert_eq!(fs::read_dir(d.path().join("notes")).unwrap().count(), 0);
-    assert!(!v.was_imported("inkdrop:1"));
-    assert!(s.issues.is_empty());
-    // The next run starts with it.
-    let m = created(write(&mut v, i));
-    assert!(v.note(&m.id).unwrap().1.contains("wm-img://"));
+    // At the image, at the note, and at the workspace: the notebooks and the new tag.
+    for full in ["images", "notes", "."] {
+        let (d, mut v) = vault();
+        let dir = d.path().join(full);
+        fs::create_dir_all(&dir).unwrap();
+        let allow = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        let mut i = item("inkdrop:1", "N", &["Work"]);
+        i.tags = vec!["new".into()];
+        i.body = "\u{FFFC}0\u{FFFC}".into();
+        i.attachments = vec![from(
+            "![](p.png)",
+            att(AttachmentKind::Image, "p.png", Some(PNG)),
+        )];
+        let mut s = ImportSession::new(&mut v, opts(Some("From notes"))).unwrap();
+        allow(0o555);
+        let stopped = s.write(&mut v, i.clone());
+        // The timer tries what waits, if anything does, and nothing of this note does.
+        let _ = v.flush_on_timer();
+        allow(0o755);
+        assert!(
+            matches!(stopped, Err(waymark_core::Error::Io(_))),
+            "{full}: {stopped:?}"
+        );
+        let files = || fs::read_dir(d.path().join("notes")).unwrap().count();
+        assert_eq!((count(&v), files()), (0, 0), "{full}");
+        assert!(!v.was_imported("inkdrop:1"));
+        assert!(s.issues.is_empty());
+        v.flush().unwrap();
+        assert!(!v.has_unsaved());
+        assert_eq!((count(&v), files()), (0, 0), "{full}: it came back");
+        // The next run starts with it, also after Waymark was opened again.
+        crash(v);
+        let mut v = Vault::open(d.path()).unwrap();
+        let mut s = ImportSession::new(&mut v, opts(Some("From notes"))).unwrap();
+        let m = created(s.write(&mut v, i).unwrap());
+        assert!(v.note(&m.id).unwrap().1.contains("wm-img://"));
+        let books = v.notebooks();
+        assert_eq!((books.len(), books[0].children.len()), (1, 1), "{full}");
+        assert_eq!((count(&v), files()), (1, 1), "{full}");
+    }
 }
 
 #[test]

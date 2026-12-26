@@ -32,6 +32,23 @@ import AppKit
     }
 }
 
+/// A change from elsewhere, put in by `replace`: the selection stays by its words, also through ⌘Z and ⇧⌘Z. Many places
+/// that change at once are one edit, and AppKit's own undo selects all of it, for the next letter to replace.
+@MainActor public func takeChange(_ e: TextEdit, in tv: NSTextView, replace: @escaping (NSRange, String) -> Void) {
+    let old = tv.string, range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
+    let back = TextEdit(from: e.from, to: e.from + UInt32(e.insert.utf16.count), insert: (old as NSString).substring(with: range))
+    let undo = tv.undoManager
+    undo?.disableUndoRegistration()
+    let may = tv.shouldChangeText(in: range, replacementString: e.insert)
+    undo?.enableUndoRegistration()
+    guard may else { return }
+    undo?.registerUndo(withTarget: tv) { tv in MainActor.assumeIsolated { takeChange(back, in: tv, replace: replace) } }
+    let selection = movedSelection(tv.selectedRange(), from: old, to: (old as NSString).replacingCharacters(in: range, with: e.insert))
+    replace(range, e.insert)
+    tv.setSelectedRange(selection)   // first: the table or formula with the caret stays open
+    tv.didChangeText()
+}
+
 /// Runs a table command at the caret, as an undo step of its own. False: there is nothing to do here.
 @MainActor public func runTable(_ action: TableAction, in tv: NSTextView) -> Bool {
     // While an input method composes, nothing moves the caret or rewrites its line.

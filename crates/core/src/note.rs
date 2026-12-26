@@ -377,7 +377,17 @@ impl NoteDoc {
             let vv = self.doc.frontiers_to_vv(&parse_version(v).ok()?)?;
             common = Some(common.map_or(vv.clone(), |c| c.intersection(&vv)));
         }
-        self.fork(&token(&self.doc.vv_to_frontiers(&common?))).ok()
+        self.at(&common?).ok()
+    }
+
+    /// Whether the note's history has this version.
+    pub(crate) fn has_version(&self, version: &str) -> bool {
+        parse_version(version).is_ok_and(|f| self.doc.frontiers_to_vv(&f).is_some())
+    }
+
+    /// The note as it was with only these changes.
+    pub(crate) fn at(&self, vv: &VersionVector) -> Result<NoteDoc> {
+        self.fork(&token(&self.doc.vv_to_frontiers(vv)))
     }
 
     pub(crate) fn fork(&self, version: &str) -> Result<NoteDoc> {
@@ -751,6 +761,19 @@ impl MetaFields {
     /// Makes `other` hold the same metadata: every field, the title, the tags and the Done keys.
     pub(crate) fn copy_into(&self, other: &MetaFields) {
         self.copy(other, &[]);
+    }
+
+    /// `copy_into` where another device may do the same on its own: a title or tags written on
+    /// both would come out twice, so they go in as `take_late` has them.
+    pub(crate) fn copy_once(&self, other: &MetaFields) {
+        for k in TEXT_KEYS
+            .into_iter()
+            .filter(|k| other.now(k) != self.now(k))
+        {
+            let pair = LoroValue::from(vec![other.raw(k), self.now(k)]);
+            other.meta.insert(&format!("over:{k}"), pair).unwrap();
+        }
+        self.copy_into(other);
     }
 
     fn copy(&self, other: &MetaFields, keep: &[&str]) {

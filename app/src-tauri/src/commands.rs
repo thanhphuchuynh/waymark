@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use tauri::State;
 use waymark_core::import::{ImportIssue, ImportPreview};
 use waymark_core::{
-    Backlink, DiffLine, Error, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary,
-    NoteVersion, Notebook, OpenedNote, Repeat, TagDef, TextChange, Vault,
+    Backlink, DiffLine, Error, LinkEdit, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary,
+    NoteVersion, Notebook, OnRename, OpenedNote, Renamed, Repeat, TagDef, TextChange, Vault,
 };
 use waymark_runtime::import::{ScanInfo, WriteOptions, Written};
 
@@ -252,6 +252,36 @@ pub fn restore_version(v: State<VaultState>, id: String, version: String) -> Res
         v.restore_version(&id, &version)
             .and_then(|m| accept(v, &id, m))
     })
+}
+
+// The links to a renamed note. None of these accepts an agent's edits in the notes it changes:
+// the user didn't look at them.
+
+/// `None`: no link can hold the new title.
+#[tauri::command(async)]
+pub fn renamed(v: State<VaultState>, id: String, old_title: String) -> Res<Option<Renamed>> {
+    with(&v, |v| v.renamed(&id, &old_title))
+}
+
+#[tauri::command(async)]
+pub fn rename_links(v: State<VaultState>, id: String, old_title: String) -> Res<Vec<LinkEdit>> {
+    with(&v, |v| v.rename_links(&id, &old_title))
+}
+
+/// The ids of the notes it changed.
+#[tauri::command(async)]
+pub fn undo_rename_links(v: State<VaultState>, edits: Vec<LinkEdit>) -> Res<Vec<String>> {
+    with(&v, |v| v.undo_rename_links(&edits))
+}
+
+#[tauri::command(async)]
+pub fn on_rename(v: State<VaultState>) -> Res<OnRename> {
+    with(&v, |v| Ok(v.on_rename()))
+}
+
+#[tauri::command(async)]
+pub fn set_on_rename(v: State<VaultState>, on: OnRename) -> Res<()> {
+    with(&v, |v| v.set_on_rename(on))
 }
 
 // Templates and the daily note. `date` is `YYYY-MM-DD` and `time` `HH:MM`, both local.

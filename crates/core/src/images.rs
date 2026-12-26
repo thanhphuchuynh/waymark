@@ -149,6 +149,21 @@ pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind
     Ok((hash, kind_of(i)))
 }
 
+/// Removes what `store_media` left in `dir` when a crash cut it off: a plain file, which locking
+/// its note wouldn't seal. Not a young one, that another process may be writing.
+pub(crate) fn sweep_unfinished(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let hash = (name.to_str())
+            .and_then(|n| n.strip_prefix('.')?.strip_suffix(".tmp"))
+            .filter(|h| is_hash(h));
+        let age = || e.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if hash.is_some() && age().is_some_and(|a| a > Duration::from_secs(3600)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
 pub(crate) fn media_aad(blob_id: &str) -> Vec<u8> {
     format!("waymark locked media {blob_id}").into_bytes()
 }
@@ -462,7 +477,8 @@ impl Vault {
         // ponytail: a reference to a file that exists nowhere keeps this on; match by key if
         // unused images pile up.
         let here: HashSet<String> = self.locked_media_ids().into_iter().collect();
-        let keep_all = !self.listed_media().is_subset(&here);
+        // Nor can anyone tell what a damaged note uses.
+        let keep_all = !self.listed_media().is_subset(&here) || !self.unreadable.is_empty();
         let mut gone = vec![];
         for (ext, _) in KINDS {
             let Ok(rd) = fs::read_dir(self.store.root().join("images")) else {

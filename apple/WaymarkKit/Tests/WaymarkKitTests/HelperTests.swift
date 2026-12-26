@@ -80,6 +80,24 @@ let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), m
             == SyncLine(title: "1 change file couldn’t be read", detail: "Other changes synced.", tone: .error, action: .details))
     bad.error = "3 file(s) in the sync folder could not be read yet"
     #expect(syncLine(bad, folderExists: true, syncing: false, now: now).title == "3 change files couldn’t be read")
+    // The core's text for a damaged note: the round itself worked.
+    bad.error = "Couldn't read the note “Plans” on this computer. The rest is synced."
+    #if os(iOS)
+    let damaged = "Couldn't read the note “Plans” on this iPhone. The rest is synced."
+    #else
+    let damaged = "Couldn't read the note “Plans” on this Mac. The rest is synced."
+    #endif
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "Not everything is synced", detail: damaged, tone: .error, action: .details))
+    // Or for a locked note's plain file that can't be removed.
+    bad.error = "Couldn't remove the readable copy of “Plans” on this computer."
+    #if os(iOS)
+    let left = "Couldn't remove the readable copy of “Plans” on this iPhone."
+    #else
+    let left = "Couldn't remove the readable copy of “Plans” on this Mac."
+    #endif
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "A readable copy is left", detail: left, tone: .error, action: .details))
     bad.error = "disk full"
     #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
             == SyncLine(title: "Sync failed", detail: "disk full", tone: .error, action: .details))
@@ -109,4 +127,53 @@ let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), m
     #expect(singleEdit(from: "a👋", to: "a👍") == TextEdit(from: 1, to: 3, insert: "👍"))
     #expect(singleEdit(from: "abc", to: "abXc") == TextEdit(from: 2, to: 2, insert: "X"))
     #expect(singleEdit(from: "same", to: "same") == nil)
+}
+
+/// `|` is the cursor; two of them, a selection.
+private func moved(_ from: String, _ to: String) -> String {
+    let parts = from.components(separatedBy: "|").map { $0.utf16.count }
+    let selection = NSRange(location: parts[0], length: parts.count > 2 ? parts[1] : 0)
+    let s = movedSelection(selection, from: from.replacingOccurrences(of: "|", with: ""), to: to)
+    let text = NSMutableString(string: to)
+    if s.length > 0 { text.insert("|", at: NSMaxRange(s)) }
+    text.insert("|", at: s.location)
+    return text as String
+}
+
+/// Where a text view alone takes a cursor between two changes: to the end of the last.
+@Test func movedSelectionStaysByItsWords() {
+    let one = "[[Key]] and [[Key]], [[Key]] too"
+    #expect(moved("|[[Old]] and [[Old]], [[Old]] too", one) == "|[[Key]] and [[Key]], [[Key]] too")
+    #expect(moved("[[Old]]| and [[Old]], [[Old]] too", one) == "[[Key]]| and [[Key]], [[Key]] too")
+    #expect(moved("[[Old]] an|d [[Old]], [[Old]] too", one) == "[[Key]] an|d [[Key]], [[Key]] too")
+    #expect(moved("[[Old]] and |[[Old]], [[Old]] too", one) == "[[Key]] and |[[Key]], [[Key]] too")
+    #expect(moved("[[Old]] and [[Old]],| [[Old]] too", one) == "[[Key]] and [[Key]],| [[Key]] too")
+    #expect(moved("[[Old]] and [[Old]], [[Old]]| too", one) == "[[Key]] and [[Key]], [[Key]]| too")
+    #expect(moved("[[Old]] and [[Old]], [[Old]] too|", one) == "[[Key]] and [[Key]], [[Key]] too|")
+    // Inside a link that changes: behind the new title, before the brackets.
+    #expect(moved("[[Old]] and [[O|ld]], [[Old]] too", one) == "[[Key]] and [[Key|]], [[Key]] too")
+    #expect(moved("[[Old]] and [[Old|]], [[Old]] too", one) == "[[Key]] and [[Key|]], [[Key]] too")
+    #expect(moved("[[Old]] and [[|Old]], [[Old]] too", one) == "[[Key]] and [[|Key]], [[Key]] too")
+    #expect(moved("[[Old]] |and| [[Old]]", "[[Key ring]] and [[Key ring]]") == "[[Key ring]] |and| [[Key ring]]")
+    #expect(moved("[[|Old]] and [[Old|]]", "[[K]] and [[K]]") == "[[|K]] and [[K|]]")
+    #expect(moved("same| text", "same text") == "same| text")
+}
+
+@Test func movedSelectionAcrossLinesAndEmoji() {
+    let old = "a [[Old]]\nb [[Old]] x\n\nc [[Old]]"
+    #expect(moved(old.replacing("x", with: "x|"), old.replacing("Old", with: "A longer one")) == "a [[A longer one]]\nb [[A longer one]] x|\n\nc [[A longer one]]")
+    #expect(moved(old.replacing("\n\nc", with: "\n|\nc"), old.replacing("Old", with: "K")) == "a [[K]]\nb [[K]] x\n|\nc [[K]]")
+    // Lines come and go: an agent's edit.
+    #expect(moved("one\ntwo |here\nthree", "zero\none\ntwo here\nmore\nthree!") == "zero\none\ntwo |here\nmore\nthree!")
+    #expect(moved("[[😀]] 👩‍👩‍👧| and [[😀]]", "[[😁😀]] 👩‍👩‍👧 and [[😁😀]]") == "[[😁😀]] 👩‍👩‍👧| and [[😁😀]]")
+    // Never inside a character.
+    #expect(moved("a😀|😁b😀c", "x😁b😁y") == "x|😁b😁y")
+    // A long note: only the cursor's own line is looked at.
+    let long = String(repeating: "word [[Old]] and more of it\n", count: 3000)
+    #expect(moved("[[Old]]\n\(long)here| [[Old]]\n\(long)", "[[Key]]\n\(long.replacing("Old", with: "Key"))here [[Key]]\n\(long.replacing("Old", with: "Key"))")
+        .contains("\nhere| [[Key]]\n"))
+    // A paragraph too long to compare: around its one link it holds.
+    let words = String(repeating: "word ", count: 2000)
+    #expect(moved("[[Old]]\n\(words)|[[Old]] \(words)", "[[Key ring]]\n\(words)[[Key ring]] \(words)") == "[[Key ring]]\n\(words)|[[Key ring]] \(words)")
+    #expect(moved("[[Old]]\n\(words)[[Old]] an|d \(words)", "[[K]]\n\(words)[[K]] and \(words)") == "[[K]]\n\(words)[[K]] an|d \(words)")
 }

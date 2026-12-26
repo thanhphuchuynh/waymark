@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+/// A recovery key to show.
+public struct RecoveryKey: Identifiable, Equatable, Sendable {
+    public let key: String
+    /// Whose it is on which Waymark server; nil for a sync folder.
+    public var account: String?
+    public var id: String { key }
+}
+
 /// The app's one open vault: what the sidebar and every window show.
 @Observable @MainActor
 public final class Library {
@@ -15,10 +23,22 @@ public final class Library {
     public private(set) var syncing = false
     /// The recovery key of a new account or sync folder, until the user confirms they saved it.
     /// Kept here, not in the Settings window, so closing the window meanwhile doesn't lose it.
-    public var pendingRecoveryKey: String?
-    private var recoveryKeyComing = false
-    /// A recovery key is on its way or not yet saved. It is shown only once: quitting would lose it.
-    public var recoveryKeyAtRisk: Bool { recoveryKeyComing || pendingRecoveryKey != nil }
+    public internal(set) var pendingRecoveryKey: RecoveryKey?
+    public private(set) var recoveryKeyComing = false
+    /// One waits that the Keychain didn't take, such as that of a set-up that broke off: it can
+    /// still come, but only in this run.
+    private var recoveryKeyInMemory = false
+    /// A recovery key is on its way or not yet saved: quitting asks first.
+    public var recoveryKeyAtRisk: Bool { recoveryKeyComing || recoveryKeyInMemory || pendingRecoveryKey != nil }
+    /// What quitting asks then. Only a server account's key that the Keychain took comes back at
+    /// the next start; any other is lost for good.
+    public var recoveryKeyQuestion: String? {
+        guard recoveryKeyAtRisk else { return nil }
+        let comesBack = !recoveryKeyComing && !recoveryKeyInMemory && pendingRecoveryKey?.account != nil
+        return comesBack
+            ? "You need it if you forget your password. It's in Settings › Sync. Quit without saving it?"
+            : "Waymark shows it only once, in Settings › Sync. Quit without saving it?"
+    }
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
@@ -31,6 +51,8 @@ public final class Library {
     public private(set) var agentsSeePersonal = false
     /// The template today's note is made from, as chosen, also when it can't be used.
     public private(set) var dailyTemplate: String?
+    /// What happens to the links to a note you rename. Read here: asking the vault can take seconds.
+    public private(set) var onRename = OnRename.ask
     /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
     public private(set) var useTouchID: Bool {
         didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
@@ -163,6 +185,10 @@ public final class Library {
         store = try await Task.detached { try VaultStore(dataDir: dataDir, keychain: keychain, options: options, listener: listener) }.value
         await sendTimeZone()
         await refresh()
+        // Waymark ended before the person said they saved it.
+        if pendingRecoveryKey == nil, let k = try? await run({ $0.unsavedRecoveryKey() }) {
+            pendingRecoveryKey = RecoveryKey(key: k.key, account: "\(k.user) on \(k.server)")
+        }
         await reminders.applyQueued()
     }
 
@@ -218,13 +244,14 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate())
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate(),
+                 s.onRename())
             }
             let wasAway = lockedAway
             let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
             // The lists hold every note, trashed ones too: one that leaves them was deleted.
             let listed = Set(allNotes.map(\.meta.id))
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate) = r
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate, onRename) = r
             let gone = listed.subtracting(allNotes.map(\.meta.id)), goneLocked = gone.intersection(wasLocked)
             for w in browsers { w.browser?.notesGone(gone, locked: goneLocked) }
             // What a window still has of a deleted locked note is locked away with the keys, as any other.
@@ -345,7 +372,7 @@ public final class Library {
     public func setUpSync(folder: String, passphrase: String) async throws {
         recoveryKeyComing = true
         defer { recoveryKeyComing = false }
-        pendingRecoveryKey = try await run { try $0.syncSetup(folder: folder, passphrase: passphrase) }
+        pendingRecoveryKey = RecoveryKey(key: try await run { try $0.syncSetup(folder: folder, passphrase: passphrase) })
         markStarted()
         await refresh()
     }
@@ -353,11 +380,34 @@ public final class Library {
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
         recoveryKeyComing = setupCode != nil
         defer { recoveryKeyComing = false }
-        if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
-            pendingRecoveryKey = key
+        let key: String?
+        do {
+            key = try await runNetwork { try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }
+        } catch {
+            await checkRecoveryKey()
+            throw error
+        }
+        await checkRecoveryKey()   // before the key shows: the question on quitting depends on it
+        if let key {
+            let (name, server) = (user.trimmingCharacters(in: .whitespaces), url.trimmingCharacters(in: .whitespaces))
+            pendingRecoveryKey = RecoveryKey(key: key, account: "\(name) on \(server)")
         }
         markStarted()
         await refresh()
+    }
+
+    private func checkRecoveryKey() async {
+        recoveryKeyInMemory = (try? await run { $0.recoveryKeyAtRisk() }) ?? false
+    }
+
+    /// The person saved the key they were shown: nothing of it stays here.
+    public func recoveryKeySaved() {
+        guard let key = pendingRecoveryKey?.key else { return }
+        pendingRecoveryKey = nil
+        Task {
+            try? await run { $0.recoveryKeySaved(key: key) }
+            await checkRecoveryKey()
+        }
     }
 
     /// Flushes unsaved text. Call on quit.
@@ -406,6 +456,12 @@ public final class Library {
     /// Waits until every window's queued typing and title changes are saved (for quitting).
     public func drain() async {
         for w in browsers { await w.browser?.flush() }
+    }
+
+    /// Before quitting: Update Links just pressed, and with Always update a rename whose title
+    /// still has the cursor, change the links first.
+    public func finishRenames() async {
+        for w in browsers { await w.browser?.finishRename() }
     }
 
     func mediaTextChanged() { mediaTextRevision += 1 }

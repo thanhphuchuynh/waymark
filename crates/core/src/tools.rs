@@ -101,11 +101,30 @@ impl Vault {
             || self.workspace.is_purged(&meta.id)
     }
 
+    /// Agents don't find this note in a search or list. Nor a damaged one: a change that waits for
+    /// its file, or is only on another device, may have made it Personal. Asks the file, as after
+    /// a start nobody has read it yet.
+    pub(crate) fn hidden_in_lists(&mut self, meta: &NoteMeta) -> bool {
+        self.hidden_from_agents(meta) || (!self.agents_see_personal() && !self.file_reads(&meta.id))
+    }
+
+    fn hidden_by_id(&mut self, id: &str) -> bool {
+        // A damaged one goes by its row. Without a row nobody can tell: it counts as Personal.
+        let meta = match self.meta_of(id) {
+            Ok(meta) => Some(meta),
+            Err(_) => (self.index.note(id).ok().flatten()).map(|(meta, _)| meta),
+        };
+        match meta {
+            Some(meta) => self.hidden_from_agents(&meta),
+            None => !self.agents_see_personal() && self.unreadable().iter().any(|u| u == id),
+        }
+    }
+
     /// The templates an agent may use, each with the title it goes by, ordered by it.
-    fn agent_templates(&self) -> Result<Vec<(String, NoteMeta)>> {
+    fn agent_templates(&mut self) -> Result<Vec<(String, NoteMeta)>> {
         let mut all: Vec<_> = (self.list_notes(&NoteFilter::default())?.into_iter())
             .map(|s| s.meta)
-            .filter(|m| m.template && !self.hidden_from_agents(m))
+            .filter(|m| m.template && !self.hidden_in_lists(m))
             .map(|m| match one_line(&m.title) {
                 t if t.is_empty() => ("Untitled".to_string(), m),
                 t => (t, m),
@@ -117,7 +136,7 @@ impl Vault {
 
     /// The id of the template called `name`: of several, the one edited last. A hidden one is
     /// unknown.
-    fn agent_template(&self, name: &str) -> Result<String> {
+    fn agent_template(&mut self, name: &str) -> Result<String> {
         let name = one_line(name);
         // As links compare titles: an accent typed as its own character is the same title.
         let wanted = key(&name);
@@ -271,8 +290,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         name,
         "read_note" | "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due"
     ) && let Some(id) = arg(a, "id")
-        && let Ok(meta) = v.meta_of(id)
-        && v.hidden_from_agents(&meta)
+        && v.hidden_by_id(id)
     {
         return Err(Error::NotFound(format!("note {id}")));
     }
@@ -288,14 +306,15 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
     match name {
         "search_notes" => {
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let mut hits = v.search(need(a, "query")?)?;
-            hits.retain(|h| !v.hidden_from_agents(&h.meta));
+            let hits = v.search(need(a, "query")?)?.into_iter();
+            // `take` last: only the files of those shown are read.
+            let hits = hits.filter(|h| !v.hidden_in_lists(&h.meta)).take(limit);
+            let hits: Vec<_> = hits.collect();
             if hits.is_empty() {
                 return Ok("No notes match.".into());
             }
             Ok(hits
                 .iter()
-                .take(limit)
                 .map(|h| {
                     let m = &h.meta;
                     format!(

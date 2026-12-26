@@ -302,6 +302,63 @@ fn edits_reach_disk_on_flush_even_without_drop() {
     );
 }
 
+/// Moving a note, or another change that saves it at once, takes the typing along. If that save
+/// fails, the typing still isn't on disk, and `flush` must not say that it is.
+#[test]
+fn typing_survives_a_save_that_failed() {
+    for case in ["move", "trash", "lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        v.set_up_lock("open sesame", None, None).unwrap();
+        let work = v.create_notebook("Work", None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins("typed")).unwrap();
+        let blocker = dir.path().join(format!("notes/{id}.loro.tmp"));
+        std::fs::create_dir(&blocker).unwrap(); // no save of this note gets through
+        let to = MetaPatch {
+            notebook_id: Some(Some(work.clone())),
+            ..Default::default()
+        };
+        let failed = match case {
+            "move" => v.update_meta(&id, &to).is_err(),
+            "trash" => v.trash_note(&id).is_err(),
+            _ => v.lock_note(&id).is_err(),
+        };
+        assert!(failed, "{case}");
+        for _ in 0..2 {
+            assert!(v.has_unsaved(), "{case}");
+            assert!(v.flush().is_err(), "{case}: nothing is saved yet");
+        }
+        std::fs::remove_dir(&blocker).unwrap();
+        v.flush().unwrap();
+        std::mem::forget(v); // no save on drop
+        let mut v = Vault::open(dir.path()).unwrap();
+        let (m, body) = v.note(&id).unwrap();
+        assert_eq!(body, "typed", "{case}");
+        assert_eq!(m.notebook_id == Some(work), case == "move", "{case}");
+        assert_eq!((m.trashed, m.locked), (case == "trash", false), "{case}");
+    }
+}
+
+/// Nothing is left of a new note that couldn't be saved: it would turn up later, empty.
+#[cfg(unix)]
+#[test]
+fn a_new_note_that_cannot_be_saved_is_not_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let mode = |m| {
+        let may = std::fs::Permissions::from_mode(m);
+        std::fs::set_permissions(dir.path().join("notes"), may).unwrap();
+    };
+    mode(0o555);
+    let made = v.create_note(None);
+    mode(0o755);
+    assert!(made.is_err() && !v.has_unsaved());
+    v.flush().unwrap();
+    assert!(live(&v).is_empty());
+}
+
 #[test]
 fn lists_and_search_see_edits_not_yet_flushed() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,9 +1,9 @@
 import { open } from '@tauri-apps/plugin-dialog'
 import { createEffect, createResource, createSignal, For, onCleanup, Match, Show, Switch } from 'solid-js'
-import { api } from '../api'
+import { api, type UnsavedKey } from '../api'
 import ServerSync, { ago, Btn, Field, Message } from './ServerSync'
 
-type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string } | { kind: 'serverKey'; key: string }
+type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string } | { kind: 'serverKey' } & UnsavedKey
 
 /** Runs what a button asks for; `Outcome` shows how it went. */
 export const createAct = () => {
@@ -44,6 +44,8 @@ export function SyncSection(props: { onBlock: (why: Block) => void }) {
   // A new folder vault, or a sign-in, is on its way.
   const [coming, setComing] = createSignal<Block>(false)
   createEffect(() => props.onBlock(step().kind === 'recovery' || step().kind === 'serverKey' ? 'key' : coming()))
+  // Waymark ended, or the page was loaded again, with this one on the screen.
+  api.unsavedRecoveryKey().then((key) => { if (key) setStep({ kind: 'serverKey', ...key }) }).catch(() => {})
   const [devices, { refetch: refetchDevices }] = createResource(() => status()?.folder && !status()?.locked, () => api.syncDevices().catch(() => []))
 
   const choose = () => act(async () => {
@@ -82,7 +84,7 @@ export function SyncSection(props: { onBlock: (why: Block) => void }) {
           <Show when={mode() === 'folder'} fallback={
             <Show when={status()}>{(st) => (
               <ServerSync status={st()} busy={busy()} act={act} setNote={setNote} refetch={refetch} signingIn={!!coming()} setSigningIn={setComing}
-                onKey={(key) => setStep({ kind: 'serverKey', key })} />
+                onKey={(key) => setStep({ kind: 'serverKey', ...key })} />
             )}</Show>
           }>
           <Show when={!status()?.server} fallback={
@@ -150,14 +152,15 @@ export function SyncSection(props: { onBlock: (why: Block) => void }) {
             </>
           )}
         </Match>
-        <Match when={step().kind === 'serverKey' && (step() as { key: string })}>
+        <Match when={step().kind === 'serverKey' && (step() as UnsavedKey)}>
           {(s) => (
             <>
               <h3 style={{ margin: 0, 'font-size': '14px' }}>Save your recovery key</h3>
+              <span style={{ color: 'var(--text-2)', 'overflow-wrap': 'anywhere' }}>{s().user} on {s().server}</span>
               <code style={{ 'font-size': '15px', padding: '12px', background: 'var(--bg)', 'border-radius': '6px', 'user-select': 'all', 'text-align': 'center' }}>{s().key}</code>
               <Btn onClick={() => act(async () => { await navigator.clipboard.writeText(s().key); setNote('Copied.') })}>Copy</Btn>
               <p style={{ margin: 0, color: 'var(--text-2)' }}>Save this recovery key. Waymark can't show it again.</p>
-              <Btn primary onClick={() => { setStep({ kind: 'status' }); setNote('') }}>I’ve saved it</Btn>
+              <Btn primary onClick={() => { api.recoveryKeySaved(s().key).catch(() => {}); setStep({ kind: 'status' }); setNote('') }}>I’ve saved it</Btn>
             </>
           )}
         </Match>

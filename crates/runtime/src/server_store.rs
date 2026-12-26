@@ -175,6 +175,25 @@ pub struct SetupRequest {
     pub sync_device_id: String,
 }
 
+/// Why a /setup failed.
+#[derive(Debug)]
+pub struct SetupError {
+    pub message: String,
+    /// The account may be there all the same: no answer came, or one that need not be the
+    /// server's own (a proxy's 502).
+    pub unsure: bool,
+}
+
+/// Something on this side: before anything was sent, or once the server had said yes.
+impl From<String> for SetupError {
+    fn from(message: String) -> SetupError {
+        SetupError {
+            message,
+            unsure: false,
+        }
+    }
+}
+
 /// A new password's parts, for `change_password` and `reset_password`.
 pub struct NewPassword {
     pub auth_key: [u8; 32],
@@ -310,16 +329,19 @@ impl ServerClient {
     }
 
     fn post(&self, path: &str, token: Option<&str>, body: &Value) -> Result<Value, String> {
-        let bytes = self
-            .call(
-                Method::POST,
-                path,
-                token,
-                body.to_string().as_bytes(),
-                JSON_TIMEOUT,
-            )
-            .map_err(Fail::message)?;
-        serde_json::from_slice(&bytes).map_err(|_| "the server sent a bad answer".to_string())
+        self.try_post(path, token, body).map_err(Fail::message)
+    }
+
+    fn try_post(&self, path: &str, token: Option<&str>, body: &Value) -> Result<Value, Fail> {
+        let bytes = self.call(
+            Method::POST,
+            path,
+            token,
+            body.to_string().as_bytes(),
+            JSON_TIMEOUT,
+        )?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| Fail::Status(200, "the server sent a bad answer".into()))
     }
 
     fn token_of(v: Value) -> Result<String, String> {
@@ -356,7 +378,7 @@ impl ServerClient {
     }
 
     /// First device of a new account. Returns the device token.
-    pub fn setup(&self, req: &SetupRequest) -> Result<String, String> {
+    pub fn setup(&self, req: &SetupRequest) -> Result<String, SetupError> {
         let body = json!({
             "user": req.user,
             "code": req.code,
@@ -369,7 +391,16 @@ impl ServerClient {
             "device_name": req.device_name,
             "sync_device_id": req.sync_device_id,
         });
-        Self::token_of(self.post("setup", None, &body)?)
+        let answer = self
+            .try_post("setup", None, &body)
+            .map_err(|f| SetupError {
+                unsure: !matches!(f, Fail::Status(300..=499, _)),
+                message: f.message(),
+            })?;
+        Self::token_of(answer).map_err(|message| SetupError {
+            message,
+            unsure: true,
+        })
     }
 
     /// Returns the device token (replacing any earlier one for this device id).

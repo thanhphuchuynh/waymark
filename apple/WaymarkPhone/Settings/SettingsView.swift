@@ -73,26 +73,25 @@ extension View {
     /// A new account's recovery key, shown once until the user says they saved it. `shown` false
     /// while another sheet is up, which presents it itself.
     func recoveryKeySheet(_ library: Library, shown: Bool = true) -> some View {
-        sheet(item: Binding(get: { shown ? library.pendingRecoveryKey.map(RecoveryKey.init) : nil },
-                            set: { if $0 == nil { library.pendingRecoveryKey = nil } })) {
-            RecoveryKeySheet(key: $0.value)
+        // Only the sheet's button lets go of the key, not a sheet that goes by itself.
+        sheet(item: Binding(get: { shown ? library.pendingRecoveryKey : nil }, set: { _ in })) {
+            RecoveryKeySheet(key: $0, library: library)
         }
     }
 }
 
-private struct RecoveryKey: Identifiable { let value: String; var id: String { value } }
-
 struct RecoveryKeySheet: View {
-    let key: String
-    @Environment(\.dismiss) private var dismiss
+    let key: RecoveryKey
+    let library: Library
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text(key).font(.body.monospaced()).textSelection(.enabled)
+                    if let account = key.account { Text(account).foregroundStyle(.secondary) }
+                    Text(key.key).font(.body.monospaced()).textSelection(.enabled)
                     Button("Copy") {
                         // This iPhone only, not Universal Clipboard, and gone after 2 minutes.
-                        UIPasteboard.general.setItems([[UTType.plainText.identifier: key]],
+                        UIPasteboard.general.setItems([[UTType.plainText.identifier: key.key]],
                                                       options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)])
                     }
                 } footer: {
@@ -101,7 +100,7 @@ struct RecoveryKeySheet: View {
             }
             .navigationTitle("Save your recovery key")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("I’ve saved it") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("I’ve saved it") { library.recoveryKeySaved() } } }
         }
         .interactiveDismissDisabled()
     }

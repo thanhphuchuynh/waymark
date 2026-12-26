@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use waymark_core::Vault;
 use waymark_core::import::*;
+use waymark_core::{NewNote, OnRename, Vault};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 const M4A: &[u8] = b"\0\0\0\x18ftypM4A fixture";
@@ -318,6 +318,30 @@ fn links_follow_a_changed_title() {
     let found = read(&[("Sub/plan-2024.md", bracket), ("n.md", text)]);
     assert_eq!(item(&found, "Sub/plan-2024.md").title, "a [b]");
     assert_eq!(item(&found, "n.md").body, text);
+}
+
+/// A title that isn't the file's name is no rename: with Always update too, only what comes in
+/// is changed.
+#[test]
+fn an_import_renames_no_links() {
+    let d = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    v.set_on_rename(OnRename::Always).unwrap();
+    let mine = NewNote {
+        title: "Mine".into(),
+        body: "see [[Plan]]".into(),
+        ..Default::default()
+    };
+    let mine = v.create_complete_note(&mine).unwrap().id;
+    let before = v.note_with_version(&mine).unwrap();
+    let mut s = ImportSession::new(&mut v, ImportOptions::default()).unwrap();
+    let plan = "---\ntitle: The plan\n---\n";
+    let found = read(&[("Plan.md", plan), ("b.md", "[[Plan]]")]);
+    assert_eq!(item(&found, "b.md").body, "[[The plan]]");
+    for i in &found.items {
+        s.write(&mut v, i.clone()).unwrap();
+    }
+    assert_eq!(v.note_with_version(&mine).unwrap(), before);
 }
 
 /// Only a link that names one note is changed: another could open the wrong one.

@@ -843,6 +843,28 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(leave() == nil)
     }
 
+    /// Update Links and its Undo, with the caret in an open table whose cells link to the renamed note.
+    @Test(arguments: [false, true]) func renamedLinksInAnOpenTableKeepTheCaretAndTheLineUp(typed: Bool) throws {
+        let e = Editor("see [[Old]]\n\n| note    | size |\n|---------|------|\n| [[Old]] | 10   |\n| [[Old]] | 20   |\n\nand [[Old]]")
+        let cell = typed ? "| 100" : "| 10"
+        if typed { e.type("0", at: e.end("| 10")) } else { e.select(e.end(cell)) }
+        let first = e.text
+        for new in [first.replacing("Old", with: "A longer title"), first, first.replacing("Old", with: "A longer title")] {
+            let edit = try #require(singleEdit(from: e.text, to: new)), caret = movedSelection(try #require(e.selection), from: e.text, to: new)
+            e.edit(NSRange(location: Int(edit.from), length: Int(edit.to - edit.from)), edit.insert, byUser: false, caret: caret.location)
+            #expect(e.text == new && caret == NSRange(location: e.end(cell), length: 0) && e.blocks.openTable != nil)
+        }
+        // Only what the person typed lines the table up, with the new title in it.
+        let end = NSRange(location: e.storage.length, length: 0)
+        e.select(end.location)
+        let command = e.blocks.lineUpAfterLeaving(e.text, selection: end)
+        #expect((command != nil) == typed)
+        guard let command else { return }
+        e.apply(command)
+        #expect(e.text.contains("| note               | size |\n| ------------------ | ---- |\n| [[A longer title]] | 100  |\n| [[A longer title]] | 20   |\n"), "\(e.text)")
+        #expect(command.selection.location == e.storage.length)
+    }
+
     @Test func whatDoesntChangeATableDoesntLineItUp() {
         let e = Editor("a\n\(table)\n\nb")
         func left() -> TextCommand? { e.blocks.lineUpAfterLeaving(e.text, selection: NSRange(location: e.storage.length, length: 0)) }
@@ -1325,6 +1347,15 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
             print("typing \(name) of 10,000 lines: textChanged \(changed.min()!), select \(selected.min()!), style \(styled.min()!)")
             #expect(changed.min()! < .seconds(1))   // the target is 50 ms; the limit is this high so a busy Mac doesn't fail it
         }
+    }
+
+    /// Update Links: each table has changed, and they all have the same header.
+    @Test func linksThatChangeInManyTablesAreFast() {
+        func text(_ title: String) -> String { (0..<200).map { "| a | b |\n|---|---|\n| [[\(title)]] | \($0) |" }.joined(separator: "\n\n") }
+        let e = Editor(text("Old")), new = text("A new one"), clock = ContinuousClock()
+        let took = clock.measure { _ = e.blocks.textChanged(new, byUser: false) }
+        print("a changed link in 200 tables: \(took)")
+        #expect(took < .seconds(2))   // about 0.1 s; without the header looked at first many times as long as the limit
     }
 }
 

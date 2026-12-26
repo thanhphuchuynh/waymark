@@ -594,6 +594,61 @@ fn link_and_history_commands_take_camel_case_args() {
 }
 
 #[test]
+fn rename_commands_take_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let agent = |tool: &str, args: Value| {
+        waymark_core::agent::call_app(dir.path(), "test-agent", tool, &args)
+            .unwrap()
+            .unwrap()
+    };
+    let note = |id: &str| invoke(&w, "note", json!({ "id": id }));
+    let title = |id: &str, t: &str| invoke(&w, "set_title", json!({ "id": id, "title": t }));
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    title(&id, "Old");
+    let src = agent("create_note", json!({ "title": "Source" }))
+        .trim_start_matches("Created note ")
+        .to_string();
+    agent(
+        "update_note",
+        json!({ "id": src, "body": "see [[old]] and [[Old]]" }),
+    );
+    title(&id, "New");
+
+    assert_eq!(invoke(&w, "on_rename", json!({})), "ask");
+    let old = json!({ "id": id, "oldTitle": "Old" });
+    let asked = invoke(&w, "renamed", old.clone());
+    assert_eq!(asked, json!({ "ask": 1, "edits": [] }));
+    let edits = invoke(&w, "rename_links", old.clone());
+    assert_eq!(edits[0]["id"], src.as_str());
+    assert_eq!(edits[0]["title"], "New");
+    assert_eq!(
+        edits[0]["undo"][1],
+        json!({ "from": 18, "to": 21, "insert": "Old" })
+    );
+    assert_eq!(note(&src)["body"], "see [[New]] and [[New]]");
+    assert_eq!(note(&src)["meta"]["agent"], true, "nobody looked at it");
+
+    let undone = invoke(&w, "undo_rename_links", json!({ "edits": edits }));
+    assert_eq!(undone, json!([src]));
+    assert_eq!(note(&src)["body"], "see [[old]] and [[Old]]");
+    assert_eq!(note(&src)["meta"]["agent"], true, "nor at this");
+
+    // A link can't hold this title.
+    title(&id, "a ]] b");
+    assert_eq!(invoke(&w, "renamed", old.clone()), Value::Null);
+    title(&id, "New");
+    invoke(&w, "set_on_rename", json!({ "on": "always" }));
+    assert_eq!(invoke(&w, "on_rename", json!({})), "always");
+    let done = invoke(&w, "renamed", old);
+    assert_eq!(done["ask"], 0);
+    assert_eq!(done["edits"][0]["undo"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn template_commands_take_camel_case_args() {
     let dir = tempfile::tempdir().unwrap();
     let (_app, w) = app(dir.path());
@@ -947,6 +1002,7 @@ fn agent_status_reports_the_endpoint() {
 
 #[test]
 fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
+    use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
     use tauri::Listener;
     let dir = tempfile::tempdir().unwrap();
@@ -988,6 +1044,37 @@ fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
     assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
     invoke(&w, "recovery_key_shown", json!({ "on": false }));
     assert_eq!(close(false), (true, vec!["saving".into()]));
+
+    // A set-up on a server whose answer never came, with nothing on the screen: this app has no
+    // keychain (a data dir), so the key that may still come is only in this run.
+    invoke(&w, "sync_disconnect", json!({}));
+    let lost = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", lost.local_addr().unwrap());
+    // Answers the question before a set-up, and hangs up on the rest.
+    std::thread::spawn(move || {
+        for c in lost.incoming() {
+            let (mut c, mut request) = (c.unwrap(), [0; 4096]);
+            let n = c.read(&mut request).unwrap_or(0);
+            if request[..n].starts_with(b"GET") {
+                let body = r#"{"salt":"00","kdf":{"m_kib":65536,"t":3,"p":1}}"#;
+                let len = body.len();
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}"
+                );
+            }
+        }
+    });
+    let args = json!({ "url": url, "user": "alice", "password": "correct horse battery",
+        "setupCode": "ABCD-EFGH" });
+    let e = try_invoke(&w, "server_sign_in", args).unwrap_err();
+    assert!(e.contains("its recovery key comes with"), "{e}");
+    assert_eq!(invoke(&w, "unsaved_recovery_key", json!({})), json!(null));
+    assert_eq!(close(false), (false, vec![question.into()]));
+    assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
+    // Not the key that waits: nothing changes.
+    invoke(&w, "recovery_key_saved", json!({ "key": "WXYZ" }));
+    assert_eq!(close(false), (false, vec![question.into()]));
 }
 
 #[test]

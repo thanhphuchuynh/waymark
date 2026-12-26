@@ -13,7 +13,7 @@ import AppKit
         // Before all else, and no line is asked for that isn't in sight: layout there changes the heights that
         // TextKit estimates, and with them what is in sight.
         guard let first = tv.line(at: seen.minY + 1), let top = tv.top(of: first.location) else { return nil }
-        let end = tv.line(at: seen.maxY).map(NSMaxRange) ?? .max
+        let end = tv.end(from: first.location, above: seen.maxY)
         for at in [offset, caret?.location, caret.map(NSMaxRange)].compactMap({ $0 }) {
             guard first.location <= at, at <= end, let y = tv.top(of: at), seen.minY <= y || at == offset, y < seen.maxY else { continue }
             (line, self.y) = (at, max(0, y - seen.minY))
@@ -24,10 +24,11 @@ import AppKit
 
     /// The text at `old` in `text` became `new`: the line that is held moves along when it is below. When it is inside,
     /// as when an agent changed something above it and below it, it goes where `new` has the same words, if they stand
-    /// once in both: of a text that stood twice, the one that is left can be the other.
+    /// once in both: of a text that stood twice, the one that is left can be the other. Else, with as many lines as
+    /// before, as when links change, it is still the same one.
     /// The note's first line stays the first: what comes in above it shows.
-    public mutating func moved(_ old: NSRange, to new: String, in text: String) {
-        let new = new as NSString, end = NSMaxRange(old)
+    public mutating func moved(_ old: NSRange, to insert: String, in text: String) {
+        let new = insert as NSString, end = NSMaxRange(old)
         if end <= line {
             if line > 0 { line += new.length - old.length }
         } else if old.location < line {
@@ -36,7 +37,13 @@ import AppKit
                 let found = text.range(of: words, options: .literal, range: range)
                 return found.location != NSNotFound && found == text.range(of: words, options: [.literal, .backwards], range: range) ? found.location : nil
             }
-            if only(in: text as NSString, old) != nil, let at = only(in: new, NSRange(location: 0, length: new.length)) { line = old.location + at }
+            func breaks(_ text: NSString) -> Int { units(text).count { $0 == 10 } }
+            if only(in: text as NSString, old) != nil, let at = only(in: new, NSRange(location: 0, length: new.length)) {
+                line = old.location + at
+            } else if case let was = text as NSString, breaks(was.substring(with: old) as NSString) == breaks(new) {
+                line = movedCaret(line, past: TextEdit(from: UInt32(old.location), to: UInt32(end), insert: insert), from: text,
+                                  to: was.replacingCharacters(in: old, with: insert))
+            }
         }
     }
 
@@ -70,6 +77,20 @@ extension NSTextView {
               let line = f.textLineFragments.last(where: { f.layoutFragmentFrame.minY + $0.typographicBounds.minY <= y }) ?? f.textLineFragments.first else { return nil }
         let start = content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
         return NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+    }
+
+    /// The end of the paragraph at a height of the view, counted from the line at `offset` on; `.max` below the text.
+    /// Not with `line(at:)`: when an undo has just made the text much shorter, TextKit looks for such a height forever.
+    func end(from offset: Int, above y: CGFloat) -> Int {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: offset) else { return .max }
+        var end = Int.max
+        layout.enumerateTextLayoutFragments(from: start, options: .ensuresLayout) { f in
+            guard f.layoutFragmentFrame.maxY + textContainerOrigin.y > y else { return true }
+            end = content.offset(from: content.documentRange.location, to: f.rangeInElement.endLocation)
+            return false
+        }
+        return end
     }
 
     /// Lays out the text from the line at `offset` on, as far as `height`, line under line. By itself TextKit lays out

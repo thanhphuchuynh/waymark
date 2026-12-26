@@ -71,6 +71,24 @@ test('Keyboard shows the list of shortcuts', () => {
   expect(scroller.hasAttribute('tabindex')).toBe(false)
 })
 
+test('what happens to the links when a note is renamed is kept in the vault', async () => {
+  vault.rename.on = 'never'
+  show('editor')
+  const select = screen.getByLabelText('When renaming a note') as unknown as HTMLSelectElement
+  await waitFor(() => expect(select.value).toBe('never'))
+  expect([...select.options].map((o) => o.textContent)).toEqual(['Ask', 'Always update', 'Never'])
+  expect(document.getElementById(select.getAttribute('aria-describedby')!)?.textContent).toBe('Changes [[links]] to it in your other notes. Locked notes stay as they are.')
+  fireEvent.change(select, { target: { value: 'always' } })
+  await waitFor(() => expect(vault.rename.on).toBe('always'))
+  expect(vault.sync.calls.find((c) => c.cmd === 'set_on_rename')!.args).toEqual({ on: 'always' })
+  expect(saves()).toEqual([])
+  // Not saved: it says so, and shows what is.
+  vi.spyOn(api, 'setOnRename').mockRejectedValue('disk full')
+  fireEvent.change(select, { target: { value: 'ask' } })
+  expect((await screen.findByRole('alert')).textContent).toBe('disk full')
+  await waitFor(() => expect(select.value).toBe('always'))
+})
+
 test('editor settings apply at once', async () => {
   show('editor')
   const size = field('Font size')
@@ -303,6 +321,8 @@ const free = (seen: { closed: number }) => {
 }
 /** Whether closing the window would ask about a recovery key. */
 const asks = () => vault.sync.calls.filter((c) => c.cmd === 'recovery_key_shown').slice(-1)[0]?.args.on
+/** The keys the app was told are saved. */
+const saved = () => vault.sync.calls.filter((c) => c.cmd === 'recovery_key_saved').map((c) => c.args.key)
 /** A call that answers when told to. */
 const held = <T,>() => { let answer!: (v: T) => void; let fail!: (e: unknown) => void; const promise = new Promise<T>((a, b) => { answer = a; fail = b }); return { promise, answer, fail } }
 
@@ -342,11 +362,14 @@ test("a key on screen can't be lost: the server's", async () => {
   await screen.findByLabelText('Server')
   type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
   type('Setup code', '1234'); type('Confirm password', 'correct horse battery')
+  button('Sign In').focus()
   fireEvent.click(button('Sign In'))
   stuck(seen)
   expect(asks()).toBe(true)
   signIn.answer('WXYZ-2345')
   await screen.findByText('WXYZ-2345')
+  expect(document.activeElement).toBe(document.body) // a second Return presses nothing
+  expect(screen.getByText('alice on https://notes.example.com')).toBeTruthy()
   stuck(seen)
   await wait(20)
   stuck(seen)
@@ -357,42 +380,25 @@ test("a key on screen can't be lost: the server's", async () => {
   free(seen)
 })
 
-test('after a set-up on the server whose answer never came, the next sign-in may bring its key', async () => {
-  const signIn = vi.spyOn(api, 'serverSignIn').mockRejectedValueOnce('no answer')
-  const seen = show('sync')
-  const fill = async () => {
-    fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
-    await screen.findByLabelText('Server')
-    type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
-  }
-  await fill()
-  type('Server', 'https://notes.example.com/ '); type('Username', 'Alice ')
+test('after a set-up on the server whose answer never came, a sign-in without the code shows its key', async () => {
+  const signIn = vi.spyOn(api, 'serverSignIn').mockRejectedValueOnce('no answer. If the account was made all the same, its recovery key comes with your next sign-in.')
+  show('sync')
+  fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
+  await screen.findByLabelText('Server')
+  type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
   type('Setup code', '1234'); type('Confirm password', 'correct horse battery')
   fireEvent.click(button('Sign In'))
-  await screen.findByText('no answer')
-  expect(asks()).toBe(false)
-  // Settings closed and opened again: the app still knows the account it may have made.
-  free(seen)
-  cleanup()
-  show('sync')
-  await fill()
-  const answer = held<string | null>()
-  signIn.mockImplementationOnce(() => answer.promise)
-  fireEvent.click(button('Sign In')) // without the code
-  expect(asks()).toBe(true)
-  answer.answer('WXYZ-2345')
+  expect((await screen.findByRole('alert')).textContent).toContain('comes with your next sign-in')
+  type('Setup code', '')
+  signIn.mockResolvedValueOnce('WXYZ-2345')
+  fireEvent.click(button('Sign In'))
   await screen.findByText('WXYZ-2345')
   await wait(20)
   expect(asks()).toBe(true)
+  expect(saved()).toEqual([])
   fireEvent.click(button('I’ve saved it'))
   expect(asks()).toBe(false)
-  // Its key has been given: from now on none can come.
-  await fill()
-  const next = held<string | null>()
-  signIn.mockImplementationOnce(() => next.promise)
-  fireEvent.click(button('Sign In'))
-  expect(asks()).toBe(false)
-  next.answer(null)
+  expect(saved()).toEqual(['WXYZ-2345'])
 })
 
 test('a sign-in or a set-up that fails lets go again', async () => {
