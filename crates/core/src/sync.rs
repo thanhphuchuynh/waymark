@@ -1185,6 +1185,7 @@ impl Vault {
                 let carried = self.carry_changed(&records);
                 if let Err(e) = carried.and_then(|()| self.save_workspace()) {
                     self.workspace = read_workspace(&self.store)?; // see `save_received`
+                    self.workspace_unsaved = false;
                     return Err(e);
                 }
                 self.hold_retired(); // lock keys may have been merged elsewhere

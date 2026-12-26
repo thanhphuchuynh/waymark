@@ -27,6 +27,8 @@ pub struct Vault {
     pub(crate) notes: HashMap<String, NoteDoc>,
     /// Notes edited in memory but not yet written: typing is applied at once and saved by `flush`.
     pub(crate) dirty: HashSet<String>,
+    /// The same for the workspace, after a save that failed.
+    pub(crate) workspace_unsaved: bool,
     /// Locked notes' unsaved changes, sealed with their lock key, that couldn't be written when
     /// the vault locked: `flush` moves them to `pending/`, and an unlock merges them back.
     pub(crate) held_sealed: HashMap<String, Vec<u8>>,
@@ -141,6 +143,7 @@ impl Vault {
             workspace,
             notes: HashMap::new(),
             dirty: HashSet::new(),
+            workspace_unsaved: false,
             unreadable: vec![],
             zone: jiff::tz::TimeZone::system()
                 .iana_name()
@@ -693,6 +696,10 @@ impl Vault {
                 first = first.and(Err(e));
             }
         }
+        if self.workspace_unsaved {
+            let saved = self.save_workspace();
+            first = first.and(saved.and_then(|()| self.index_locked_notes()));
+        }
         // Unless the note's own save above got it to disk.
         if let Some(e) = held_error.filter(|_| !self.held_sealed.is_empty()) {
             first = first.and(Err(e));
@@ -711,7 +718,7 @@ impl Vault {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.dirty.is_empty() || !self.held_sealed.is_empty()
+        !self.dirty.is_empty() || !self.held_sealed.is_empty() || self.workspace_unsaved
     }
 
     /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
@@ -806,8 +813,12 @@ impl Vault {
         self.index_note(&self.notes[id])
     }
 
-    pub(crate) fn save_workspace(&self) -> Result<()> {
-        self.store.write_workspace(&self.workspace.snapshot())
+    /// What can't be written waits for the next `flush`: see `save`.
+    pub(crate) fn save_workspace(&mut self) -> Result<()> {
+        self.workspace_unsaved = true;
+        self.store.write_workspace(&self.workspace.snapshot())?;
+        self.workspace_unsaved = false;
+        Ok(())
     }
 
     fn check_notebook(&self, id: Option<&str>) -> Result<()> {
@@ -1574,7 +1585,7 @@ mod tests {
         // The workspace can't be saved without the note's record.
         std::fs::create_dir(dir.path().join("workspace.loro.tmp")).unwrap();
         assert!(v.purge_local(&id).is_err());
-        v.flush().unwrap();
+        assert!(v.flush().is_err(), "the workspace still isn't saved");
         assert!(v.store.read_note(&id).is_err(), "written back, and plain");
     }
 }

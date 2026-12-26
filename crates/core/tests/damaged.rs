@@ -1402,6 +1402,56 @@ fn a_change_that_could_not_be_saved_holds_up_no_later_one() {
     }
 }
 
+/// The same for the workspace: notebooks, and a locked note's fields.
+#[test]
+fn a_workspace_that_could_not_be_saved_holds_up_no_later_change() {
+    for (what, restart) in ["move", "notebook"]
+        .iter()
+        .flat_map(|w| [true, false].map(|r| (*w, r)))
+    {
+        let case = format!("{what}, restart: {restart}");
+        let mut t = devices(2);
+        t.set_up_lock();
+        let work = t.v[A].create_notebook("Work", None).unwrap();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.all();
+        let blocker = t.data(B).join("workspace.loro.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        let failed = match what {
+            "move" => t.v[B].update_meta(&plans, &to(&work)).is_err(),
+            _ => t.v[B].create_notebook("New", None).is_err(),
+        };
+        assert!(failed && t.v[B].has_unsaved(), "{case}");
+        assert!(t.try_sync(B).is_err(), "{case}: it isn't saved yet");
+        if restart {
+            t.reopen(B);
+        }
+        std::fs::remove_dir(&blocker).unwrap();
+        t.v[B].flush().unwrap();
+        let shown = t.v[B].list_notes(&NoteFilter::default()).unwrap();
+        let book = (what == "move" && !restart).then_some(&work);
+        assert_eq!(shown[0].meta.notebook_id.as_ref(), book, "{case}");
+        for n in 0..3 {
+            t.sync(A);
+            t.v[A].create_notebook(&format!("{n}"), None).unwrap();
+            t.sync(A);
+            t.sync(B);
+        }
+        t.sync(A);
+        for i in [A, B] {
+            let case = format!("{case}, device {i}");
+            let mut has: Vec<String> = t.v[i].notebooks().into_iter().map(|n| n.name).collect();
+            has.sort();
+            let new = what == "notebook" && !restart;
+            let want = if new { "0 1 2 New Work" } else { "0 1 2 Work" };
+            assert_eq!(has.join(" "), want, "{case}");
+            let all = t.v[i].list_notes(&NoteFilter::default()).unwrap();
+            assert_eq!(all[0].meta.notebook_id.as_ref(), book, "{case}");
+        }
+    }
+}
+
 /// A lock change here has the note go out in full again: nothing says any more what was sent.
 #[test]
 fn a_note_damaged_right_after_a_lock_change_is_put_right() {
