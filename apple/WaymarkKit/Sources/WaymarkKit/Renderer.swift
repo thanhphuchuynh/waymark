@@ -399,13 +399,20 @@ import WebKit
 
     /// Nil: it is no drawing, nothing of it would show, or it takes too long.
     func png(_ svg: Data) async -> Data? {
+        // Without its page there is no drawing: that takes two tries as well, but only for the first one.
+        var loaded = false
+        defer { if !loaded { closed = true } }
         // Slow or crashed once says little about the drawing: the Mac may be busy. Twice, it is the drawing.
         for _ in 0..<2 where !closed {
             if page?.view == nil {
                 let new = Page { [weak self] in self?.page?.close(endsProcess: true) }
                 page = new
-                guard await inTime(new, { await new.load() }) else { continue }
+                guard await inTime(new, { await new.load() }) else {
+                    new.close(endsProcess: true)
+                    continue
+                }
             }
+            loaded = true
             guard let page else { return nil }
             let png = await inTime(page) { await page.png(svg) }
             if page.view != nil { return png }
@@ -460,7 +467,12 @@ extension Page {
             }
         }
         guard case .png(let text) = made else { return nil }
-        return await Task.detached { Data(base64Encoded: text) }.value
+        return await Task.detached {
+            guard var png = Data(base64Encoded: text), png.count > 33 else { return nil }
+            // Behind the header: 144 dots an inch (pHYs), so that it is shown at the drawing's own size.
+            png.insert(contentsOf: [0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 22, 37, 0, 0, 22, 37, 1, 73, 82, 36, 240], at: 33)
+            return png
+        }.value
     }
 }
 #endif

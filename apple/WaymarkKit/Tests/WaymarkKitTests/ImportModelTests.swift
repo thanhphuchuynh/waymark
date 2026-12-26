@@ -415,8 +415,10 @@ private func svg(_ attributes: String, _ inside: String = "<rect width='30' heig
         #expect(shown.type == .png)
         return [shown.width, shown.height]
     }
-    // Twice its size, for sharp lines.
+    // Twice its size, for sharp lines, and it says so: it is shown at its own.
     #expect(try await size(svg("width='30' height='10'")) == [60, 20])
+    let small = try #require(await drawings.png(svg("width='30' height='10'")))
+    #expect(NSImage(data: small)?.size == NSSize(width: 30, height: 10))
     // Mermaid and Illustrator give no width in pixels.
     #expect(try await size(svg("width='100%' viewBox='0 0 400 100'")) == [800, 200])
     #expect(try await size(svg("viewBox='0 0 400 100'")) == [800, 200])
@@ -427,6 +429,15 @@ private func svg(_ attributes: String, _ inside: String = "<rect width='30' heig
     for none in [svg("viewBox='0 0 0 10'"), svg("viewBox='0 0 20000000 10'"), Data("<svg".utf8), Data("<p>not a drawing</p>".utf8)] {
         #expect(await drawings.png(none) == nil, "\(String(decoding: none, as: UTF8.self))")
     }
+}
+
+/// Two tries for each of a thousand drawings would take a night.
+@MainActor @Test func withoutWebKitDrawingsAreListedAtOnce() async throws {
+    let drawings = Drawings()
+    drawings.timeout = .microseconds(1)
+    #expect(await drawings.png(svg("width='30' height='10'")) == nil)
+    drawings.timeout = .seconds(60)
+    #expect(await drawings.png(svg("width='30' height='10'")) == nil)
 }
 
 /// What AppKit leaves out, draws elsewhere or shows although it is hidden.

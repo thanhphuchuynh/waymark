@@ -337,9 +337,15 @@ const stubImage = (naturalWidth: number, naturalHeight: number) => {
   })
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: drawn } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done, kind) {
-    done({ arrayBuffer: async () => text(`${kind} ${this.width}x${this.height}`) } as Blob)
+    done({ arrayBuffer: async () => text(`${kind} ${this.width}x${this.height}`.padEnd(33) + 'its lines') } as Blob)
   })
   return drawn
+}
+/** What a picture says it is. All say behind their header that they are to be shown at half their size: 144 dots an inch. */
+const said = (png: Uint8Array) => {
+  expect([...png.subarray(33, 54)]).toEqual([0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 22, 37, 0, 0, 22, 37, 1, 73, 82, 36, 240])
+  expect(new TextDecoder().decode(png.subarray(54))).toBe('its lines')
+  return new TextDecoder().decode(png.subarray(0, 33)).trim()
 }
 /** An import of one note of Inkdrop's with these files: what `import_one` got for them. */
 const importFiles = async (files: ArrayBuffer[]) => {
@@ -356,11 +362,15 @@ const importFiles = async (files: ArrayBuffer[]) => {
 
 test('an SVG of Inkdrop is drawn, and what the web view can\'t draw is left to be listed', async () => {
   const drawn = stubImage(300, 150)
-  const images = await importFiles([text('<svg xmlns="http://www.w3.org/2000/svg"/>'), text('\0\0\0\x18ftypheic'), new ArrayBuffer(0), text('<svg broken')])
-  expect(calls('import_image')).toEqual([0, 1, 2, 3].map((attachment) => ({ scanId: 7, index: 0, attachment })))
-  expect(new TextDecoder().decode(images[0]!)).toBe('image/png 600x300')
-  expect(images.slice(1)).toEqual([null, null, null])
-  expect(drawn.mock.calls.map((c) => c.slice(1))).toEqual([[0, 0, 600, 300]]) // all of it
+  const images = await importFiles([text('<svg xmlns="http://www.w3.org/2000/svg"/>'), text('\0\0\0\x18ftypheic'), new ArrayBuffer(0), text('<svg broken'),
+    // The web view loads nothing, so another file would only be missing.
+    text('<svg xmlns="http://www.w3.org/2000/svg"><image\nhref = "map.png"/></svg>'), text('<svg><image xlink:href="http://example.com/a.png"/></svg>'),
+    text('<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,iVBORw0KGgo="/><a href="x"/></svg>')])
+  expect(calls('import_image')).toEqual([0, 1, 2, 3, 4, 5, 6].map((attachment) => ({ scanId: 7, index: 0, attachment })))
+  expect(said(images[0]!)).toBe('image/png 600x300')
+  expect(images.slice(1, 6)).toEqual([null, null, null, null, null])
+  expect(said(images[6]!)).toBe('image/png 600x300')
+  expect(drawn.mock.calls.map((c) => c.slice(1))).toEqual([[0, 0, 600, 300], [0, 0, 600, 300]]) // all of it
 })
 
 // Without a size of its own the web view gives an SVG 300 pixels: too few to read a large drawing.
@@ -389,7 +399,7 @@ test.each<[string, number, number, string | null]>([
 ])('an SVG with %s is large enough to read', async (attributes, width, height, size) => {
   stubImage(width, height)
   const [png] = await importFiles([text(`<svg xmlns="http://www.w3.org/2000/svg" ${attributes}><path d="M0 0"/></svg>`)])
-  expect(png && new TextDecoder().decode(png)).toBe(size && `image/png ${size}`)
+  expect(png && said(png)).toBe(size && `image/png ${size}`)
 })
 
 test('things to check are listed and logged', async () => {

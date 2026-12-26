@@ -16,12 +16,16 @@ const muted = { margin: 0, color: 'var(--text-2)' } as const
 const line = { display: 'flex', gap: '8px', 'align-items': 'center' } as const
 const count = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`
 
+/** The part of a PNG (pHYs) that says 144 dots an inch: the Mac shows it at half its pixels, which is the drawing's size. */
+const DPI_144 = [0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 22, 37, 0, 0, 22, 37, 1, 73, 82, 36, 240]
+
 /** An SVG of Inkdrop as a PNG, which the vault can keep. Null for one the web view can't draw, and for HEIC: the
  * import lists those. Twice its size, so that its text stays sharp. One without a size gets that of its viewBox: the
- * web view gives it 300 pixels. */
+ * web view gives it 300 pixels. The web view loads nothing for an SVG, so one with a picture in another file is null too:
+ * that would only be missing. */
 const drawn = async (bytes: ArrayBuffer) => {
   const svg = new TextDecoder().decode(bytes)
-  if (!svg.trimStart().startsWith('<')) return null
+  if (!svg.trimStart().startsWith('<') || /<image[^>]*href\s*=\s*["'](?!data:)/.test(svg)) return null
   try {
     const img = new Image()
     await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` })
@@ -35,7 +39,13 @@ const drawn = async (bytes: ArrayBuffer) => {
     const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(w * scale), height: Math.round(h * scale) })
     canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
     const png = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'))
-    return png && new Uint8Array(await png.arrayBuffer())
+    if (!png) return null
+    const bytes = new Uint8Array(await png.arrayBuffer())
+    const sharp = new Uint8Array(bytes.length + DPI_144.length)
+    sharp.set(bytes.subarray(0, 33)) // the header
+    sharp.set(DPI_144, 33)
+    sharp.set(bytes.subarray(33), 33 + DPI_144.length)
+    return sharp
   } catch { return null }
 }
 
