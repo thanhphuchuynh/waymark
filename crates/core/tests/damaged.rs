@@ -1880,6 +1880,42 @@ fn what_was_changed_late_arrives_though_the_locks_version_is_lost() {
     }
 }
 
+/// What was changed after the lock was removed isn't taken for older than the lock's record, nor is
+/// what was changed while it was locked lost.
+#[test]
+fn what_was_changed_since_the_lock_was_removed_holds() {
+    for moved in [false, true] {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let diary = t.v[A].create_notebook("Diary", None).unwrap();
+        t.v[A].set_notebook_personal(&diary, true).unwrap();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.all();
+        t.unlock(B);
+        t.v[B].lock_note(&plans).unwrap();
+        t.v[B].set_title(&plans, "Trip").unwrap();
+        let status = MetaPatch {
+            status: Some(Some(Status::Active)),
+            ..Default::default()
+        };
+        t.v[B].update_meta(&plans, &status).unwrap();
+        t.v[B].remove_lock(&plans).unwrap();
+        if moved {
+            t.put(B, &plans, &diary);
+        }
+        t.damage(B, &loro(&plans), one_bit);
+        t.all();
+        t.all();
+        for i in [A, B] {
+            let m = t.v[i].note(&plans).unwrap().0;
+            let case = format!("moved: {moved}, device {i}");
+            assert_eq!(m.notebook_id, moved.then(|| diary.clone()), "{case}");
+            assert_eq!(m.status, Some(Status::Active), "{case}");
+            assert_eq!(titles(&t.v[i]), ["Trip"], "{case}");
+        }
+    }
+}
+
 /// The version written anew goes out a round after the lock did. Until then the note is sealed but
 /// shown where it was locked, and Remove Lock would copy that.
 #[test]

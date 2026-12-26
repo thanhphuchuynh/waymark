@@ -1854,6 +1854,7 @@ impl Vault {
         if doc.meta().id != id || !doc.doc().oplog_vv().includes_vv(&had) {
             return Ok(false);
         }
+        self.renew_lock_versions(id, &doc)?;
         let mut recovered = None;
         if locked {
             let Some(damaged) = self.store.read_locked(id)? else {
@@ -1887,9 +1888,7 @@ impl Vault {
         }
         self.notes.insert(id.into(), doc);
         self.index.mark_unsent(id)?; // it may have more now than what went out
-        let renewed = self.renew_lock_versions(id);
-        if let Err(e) = renewed.and_then(|()| self.save_received(id)) {
-            self.notes.remove(id);
+        if let Err(e) = self.save_received(id) {
             // The next round makes it again.
             recovered.map_or(Ok(()), |new| self.purge_local(&new))?;
             return Err(e);
@@ -1898,43 +1897,59 @@ impl Vault {
         Ok(true)
     }
 
-    /// Lock and Remove Lock name the version the note had then: `carry` tells by it what was
-    /// changed late. If only a damaged file had that version, no device ever gets it, and the note
-    /// as it is here now takes its place. The note has to be open, with all that has come of it.
+    /// Lock and Remove Lock name the version at which the note held the same metadata as the lock's
+    /// record: `carry` tells by it what was changed late. If only a damaged file had that version,
+    /// no device ever gets it. One of the note as it is here, `doc`, takes its place.
     ///
-    /// Something late may be in it, or in the removed record, already. Nobody can tell: a Personal
-    /// notebook goes first, and for the rest what counts now stays.
-    pub(crate) fn renew_lock_versions(&mut self, id: &str) -> Result<()> {
-        let doc = &self.notes[id];
+    /// Something late may be in `doc`, or in the removed record, already. Nobody can tell: a Personal
+    /// notebook goes first. For the rest a locked note's record stays; else the newer of the two.
+    pub(crate) fn renew_lock_versions(&mut self, id: &str, doc: &NoteDoc) -> Result<()> {
         let mut lost = self.workspace.lock_versions(id);
         lost.retain(|(_, version)| !doc.has_version(version));
         let Some(record) = self.workspace.record(id).filter(|_| !lost.is_empty()) else {
             return Ok(()); // the usual case
         };
         let gens: Vec<String> = lost.into_iter().map(|(g, _)| g).collect();
-        let locked = self.workspace.is_locked(id);
-        let back = self.workspace.put_back_to(id).remove("notebook_id");
-        let in_record = back.map_or_else(|| record.meta(id).notebook_id, as_str);
-        let in_note = doc.meta().notebook_id;
-        let (from, to) = match locked {
-            true => (in_note, in_record),
-            false => (in_record, in_note),
+        let private = |m: &NoteMeta| self.is_private_book(m.notebook_id.as_deref());
+        // The move to make if a note in `place` was, or is late, in one of the `others`.
+        let personal = |place: &NoteMeta, others: &[&NoteMeta]| {
+            let first = (others.iter().find(|m| private(m))).filter(|_| !private(place))?;
+            Some(MetaPatch {
+                notebook_id: Some(first.notebook_id.clone()),
+                ..Default::default()
+            })
         };
-        let private = |nb: &Option<String>| self.is_private_book(nb.as_deref());
-        let patch = (private(&from) && !private(&to)).then(|| MetaPatch {
-            notebook_id: Some(from),
-            ..Default::default()
-        });
-        let at = record.meta(id).updated_at.max(doc.meta().updated_at);
-        if let Some(patch) = patch.as_ref().filter(|_| !locked) {
-            doc.fields().patch_meta(patch, at);
-            doc.doc().commit();
+        let before = doc.at(&doc.doc().oplog_vv())?;
+        let (was, now) = (before.meta(), record.meta(id));
+        let at = was.updated_at.max(now.updated_at);
+        if self.workspace.is_locked(id) {
+            let patch = personal(&now, &[&was]);
+            let version = doc.version();
+            return self.change_workspace(|w| {
+                if let Some((patch, record)) = patch.zip(w.locked_fields(id)) {
+                    record.patch_meta(&patch, at);
+                }
+                w.set_lock_versions(id, &gens, &version);
+                w.doc().commit();
+            });
         }
+        // What Remove Lock did, once more.
+        let fields = doc.fields();
+        record.copy_into(&fields);
+        for (k, v) in self.workspace.put_back_to(id) {
+            fields.meta.insert(&k, v).map_err(loro_err)?;
+        }
+        doc.doc().commit();
         let version = doc.version();
+        let copied = doc.meta();
+        if was.updated_at > now.updated_at {
+            before.fields().copy_into(&fields);
+        }
+        if let Some(patch) = personal(&fields.meta(id), &[&copied, &was]) {
+            fields.patch_meta(&patch, at);
+        }
+        doc.doc().commit();
         self.change_workspace(|w| {
-            if let Some((patch, record)) = patch.as_ref().zip(w.locked_fields(id)) {
-                record.patch_meta(patch, at);
-            }
             w.set_lock_versions(id, &gens, &version);
             w.doc().commit();
         })
