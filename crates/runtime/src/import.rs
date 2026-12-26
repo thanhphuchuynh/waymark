@@ -126,7 +126,7 @@ pub struct Imports {
     scans: Mutex<HashMap<u64, Arc<Mutex<Scan>>>>,
     /// The files Inkdrop didn't give when an import stopped for that: the next goes on without.
     passed: Mutex<HashSet<String>>,
-    /// How often an import stopped at a note, by its source.
+    /// How often an import stopped at a note, by its source, or for a file, by its id.
     stops: Mutex<HashMap<String, u32>>,
     /// `NO_IMAGE_FOR`, but in a test.
     no_image_for: Duration,
@@ -218,12 +218,17 @@ impl Imports {
         let connected = Inkdrop::connect(address, user, password);
         let (inkdrop, version) = connected.map_err(Error::Invalid)?;
         let found = inkdrop.read().map_err(Error::Invalid)?;
-        let remote = Remote {
+        let mut remote = Remote {
             inkdrop,
             files: HashMap::new(),
             lost_in_a_row: vec![],
             came: None,
         };
+        // What was there at three stops isn't asked for, only listed: see `fetch`.
+        for (id, _) in lock(&self.stops).iter().filter(|(_, stops)| **stops > 2) {
+            remote.lose(id, None, Some(CANT_READ));
+        }
+        remote.lost_in_a_row.clear(); // Inkdrop wasn't asked
         Ok(ScanInfo {
             version: Some(version),
             ..self.keep_from(found, 0, 0, None, Some(remote))
@@ -299,9 +304,12 @@ impl Imports {
     /// lost file is only given up when Inkdrop gives another one after it: the last one that came,
     /// or one of the notes that follow. If none comes, or Inkdrop is gone, the import stops before
     /// the note is made. Whoever imports again goes on without the files that didn't come, while
-    /// none does, and without all that Inkdrop says it doesn't have. A note stops two imports at
-    /// most, because one of its files may be what takes Inkdrop down: then it is made without what
-    /// doesn't come. All that is given up is listed.
+    /// none does, and without all that Inkdrop says it doesn't have.
+    ///
+    /// One file may be what takes Inkdrop down each time. So a note stops two imports at most: then
+    /// it is made without what doesn't come. And many notes may show that file, so each stop also
+    /// counts for the last file that came and the first that didn't: after three, the next import
+    /// doesn't ask for that file at all. All that is given up is listed.
     fn fetch(
         &self,
         remote: &mut Remote,
@@ -324,10 +332,18 @@ impl Imports {
             remote.lose(id, None, Some(CANT_READ));
             return Ok(None);
         }
-        *lock(&self.stops).entry(note.source.clone()).or_default() += 1;
-        let at = match note.title.trim() {
+        let row = std::mem::take(&mut remote.lost_in_a_row);
+        let first = row.first().map_or(id, |f| f);
+        let came = remote.came.as_deref().unwrap_or(first);
+        for of in HashSet::from([&*note.source, first, came]) {
+            *lock(&self.stops).entry(of.into()).or_default() += 1;
+        }
+        // On one line, and short: the reason comes after it.
+        let title = note.title.replace(char::is_control, " ");
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let at = match &*title {
             "" => "a note without a title".into(),
-            title => format!("“{title}”"),
+            title => format!("“{title:.100}”"), // characters
         };
         Err(Error::Invalid(format!("At {at}: {why}")))
     }
@@ -385,7 +401,7 @@ impl Imports {
             } else {
                 return Ok(None); // it doesn't have these, and says so
             };
-            lock(&self.passed).extend(remote.lost_in_a_row.drain(..));
+            lock(&self.passed).extend(remote.lost_in_a_row.iter().cloned());
             return Err(Error::Invalid(format!(
                 "Inkdrop {why}. Check Inkdrop, or import again to go on without them"
             )));

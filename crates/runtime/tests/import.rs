@@ -1094,7 +1094,13 @@ mod inkdrop {
     /// There has to be something to look for in Inkdrop.
     #[test]
     fn a_stop_names_the_note() {
-        for (title, name) in [("Kyoto", "“Kyoto”"), (" ", "a note without a title")] {
+        let long = "é".repeat(10_000);
+        for (title, name) in [
+            ("Kyoto", "“Kyoto”"),
+            (" ", "a note without a title"),
+            (" Kyoto\r\n\u{2028}and\t \u{7}Nara", "“Kyoto and Nara”"),
+            (&long, &format!("“{}”", &long[..200])), // 100 characters
+        ] {
             let d = dir();
             let rt = open(d.path());
             let link = "![](inkdrop://file:a)";
@@ -1150,6 +1156,117 @@ mod inkdrop {
             assert_eq!((took, count(&rt)), (Some(imports), 12), "{name}");
             assert_eq!(without(&rt), lost, "{name}");
         }
+    }
+
+    /// Imports until all notes are there. Inkdrop is started again before each; from the first
+    /// file in `bad` on, which gets the answer `itself`, it gives `after` for all.
+    fn imports_with(
+        rt: &Runtime,
+        notes: Vec<Value>,
+        bad: &'static [&'static str],
+        itself: fn(&str) -> Response,
+        after: fn(&str) -> Response,
+    ) -> Option<usize> {
+        let is_down = Arc::new(AtomicBool::new(false));
+        let down = is_down.clone();
+        let server = Inkdrop::new(notes, move |id: &str| {
+            match (down.load(Ordering::SeqCst), bad.contains(&id)) {
+                (true, _) => after(id),
+                (false, true) => {
+                    down.store(true, Ordering::SeqCst);
+                    itself(id)
+                }
+                (false, false) => any_png(id),
+            }
+        });
+        (1..100).find(|_| {
+            server.quit.store(false, Ordering::SeqCst);
+            is_down.store(false, Ordering::SeqCst);
+            run(rt, &server, &AtomicUsize::new(0)).is_none()
+        })
+    }
+
+    fn quits(_: &str) -> Response {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    }
+
+    /// `n` notes that show these files and then one of their own, or first their own.
+    fn sharing(n: usize, shared: &[&str], own_first: bool) -> Vec<Value> {
+        let link = |id: &str| format!("![](inkdrop://file:{id})");
+        let shared: String = shared.iter().map(|id| link(id)).collect();
+        let body = |own: String| match own_first {
+            true => own + &shared,
+            false => shared.clone() + &own,
+        };
+        (0..n)
+            .map(|n| note(&format!("{n:02}"), &body(link(&n.to_string()))))
+            .collect()
+    }
+
+    /// A logo that takes Inkdrop down is in every note. It stops three imports, not two for each
+    /// note. The others lost are those of notes that were given up, and of a stop.
+    #[test]
+    fn a_file_many_notes_show_stops_only_three_imports() {
+        type Answer = fn(&str) -> Response;
+        let error: Answer = |_| fails();
+        // The last one: imports and other pictures lost, with the logo first and with it last.
+        type Case = (&'static str, Answer, Answer, [(usize, usize); 2]);
+        let cases: [Case; 5] = [
+            ("comes, then it quits", any_png, quits, [(4, 1), (4, 0)]),
+            ("makes it quit", quits, quits, [(4, 1), (4, 0)]),
+            ("comes, then 500", any_png, error, [(4, 1), (4, 0)]),
+            ("500 from it on", error, error, [(4, 19), (4, 0)]),
+            ("only 500 itself", error, any_png, [(1, 0), (1, 0)]),
+        ];
+        let mut wrong = vec![];
+        for (name, itself, after, wants) in cases {
+            for (own_first, want) in [false, true].into_iter().zip(wants) {
+                let d = dir();
+                let rt = open(d.path());
+                let notes = sharing(40, &["logo"], own_first);
+                let took = imports_with(&rt, notes, &["logo"], itself, after);
+                let all: String = bodies(&rt).into_iter().map(|(_, body)| body).collect();
+                let lost = |of: &str| all.matches(&format!("inkdrop://file:{of}")).count();
+                let got = (took.unwrap_or(0), lost("") - lost("logo"));
+                if (got, count(&rt)) != (want, 40) {
+                    wrong.push(format!("{name}, own first: {own_first}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The first one that is given up isn't taken for the reason of the stops after it.
+    #[test]
+    fn two_files_many_notes_show_stop_three_imports_each() {
+        let d = dir();
+        let rt = open(d.path());
+        let bad = &["logo", "banner"];
+        let took = imports_with(&rt, sharing(40, bad, false), bad, quits, quits);
+        assert_eq!((took, count(&rt)), (Some(7), 40));
+    }
+
+    #[test]
+    fn a_file_that_was_there_at_three_stops_is_only_listed() {
+        let d = dir();
+        let rt = open(d.path());
+        let server = Inkdrop::new(sharing(5, &["logo"], true), |id: &str| match id {
+            "logo" => quits(id),
+            _ => any_png(id),
+        });
+        for made in [0, 0, 1] {
+            assert!(run(&rt, &server, &AtomicUsize::new(0)).is_some());
+            assert_eq!(count(&rt), made);
+            server.quit.store(false, Ordering::SeqCst);
+        }
+        server.asked();
+        let id = server.scan(&rt).scan_id;
+        for i in 1..5 {
+            let (_, issues) = created(write(&rt, id, i).unwrap());
+            let logo = "Image not imported: file:logo (Inkdrop can't read it)";
+            assert_eq!(issues, [logo]);
+        }
+        assert_eq!(server.asked(), files(1..5));
     }
 
     /// An imported note never gets its images later, so none may be made while all of them fail.
