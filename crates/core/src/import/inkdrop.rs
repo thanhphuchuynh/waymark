@@ -4,20 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use super::text::{Becomes, Reference, rewrite};
-use super::{AttachmentKind, Found, ImportAttachment, ImportIssue, ImportItem};
+use super::{AttachmentKind, Found, ImportAttachment, ImportItem, issue};
 use crate::{Status, links};
 
 /// How deep notebooks may be nested. A deeper path is cut one level later, so it can be told.
 pub const MAX_LEVELS: usize = 64;
 const MAX_NOTE_BYTES: usize = 10 * 1024 * 1024;
-
-fn issue(title: &str, message: impl Into<String>) -> ImportIssue {
-    ImportIssue {
-        note_title: title.into(),
-        message: message.into(),
-        note_id: None,
-    }
-}
 
 /// Takes Inkdrop's answers one note at a time.
 pub struct Reader {

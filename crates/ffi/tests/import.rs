@@ -254,6 +254,34 @@ fn attachment_files_are_read_without_the_vault_lock() {
     s.shutdown();
 }
 
+#[test]
+fn loose_files_through_ffi() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let s = session(vault.path());
+    let file = folder.path().join("a.md");
+    std::fs::write(&file, "---\ntitle: Plan\ntags: [idea]\n---\nText").unwrap();
+    let gone = folder.path().join("gone.md");
+    let paths = [file, gone].map(|p| p.to_string_lossy().into_owned());
+    let found = s.scan_markdown_files(paths.into()).unwrap();
+    assert_eq!((found.count, found.issues.len()), (1, 1));
+    assert_eq!(found.issues[0].note_title, "gone.md");
+    let work = s.create_notebook("Work".into(), None).unwrap();
+    let opts = ImportOptionsRecord {
+        root_name: None,
+        notebook_id: Some(work.clone()),
+        ..options()
+    };
+    let made = s.import_one(found.scan_id, 0, opts, vec![]).unwrap();
+    let WriteOutcomeRecord::Created { note_id, .. } = made else {
+        panic!("not created")
+    };
+    let note = s.note(note_id).unwrap();
+    assert_eq!((&*note.meta.title, &*note.body), ("Plan", "Text"));
+    assert_eq!(note.meta.tags, ["idea"]);
+    assert_eq!(note.meta.notebook_id, Some(work));
+    s.shutdown();
+}
+
 /// The rest is tested in `waymark-runtime`, with a server that plays Inkdrop.
 #[test]
 fn inkdrop_through_ffi() {

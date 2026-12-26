@@ -475,6 +475,49 @@ fn ten_thousand_notes() {
     assert_eq!(v.imported_sources().len(), 10_000);
 }
 
+/// They have no source id: dropped again, they come again.
+#[test]
+fn loose_files_go_to_the_notebook_given() {
+    let (d, f, other) = (dir(), dir(), dir());
+    let rt = open(d.path());
+    let work = (rt.vault().lock().unwrap().create_notebook("Work", None)).unwrap();
+    note(f.path(), "a");
+    fs::write(other.path().join("plan.txt"), "# The plan\n![](a.png)").unwrap();
+    let paths = [f.path().join("a.md"), other.path().join("plan.txt")];
+    let o = WriteOptions {
+        root_name: None,
+        notebook_id: Some(work.clone()),
+        ..options()
+    };
+    for times in 1..=2 {
+        let scan = rt.imports().scan_files(&paths).unwrap();
+        assert_eq!((scan.count, scan.trashed), (2, 0));
+        let image = f.path().join("a.png");
+        let first = rt.imports().attachments(scan.scan_id, 0).unwrap();
+        assert_eq!(first, [(Some(image), true)], "the app may convert it");
+        let made = [0, 1].map(|i| {
+            let w = rt.imports().write_one(scan.scan_id, i, &o, vec![]).unwrap();
+            created(w)
+        });
+        assert!(made[0].1.is_empty(), "{made:?}");
+        assert!(body(&rt, &made[0].0).starts_with("see ![](wm-img://"));
+        // Pictures come only from beside the file.
+        assert_eq!(made[1].1, ["Image not found: a.png"]);
+        assert_eq!(body(&rt, &made[1].0), "# The plan\n![](a.png)");
+        let vault = rt.vault();
+        let v = vault.lock().unwrap();
+        let there = NoteFilter {
+            notebook_id: Some(work.clone()),
+            ..Default::default()
+        };
+        let all = v.list_notes(&there).unwrap();
+        let called = |t: &str| all.iter().filter(|s| s.meta.title == t).count();
+        assert_eq!((called("a"), called("The plan")), (times, times));
+        assert!(all.iter().all(|s| s.meta.source.is_none()));
+        assert_eq!(v.notebooks().len(), 1, "no notebook of its own");
+    }
+}
+
 /// Reading from Inkdrop, played by a server on this computer.
 mod inkdrop {
     use std::sync::atomic::{AtomicBool, Ordering};

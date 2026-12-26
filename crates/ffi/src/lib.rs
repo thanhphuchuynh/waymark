@@ -1840,6 +1840,13 @@ impl Session {
         Ok(self.rt.imports().scan_folder(Path::new(&path))?.into())
     }
 
+    /// Files somebody picked or dropped, wherever they are. They have no source id: picked again,
+    /// they come again.
+    pub fn scan_markdown_files(&self, paths: Vec<String>) -> Res<ScanRecord> {
+        let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+        Ok(self.rt.imports().scan_files(&paths)?.into())
+    }
+
     /// Reads all but the images from Inkdrop's local server, on this Mac only. The password
     /// goes with `drop_scan`. An error's message is meant for the person.
     pub fn scan_inkdrop(&self, address: String, user: String, password: String) -> Res<ScanRecord> {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::text::{Becomes, Reference, code_at, code_ranges, rewrite};
-use super::{AttachmentKind, Found, ImportAttachment, ImportIssue, ImportItem};
+use super::{AttachmentKind, Found, ImportAttachment, ImportIssue, ImportItem, issue};
 use crate::links::{self, key};
 use crate::{Error, Result};
 
@@ -29,14 +29,6 @@ fn too_large(what: &str) -> Error {
     Error::Invalid(format!(
         "This folder is too large to import: more than {what}"
     ))
-}
-
-fn issue(title: &str, message: impl Into<String>) -> ImportIssue {
-    ImportIssue {
-        note_title: title.into(),
-        message: message.into(),
-        note_id: None,
-    }
 }
 
 /// Lowercased extension of a file name or path.

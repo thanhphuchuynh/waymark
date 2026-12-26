@@ -186,6 +186,11 @@ impl Imports {
         Ok(self.keep_from(found, 0, 0, Some(folder), None))
     }
 
+    /// Files somebody picked, from any folders. They have no source id, so they can come again.
+    pub fn scan_files(&self, paths: &[PathBuf]) -> Result<ScanInfo> {
+        Ok(self.keep(import::read_markdown_files(paths)?, 0, 0))
+    }
+
     /// Reads all but the images from Inkdrop on this computer. The password stays in this
     /// import, in memory only, and goes with it.
     pub fn scan_inkdrop(&self, address: &str, user: &str, password: &str) -> Result<ScanInfo> {

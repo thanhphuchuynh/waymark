@@ -83,6 +83,15 @@ pub struct ImportIssue {
     pub note_id: Option<String>,
 }
 
+/// About a file or a note that has no id here yet.
+fn issue(title: &str, message: impl Into<String>) -> ImportIssue {
+    ImportIssue {
+        note_title: title.into(),
+        message: message.into(),
+        note_id: None,
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ImportOptions {
     /// The notebook everything goes into; None = top level.
