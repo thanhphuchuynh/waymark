@@ -563,6 +563,15 @@ impl Vault {
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
         self.refuse_deleted(id)?;
         let typed = self.dirty.remove(id);
+        let saved = self.save_now(id, typed);
+        if typed && saved.is_err() {
+            // The typing isn't on disk: the next flush tries again, and says so if it can't.
+            self.dirty.insert(id.to_string());
+        }
+        saved
+    }
+
+    fn save_now(&mut self, id: &str, typed: bool) -> Result<NoteMeta> {
         let locked = self.workspace.is_locked(id);
         // Before the file, so the app dying in between can't lose it. (A power cut can: the index
         // isn't synced to disk at every write.) `updated_at` doesn't tell sync what to send: an
