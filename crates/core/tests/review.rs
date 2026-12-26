@@ -463,3 +463,22 @@ fn review_hides_field_user_replaced() {
     let m = v.undo_agent_edit(&id).unwrap();
     assert_eq!((m.due.as_deref(), m.reminder), (Some("2027-01-01"), None));
 }
+
+#[test]
+fn undo_on_a_template_keeps_the_users_reminder_and_due_date() {
+    let (_d, mut v) = vault();
+    let id = reviewed_note(&mut v);
+    remind(&mut v, &id, "2027-01-04T18:00");
+    v.set_due(&id, Some("2027-01-04"), None).unwrap();
+    agent(&mut v, "clear_reminder", json!({ "id": id }));
+    agent(&mut v, "set_due", json!({ "id": id, "date": null }));
+    remind(&mut v, &id, "2027-03-03T18:00");
+    v.set_due(&id, Some("2027-03-03"), None).unwrap();
+    let mine = v.note(&id).unwrap().0;
+
+    v.set_template(&id, true).unwrap();
+    assert_eq!(v.agent_meta_changes(&id).unwrap(), vec![]);
+    v.undo_agent_edit(&id).unwrap();
+    let m = v.set_template(&id, false).unwrap();
+    assert_eq!((m.reminder, m.due), (mine.reminder, mine.due));
+}

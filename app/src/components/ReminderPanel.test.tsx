@@ -70,13 +70,15 @@ test('the Reminders list groups notes, and rows offer Done, Snooze, Edit and Rem
   const upcoming: NoteSummary = { meta: meta({ reminder }), snippet: '', dueBucket: null,
     reminder: { dueAt: null, dueKey: null, nextAt: Date.parse('2030-01-04T17:00Z'), nextKey: 'g/2030-01-04T18:00', missed: 0, bucket: 'upcoming' } }
   const edit = vi.fn()
-  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[upcoming]} trash={[]} tags={[]}
+  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[upcoming]} trash={[]} tags={[]} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} onNewFrom={() => {}} onNewTemplate={() => {}} onToday={() => {}}
     onOpen={() => {}} onNewNote={() => {}} onSearch={() => {}} onChanged={() => {}} onTrash={() => {}} onRestore={() => {}}
     onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={() => {}} onRemind={edit} onError={() => {}} />)
   expect(screen.getByText('Upcoming')).toBeTruthy()
   expect(screen.getByText('Unfiled')).toBeTruthy()
   fireEvent.click(screen.getByLabelText('Edit reminder for ETS'))
   expect(edit).toHaveBeenCalledWith(upcoming.meta)
+  // As on the menu beside New note: an arrow on the closed list must not snooze.
+  expect(fireEvent.keyDown(screen.getByLabelText('Snooze ETS'), { key: 'ArrowDown' })).toBe(false)
   fireEvent.click(screen.getByLabelText('Done: ETS'))
   const before = Date.now()
   fireEvent.change(screen.getByLabelText('Snooze ETS'), { target: { value: '10' } })
@@ -91,7 +93,7 @@ test('a Done, Snooze or Remove that fails is reported, and the list still refres
   const overdue: NoteSummary = { meta: meta({ reminder }), snippet: '', dueBucket: null,
     reminder: { dueAt: 0, dueKey: 'k', nextAt: null, nextKey: null, missed: 0, bucket: 'overdue' } }
   const onError = vi.fn(), onChanged = vi.fn(), onMeta = vi.fn()
-  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[overdue]} trash={[]} tags={[]}
+  render(() => <Sidebar mode="reminders" notebooks={[]} byBook={new Map()} notes={[overdue]} trash={[]} tags={[]} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} onNewFrom={() => {}} onNewTemplate={() => {}} onToday={() => {}}
     onOpen={() => {}} onNewNote={() => {}} onSearch={() => {}} onChanged={onChanged} onTrash={() => {}} onRestore={() => {}}
     onEmptyTrash={() => {}} onNoteDropped={() => {}} onMeta={onMeta} onRemind={() => {}} onError={onError} />)
   fireEvent.click(screen.getByLabelText('Done: ETS'))

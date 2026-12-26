@@ -434,15 +434,17 @@ impl SyncCtl {
     }
 }
 
-/// What a round that worked couldn't read, for the sync status.
+/// What a round that worked couldn't do, for the sync status.
 fn problem(r: &SyncReport) -> Option<String> {
     let files =
         (r.skipped > 0).then(|| format!("{} synced file(s) could not be read yet", r.skipped));
+    let said: Vec<_> = files.into_iter().chain(r.stuck.clone()).collect();
+    let rest = (!said.is_empty()).then(|| said.join(". "));
     let names: Vec<String> = (r.unreadable.iter().take(3))
         .map(|name| format!("“{name}”"))
         .collect();
     let (notes, names) = match r.unreadable.len() {
-        0 => return files,
+        0 => return rest,
         1 => ("note", names.concat()),
         n @ 2..=3 => (
             "notes",
@@ -450,7 +452,7 @@ fn problem(r: &SyncReport) -> Option<String> {
         ),
         n => ("notes", format!("{} and {} more", names.join(", "), n - 3)),
     };
-    let rest = files.unwrap_or_else(|| "The rest is synced".into());
+    let rest = rest.unwrap_or_else(|| "The rest is synced".into());
     Some(format!(
         "Couldn't read the {notes} {names} on this computer. {rest}."
     ))
@@ -459,6 +461,7 @@ fn problem(r: &SyncReport) -> Option<String> {
 impl Runtime {
     /// Runs one round now. Tells the listener when other devices' changes arrived.
     pub fn sync_now(&self) -> Res<SyncReport> {
+        let changed;
         let result = {
             let active = self.sync.active.lock().unwrap();
             let Some(a) = active.as_ref() else {
@@ -470,6 +473,7 @@ impl Runtime {
                 .check_there()
                 .and_then(|()| self.round(a.store(), &a.key).map_err(err));
             let mut st = self.sync.status.lock().unwrap();
+            let failed = st.error.is_some();
             match &result {
                 Ok(r) => {
                     st.last_sync = Some(started);
@@ -477,9 +481,11 @@ impl Runtime {
                 }
                 Err(e) => st.error = Some(e.clone()),
             }
+            // An error that is over: a note that couldn't be removed may have left the Trash.
+            changed = failed && st.error.is_none();
             result
         };
-        if result.as_ref().is_ok_and(|r| r.received > 0) {
+        if changed || result.as_ref().is_ok_and(|r| r.received > 0) {
             self.listener.notes_changed();
         }
         self.listener.sync_status_changed(&self.sync_status());
@@ -1228,6 +1234,12 @@ mod tests {
             say(&["A"], 2),
             format!("{one} 2 synced file(s) could not be read yet.")
         );
+        let both = problem(&SyncReport {
+            unreadable: vec!["A".into()],
+            stuck: Some("“B” can't be removed".into()),
+            ..Default::default()
+        });
+        assert_eq!(both.unwrap(), format!("{one} “B” can't be removed."));
         for (names, text) in [
             (&["A", "B"][..], "“A” and “B”"),
             (&["A", "B", "C"], "“A”, “B” and “C”"),

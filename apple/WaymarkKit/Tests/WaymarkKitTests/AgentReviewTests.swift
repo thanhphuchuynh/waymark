@@ -42,7 +42,10 @@ func agentSetup() async throws -> (Library, Browser, String, String) {
     let (_, b, _, _) = try await agentSetup()
     let r = try #require(b.agentReview)
     #expect(r.agent == "Claude Code" && r.lines == [1] && r.undo == .ready)
-    #expect(agentLine(r, now: Date(timeIntervalSince1970: Double(r.at) / 1000 + 240)) == "Claude Code changed 1 line · 4 min ago")
+    // As if at noon: just before midnight, 4 minutes later is another day.
+    let noon = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_750_000_000)).addingTimeInterval(12 * 3600)
+    let then = AgentReview(agent: r.agent, at: Int64(noon.timeIntervalSince1970 * 1000), lines: r.lines, changes: r.changes, undo: r.undo)
+    #expect(agentLine(then, now: noon + 240) == "Claude Code changed 1 line · 4 min ago")
 }
 
 @MainActor @Test func typingDoesNotClearTheMarker() async throws {

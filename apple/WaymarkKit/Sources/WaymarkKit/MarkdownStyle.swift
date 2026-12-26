@@ -13,6 +13,7 @@ public enum MDStyle: Equatable, Sendable {
     case done                           // the text of a checked task
     case image(hash: String)            // a whole ![](wm-img://hash) reference
     case audio(hash: String, name: String)   // a whole ![name](wm-audio://hash) reference
+    case placeholder                  // {{date}} and the like, in a template
 }
 
 public struct StyleRun: Equatable, Sendable {
@@ -23,6 +24,7 @@ public struct StyleRun: Equatable, Sendable {
 
 private enum RX {
     static func r(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
+    static let placeholder = r(#"\{\{(?:title|date|time|cursor)\}\}"#)
     static let fence = r(#"^ {0,3}(`{3,}|~{3,})[ \t]*([\w+#.-]*)"#)
     static let heading = r(#"^(#{1,6})[ \t]+(.*?)[ \t]*$"#)
     static let quote = r(#"^[ \t]*>[ \t]?"#)
@@ -92,6 +94,11 @@ private func mayBeFence(_ s: NSString, _ line: NSRange) -> Bool {
         return c == 96 || c == 126
     }
     return false
+}
+
+/// The four placeholders in `range`, inside code too: they are filled there as well.
+public func placeholderRuns(_ text: String, in range: NSRange) -> [StyleRun] {
+    matches(RX.placeholder, text as NSString, range).map { StyleRun(range: $0.range, style: .placeholder) }
 }
 
 /// What a click on a run opens: a link's URL, `waymark-note:<title>` for a wiki link, or

@@ -883,6 +883,42 @@ fn a_half_note_from_a_lock_change_does_not_pass_for_the_damaged_one() {
     }
 }
 
+/// Deleted for good elsewhere, and its damaged file can't be removed here: gone all the same.
+#[cfg(unix)]
+#[test]
+fn a_damaged_note_deleted_for_good_does_not_come_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = devices(2);
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.damage(B, &loro(&plans), one_bit);
+    assert!(t.v[B].note(&plans).is_err());
+    t.v[A].trash_note(&plans).unwrap();
+    t.v[A].empty_trash().unwrap();
+    t.sync(A);
+    let notes = t.data(B).join("notes");
+    let mode = |m| std::fs::set_permissions(&notes, PermissionsExt::from_mode(m)).unwrap();
+    mode(0o555);
+    let rounds: Vec<_> = (0..2)
+        .map(|_| {
+            let r = t.sync(B);
+            t.reopen(B);
+            let _ = t.v[B].note(&plans);
+            r
+        })
+        .collect();
+    let named = t.v[B].unreadable().to_vec();
+    mode(0o755);
+    for r in rounds {
+        assert!(r.unreadable.is_empty(), "{:?}", r.unreadable);
+        assert!(r.stuck.unwrap().contains("“Plans”"));
+    }
+    assert!(named.is_empty(), "{named:?}");
+    assert_eq!(t.sync(B).stuck, None);
+    assert!(titles(&t.v[B]).is_empty());
+    assert!(files(&notes).is_empty());
+}
+
 /// Such a device can't tell after a restart, but the damaged file shows it: sealed with the vault
 /// key, as nothing else in its place is.
 #[test]

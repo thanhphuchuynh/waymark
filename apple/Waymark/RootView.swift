@@ -54,8 +54,7 @@ struct MainView: View {
             library.openRequest = nil
             opening = id
             Task {
-                if !browser.visibleNotes.contains(where: { $0.meta.id == id }) { await browser.select(.allNotes) }
-                await browser.selectNote(id)
+                await browser.show(id)
                 opening = nil
             }
         }
@@ -81,14 +80,6 @@ struct MainView: View {
     @State private var dismissedUnlock = false
     @State private var opening: String?
     @SceneStorage("backlinksOpen") private var backlinksOpen = true
-}
-
-extension Browser {
-    /// Shows a note another one points at, in the list too.
-    func show(_ id: String) async {
-        if !visibleNotes.contains(where: { $0.meta.id == id }) { (selection, searchText) = (.allNotes, "") }
-        await selectNote(id)
-    }
 }
 
 extension FocusedValues {

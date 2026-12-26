@@ -121,7 +121,7 @@ fn ours(dest: &Path, rel: &str) -> bool {
 }
 
 impl Vault {
-    /// Writes every live note outside Personal under `dest`. Edits made to the files are not read back (one-way).
+    /// Writes every live note outside Personal under `dest`, but no templates. Edits made to the files are not read back (one-way).
     pub fn export_markdown(&mut self, dest: &Path) -> Result<ExportReport> {
         let mut dirs = vec![];
         folders(&self.notebooks(), "", &mut dirs);
@@ -146,7 +146,8 @@ impl Vault {
             }
             for id in &self.unreadable {
                 let meta = self.index.note(id)?.map(|(meta, _)| meta);
-                if meta.is_some_and(|m| m.locked || m.trashed || self.is_private(&m)) {
+                if meta.is_some_and(|m| m.locked || m.trashed || m.template || self.is_private(&m))
+                {
                     continue;
                 }
                 let start = format!("---\nid: {id}\n");
@@ -162,7 +163,7 @@ impl Vault {
             }
             notes.retain(|s| !self.unreadable.contains(&s.meta.id));
             for s in notes {
-                if s.meta.locked {
+                if s.meta.locked || s.meta.template {
                     continue;
                 }
                 let (meta, body) = self.note(&s.meta.id)?;

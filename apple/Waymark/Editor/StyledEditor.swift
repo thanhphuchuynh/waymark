@@ -54,6 +54,8 @@ struct StyledEditor: NSViewRepresentable {
     /// For text that isn't a note yet (quick capture): makes it editable and reports each change.
     var onText: ((String) -> Void)? = nil
     var onEscape: (() -> Void)? = nil
+    /// Its placeholders show as chips.
+    var isTemplate = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -97,6 +99,12 @@ struct StyledEditor: NSViewRepresentable {
         context.coordinator.attach(tv)
         apply(tv, context.coordinator)
         context.coordinator.restyleAll()
+        // A note just made from a template: the cursor goes where `{{cursor}}` was.
+        if let start = browser?.library.takeCaret(noteId) {
+            tv.setSelectedRange(NSRange(location: caretLocation(start.at, in: initialText), length: 0))
+            tv.takesFocus = start.focus
+            tv.showsCaret = true
+        }
         return scroll
     }
 
@@ -109,7 +117,9 @@ struct StyledEditor: NSViewRepresentable {
         apply(tv, c)
         // A pending reload restyles after it's taken: tints index the new text, not the shown one.
         let reloading = reload?.id == noteId && c.handled != reload
-        if (old.agentLines != agentLines || old.fontSize != fontSize) && !reloading { c.restyleAll() }
+        if (old.agentLines != agentLines || old.fontSize != fontSize || old.isTemplate != isTemplate) && !reloading {
+            c.restyleAll()
+        }
         if let r = reload, r.id == noteId, c.handled != r {
             c.handled = r
             // Outside the view update: taking the reload changes the browser's state.
@@ -282,6 +292,11 @@ struct StyledEditor: NSViewRepresentable {
                 storage.addAttributes(t.attributes(run, font: font), range: r)
                 if case .image(let hash) = run.style { image(hash, at: run.range, in: storage, text: text as NSString) }
                 if case .audio = run.style { recordings.append(run) }
+            }
+            // After the Markdown runs: a chip keeps its look inside code and headings.
+            for run in parent.isTemplate ? placeholderRuns(text, in: range) : [] {
+                let font = storage.attribute(.font, at: run.range.location, effectiveRange: nil) as? NSFont ?? t.body
+                storage.addAttributes(t.attributes(run, font: font), range: run.range)
             }
             for line in agentLineRanges(text as NSString) {
                 let r = NSIntersectionRange(line, range)
