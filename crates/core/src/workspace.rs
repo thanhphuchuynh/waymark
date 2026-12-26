@@ -378,6 +378,11 @@ impl WorkspaceDoc {
     /// or, once that lock is removed, then. Several if devices locked it at the same time.
     /// Without those of older builds, which don't note it.
     pub(crate) fn same_at(&self, id: &str) -> Vec<String> {
+        self.lock_versions(id).into_iter().map(|(_, v)| v).collect()
+    }
+
+    /// `same_at`, each with the generation of its lock.
+    pub(crate) fn lock_versions(&self, id: &str) -> Vec<(String, String)> {
         let Some(record) = self.record(id) else {
             return vec![];
         };
@@ -385,13 +390,30 @@ impl WorkspaceDoc {
         let removed = self.tombstones(id);
         let mut gens = record.bases();
         gens.extend(field(&rec, "gen").and_then(as_str));
-        gens.iter()
+        gens.into_iter()
             .filter_map(|g| {
-                field(&removed, g)
+                let version = field(&removed, &g)
                     .or_else(|| field(&rec, &format!("base:{g}")))
-                    .and_then(as_str)
+                    .and_then(as_str)?;
+                Some((g, version))
             })
             .collect()
+    }
+
+    /// Names another version for these locks of the note, where `lock_versions` finds it.
+    /// Uncommitted.
+    pub(crate) fn set_lock_versions(&self, id: &str, gens: &[String], version: &str) {
+        let removed = self.removed_gens(id);
+        for g in gens {
+            match self.locked_record(id).filter(|_| !removed.contains(g)) {
+                Some(rec) => rec.insert(&format!("base:{g}"), version).unwrap(),
+                None => {
+                    let all = self.doc.get_map("removed_locks");
+                    let of_note = all.ensure_mergeable_map(id).expect("a map");
+                    of_note.insert(g, version).unwrap();
+                }
+            }
+        }
     }
 
     /// Generation to version for the note's removed locks; a date from older builds.

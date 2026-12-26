@@ -392,6 +392,24 @@ impl Index {
         Ok(rows)
     }
 
+    /// The note's metadata and body as last indexed; a locked one's body is empty.
+    pub(crate) fn note(&self, id: &str) -> Result<Option<(NoteMeta, String)>> {
+        let row: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT meta_json, CASE WHEN fts IS NULL
+                   THEN (SELECT body FROM notes_fts WHERE id = n.id)
+                   ELSE (SELECT body FROM notes_fts WHERE rowid = n.fts) END
+                 FROM notes n WHERE id = ?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(meta, body)| {
+            Some((serde_json::from_str(&meta).ok()?, body.unwrap_or_default()))
+        }))
+    }
+
     /// Newest `updated_at` of any note (0 when empty).
     pub fn last_update(&self) -> Result<i64> {
         Ok(self

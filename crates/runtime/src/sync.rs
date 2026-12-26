@@ -538,6 +538,38 @@ impl SyncCtl {
     }
 }
 
+/// What a round that worked couldn't do, for the sync status.
+fn problem(r: &SyncReport) -> Option<String> {
+    // “A”, “B” and 2 more
+    let named = |one: &str, more: &str, titles: &[String]| {
+        let names: Vec<_> = titles.iter().take(3).map(|t| format!("“{t}”")).collect();
+        let (last, first) = names.split_last()?;
+        Some(match titles.len() {
+            1 => format!("{one} {last}"),
+            n @ 4.. => format!("{more} {} and {} more", names.join(", "), n - 3),
+            _ => format!("{more} {} and {last}", first.join(", ")),
+        })
+    };
+    let unread = named("note", "notes", &r.unreadable);
+    let left = named("copy of", "copies of", &r.readable);
+    let mut said: Vec<_> = (unread.map(|n| format!("Couldn't read the {n} on this computer")))
+        .into_iter()
+        .chain(left.map(|n| format!("Couldn't remove the readable {n} on this computer")))
+        .collect();
+    let end = if said.is_empty() { "" } else { "." };
+    if r.skipped > 0 {
+        said.push(format!(
+            "{} synced file(s) could not be read yet",
+            r.skipped
+        ));
+    }
+    said.extend(r.stuck.clone());
+    if said.len() == 1 && !r.unreadable.is_empty() {
+        said.push("The rest is synced".into());
+    }
+    (!said.is_empty()).then(|| said.join(". ") + end)
+}
+
 impl Runtime {
     /// Runs one round now. Tells the listener when other devices' changes arrived.
     pub fn sync_now(&self) -> Res<SyncReport> {
@@ -557,10 +589,7 @@ impl Runtime {
             match &result {
                 Ok(r) => {
                     st.last_sync = Some(started);
-                    let unread = (r.skipped > 0)
-                        .then(|| format!("{} synced file(s) could not be read yet", r.skipped));
-                    let said: Vec<_> = unread.into_iter().chain(r.stuck.clone()).collect();
-                    st.error = (!said.is_empty()).then(|| said.join(". "));
+                    st.error = problem(r);
                 }
                 Err(e) => st.error = Some(e.clone()),
             }
@@ -1337,5 +1366,58 @@ impl Runtime {
     #[doc(hidden)]
     pub fn server_events_started(&self) -> usize {
         self.sync.events_started.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_problem_is_said_in_one_line() {
+        let say = |names: &[&str], skipped| {
+            problem(&SyncReport {
+                unreadable: names.iter().map(|n| n.to_string()).collect(),
+                skipped,
+                ..Default::default()
+            })
+            .unwrap_or_default()
+        };
+        assert_eq!(say(&[], 0), "");
+        assert_eq!(say(&[], 2), "2 synced file(s) could not be read yet");
+        let one = "Couldn't read the note “A” on this computer.";
+        assert_eq!(say(&["A"], 0), format!("{one} The rest is synced."));
+        assert_eq!(
+            say(&["A"], 2),
+            format!("{one} 2 synced file(s) could not be read yet.")
+        );
+        let both = problem(&SyncReport {
+            unreadable: vec!["A".into()],
+            stuck: Some("“B” can't be removed".into()),
+            ..Default::default()
+        });
+        assert_eq!(both.unwrap(), format!("{one} “B” can't be removed."));
+        let mut left = SyncReport {
+            readable: vec!["A".into()],
+            ..Default::default()
+        };
+        let copy = "Couldn't remove the readable copy of “A” on this computer.";
+        assert_eq!(problem(&left).unwrap(), copy);
+        left.skipped = 2;
+        let files = "2 synced file(s) could not be read yet.";
+        assert_eq!(problem(&left).unwrap(), format!("{copy} {files}"));
+        left.unreadable = vec!["A".into()];
+        assert_eq!(problem(&left).unwrap(), format!("{one} {copy} {files}"));
+        left.readable.push("B".into());
+        let copies = "Couldn't remove the readable copies of “A” and “B” on this computer.";
+        assert_eq!(problem(&left).unwrap(), format!("{one} {copies} {files}"));
+        for (names, text) in [
+            (&["A", "B"][..], "“A” and “B”"),
+            (&["A", "B", "C"], "“A”, “B” and “C”"),
+            (&["A", "B", "C", "D", "E"], "“A”, “B”, “C” and 2 more"),
+        ] {
+            let all = format!("Couldn't read the notes {text} on this computer.");
+            assert_eq!(say(names, 0), format!("{all} The rest is synced."));
+        }
     }
 }

@@ -978,6 +978,62 @@ fn a_remove_lock_cut_short_keeps_the_sealed_files_pending() {
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
 }
 
+/// One that is marked "Locked" in the Finder, say, or held by another program.
+#[test]
+fn a_file_that_cannot_go_after_a_lock_change_stops_no_start() {
+    for ext in ["loro", "locked"] {
+        let (dir, mut v, id) = locked_note();
+        let other = v.create_note(None).unwrap().id;
+        let notes = dir.path().join("notes");
+        let left = notes.join(format!("{id}.{ext}"));
+        let sealed = std::fs::read(notes.join(format!("{id}.locked"))).unwrap();
+        v.remove_lock(&id).unwrap();
+        let plain = std::fs::read(notes.join(format!("{id}.loro"))).unwrap();
+        let bytes = match ext {
+            "loro" => {
+                v.lock_note(&id).unwrap();
+                plain
+            }
+            _ => sealed,
+        };
+        drop(v);
+        std::fs::write(&left, &bytes).unwrap();
+        for _ in 0..2 {
+            let v = read_only(&notes, || Vault::open(dir.path()));
+            let mut v = v.unwrap_or_else(|e| panic!("{ext}: {e}"));
+            assert_eq!(v.list_notes(&NoteFilter::default()).unwrap().len(), 2);
+            v.note(&other).unwrap();
+            assert!(left.exists());
+        }
+        let mut v = Vault::open(dir.path()).unwrap();
+        assert!(!left.exists(), "{ext}: the next start tries again");
+        v.unlock(PW).unwrap();
+        assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    }
+}
+
+/// Its file couldn't be removed.
+#[test]
+fn a_note_deleted_for_good_is_not_locked() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.trash_note(&id).unwrap();
+    assert!(read_only(&dir.path().join("notes"), || v.empty_trash()).is_err());
+    match v.lock_note(&id) {
+        Err(Error::Invalid(m)) => assert_eq!(m, "This note was deleted for good on all devices"),
+        other => panic!("{other:?}"),
+    }
+    drop(v);
+    Vault::open(dir.path()).unwrap();
+    assert!(
+        std::fs::read_dir(dir.path().join("notes"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
 #[test]
 fn a_remove_lock_cut_short_is_still_sent_and_listed_as_plain() {
     let (dir, mut v, id) = locked_note();

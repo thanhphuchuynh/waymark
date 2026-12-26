@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/te
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { PANE_EVENT } from './components/EditorPane'
-import { api, type NoteMeta } from './api'
+import { api, serverLine, type NoteMeta } from './api'
 import { isolateHistory } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
@@ -251,6 +251,19 @@ test('notes that could not be read are reported when the app opens', async () =>
   vault.sync.unreadable = ['0198-bad']
   render(() => <App />)
   expect(await screen.findByText(/1 note couldn't be read/)).toBeTruthy()
+  // Sync put it right. The other one was found since: it is in the lists, not hidden.
+  vault.sync.unreadable = ['0198-other']
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryByText(/couldn't be read/)).toBeNull())
+})
+
+test('a damaged note is not called a failed sync', () => {
+  const status = { folder: null, server: 'https://notes.example.com', user: 'ana', locked: false, lastSync: 1, error: '' }
+  const damaged = "Couldn't read the note “Plans” on this computer. The rest is synced."
+  expect(serverLine({ ...status, error: damaged })).toBe(damaged)
+  const left = "Couldn't remove the readable copy of “Plans” on this computer."
+  expect(serverLine({ ...status, error: left })).toBe(left)
+  expect(serverLine({ ...status, error: 'disk full' })).toBe('Sync failed · disk full')
 })
 
 test('a note no held key opens shows the placeholder and its text is gone', async () => {

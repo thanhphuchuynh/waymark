@@ -80,6 +80,24 @@ let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), m
             == SyncLine(title: "1 change file couldn’t be read", detail: "Other changes synced.", tone: .error, action: .details))
     bad.error = "3 file(s) in the sync folder could not be read yet"
     #expect(syncLine(bad, folderExists: true, syncing: false, now: now).title == "3 change files couldn’t be read")
+    // The core's text for a damaged note: the round itself worked.
+    bad.error = "Couldn't read the note “Plans” on this computer. The rest is synced."
+    #if os(iOS)
+    let damaged = "Couldn't read the note “Plans” on this iPhone. The rest is synced."
+    #else
+    let damaged = "Couldn't read the note “Plans” on this Mac. The rest is synced."
+    #endif
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "Not everything is synced", detail: damaged, tone: .error, action: .details))
+    // Or for a locked note's plain file that can't be removed.
+    bad.error = "Couldn't remove the readable copy of “Plans” on this computer."
+    #if os(iOS)
+    let left = "Couldn't remove the readable copy of “Plans” on this iPhone."
+    #else
+    let left = "Couldn't remove the readable copy of “Plans” on this Mac."
+    #endif
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "A readable copy is left", detail: left, tone: .error, action: .details))
     bad.error = "disk full"
     #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
             == SyncLine(title: "Sync failed", detail: "disk full", tone: .error, action: .details))
