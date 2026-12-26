@@ -410,7 +410,7 @@ fn an_image_that_may_not_be_read_says_so() {
     let rt = open(d.path());
     note(f.path(), "a");
     let id = rt.imports().scan_folder(f.path()).unwrap().scan_id;
-    fs::set_permissions(f.path().join("a.png"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(f.path().join("a.png"), fs::Permissions::from_mode(0o000)).unwrap();
     let (_, issues) = created(write(&rt, id, 0).unwrap());
     assert_eq!(issues, ["Image not imported: a.png (it can't be read)"]);
 }
