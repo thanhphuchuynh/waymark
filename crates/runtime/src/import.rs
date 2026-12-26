@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use waymark_core::import::{
@@ -65,6 +66,9 @@ pub enum Written {
 /// all come without their images, for good.
 const TOO_MANY_LOST: usize = 10;
 
+/// Where Inkdrop hangs, ten files take minutes.
+const NO_IMAGE_FOR: Duration = Duration::from_secs(60);
+
 /// What became of a file of Inkdrop's.
 enum Fetched {
     Stored(MediaKind, String),
@@ -109,6 +113,8 @@ pub struct Imports {
     /// The files that stopped an import from Inkdrop. They don't count towards the next stop:
     /// a note with ten of them would stop every import.
     passed: Mutex<HashSet<String>>,
+    /// `NO_IMAGE_FOR`, but in a test.
+    no_image_for: Duration,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,6 +131,7 @@ impl Imports {
             vault,
             scans: Default::default(),
             passed: Default::default(),
+            no_image_for: NO_IMAGE_FOR,
         }
     }
 
@@ -247,7 +254,7 @@ impl Imports {
         if done || lock(&self.vault).was_imported(&item.source) {
             return Ok(None);
         }
-        self.fetch(remote, file)
+        self.fetch(remote, &scan.items[index as usize..], file)
     }
 
     /// A note that shows the image may have been locked since it was stored, and its open copy
@@ -260,9 +267,49 @@ impl Imports {
         }
     }
 
+    /// `ask` for a file of the first of `items`. If it is lost, those of the notes after it are
+    /// asked for too, until one comes: when Inkdrop gives none at all, the import has to stop
+    /// before a note is made, because an imported note never gets its images later.
+    fn fetch(
+        &self,
+        remote: &mut Remote,
+        items: &[ImportItem],
+        id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let bytes = self.ask(remote, id)?;
+        let first_lost = Instant::now();
+        // The trash comes last, and may not be wanted.
+        let mut ahead = (items.iter())
+            .take_while(|i| i.trashed == items[0].trashed)
+            .flat_map(|i| {
+                i.attachments
+                    .iter()
+                    .filter_map(move |a| Some((i, in_inkdrop(a)?)))
+            });
+        while !remote.lost_in_a_row.is_empty() {
+            let why = if remote.lost_in_a_row.len() >= TOO_MANY_LOST {
+                format!("couldn't give {TOO_MANY_LOST} images in a row")
+            } else if first_lost.elapsed() >= self.no_image_for {
+                "gave no images for a minute".into()
+            } else if let Some((_, next)) = ahead.find(|(i, id)| {
+                !remote.files.contains_key(*id) && !lock(&self.vault).was_imported(&i.source)
+            }) {
+                self.ask(remote, next)?;
+                continue;
+            } else {
+                break;
+            };
+            lock(&self.passed).extend(remote.lost_in_a_row.drain(..));
+            return Err(Error::Invalid(format!(
+                "Inkdrop {why}. Check Inkdrop, or import again to go on without them"
+            )));
+        }
+        Ok(bytes)
+    }
+
     /// Asks Inkdrop for a file, without the vault, and remembers what became of it. Gives the
     /// bytes of one the app may convert.
-    fn fetch(&self, remote: &mut Remote, id: &str) -> Result<Option<Vec<u8>>> {
+    fn ask(&self, remote: &mut Remote, id: &str) -> Result<Option<Vec<u8>>> {
         let called = |name: Option<String>| name.unwrap_or_else(|| id.into());
         let file = match remote.inkdrop.file(id) {
             Ok(file) => file,
@@ -274,18 +321,10 @@ impl Imports {
                     convertible: false,
                 };
                 remote.files.insert(id.into(), lost);
-                let mut passed = lock(&self.passed);
-                if !passed.contains(id) {
+                if !lock(&self.passed).contains(id) {
                     remote.lost_in_a_row.push(id.into());
                 }
-                if remote.lost_in_a_row.len() < TOO_MANY_LOST {
-                    return Ok(None);
-                }
-                passed.extend(remote.lost_in_a_row.drain(..));
-                return Err(Error::Invalid(format!(
-                    "Inkdrop couldn't give {TOO_MANY_LOST} images in a row. Check Inkdrop, or import \
-                     again to go on without them"
-                )));
+                return Ok(None);
             }
         };
         remote.lost_in_a_row.clear();
@@ -345,7 +384,7 @@ impl Imports {
             for a in &mut item.attachments {
                 let given = bytes.next().flatten().or(a.bytes.take());
                 match &mut scan.inkdrop {
-                    Some(remote) => self.store_fetched(remote, a, given)?,
+                    Some(r) => self.store_fetched(r, &scan.items[index as usize..], a, given)?,
                     None => self.store(a, given, scan.folder.as_deref())?,
                 }
             }
@@ -406,9 +445,11 @@ impl Imports {
     }
 
     /// `store` for an image of Inkdrop's: what became of it, or of the app's version of it.
+    /// `items`: the note at hand and those after it.
     fn store_fetched(
         &self,
         remote: &mut Remote,
+        items: &[ImportItem],
         a: &mut ImportAttachment,
         converted: Option<Vec<u8>>,
     ) -> Result<()> {
@@ -417,7 +458,7 @@ impl Imports {
         };
         self.forget_taken(remote, &id);
         if converted.is_none() && !remote.files.contains_key(&id) {
-            self.fetch(remote, &id)?;
+            self.fetch(remote, items, &id)?;
         }
         let why = match remote.files.get(&id) {
             Some(Fetched::Stored(kind, hash)) => {
@@ -507,4 +548,52 @@ fn read(path: &Path, folder: Option<&Path>) -> io::Result<Vec<u8>> {
 /// Not if it is empty: some systems leave the folder a disk was in. This one had notes.
 fn is_there(folder: &Path) -> bool {
     fs::read_dir(folder).is_ok_and(|mut d| d.next().is_some_and(|e| e.is_ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::inkdrop::tests::{Fake, inkdrop, note};
+
+    #[test]
+    fn a_minute_without_an_image_stops_the_import() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Mutex::new(Vault::open(d.path()).unwrap()));
+        let imports = Imports {
+            no_image_for: Duration::ZERO, // over with the first lost file
+            ..Imports::new(vault.clone())
+        };
+        let notes = (0..3).map(|n| {
+            let mut note = note(n);
+            note["body"] = json!(format!("![](inkdrop://file:{n})"));
+            note
+        });
+        let fake = Fake::new(inkdrop(notes.collect()));
+        let o = WriteOptions {
+            root_name: None,
+            keep_dates: true,
+            include_trashed: false,
+            notebook_id: None,
+        };
+        let made = || lock(&vault).list_notes(&Default::default()).unwrap().len();
+        // Each import gets past the files that stopped the one before.
+        for past in 0..3 {
+            let id = (imports.scan_inkdrop(&fake.url, "mia", "hunter2-Zürich:x"))
+                .unwrap()
+                .scan_id;
+            for i in 0..past {
+                imports.write_one(id, i, &o, vec![]).unwrap();
+            }
+            let stopped = imports.write_one(id, past, &o, vec![]).unwrap_err();
+            assert_eq!(
+                stopped.to_string(),
+                "invalid: Inkdrop gave no images for a minute. \
+                 Check Inkdrop, or import again to go on without them"
+            );
+            assert_eq!(made(), past as usize);
+            imports.drop_scan(id);
+        }
+    }
 }

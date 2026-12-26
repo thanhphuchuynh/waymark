@@ -331,7 +331,7 @@ fn mend(json: &mut [u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -367,8 +367,8 @@ mod tests {
     const SILENT: StatusCode = StatusCode::REQUEST_TIMEOUT;
 
     /// A server on this computer that notes every request.
-    struct Fake {
-        url: String,
+    pub(crate) struct Fake {
+        pub(crate) url: String,
         port: u16,
         seen: Arc<Mutex<Vec<Seen>>>,
         _rt: tokio::runtime::Runtime,
@@ -376,7 +376,9 @@ mod tests {
 
     impl Fake {
         /// `answer` gets the path with its query, and whether the right password came along.
-        fn new(answer: impl Fn(&str, bool) -> Response + Clone + Send + Sync + 'static) -> Fake {
+        pub(crate) fn new(
+            answer: impl Fn(&str, bool) -> Response + Clone + Send + Sync + 'static,
+        ) -> Fake {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let bind = tokio::net::TcpListener::bind("127.0.0.1:0");
             let listener = rt.block_on(bind).unwrap();
@@ -432,7 +434,7 @@ mod tests {
         json(json!({"version": "5.11.0", "ok": true}))
     }
 
-    fn note(n: usize) -> Value {
+    pub(crate) fn note(n: usize) -> Value {
         json!({
             "_id": format!("note:{n}"), "title": format!("Note {n}"), "body": "![x](inkdrop://file:f)",
             "bookId": "book:a", "status": "none", "tags": ["tag:t"], "pinned": false,
@@ -451,7 +453,9 @@ mod tests {
     }
 
     /// An Inkdrop with `notes`, that asks for the password first.
-    fn inkdrop(notes: Vec<Value>) -> impl Fn(&str, bool) -> Response + Clone + Send + Sync {
+    pub(crate) fn inkdrop(
+        notes: Vec<Value>,
+    ) -> impl Fn(&str, bool) -> Response + Clone + Send + Sync {
         move |uri, right| {
             if !right {
                 return StatusCode::UNAUTHORIZED.into_response();

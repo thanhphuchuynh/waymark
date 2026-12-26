@@ -1874,9 +1874,10 @@ impl Session {
             .collect())
     }
 
-    /// Gets one image from Inkdrop, before `import_one`; it can take 20 seconds. Gives bytes only
-    /// if the app has to convert them (HEIC, HEIF, SVG) and pass them to `import_one`. None for
-    /// any other image, one from a folder or Apple Notes too. An error stops the import.
+    /// Gets one image from Inkdrop, before `import_one`. If Inkdrop can't give it, the next ones
+    /// are tried too: where it hangs, that can take 100 seconds. Gives bytes only if the app has
+    /// to convert them (HEIC, HEIF, SVG) and pass them to `import_one`. None for any other image,
+    /// one from a folder or Apple Notes too. An error stops the import.
     pub fn fetch_image(&self, scan_id: u64, index: u32, attachment: u32) -> Res<Option<Vec<u8>>> {
         Ok((self.rt.imports()).fetch_image(scan_id, index, attachment)?)
     }

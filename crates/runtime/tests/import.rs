@@ -451,6 +451,7 @@ fn ten_thousand_notes() {
 
 /// Reading from Inkdrop, played by a server on this computer.
 mod inkdrop {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
 
@@ -870,29 +871,96 @@ mod inkdrop {
     const TEN: &str = "invalid: Inkdrop couldn't give 10 images in a row. \
                        Check Inkdrop, or import again to go on without them";
 
+    /// `n` notes with an image each, `0` to `n - 1`.
+    fn one_each(n: usize) -> Vec<Value> {
+        let image = |n| note(&format!("{n:02}"), &format!("![](inkdrop://file:{n})"));
+        (0..n).map(image).collect()
+    }
+
+    fn files(n: std::ops::Range<usize>) -> Vec<String> {
+        n.map(|n| n.to_string()).collect()
+    }
+
     #[test]
     fn ten_files_in_a_row_that_dont_come_stop_the_import() {
         let d = dir();
         let rt = open(d.path());
-        let image = |n: usize| note(&format!("{n:02}"), &format!("![](inkdrop://file:{n})"));
-        let server = Inkdrop::new((0..25).map(image).collect(), missing);
+        let server = Inkdrop::new(one_each(25), missing);
         let id = server.scan(&rt).scan_id;
-        for i in 0..9 {
-            created(write(&rt, id, i).unwrap());
-        }
-        let stopped = rt.imports().fetch_image(id, 9, 0).unwrap_err();
-        assert_eq!(stopped.to_string(), TEN);
-        assert_eq!(count(&rt), 9, "the note at hand isn't made");
-        assert_eq!(server.asked().len(), 10);
-        // Going on lists the file without asking for it, and counts from the start.
-        for i in 9..19 {
+        assert_eq!(write(&rt, id, 0).unwrap_err().to_string(), TEN);
+        assert_eq!(count(&rt), 0, "a note was made without its image");
+        assert_eq!(server.asked(), files(0..10));
+        // Going on lists these files without asking for them, and counts from the start.
+        for i in 0..10 {
             let (_, issues) = created(write(&rt, id, i).unwrap());
             assert_eq!(issues, [format!("Image not found: file:{i}")]);
         }
-        assert_eq!(write(&rt, id, 19).unwrap_err().to_string(), TEN);
-        let again: Vec<_> = (10..20).map(|n| n.to_string()).collect();
-        assert_eq!(server.asked(), again);
-        assert_eq!(count(&rt), 19);
+        assert_eq!(write(&rt, id, 10).unwrap_err().to_string(), TEN);
+        assert_eq!(server.asked(), files(10..20));
+        assert_eq!(count(&rt), 10);
+    }
+
+    /// An imported note never gets its images later, so none may be made while all of them fail.
+    #[test]
+    fn after_a_repair_every_note_has_its_image() {
+        let d = dir();
+        let rt = open(d.path());
+        let broken = Arc::new(AtomicBool::new(true));
+        let is_broken = broken.clone();
+        let server = Inkdrop::new(one_each(30), move |id: &str| {
+            match is_broken.load(Ordering::SeqCst) {
+                true => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                false => any_png(id),
+            }
+        });
+        let id = server.scan(&rt).scan_id;
+        let stopped = rt.imports().fetch_image(id, 0, 0).unwrap_err();
+        assert_eq!(stopped.to_string(), TEN);
+        assert_eq!(count(&rt), 0);
+        rt.imports().drop_scan(id);
+        broken.store(false, Ordering::SeqCst);
+        assert_eq!(write_all(&rt, &server.scan(&rt)), 30);
+        let without = bodies(&rt)
+            .into_iter()
+            .filter(|(_, b)| !b.contains("wm-img://"));
+        assert_eq!(without.count(), 0);
+        assert_eq!(images(d.path()), 30);
+    }
+
+    /// After a lost file the next ones show whether Inkdrop gives any. Only those the import
+    /// needs are asked for, and none of them twice.
+    #[test]
+    fn a_lost_file_asks_ahead_until_one_comes() {
+        let d = dir();
+        let rt = open(d.path());
+        let image = |id: &str| note(id, &format!("![](inkdrop://file:{id})"));
+        let here = Inkdrop::new(vec![image("here")], any_png);
+        assert_eq!(write_all(&rt, &here.scan(&rt)), 1);
+        let trashed = with(image("trashed"), json!({"bookId": "trash"}));
+        let notes = ["lost", "here", "lost2", "good", "later", "lost3"].map(image);
+        let notes = [vec![trashed], notes.into()].concat();
+        let server = Inkdrop::new(notes, |id: &str| match id {
+            "good" | "later" => any_png(id),
+            _ => missing(id),
+        });
+        let id = server.scan(&rt).scan_id;
+        let o = WriteOptions {
+            include_trashed: true,
+            ..options()
+        };
+        let write = |i| rt.imports().write_one(id, i, &o, vec![]).unwrap();
+        assert_eq!(created(write(0)).1, ["Image not found: file:lost"]);
+        assert_eq!(server.asked(), ["lost", "lost2", "good"]);
+        assert!(matches!(write(1), Written::AlreadyImported));
+        assert_eq!(created(write(2)).1, ["Image not found: file:lost2"]);
+        assert!(created(write(3)).1.is_empty());
+        assert!(server.asked().is_empty(), "known from the first note");
+        assert!(created(write(4)).1.is_empty());
+        // Nothing comes after the last one but the trash, and not everybody imports that.
+        assert_eq!(created(write(5)).1, ["Image not found: file:lost3"]);
+        assert_eq!(server.asked(), ["later", "lost3"]);
+        assert_eq!(created(write(6)).1, ["Image not found: file:trashed"]);
+        assert_eq!(server.asked(), ["trashed"]);
     }
 
     #[test]
