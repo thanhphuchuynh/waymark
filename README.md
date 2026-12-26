@@ -224,6 +224,7 @@ Personal notes are **not encrypted** on your disk, and they appear in Spotlight.
 - **A recording in progress when a note is locked from another device** stays unencrypted in `recordings-in-progress/` in the data folder until you unlock.
 - **Typing that arrives after a note was locked from another device** is kept until you unlock, encrypted with your sync key only, not your lock password. If it can't be kept, Waymark says so.
 - **Lock or unlock a note on one device at a time.** If two devices do it before they have synced, the title can come out mixed or doubled until you correct it, and another change made around that time, such as a new title, a move, a status, a pin or Trash, can be undone.
+- **After Remove Lock, let every device sync before you move or pin the note again.** If a device that was offline had made the same change, its older change can win: a note you put back into Personal can end up outside it, where agents can read it, and a pin you took off can come back.
 - **Touch ID and Face ID protect the saved copy of the key only inside Waymark.** The Keychain item isn't bound to your fingerprint or face (the check is Waymark's own); beyond that, only the Keychain's per-app access protects it.
 - **No recording into a locked note** ("Remove the lock to record, or record in another note and move it in."), and recordings in locked notes are never transcribed. Choosing **Lock Note** while recording stops and saves the recording first.
 - Text you copy from a locked note's editor goes to the clipboard as usual, including Universal Clipboard.
