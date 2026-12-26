@@ -804,8 +804,16 @@ impl Vault {
         self.workspace.imported_sources()
     }
 
+    /// A folder and an Obsidian vault of one name are the same: v0.1.0 knew only folders, and
+    /// `.obsidian` may come or go.
     pub fn was_imported(&self, source: &str) -> bool {
-        self.workspace.was_imported(source)
+        let other = match source.split_once(':') {
+            Some(("folder", path)) => Some(format!("obsidian:{path}")),
+            Some(("obsidian", path)) => Some(format!("folder:{path}")),
+            _ => None,
+        };
+        let was = |source: &str| self.workspace.was_imported(source);
+        was(source) || other.is_some_and(|o| was(&o))
     }
 
     pub fn note(&mut self, id: &str) -> Result<(NoteMeta, String)> {
