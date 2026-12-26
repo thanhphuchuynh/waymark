@@ -22,6 +22,8 @@ pub struct NoteDoc {
 pub(crate) struct Author {
     pub(crate) device: String,
     pub(crate) agent: Option<String>,
+    /// What the change is, for the history ("links").
+    pub(crate) message: Option<&'static str>,
 }
 
 /// Every note document: a minute of typing joins one change, so each stretch keeps a date.
@@ -308,7 +310,7 @@ impl NoteDoc {
         }
         let agent = self.author.agent.as_ref();
         let agent = agent.map(|a| format!("agent:{}", a.chars().take(60).collect::<String>()));
-        if let Some(message) = message.or(agent.as_deref()) {
+        if let Some(message) = message.or(self.author.message).or(agent.as_deref()) {
             self.doc.set_next_commit_message(message);
         }
         self.doc.set_next_commit_timestamp(now / 1000);
@@ -906,7 +908,7 @@ mod tests {
     fn mac_a() -> Author {
         Author {
             device: "Mac A".into(),
-            agent: None,
+            ..Default::default()
         }
     }
 

@@ -3,8 +3,8 @@ use std::path::Path;
 
 use jiff::ToSpan;
 use rusqlite::{
-    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
-    types::Value,
+    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params,
+    params_from_iter, types::Value,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -67,6 +67,15 @@ SELECT n.meta_json, CASE WHEN n.fts IS NULL
   ELSE (SELECT body FROM notes_fts WHERE rowid = n.fts) END
 FROM notes n
 WHERE n.id IN (SELECT src FROM links WHERE target = ?1) AND n.id <> ?2 AND n.trashed = 0
+ORDER BY n.updated_at DESC, n.id DESC";
+
+/// The same, with the note itself and every live template: a template's links aren't in `links`.
+const HOLDING: &str = "
+SELECT n.meta_json, CASE WHEN n.fts IS NULL
+  THEN (SELECT body FROM notes_fts WHERE id = n.id)
+  ELSE (SELECT body FROM notes_fts WHERE rowid = n.fts) END
+FROM notes n
+WHERE (n.id IN (SELECT src FROM links WHERE target = ?1) OR n.template IS 1) AND n.trashed = 0
 ORDER BY n.updated_at DESC, n.id DESC";
 
 /// The live notes whose body may hold a phrase: the search folds accents and punctuation.
@@ -476,8 +485,18 @@ impl Index {
     /// The live notes linking to the title key `target`, but not `not` itself, each with its
     /// body; newest first.
     pub(crate) fn linking_to(&self, target: &str, not: &str) -> Result<Vec<(NoteMeta, String)>> {
-        let mut st = self.conn.prepare(LINKING_TO)?;
-        let rows = st.query_map([target, not], |r| {
+        self.with_bodies(LINKING_TO, [target, not])
+    }
+
+    /// The live notes linking to the title key `target`, and every live template whether it does
+    /// or not, each with its body.
+    pub(crate) fn holding(&self, target: &str) -> Result<Vec<(NoteMeta, String)>> {
+        self.with_bodies(HOLDING, [target])
+    }
+
+    fn with_bodies(&self, sql: &str, params: impl Params) -> Result<Vec<(NoteMeta, String)>> {
+        let mut st = self.conn.prepare(sql)?;
+        let rows = st.query_map(params, |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         })?;
         let mut out = vec![];

@@ -114,6 +114,46 @@ fn concurrent_edits_to_one_note_merge() {
     assert_eq!(t.b.note(&id).unwrap().1, "start middle end");
 }
 
+/// "Old" and a note with "see [[Old]] now", on both devices.
+fn linked(t: &mut Two) -> (String, String) {
+    let target = t.a.create_note(None).unwrap().id;
+    t.a.set_title(&target, "Old").unwrap();
+    let src = t.a.create_note(None).unwrap().id;
+    t.a.apply_edit(&src, &ins(0, "see [[Old]] now")).unwrap();
+    both(t);
+    (target, src)
+}
+
+#[test]
+fn typing_elsewhere_survives_a_link_update() {
+    let mut t = two();
+    let (target, src) = linked(&mut t);
+    t.a.set_title(&target, "New").unwrap();
+    assert_eq!(t.a.rename_links(&target, "Old").unwrap().len(), 1);
+    t.b.apply_edit(&src, &ins(0, "first ")).unwrap();
+    t.b.apply_edit(&src, &ins(21, " later")).unwrap();
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        assert_eq!(v.note(&src).unwrap().1, "first see [[New]] now later");
+    }
+}
+
+#[test]
+fn two_devices_rename_one_note_at_once() {
+    let mut t = two();
+    let (target, src) = linked(&mut t);
+    for (v, title) in [(&mut t.a, "New A"), (&mut t.b, "New B")] {
+        v.set_title(&target, title).unwrap();
+        assert_eq!(v.rename_links(&target, "Old").unwrap().len(), 1);
+    }
+    both(&mut t);
+    let text = t.a.note(&src).unwrap().1;
+    assert_eq!(t.b.note(&src).unwrap().1, text);
+    let link = text.strip_prefix("see [[").unwrap();
+    let link = link.strip_suffix("]] now").unwrap();
+    assert!(["New ANew B", "New BNew A"].contains(&link), "{link}");
+}
+
 #[test]
 fn purged_note_is_not_resurrected() {
     let mut t = two();

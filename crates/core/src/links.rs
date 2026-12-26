@@ -93,11 +93,22 @@ pub(crate) fn key(title: &str) -> String {
     title.trim().nfc().collect::<String>().to_lowercase()
 }
 
-/// The first link to the title key `target`.
-pub(crate) fn link_to(body: &str, target: &str) -> Option<Range<usize>> {
+/// The links to the title key `target`.
+pub(crate) fn links_to(body: &str, target: &str) -> impl Iterator<Item = Range<usize>> {
     wiki_links(body)
         .into_iter()
-        .find(|r| key(&body[r.start + 2..r.end - 2]) == target)
+        .filter(move |r| key(&body[r.start + 2..r.end - 2]) == target)
+}
+
+/// The first of them.
+pub(crate) fn link_to(body: &str, target: &str) -> Option<Range<usize>> {
+    links_to(body, target).next()
+}
+
+/// Whether `[[` … `]]` can hold this title. A `|` would split a table cell.
+pub(crate) fn holds(title: &str) -> bool {
+    let title = title.trim();
+    !title.is_empty() && !title.contains(['[', ']', '`', '|', '\n', '\r'])
 }
 
 /// Whether notes can mention this title: 3 characters or more, and nothing a link can't hold.
@@ -410,6 +421,16 @@ mod tests {
     fn keys_ignore_case_and_spaces() {
         assert_eq!(key(" ÉTÉ "), "été");
         assert_eq!(key("E\u{301}te\u{301}"), "été");
+    }
+
+    #[test]
+    fn a_link_holds_most_titles() {
+        for title in ["C++", "C# notes", " a "] {
+            assert!(holds(title), "{title:?}");
+        }
+        for title in ["", " ", "a [b]", "a|b", "a`b", "a\nb", "a\rb"] {
+            assert!(!holds(title), "{title:?}");
+        }
     }
 
     #[test]

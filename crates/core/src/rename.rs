@@ -1,0 +1,172 @@
+//! After a rename: the `[[old title]]` links in other notes get the new title, and Undo.
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, NoteDoc, NoteFilter, NoteMeta, Result, TextChange, Vault, links, note::Author};
+
+/// What a rename changed in one note, for `undo_rename_links`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkEdit {
+    pub id: String,
+    /// What its links say now.
+    pub title: String,
+    /// The note right after the change.
+    pub version: String,
+    /// One per changed link, against the text at `version`.
+    pub undo: Vec<TextChange>,
+}
+
+/// The edit that makes the `[[links]]` in `body` say `title`, and the one that takes it back.
+fn retitle(
+    body: &str,
+    links: impl Iterator<Item = Range<usize>>,
+    title: &str,
+) -> (Vec<TextChange>, Vec<TextChange>) {
+    let units = |s: &str| s.encode_utf16().count();
+    let (mut changes, mut undo) = (vec![], vec![]);
+    // Up to where the text is read (bytes), and that place in UTF-16 before and after.
+    let (mut read, mut old, mut new) = (0, 0, 0);
+    for link in links {
+        let inner = link.start + 2..link.end - 2;
+        let between = units(&body[read..inner.start]);
+        read = inner.end;
+        let was = &body[inner];
+        let (from, now_from) = (old + between, new + between);
+        (old, new) = (from + units(was), now_from + units(title));
+        changes.push(TextChange {
+            from,
+            to: old,
+            insert: title.into(),
+        });
+        undo.push(TextChange {
+            from: now_from,
+            to: new,
+            insert: was.into(),
+        });
+    }
+    (changes, undo)
+}
+
+/// Whether `e.undo` still finds every link it is for in `doc`. Tried on a copy: a link that was
+/// deleted, moved or changed since would leave the old title behind as stray text.
+fn finds_its_links(doc: &NoteDoc, e: &LinkEdit, now: i64) -> Result<bool> {
+    let Some(old) = e.undo.first().map(|c| links::key(&c.insert)) else {
+        return Ok(false);
+    };
+    let body = doc.body();
+    if body == doc.version_text(&e.version)? {
+        return Ok(true);
+    }
+    let mut copy = NoteDoc::from_snapshot(&doc.snapshot())?;
+    copy.apply_changes_at(&e.undo, Some(&e.version), now)?;
+    let (undone, new) = (copy.body(), links::key(&e.title));
+    let count = |body: &str, key: &str| links::links_to(body, key).count();
+    Ok(count(&undone, &old) == count(&body, &old) + e.undo.len()
+        && count(&undone, &new) + e.undo.len() == count(&body, &new))
+}
+
+impl Vault {
+    /// Makes the notes and templates that link to `old_title` link to the title `id` has now.
+    /// Empty when nothing is to change: the links still work, or can't hold the new title.
+    pub fn rename_links(&mut self, id: &str, old_title: &str) -> Result<Vec<LinkEdit>> {
+        let title = self.meta_of(id)?.title.trim().to_string();
+        if !links::holds(&title) {
+            return Ok(vec![]);
+        }
+        let old = links::key(old_title);
+        let mut edits = vec![];
+        for (note, _) in self.linking_notes(id, old_title, |_, _| true)? {
+            // One that can't be read or changed doesn't stop the others.
+            let changed = self.edit_links(&note.id, |doc, now| {
+                let body = doc.body();
+                let (changes, undo) = retitle(&body, links::links_to(&body, &old), &title);
+                doc.apply_changes(&changes, now)?;
+                Ok((doc.version(), undo))
+            });
+            if let Ok((version, undo)) = changed {
+                edits.push(LinkEdit {
+                    id: note.id,
+                    title: title.clone(),
+                    version,
+                    undo,
+                });
+            }
+        }
+        Ok(edits)
+    }
+
+    /// Puts the links back as they were spelled, and keeps what was typed since. The ids of the
+    /// notes it changed: one that was locked, trashed or deleted since, or that lost one of
+    /// these links, stays as it is.
+    pub fn undo_rename_links(&mut self, edits: &[LinkEdit]) -> Result<Vec<String>> {
+        let mut undone = vec![];
+        for e in edits {
+            // Locked is refused even while unlocked, as in `linking_notes`.
+            if self.workspace.is_locked(&e.id) || !self.meta_of(&e.id).is_ok_and(|m| !m.trashed) {
+                continue;
+            }
+            let changed = self.edit_links(&e.id, |doc, now| {
+                if !finds_its_links(doc, e, now)? {
+                    return Err(Error::Invalid("a changed link is gone".into()));
+                }
+                doc.apply_changes_at(&e.undo, Some(&e.version), now)
+            });
+            if changed.is_ok() {
+                undone.push(e.id.clone());
+            }
+        }
+        Ok(undone)
+    }
+
+    /// `edit` on the note's text by the user, as a version of its own.
+    fn edit_links<T>(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&mut NoteDoc, i64) -> Result<T>,
+    ) -> Result<T> {
+        let now = self.clock().0;
+        let author = Author {
+            message: Some("links"),
+            ..self.author(None)
+        };
+        let done = edit(self.doc(id)?.by(author), now)?;
+        match self.touch(id) {
+            // Only the index failed: the text is changed, and the next flush saves it.
+            Err(_) if self.dirty.contains(id) => Ok(done),
+            touched => touched.map(|_| done),
+        }
+    }
+
+    /// The notes and templates that hold a link the rename broke, with their text. `seen`:
+    /// what the caller may know of, for the notes and for the one that still has the title.
+    pub(crate) fn linking_notes(
+        &mut self,
+        id: &str,
+        old_title: &str,
+        seen: impl Fn(&Vault, &NoteMeta) -> bool,
+    ) -> Result<Vec<(NoteMeta, String)>> {
+        let meta = self.meta_of(id)?;
+        let old = links::key(old_title);
+        if meta.trashed || meta.template || old.is_empty() || old == links::key(&meta.title) {
+            return Ok(vec![]);
+        }
+        // The links still lead to another note with that title.
+        // ponytail: reads every summary, as `find_daily`; add a title column if it gets slow
+        let still_there = (self.list_notes(&NoteFilter::default())?.iter())
+            .map(|s| &s.meta)
+            .any(|m| m.id != id && !m.template && links::key(&m.title) == old && seen(self, m));
+        if still_there {
+            return Ok(vec![]);
+        }
+        let mut found = self.index.holding(&old)?;
+        // An older build's row may still hold the text of a note locked since.
+        found.retain(|(m, body)| {
+            !self.workspace.is_locked(&m.id)
+                && seen(self, m)
+                && links::link_to(body, &old).is_some()
+        });
+        Ok(found)
+    }
+}
