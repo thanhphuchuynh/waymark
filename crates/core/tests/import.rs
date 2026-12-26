@@ -81,6 +81,22 @@ fn write_creates_complete_notes_in_folder_tree() {
     assert_eq!(deep.source.as_deref(), Some("applenotes:1"));
 }
 
+/// It would stand at the top of the list as "Just now" until then.
+#[test]
+fn a_date_in_the_future_is_today() {
+    let (_d, mut v) = vault();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    let mut note = item("folder:a.md", "a", &[]);
+    (note.created_at, note.updated_at) = (Some(1_000), Some(4_070_908_800_000)); // 2099
+    let a = created(s.write(&mut v, note.clone()).unwrap());
+    let now = waymark_core::now_ms();
+    assert_eq!(a.created_at, 1_000);
+    assert!((now - 60_000..=now).contains(&a.updated_at), "{a:?}");
+    (note.source, note.created_at) = ("folder:b.md".into(), note.updated_at);
+    let b = created(s.write(&mut v, note).unwrap());
+    assert!(b.created_at <= waymark_core::now_ms(), "{b:?}");
+}
+
 #[test]
 fn second_write_skips_already_imported() {
     let (_d, mut v) = vault();

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::now_ms;
 use crate::reminder::date_in;
 use crate::{
     Error, MAX_AUDIO_BYTES, MediaKind, NewNote, NoteFilter, NoteMeta, Notebook, Result, Status,
@@ -339,7 +340,9 @@ impl ImportSession {
             .map(|(tag, color)| (tag_name(tag), color.clone()))
             .filter(|(tag, _)| tags.contains(tag) && !vault.workspace.has_tag(tag))
             .collect();
-        let keep = self.opts.keep_dates;
+        // One in the future would keep the note at the top of the list until then.
+        let now = now_ms();
+        let date = |of: Option<i64>| of.filter(|_| self.opts.keep_dates).map(|d| d.min(now));
         let new = NewNote {
             title: item.title.clone(),
             body,
@@ -348,8 +351,8 @@ impl ImportSession {
             status: item.status,
             pinned: item.pinned,
             trashed: item.trashed,
-            created_at: item.created_at.filter(|_| keep),
-            updated_at: item.updated_at.filter(|_| keep),
+            created_at: date(item.created_at),
+            updated_at: date(item.updated_at),
             source: Some(item.source.clone()).filter(|s| !s.is_empty()),
             commit_message: Some(self.opts.commit_message.clone()),
         };
