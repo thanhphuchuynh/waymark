@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { localTime } from './lib/reminders'
+import type { Settings, SettingsPatch } from './lib/settings'
 
 export type Status = 'active' | 'on_hold' | 'completed' | 'dropped'
 
@@ -106,6 +107,8 @@ export interface NoteFilter {
 
 export interface Device { id: string; name: string; lastSeen: number; thisDevice: boolean }
 export interface SyncStatus { folder: string | null; server: string | null; user: string | null; locked: boolean; lastSync: number | null; error: string | null }
+/** A recovery key to show, and the account it opens. */
+export interface UnsavedKey { key: string; server: string; user: string }
 export interface SyncReport { sent: number; received: number; skipped: number; stuck: string | null }
 
 /** The device's date and time, as the core takes them. */
@@ -115,6 +118,11 @@ const now = () => {
 }
 
 export const api = {
+  /** `notice` is given once, when a broken settings.json was set aside. */
+  settingsGet: () => invoke<{ settings: Settings; notice: string | null }>('settings_get'),
+  /** Writes only these keys; answers with the notice if a broken file was set aside first. */
+  settingsSet: (patch: SettingsPatch) => invoke<string | null>('settings_set', { patch }),
+  agentStatus: () => invoke<{ running: boolean }>('agent_status'),
   createNote: (notebookId?: string | null) => invoke<NoteMeta>('create_note', { notebookId: notebookId ?? null }),
   note: (id: string) => invoke<NoteWithBody>('note', { id }),
   applyEdit: (id: string, changes: TextChange[], base?: string) =>
@@ -178,6 +186,8 @@ export const api = {
   lockBlockers: () => invoke<string[]>('lock_blockers'),
   mergeLockKeys: (keep: string, gone: string) => invoke<number>('merge_lock_keys', { keep, gone }),
   quitReady: (lost: string | null) => invoke<void>('quit_ready', { lost }),
+  /** Closing the window asks first while this is on. */
+  recoveryKeyShown: (on: boolean) => invoke<void>('recovery_key_shown', { on }),
   syncStatus: () => invoke<SyncStatus>('sync_status'),
   saveStatus: () => invoke<string | null>('save_status'),
   vaultProblems: () => invoke<string[]>('vault_problems'),
@@ -193,6 +203,9 @@ export const api = {
   syncDisconnect: () => invoke<void>('sync_disconnect'),
   changePassphrase: (old: string, next: string) => invoke<void>('change_passphrase', { old, new: next }),
   serverSignIn: (url: string, user: string, password: string, setupCode: string | null) => invoke<string | null>('server_sign_in', { url, user, password, setupCode }),
+  /** The recovery key of an account made here that the person hasn't said they saved. */
+  unsavedRecoveryKey: () => invoke<UnsavedKey | null>('unsaved_recovery_key'),
+  recoveryKeySaved: (key: string) => invoke<void>('recovery_key_saved', { key }),
   serverDevices: () => invoke<Device[]>('server_devices'),
   serverRevokeDevice: (id: string) => invoke<void>('server_revoke_device', { id }),
   serverChangePassword: (old: string, next: string, signOutOthers: boolean) => invoke<void>('server_change_password', { old, new: next, signOutOthers }),

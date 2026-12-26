@@ -15,9 +15,9 @@ use waymark_core::{Error, NoteMeta, Vault, now_ms};
 
 pub use server_store::{
     DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore,
-    SetupRequest,
+    SetupError, SetupRequest,
 };
-pub use sync::SyncStatus;
+pub use sync::{SyncStatus, UnsavedKey};
 
 pub struct Options {
     /// Keychain service for the sync key; `None` never touches the keychain (tests, WAYMARK_DATA_DIR).
@@ -92,6 +92,7 @@ pub struct Runtime {
     save_error: Mutex<Option<String>>,
     started: AtomicBool,
     auto_sync: bool,
+    agent_running: bool,
     _lock: File,
 }
 
@@ -115,8 +116,8 @@ impl Runtime {
         let vault = Arc::new(Mutex::new(vault));
         let (v, l) = (vault.clone(), listener.clone());
         // Agents (waymark-mcp) send tool calls here while the app runs; writes refresh the UI.
-        if opts.agent_endpoint
-            && let Err(e) = waymark_core::agent::serve(dir, move |agent, tool, args| {
+        let agent_running = opts.agent_endpoint
+            && waymark_core::agent::serve(dir, move |agent, tool, args| {
                 let out = waymark_core::tools::call_as(
                     &mut v.lock().unwrap_or_else(|p| p.into_inner()),
                     agent,
@@ -137,19 +138,24 @@ impl Runtime {
                 }
                 out
             })
-        {
-            eprintln!("waymark: agent endpoint unavailable: {e}");
-        }
+            .inspect_err(|e| eprintln!("waymark: agent endpoint unavailable: {e}"))
+            .is_ok();
         Ok(Runtime {
             sync: sync::SyncCtl::load(dir, opts.keychain_service, device_name),
             auto_sync: opts.auto_sync,
             export: export::ExportCtl::load(dir),
+            agent_running,
             vault,
             listener,
             save_error: Mutex::new(None),
             started: AtomicBool::new(false),
             _lock: lock,
         })
+    }
+
+    /// Whether agents can reach the vault through this app: the endpoint started.
+    pub fn agent_running(&self) -> bool {
+        self.agent_running
     }
 
     pub fn vault(&self) -> Arc<Mutex<Vault>> {
