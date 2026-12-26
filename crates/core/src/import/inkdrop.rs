@@ -224,7 +224,7 @@ fn id_in(target: &str, kind: &str) -> Option<String> {
         Some(id) => (id.strip_prefix(kind).and_then(|r| r.strip_prefix(':'))).unwrap_or(id),
         None => rest.strip_prefix(':')?,
     };
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-:".contains(c);
     (!id.is_empty() && id.chars().all(plain)).then(|| format!("{kind}:{id}"))
 }
 
@@ -254,7 +254,9 @@ fn resolve(
     }
     // A link around a picture stays: a title in its place would drop the picture.
     let picture = r.label.contains("![") || r.label.to_ascii_lowercase().contains("<img");
-    if let Some(title) = id_in(r.target, "note").and_then(|id| titles.get(&id))
+    // A link may go to a line of the note: `#L1`.
+    let note = r.target.split('#').next().unwrap_or(r.target);
+    if let Some(title) = id_in(note, "note").and_then(|id| titles.get(&id))
         && !picture
     {
         let (link, key) = (format!("[[{title}]]"), links::key(title));
@@ -477,6 +479,26 @@ mod tests {
     }
 
     #[test]
+    fn ids_and_links_as_inkdrops_docs_write_them() {
+        let body = "![x](inkdrop://file:Bk5Ivk0T:HJu6tyRT) [a](inkdrop://note/Bk5Ivk0T:HJu6tyRT)\n\
+                    [b](inkdrop://note:Bk5Ivk0T:HJu6tyRT#L1) [c](inkdrop://note/-dKJeWShi#L12)";
+        let found = read(
+            books(),
+            json!([]),
+            &[
+                note("a", "A", json!({"body": body})),
+                note("Bk5Ivk0T:HJu6tyRT", "Colon", json!({})),
+                note("-dKJeWShi", "Dash", json!({})),
+            ],
+        );
+        let a = item(&found, "A");
+        assert_eq!(a.body, "\u{FFFC}0\u{FFFC} [[Colon]]\n[[Colon]] [[Dash]]");
+        let remote = a.attachments[0].remote.as_deref();
+        assert_eq!(remote, Some("file:Bk5Ivk0T:HJu6tyRT"));
+        assert!(a.issues.is_empty(), "{:?}", a.issues);
+    }
+
+    #[test]
     fn a_link_to_one_of_two_notes_with_its_title_is_listed() {
         let link = json!({"body": "[a](inkdrop://note/1) [b](inkdrop://note/2)"});
         let found = read(
@@ -506,7 +528,8 @@ mod tests {
         let body: String = ids.iter().map(|id| line(id)).collect();
         let found = read(books(), json!([]), &[note("a", "A", json!({"body": body}))]);
         let a = item(&found, "A");
-        assert_eq!(a.body, body);
+        // Only behind a note's id a `#` is a line.
+        assert_eq!(a.body, body.replace("[y](inkdrop://note/a#b)", "[[A]]"));
         assert!(a.attachments.is_empty());
         // Still in the text, and listed: a picture that doesn't come across is never kept quiet.
         assert_eq!(a.issues.len(), ids.len());

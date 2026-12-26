@@ -102,22 +102,30 @@ impl Inkdrop {
                 authorization: authorization.clone(),
                 limits: LIMITS,
             };
-            let mut answer = inkdrop.get("", false, MAX_HELLO);
-            if let Ok((401, _)) = answer {
-                answer = inkdrop.get("", true, MAX_HELLO);
+            match inkdrop.hello() {
+                Err(CANT_CONNECT) => continue,
+                Err(message) => return Err(message.into()),
+                Ok(version) => return Ok((inkdrop, version)),
             }
-            let hello = match answer {
-                Err(Failed::NoAnswer) => continue,
-                Ok((401, _)) => return Err(WRONG_PASSWORD.into()),
-                Ok((200, bytes)) => json(bytes).unwrap_or_default(),
-                _ => Value::Null,
-            };
-            // Other programs give a version too, CouchDB for one.
-            let version = hello["version"].as_str().filter(|_| hello["ok"] == true);
-            let version = version.ok_or(NOT_INKDROP)?.to_string();
-            return Ok((inkdrop, version));
         }
         Err(CANT_CONNECT.into())
+    }
+
+    /// The version, if this is Inkdrop. Asks without the password first.
+    fn hello(&self) -> Result<String, &'static str> {
+        let mut answer = self.get("", false, MAX_HELLO);
+        if let Ok((401, _)) = answer {
+            answer = self.get("", true, MAX_HELLO);
+        }
+        let hello = match answer {
+            Err(Failed::NoAnswer) => return Err(CANT_CONNECT),
+            Ok((401, _)) => return Err(WRONG_PASSWORD),
+            Ok((200, bytes)) => json(bytes).unwrap_or_default(),
+            _ => Value::Null,
+        };
+        // Other programs give a version too, CouchDB for one.
+        let version = hello["version"].as_str().filter(|_| hello["ok"] == true);
+        Ok(version.ok_or(NOT_INKDROP)?.to_string())
     }
 
     /// The status and the body of `GET /<path>`.
@@ -158,9 +166,15 @@ impl Inkdrop {
     /// Gives `add` each entry of a list, page by page. A server that knows no pages sends the
     /// same one again: the end is where `add` finds nothing new.
     fn pages(&self, path: &str, add: &mut dyn FnMut(Value) -> bool) -> Result<(), String> {
+        // An edit must not move a note behind our back. Inkdrop's docs give `sort` for notes only.
+        let sort = if path == "notes" {
+            "&sort=createdAt"
+        } else {
+            ""
+        };
         let (mut skip, mut text) = (0, 0);
         loop {
-            let page = format!("{path}?limit={PAGE}&skip={skip}");
+            let page = format!("{path}?limit={PAGE}&skip={skip}{sort}");
             let bytes = match self.get(&page, true, self.limits.page) {
                 Ok((200, bytes)) => bytes,
                 Ok((status, _)) => return Err(refused(status).into()),
@@ -186,8 +200,25 @@ impl Inkdrop {
         }
     }
 
-    /// The bytes of the image `id` (`file:…`).
+    /// The bytes of the image `id` (`file:…`). One that fails while Inkdrop still answers is
+    /// asked for once more, and then given up: else every import would stop at its note.
     pub(crate) fn file(&self, id: &str) -> Result<Vec<u8>, FileError> {
+        for _ in 0..2 {
+            match self.fetch(id) {
+                Err(FileError::Gone(why)) => {
+                    if why == WRONG_PASSWORD || self.hello().is_err() {
+                        return Err(FileError::Gone(why));
+                    }
+                }
+                done => return done,
+            }
+        }
+        let message = format!("Image not imported: {id} (Inkdrop can't read it)");
+        Err(FileError::Bad(message))
+    }
+
+    /// One try. `Gone`: it may be this file only.
+    fn fetch(&self, id: &str) -> Result<Vec<u8>, FileError> {
         let gone = |message: &str| Err(FileError::Gone(message.into()));
         let bad = |why: &str| FileError::Bad(format!("Image not imported: {id} ({why})"));
         let missing = || FileError::Bad(format!("Image not found: {id}"));
@@ -301,6 +332,9 @@ mod tests {
         authorization: Option<String>,
     }
 
+    /// An answer with this status is never sent.
+    const SILENT: StatusCode = StatusCode::REQUEST_TIMEOUT;
+
     /// A server on this computer that notes every request.
     struct Fake {
         url: String,
@@ -328,7 +362,12 @@ mod tests {
                 log.lock().unwrap().push(one.clone());
                 let right = format!("Basic {}", SECRETS[0]);
                 let response = answer(&one.uri, one.authorization == Some(right));
-                async { response }
+                async {
+                    if response.status() == SILENT {
+                        std::future::pending::<()>().await;
+                    }
+                    response
+                }
             });
             rt.spawn(async { axum::serve(listener, app).await.unwrap() });
             Fake {
@@ -461,6 +500,29 @@ mod tests {
         let all = inkdrop((0..250).map(note).collect());
         let fake = Fake::new(move |uri, right| all(&uri.replace("limit=100", "limit=30"), right));
         assert_eq!(fake.connect().read().unwrap().items.len(), 250);
+    }
+
+    #[test]
+    fn a_note_edited_during_the_read_isnt_missed() {
+        // Last edited first, unless asked for another order. Note 20 is edited after page 1.
+        let fake = Fake::new(|uri, right| {
+            let mut all: Vec<usize> = (0..250).rev().collect();
+            if uri.starts_with("/notes") && !uri.contains("sort=createdAt") && page_of(uri).1 > 0 {
+                all.retain(|&n| n != 20);
+                all.insert(0, 20);
+            }
+            inkdrop(all.into_iter().map(note).collect())(uri, right)
+        });
+        let found = fake.connect().read().unwrap();
+        assert!(found.items.iter().any(|i| i.title == "Note 20"));
+        assert_eq!(found.items.len(), 250);
+        // The docs give `sort` for notes only.
+        let sorted = |s: &Seen| s.uri.contains("sort");
+        assert!(
+            fake.seen()
+                .iter()
+                .all(|s| sorted(s) == s.uri.starts_with("/notes"))
+        );
     }
 
     #[test]
@@ -645,21 +707,14 @@ mod tests {
         let r = Inkdrop::connect_with(&url, USER, PASSWORD, stall);
         assert_eq!(message(r), CANT_CONNECT);
 
-        let fake = Fake::new(|uri, right| {
-            if uri.starts_with("/notes") || uri.starts_with("/file:") {
-                std::thread::sleep(Duration::from_secs(8));
-            }
-            inkdrop(vec![])(uri, right)
+        let fake = Fake::new(|uri, right| match uri.starts_with("/notes") {
+            true => SILENT.into_response(),
+            false => inkdrop(vec![])(uri, right),
         });
         let (inkdrop, _) = Inkdrop::connect_with(&fake.url, USER, PASSWORD, stall).unwrap();
         assert_eq!(message(inkdrop.read()), STOPPED);
-        assert!(matches!(inkdrop.file("file:a"), Err(FileError::Gone(m)) if m == STOPPED));
-        assert!(
-            start.elapsed() < Duration::from_secs(6),
-            "{:?}",
-            start.elapsed()
-        );
-        std::mem::forget(fake); // its threads still sleep
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(6), "{took:?}");
     }
 
     #[test]
@@ -733,7 +788,6 @@ mod tests {
             "/file:bare?attachments=true" => json(json!({"_id": "file:bare"})),
             "/file:refused?attachments=true" => StatusCode::BAD_REQUEST.into_response(),
             "/file:locked?attachments=true" => StatusCode::UNAUTHORIZED.into_response(),
-            "/file:broken?attachments=true" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             "/file:page?attachments=true" => "<html>".into_response(),
             _ => inkdrop(vec![])(uri, right),
         });
@@ -751,16 +805,77 @@ mod tests {
             bad("file:garbled"),
             "Image not imported: file:garbled (Inkdrop's copy is damaged)"
         );
+        let unread = "Image not imported: file:page (Inkdrop can't read it)";
+        assert_eq!(bad("file:page"), unread);
         let gone = |inkdrop: &Inkdrop, id: &str| match inkdrop.file(id) {
             Err(FileError::Gone(m)) => message::<()>(Err(m)),
             other => panic!("{id}: {other:?}"),
         };
         assert_eq!(gone(&inkdrop, "file:locked"), WRONG_PASSWORD);
-        assert_eq!(gone(&inkdrop, "file:broken"), STOPPED);
-        assert_eq!(gone(&inkdrop, "file:page"), NOT_INKDROP);
         inkdrop.base = closed();
         assert_eq!(gone(&inkdrop, "file:good"), STOPPED);
         assert_eq!(message(inkdrop.read()), STOPPED);
+    }
+
+    #[test]
+    fn a_file_that_fails_is_asked_for_once_more() {
+        const UNREAD: &str = "Image not imported: file:a (Inkdrop can't read it)";
+        let missing = "Image not found: file:a";
+        let quiet = SILENT.as_u16();
+        // What the server answers, one by one. The first is for `connect`; between the files it
+        // is asked whether it is still Inkdrop.
+        let cases = [
+            (vec![200, 500, 200, 200], Ok(())),
+            (vec![200, quiet, 200, 200], Ok(())),
+            (
+                vec![200, 500, 200, 500, 200],
+                Err(FileError::Bad(UNREAD.into())),
+            ),
+            (
+                vec![200, quiet, 200, quiet, 200],
+                Err(FileError::Bad(UNREAD.into())),
+            ),
+            (
+                vec![200, 302, 200, 302, 200],
+                Err(FileError::Bad(UNREAD.into())),
+            ),
+            (
+                vec![200, 500, 200, 404],
+                Err(FileError::Bad(missing.into())),
+            ),
+            (vec![200, 404], Err(FileError::Bad(missing.into()))),
+            (vec![200, 401], Err(FileError::Gone(WRONG_PASSWORD.into()))),
+            (
+                vec![200, 500, 200, 401],
+                Err(FileError::Gone(WRONG_PASSWORD.into())),
+            ),
+            (vec![200, 500, 500], Err(FileError::Gone(STOPPED.into()))),
+            (
+                vec![200, quiet, quiet],
+                Err(FileError::Gone(STOPPED.into())),
+            ),
+            // It went away while it was asked again: the image must not be given up.
+            (
+                vec![200, 500, 200, 500, quiet],
+                Err(FileError::Gone(STOPPED.into())),
+            ),
+        ];
+        for (answers, expected) in cases {
+            let (all, next) = (answers.clone(), Arc::new(AtomicUsize::new(0)));
+            let fake = Fake::new(move |uri, _| {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                match (all[n], uri) {
+                    (200, "/") => hello(),
+                    (200, _) => json(json!({"_attachments": {"index": {"data": "aGk="}}})),
+                    (status, _) => StatusCode::from_u16(status).unwrap().into_response(),
+                }
+            });
+            let stall = Duration::from_millis(500);
+            let (inkdrop, _) = Inkdrop::connect_with(&fake.url, USER, PASSWORD, stall).unwrap();
+            let got = inkdrop.file("file:a").map(|bytes| assert_eq!(bytes, b"hi"));
+            assert_eq!(format!("{got:?}"), format!("{expected:?}"), "{answers:?}");
+            assert_eq!(fake.seen().len(), answers.len(), "{answers:?}");
+        }
     }
 
     /// Every failure at once, each at every step, with a server that sends back what it got.
