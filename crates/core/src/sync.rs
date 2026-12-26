@@ -1782,6 +1782,7 @@ impl Vault {
         if doc.meta().id != id || !doc.doc().oplog_vv().includes_vv(&had) {
             return Ok(false);
         }
+        let mut recovered = None;
         if locked {
             let Some(damaged) = self.store.read_locked(id)? else {
                 return Ok(false);
@@ -1790,21 +1791,30 @@ impl Vault {
         } else {
             let damaged = self.store.read_note(id)?;
             self.store.keep_damaged(id, "loro", &damaged)?;
-            self.recover_typing(id, &doc, &had)?;
+            recovered = self.recover_typing(id, &doc, &had)?; // first: the save rewrites the row
         }
         self.notes.insert(id.into(), doc);
         self.index.mark_unsent(id)?; // it may have more now than what went out
-        self.save_received(id)?;
+        if let Err(e) = self.save_received(id) {
+            // The next round makes it again.
+            recovered.map_or(Ok(()), |new| self.purge_local(&new))?;
+            return Err(e);
+        }
         self.unreadable.retain(|u| u != id);
         Ok(true)
     }
 
     /// Typing that never went out was in the damaged file, but the index has the text too. It
     /// becomes a note of its own: merged into `doc`, a row that is behind could undo changes.
-    /// `had`: what this device had sent or received.
-    fn recover_typing(&mut self, id: &str, doc: &NoteDoc, had: &VersionVector) -> Result<()> {
+    /// `had`: what this device had sent or received. Returns the new note's id.
+    fn recover_typing(
+        &mut self,
+        id: &str,
+        doc: &NoteDoc,
+        had: &VersionVector,
+    ) -> Result<Option<String>> {
         let Some((meta, body)) = self.index.note(id)?.filter(|(m, _)| !m.locked) else {
-            return Ok(()); // a locked note's text isn't there
+            return Ok(None); // a locked note's text isn't there
         };
         let then = (doc.doc())
             .fork_at(&doc.doc().vv_to_frontiers(had))
@@ -1816,7 +1826,7 @@ impl Vault {
         let known: BTreeSet<&str> = known.iter().flat_map(|t| t.lines()).collect();
         let typed = |l: &str| !l.trim().is_empty() && !known.contains(l);
         if !typed(&meta.title) && !body.lines().any(typed) {
-            return Ok(());
+            return Ok(None);
         }
         let notebook_id = match meta.notebook_id {
             // One that isn't here counts as Personal.
@@ -1824,7 +1834,7 @@ impl Vault {
             nb => nb,
         };
         let now = now_ms();
-        self.create_complete_note(&NewNote {
+        let new = self.create_complete_note(&NewNote {
             title: format!("{} (recovered)", meta.title).trim().into(),
             body,
             notebook_id,
@@ -1835,7 +1845,7 @@ impl Vault {
             updated_at: Some(now),
             ..Default::default()
         })?;
-        Ok(())
+        Ok(Some(new.id))
     }
 
     /// The notes in `unreadable` by the title the lists show, or by id.

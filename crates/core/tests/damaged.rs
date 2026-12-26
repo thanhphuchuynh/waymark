@@ -883,6 +883,32 @@ fn a_half_note_from_a_lock_change_does_not_pass_for_the_damaged_one() {
     }
 }
 
+/// The damaged file may be one that can't be replaced now either.
+#[test]
+fn each_failed_try_to_put_a_note_right_leaves_nothing_behind() {
+    let mut t = devices(2);
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.edit(B, &plans, "typed ");
+    let bad = t.damage(B, &loro(&plans), one_bit);
+    let blocker = t.data(B).join(format!("notes/{plans}.loro.tmp"));
+    std::fs::create_dir(&blocker).unwrap(); // no save of this note gets through
+    assert!(t.v[B].note(&plans).is_err());
+    for _ in 0..3 {
+        assert_eq!(t.sync(B).unreadable, ["Plans"]);
+        assert_eq!(titles(&t.v[B]), ["Plans"]);
+        let path = t.data(B).join("notes").join(loro(&plans));
+        assert_eq!(std::fs::read(path).unwrap(), bad);
+    }
+    std::fs::remove_dir(&blocker).unwrap();
+    assert!(t.sync(B).unreadable.is_empty());
+    t.all();
+    for i in [A, B] {
+        assert_eq!(titles(&t.v[i]), ["Plans", "Plans (recovered)"]);
+        assert_eq!(t.body(i, &plans), "zanzibar");
+    }
+}
+
 /// Deleted for good elsewhere, and its damaged file can't be removed here: gone all the same.
 #[cfg(unix)]
 #[test]
