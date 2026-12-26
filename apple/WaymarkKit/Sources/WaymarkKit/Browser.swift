@@ -877,15 +877,18 @@ public final class Browser {
 
     func offerReload(_ id: String) async {
         guard id == selectedNoteId, let from = sent[id] else { return }
-        guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
+        // Before the read: a change that lands during it marks the note again.
+        stale.remove(id)
+        guard let n = try? await library.run({ try $0.note(id: id) }) else { stale.insert(id); return }
+        guard id == selectedNoteId else { return }
         openNote?.meta = n.meta
         await loadReview(id)
         // A save landed meanwhile: its text is newer than this read. No other may come to offer
         // it again, so read again now.
         guard sent[id] == from else { await offerReload(id); return }
-        stale.remove(id)
         if n.body == from {
             versions[id] = n.version
+            pendingReload = nil   // the change it offered was taken back
         } else {
             pendingReload = Reload(id: id, from: from, text: n.body, version: n.version)
         }

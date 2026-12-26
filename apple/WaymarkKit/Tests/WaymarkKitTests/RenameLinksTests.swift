@@ -531,6 +531,45 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(other.acceptReload(again))
 }
 
+/// Undone before the editor could take it, as during a press of the mouse: the text of before is what the vault has.
+@MainActor @Test func aChangeTakenBackWhileItIsOfferedIsNotTaken() async throws {
+    let s = try await renameSetup()
+    let other = Browser(library: s.lib)
+    await other.selectNote(s.one)
+    let before = try #require(other.openNote?.body)
+    for text in ["AGENT ", ""] {
+        let edit = TextEdit(from: 0, to: text.isEmpty ? 6 : 0, insert: text)
+        try await s.lib.run { _ = try $0.applyEdit(id: s.one, edits: [edit], baseVersion: nil) }
+        await other.externalChange(s.one)
+        #expect(other.pendingReload?.text == (text.isEmpty ? nil : text + before))
+    }
+}
+
+/// While the window reads the note for one change, the next one lands: it is looked at again.
+@MainActor @Test func aChangeThatLandsDuringTheReadIsOffered() async throws {
+    let s = try await renameSetup()
+    let other = Browser(library: s.lib)
+    await other.selectNote(s.one)
+    let text = "see [[Old]] now too"
+    await other.edit(text: text, in: s.one)
+    let release = await busy(s.lib)
+    let read = Task { await other.offerReload(s.one) }
+    await turns()
+    let landed = Task { try await s.lib.run { _ = try $0.applyEdit(id: s.one, edits: [TextEdit(from: 0, to: 0, insert: "AGENT ")], baseVersion: nil) } }
+    await turns()
+    // The review of the note is read behind this.
+    let gate = DispatchSemaphore(value: 0), held = Task { try await s.lib.run { _ in gate.wait() } }
+    await turns()
+    release()
+    try await landed.value
+    await other.externalChange(s.one)
+    gate.signal()
+    try await held.value
+    await read.value
+    for _ in 0..<100 where other.pendingReload == nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(other.pendingReload?.text == "AGENT " + text)
+}
+
 @MainActor @Test func renameTypedOnDuringAnUpdateCountsFromTheNewTitle() async throws {
     let s = try await renameSetup(), b = s.b
     await rename(b, s.old, to: "B")
