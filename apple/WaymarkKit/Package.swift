@@ -8,7 +8,8 @@ let package = Package(
     targets: [
         // Built by ../scripts/build-core.sh from crates/ffi.
         .binaryTarget(name: "WaymarkCoreFFI", path: "../build/WaymarkCore.xcframework"),
-        .target(name: "WaymarkKit", dependencies: ["WaymarkCoreFFI"]),
+        // Render/ is built by ../scripts/build-render-js.sh from app/src.
+        .target(name: "WaymarkKit", dependencies: ["WaymarkCoreFFI"], resources: [.copy("Render")]),
         // Fixtures are read by path (#filePath), not bundled.
         .testTarget(name: "WaymarkKitTests", dependencies: ["WaymarkKit"], exclude: ["Fixtures"]),
     ]

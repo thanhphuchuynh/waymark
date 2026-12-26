@@ -731,3 +731,261 @@ fn template_commands_take_camel_case_args() {
     let m = invoke(&w, "set_template", json!({ "id": agents, "on": true }));
     assert_eq!(m["agent"], false);
 }
+
+/// Ends an app as a quit would, so the next one can take the vault lock.
+#[allow(deprecated)] // unmanage: unsafe only while a `State` is borrowed, and none is here
+fn close(app: tauri::App<tauri::test::MockRuntime>) {
+    use tauri::Manager;
+    drop(app.unmanage::<waymark_app_lib::Rt>());
+}
+
+fn settings(w: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> Value {
+    invoke(w, "settings_get", json!({}))
+}
+
+fn set(w: &tauri::WebviewWindow<tauri::test::MockRuntime>, patch: Value) -> Value {
+    invoke(w, "settings_set", json!({ "patch": patch }))
+}
+
+fn on_disk(dir: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap()
+}
+
+fn defaults() -> Value {
+    json!({
+        "version": 1,
+        "editor": { "fontSize": 13, "lineWidth": "wide", "tabSize": 2, "useSpaces": true,
+                    "lineNumbers": false, "spellCheck": false, "vim": false },
+        "appearance": { "accent": "amber" },
+        "layout": { "sidebarWidth": 260, "infoWidth": 232, "split": 0.5,
+                    "sidebarHidden": false, "infoHidden": false },
+    })
+}
+
+const BROKEN: &str = "Waymark couldn't read settings.json, so it uses the default settings. Your file is kept as settings.json.broken.";
+
+#[test]
+fn settings_start_at_the_defaults_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, w) = app(dir.path());
+    assert_eq!(
+        settings(&w),
+        json!({ "settings": defaults(), "notice": null })
+    );
+    assert_eq!(
+        set(&w, json!({ "editor": { "fontSize": 15 } })),
+        json!(null)
+    );
+    close(first);
+    let (_app, w) = app(dir.path());
+    let mut want = defaults();
+    want["editor"]["fontSize"] = json!(15);
+    assert_eq!(settings(&w), json!({ "settings": want, "notice": null }));
+}
+
+#[test]
+fn bad_values_fall_back_one_by_one() {
+    let read = |file: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), file).unwrap();
+        let (app, w) = app(dir.path());
+        let got = settings(&w);
+        assert_eq!(got["notice"], json!(null));
+        (dir, app, w, got["settings"].clone())
+    };
+    let (dir, _app, w, got) = read(
+        r#"{"version":1,"editor":{"fontSize":"big","tabSize":3,"vim":true,"mine":7},"layout":[],"appearance":{"accent":"pink"},"extra":{"keep":1}}"#,
+    );
+    let mut want = defaults();
+    want["editor"]["vim"] = json!(true);
+    want["editor"]["mine"] = json!(7);
+    want["extra"] = json!({ "keep": 1 });
+    assert_eq!(got, want);
+    set(&w, json!({ "editor": { "lineNumbers": true } }));
+    assert_eq!(on_disk(dir.path())["extra"], json!({ "keep": 1 }));
+    assert_eq!(on_disk(dir.path())["editor"]["mine"], 7);
+    for size in ["24", "13.5"] {
+        let (.., got) = read(&format!(
+            r#"{{"editor":{{"fontSize":{size}}},"layout":{{"split":7,"sidebarWidth":9000}}}}"#
+        ));
+        assert_eq!(got, defaults(), "{size}");
+    }
+}
+
+#[test]
+fn a_broken_settings_file_is_set_aside() {
+    for broken in [&b"{\"editor\":"[..], b"[1]", b"{\"a\":\"\xff\"}"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), broken).unwrap();
+        let (_app, w) = app(dir.path());
+        assert_eq!(
+            settings(&w),
+            json!({ "settings": defaults(), "notice": BROKEN })
+        );
+        let kept = std::fs::read(dir.path().join("settings.json.broken")).unwrap();
+        assert_eq!(kept, broken);
+        assert_eq!(settings(&w)["notice"], json!(null));
+    }
+}
+
+#[test]
+fn a_file_saved_by_notepad_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = "\u{feff}{\"editor\":{\"vim\":true}}";
+    std::fs::write(dir.path().join("settings.json"), file).unwrap();
+    let (_app, w) = app(dir.path());
+    let got = settings(&w);
+    assert_eq!(got["settings"]["editor"]["vim"], true);
+    assert_eq!(got["notice"], json!(null));
+}
+
+#[test]
+fn an_edit_made_while_waymark_is_open_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let file = dir.path().join("settings.json");
+    std::fs::write(&file, r#"{"editor":{"tabSize":4}}"#).unwrap();
+    set(&w, json!({ "editor": { "fontSize": 15 } }));
+    let editor = on_disk(dir.path())["editor"].clone();
+    assert_eq!(
+        (&editor["tabSize"], &editor["fontSize"]),
+        (&json!(4), &json!(15))
+    );
+    std::fs::write(&file, r#"{"editor":"#).unwrap();
+    assert_eq!(set(&w, json!({ "editor": { "fontSize": 16 } })), BROKEN);
+    let editor = on_disk(dir.path())["editor"].clone();
+    assert_eq!(
+        (&editor["tabSize"], &editor["fontSize"]),
+        (&json!(4), &json!(16))
+    );
+    assert_eq!(settings(&w)["notice"], json!(null));
+}
+
+#[test]
+fn settings_that_cannot_be_written_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    set(&w, json!({ "editor": { "fontSize": 15 } }));
+    let before = std::fs::read(dir.path().join("settings.json")).unwrap();
+    std::fs::create_dir(dir.path().join("settings.json.tmp")).unwrap();
+    let patch = json!({ "patch": { "editor": { "fontSize": 16 } } });
+    assert!(try_invoke(&w, "settings_set", patch).is_err());
+    assert_eq!(
+        std::fs::read(dir.path().join("settings.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_read_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    std::fs::create_dir(&file).unwrap();
+    let (_app, w) = app(dir.path());
+    let got = settings(&w);
+    assert_eq!(got["settings"], defaults());
+    let notice = got["notice"].as_str().unwrap_or_default();
+    let why = notice
+        .strip_prefix("Waymark couldn't read settings.json, so it uses the default settings: ")
+        .and_then(|w| w.strip_suffix('.')); // another notice may follow it
+    assert!(why.is_some_and(|w| !w.is_empty()), "{got}");
+    let patch = json!({ "patch": { "editor": { "vim": true } } });
+    assert!(try_invoke(&w, "settings_set", patch).is_err());
+    assert!(file.is_dir());
+    assert!(!dir.path().join("settings.json.broken").exists());
+}
+
+#[test]
+fn a_read_only_settings_file_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    std::fs::write(&file, "{}").unwrap();
+    let mut perms = std::fs::metadata(&file).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&file, perms).unwrap();
+    let (_app, w) = app(dir.path());
+    let patch = json!({ "patch": { "editor": { "vim": true } } });
+    assert!(try_invoke(&w, "settings_set", patch).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_settings_file_stays_a_link() {
+    let (dir, dotfiles) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (real, file) = (
+        dotfiles.path().join("w.json"),
+        dir.path().join("settings.json"),
+    );
+    std::fs::write(&real, "{}").unwrap();
+    std::os::unix::fs::symlink(&real, &file).unwrap();
+    let (_app, w) = app(dir.path());
+    set(&w, json!({ "editor": { "vim": true } }));
+    assert!(file.is_symlink());
+    assert_eq!(on_disk(dir.path())["editor"]["vim"], true);
+    // Half a file, through the link: kept aside, and the link is still there.
+    std::fs::write(&real, "{").unwrap();
+    assert_eq!(set(&w, json!({ "editor": { "vim": false } })), BROKEN);
+    assert!(file.is_symlink());
+    assert_eq!(
+        std::fs::read(dir.path().join("settings.json.broken")).unwrap(),
+        b"{"
+    );
+    let written: Value = serde_json::from_slice(&std::fs::read(&real).unwrap()).unwrap();
+    assert_eq!(written["editor"]["vim"], false);
+}
+
+#[test]
+fn agent_status_reports_the_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    assert_eq!(
+        invoke(&w, "agent_status", json!({})),
+        json!({ "running": true })
+    );
+}
+
+#[test]
+fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
+    use std::sync::{Arc, Mutex};
+    use tauri::Listener;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, w) = app(dir.path());
+    // F5, Ctrl+R and Ctrl+P are the web view's own on Windows: a reload would lose the key too.
+    assert!(!app.config().app.windows[0].browser_accelerator_keys);
+
+    // The webview answers that all typing is saved.
+    let steps = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (webview, seen) = (w.clone(), steps.clone());
+    app.listen_any("waymark://quit", move |_| {
+        seen.lock().unwrap().push("saving".into());
+        invoke(&webview, "quit_ready", json!({ "lost": null }));
+    });
+    let close = |answer: bool| {
+        steps.lock().unwrap().clear();
+        let may = waymark_app_lib::may_close(app.handle(), |_, text, button| {
+            steps.lock().unwrap().push(format!("{text} {button}"));
+            answer
+        });
+        (may, steps.lock().unwrap().clone())
+    };
+    let question =
+        "Your recovery key is still on the screen. Close Waymark without saving it? Close";
+
+    assert_eq!(close(false), (true, vec!["saving".into()]));
+    invoke(&w, "recovery_key_shown", json!({ "on": true }));
+    // Saving ends the sync round that may be bringing the key, so it must not have begun.
+    assert_eq!(close(false), (false, vec![question.into()]));
+    // Cancelled while the key is on its way: it still comes, and the new folder is in use.
+    let folder = tempfile::tempdir().unwrap();
+    let to = json!({ "folder": folder.path(), "passphrase": "correct horse" });
+    assert!(invoke(&w, "sync_setup", to).as_str().unwrap().len() > 20);
+    invoke(&w, "sync_now", json!({}));
+    assert_eq!(
+        invoke(&w, "sync_status", json!({}))["folder"],
+        json!(folder.path())
+    );
+    assert_eq!(close(true), (true, vec![question.into(), "saving".into()]));
+    invoke(&w, "recovery_key_shown", json!({ "on": false }));
+    assert_eq!(close(false), (true, vec!["saving".into()]));
+}

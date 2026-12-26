@@ -6,6 +6,31 @@ import Testing
 @MainActor
 func linksSettled(_ b: Browser) async { await b.linksTask?.value }
 
+/// Waits up to 10 s for a state another task brings about: a busy Mac can take seconds.
+@MainActor
+func eventually(_ done: () -> Bool, _ location: SourceLocation = #_sourceLocation) async throws {
+    let end = ContinuousClock.now + .seconds(10)
+    while !done(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(done(), sourceLocation: location)
+}
+
+/// `linkSetup` made in the core: no window typed, so no list refresh is still to come.
+@MainActor
+private func quietSetup() async throws -> (Library, Browser, String, String) {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let (other, beta) = try await lib.run { s in
+        let other = try s.createNote(notebookId: nil).id, beta = try s.createNote(notebookId: nil).id
+        _ = try s.applyEdit(id: other, edits: [TextEdit(from: 0, to: 0, insert: "[[Beta]]")], baseVersion: nil)
+        _ = try s.setTitle(id: beta, title: "Beta")
+        return (other, beta)
+    }
+    await lib.refresh()
+    await b.selectNote(beta)
+    await linksSettled(b)
+    #expect(b.links.linked.map(\.id) == [other])
+    return (lib, b, other, beta)
+}
+
 /// "Beta", open in `b`, and another note saying `text`.
 @MainActor
 private func linkSetup(_ text: String) async throws -> (Library, Browser, String, String) {
@@ -77,7 +102,7 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
     let (_, b, _, _) = try await linkSetup("[[Beta]]")
     let asked = b.linkLoads
     let first = b.reloadLinks()
-    while b.linkLoads == asked { try await Task.sleep(for: .milliseconds(1)) }   // under way
+    try await eventually { b.linkLoads > asked }   // under way
     for _ in 0..<5 { b.reloadLinks() }
     await first.value
     await linksSettled(b)
@@ -152,7 +177,7 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
 }
 
 @MainActor @Test func backlinksStayWhenTheCoreFailsAndAreAskedAgain() async throws {
-    let (lib, b, other, beta) = try await linkSetup("[[Beta]]")
+    let (lib, b, other, beta) = try await quietSetup()
     // Gone from the core, but the window's lists don't know yet: the question fails.
     try await lib.run { _ = try $0.trashNote(id: beta); _ = try $0.emptyTrash() }
     await b.reloadLinks().value
@@ -164,17 +189,24 @@ private func linkSetup(_ text: String) async throws -> (Library, Browser, String
 }
 
 @MainActor @Test func backlinksAreAskedAgainAfterAChangeThatKeepsTheEditTime() async throws {
-    let (lib, b, other, beta) = try await linkSetup("[[Beta]]")
-    func asks(_ event: () -> Void) async throws -> Int {
-        let asked = b.linkLoads
-        event()
-        try await Task.sleep(for: .milliseconds(100))
-        await linksSettled(b)
-        return b.linkLoads - asked
-    }
-    #expect(try await asks { lib.listener.noteChanged(id: other, source: .sync) } == 1)
-    #expect(try await asks { lib.listener.notesChanged() } == 1)
-    #expect(try await asks { lib.listener.noteChanged(id: beta, source: .agent) } == 0)
+    let (lib, b, other, beta) = try await quietSetup()
+    var asked = b.linkLoads
+    lib.listener.noteChanged(id: other, source: .sync)
+    try await eventually { b.linkLoads > asked }
+    await linksSettled(b)
+    #expect(b.linkLoads == asked + 1)
+    asked = b.linkLoads
+    lib.listener.notesChanged()
+    try await eventually { b.linkLoads > asked }
+    await linksSettled(b)
+    #expect(b.linkLoads == asked + 1)
+    // The open note's own text asks nothing. Its reload offer shows the event was handled.
+    asked = b.linkLoads
+    try await lib.run { _ = try $0.applyEdit(id: beta, edits: [TextEdit(from: 0, to: 0, insert: "x")], baseVersion: nil) }
+    lib.listener.noteChanged(id: beta, source: .agent)
+    try await eventually { b.pendingReload != nil }
+    await linksSettled(b)
+    #expect(b.linkLoads == asked)
 }
 
 @Test func backlinksTitlesCount() {

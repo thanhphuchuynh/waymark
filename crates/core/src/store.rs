@@ -34,7 +34,8 @@ pub(crate) fn pending_gen(path: &Path) -> Option<String> {
     stem.split_once('.').map(|(_, g)| g.to_string())
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Writes `<path>.tmp`, syncs it and renames it over `path`.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     write_through(Path::new(&tmp), path, bytes)
