@@ -1,11 +1,12 @@
 import type { ChangeSet } from '@codemirror/state'
 import { api, type NoteMeta } from '../api'
-import { toTextChanges } from './changes'
+import { applyChanges, toTextChanges } from './changes'
 
 // One save queue per note, shared by every pane showing it, so edits reach the Vault
 // in the order they were typed whichever pane they came from.
 // `version`: the core's version token for the text the editor shows minus `pending`.
-type Session = { pending: ChangeSet | null; title?: string; timer?: number; queue: Promise<void>; gen: number; version?: string }
+// `body`: that text as the core has it, kept only while it has Windows line ends (see toTextChanges).
+type Session = { pending: ChangeSet | null; title?: string; timer?: number; queue: Promise<void>; gen: number; version?: string; body?: string }
 
 const sessions = new Map<string, Session>()
 const saved = new Set<(m: NoteMeta) => void>()
@@ -37,8 +38,10 @@ export const saves = {
     schedule(id, s)
   },
   /** Called when a pane loads the note: later edits are relative to this version. */
-  setVersion(id: string, version: string) {
-    session(id).version = version
+  setVersion(id: string, version: string, body: string) {
+    const s = session(id)
+    s.version = version
+    s.body = body.includes('\r\n') ? body : undefined
   },
   /** Unsent edits, relative to the last body sent to the Vault. */
   pending: (id: string) => sessions.get(id)?.pending ?? null,
@@ -55,8 +58,10 @@ export const saves = {
       try {
         let m: NoteMeta | undefined
         if (pending) {
-          const r = await api.applyEdit(id, toTextChanges(pending), s.version)
+          const changes = toTextChanges(pending, s.body)
+          const r = await api.applyEdit(id, changes, s.version)
           s.version = r.version
+          if (s.body !== undefined) s.body = applyChanges(s.body, changes)
           m = r.meta
           if (r.held) held.forEach((f) => f())
         }

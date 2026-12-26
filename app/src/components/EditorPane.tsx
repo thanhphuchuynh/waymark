@@ -175,10 +175,10 @@ export default function EditorPane(props: {
     try { n = await api.note(id) } catch (e) { return reload || disposed ? undefined : props.onError?.(e) }
     if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
-    let body = n.body
-    saves.setVersion(id, n.version)
+    let body = n.body.replace(/\r\n?/g, '\n') // as the editor keeps it
+    saves.setVersion(id, n.version, n.body)
     const p = saves.pending(id)
-    if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
+    if (p) try { body = p.apply(Text.of(body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
     setLocked(!!n.meta.locked)
     batch(() => { setShownId(id); setText(body) })

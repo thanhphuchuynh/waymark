@@ -184,6 +184,49 @@ test('changes arriving from elsewhere keep the cursor where the user is typing',
   expect(view.state.selection.main.head).toBe(8)
 })
 
+test('a note with Windows line ends is saved as the editor shows it', async () => {
+  const meta = { id: 'w', title: 'From Windows', notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 1, updatedAt: 1, template: false, due: null, reminder: null }
+  const n = { meta, body: '# List\r\n\r\n| Item | Kg |\r\n|---|---|\r\n| tea | 12 |\r\n| milk | 8 |\r\n\r\nend\r\nlast' }
+  vault.notes.set('w', n)
+  render(() => <App />)
+  fireEvent.click(await library().findByText('Unfiled'))
+  fireEvent.click(await library().findByText('From Windows'))
+  const view = await waitFor(() => {
+    const v = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    expect(v.state.doc.lines).toBe(9)
+    return v
+  })
+  const text = () => view.state.doc.toString()
+  const type = (from: number, to: number, insert: string) => view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' })
+  const isSaved = () => waitFor(() => {
+    expect(n.body.replace(/\r\n/g, '\n')).toBe(text())
+    expect(n.body).not.toMatch(/\r(?!\n)/)
+  })
+  const inTea = text().indexOf('tea') + 3
+  type(inTea, inTea, 's')
+  view.dispatch({ selection: { anchor: 0 }, userEvent: 'select' }) // out of the table
+  await new Promise((r) => setTimeout(r, 50))
+  expect(text()).toMatch(/^\| teas +\| 12 +\|$/m)
+  await isSaved()
+  const end = () => view.state.doc.lineAt(text().indexOf('end')).to
+  type(end(), end(), '.') // at the end of a line, and more while that is being saved
+  await Promise.resolve()
+  type(end(), end(), '\nmore')
+  await isSaved()
+  const join = text().indexOf('\nlast')
+  type(join, join + 1, ' ') // two lines become one
+  await isSaved()
+  expect(text().endsWith('\n\nend.\nmore last')).toBe(true)
+  expect(n.body.startsWith('# List\r\n\r\n| Item')).toBe(true)
+  // A sync that brings nothing new leaves the cursor and the undo steps.
+  const { head } = view.state.selection.main
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(view.state.selection.main.head).toBe(head)
+  fireEvent.keyDown(view.contentDOM, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  await isSaved()
+})
+
 test('clicking a reminder notification opens its note', async () => {
   const { emit } = await import('@tauri-apps/api/event')
   render(() => <App />)

@@ -57,7 +57,7 @@ test('edits reach the core on the next tick, without waiting for a pause in typi
 })
 
 test('each batch carries the version its offsets refer to', async () => {
-  saves.setVersion('n1', 'v0')
+  saves.setVersion('n1', 'v0', '')
   saves.edit('n1', insert(0, 0, 'a'))
   await saves.flush('n1')
   saves.edit('n1', insert(1, 1, 'b'))
