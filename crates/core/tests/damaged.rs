@@ -1343,6 +1343,148 @@ fn an_agent_cannot_tell_a_damaged_personal_note_from_none() {
     }
 }
 
+/// Marked "Locked" in the Finder: it can be read, and neither changed nor removed.
+#[cfg(target_os = "macos")]
+struct Pinned(PathBuf);
+#[cfg(target_os = "macos")]
+impl Pinned {
+    fn new(path: PathBuf) -> Pinned {
+        Pinned::flag("uchg", &path);
+        Pinned(path)
+    }
+    fn flag(flag: &str, path: &Path) {
+        let mut chflags = std::process::Command::new("chflags");
+        let done = chflags.arg(flag).arg(path).status().unwrap();
+        assert!(done.success());
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        Pinned::flag("nouchg", &self.0);
+    }
+}
+
+/// The note is locked, and its plain file can't be removed. All goes on, the note is named, and
+/// none of its words show anywhere but in that file.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_locked_notes_plain_file_that_cannot_go_stops_nothing() {
+    for (how, key, here, damaged) in [
+        ("locked elsewhere", true, false, false),
+        ("locked elsewhere, no key", false, false, false),
+        ("locked here", true, true, false),
+        ("damaged", true, false, true),
+        ("damaged, no key", false, false, true),
+    ] {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.all();
+        if damaged {
+            t.damage(B, &loro(&plans), one_bit);
+        }
+        if key {
+            t.unlock(B);
+        }
+        let plain = t.data(B).join("notes").join(loro(&plans));
+        let pinned = Pinned::new(plain.clone());
+        t.v[if here { B } else { A }].lock_note(&plans).unwrap();
+        t.add(A, "Later", "from A");
+        t.add(B, "Mine", "from B");
+        t.sync(A);
+        // What a round leaves: files here and in the folder, and the snapshots there. (One written
+        // again has the same name.)
+        let left = |t: &Devices| {
+            let snapshots = files(&t.folder.root().join("snapshots"));
+            let bytes = snapshots.iter().map(|f| std::fs::read(f).unwrap());
+            let (here, folder) = (files(t.data(B)), files(t.folder.root()));
+            (bytes.collect::<Vec<_>>(), here, folder)
+        };
+        let mut after = vec![];
+        for round in 0..4 {
+            let case = format!("{how}, round {round}");
+            if round == 2 {
+                t.reopen(B); // tried at the start too
+                assert!(plain.exists(), "{case}");
+                key.then(|| t.unlock(B));
+            }
+            let r = t.try_sync(B).unwrap_or_else(|e| panic!("{e}: {case}"));
+            assert_eq!(r.readable, ["Plans"], "{case}");
+            // (After a start a device without the key can't tell.)
+            let put_right = key || !damaged || round > 1;
+            assert_eq!(r.unreadable.is_empty(), put_right, "{case}");
+            assert_eq!(titles(&t.v[B]), ["Later", "Mine", "Plans"], "{case}");
+            after.push(left(&t));
+
+            for f in files(t.data(B)).iter().filter(|f| **f != plain) {
+                let bytes = std::fs::read(f).unwrap();
+                assert!(!holds(&bytes, "zanzibar"), "{case}: {f:?}");
+            }
+            for (tool, arg, value) in [
+                ("search_notes", "query", "zanzibar"),
+                ("read_note", "id", plans.as_str()),
+            ] {
+                let says = agent(&mut t.v[B], tool, arg, value);
+                assert!(says == "No notes match." || says.contains("not found"));
+            }
+            let out = tempfile::tempdir().unwrap();
+            t.v[B].export_markdown(out.path()).unwrap();
+            let written = files(out.path());
+            assert!(!written.iter().any(|f| f.ends_with("Plans.md")), "{case}");
+        }
+        // Nothing more each time, nor each time the key goes and comes.
+        assert!(after[1] == after[3], "{how}");
+        if key {
+            let cycles = [(); 2].map(|_| {
+                t.v[B].lock_now().unwrap();
+                t.sync(B);
+                t.unlock(B);
+                t.sync(B);
+                left(&t)
+            });
+            assert!(cycles[0] == cycles[1], "{how}");
+            t.edit(B, &plans, "beach ");
+        }
+        t.all();
+        let text = if key { "beach zanzibar" } else { "zanzibar" };
+        assert_eq!(t.body(A, &plans), text, "{how}");
+        drop(pinned);
+        let r = t.sync(B);
+        assert!(r.readable.is_empty() && !plain.exists(), "{how}");
+        t.unlock(B);
+        t.all();
+        assert_eq!(t.body(B, &plans), text, "{how}");
+    }
+}
+
+/// One that can't be read either, as nobody can see what is in it.
+#[test]
+fn a_plain_file_of_a_locked_note_that_cannot_be_read_or_removed_stops_no_round() {
+    for name in ["loro", "loro.tmp", "loro.damaged"] {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.all();
+        t.unlock(B);
+        t.all();
+        let plain = t.data(B).join(format!("notes/{plans}.{name}"));
+        std::fs::create_dir(&plain).unwrap();
+        t.add(A, "Later", "from A");
+        t.sync(A);
+        for _ in 0..2 {
+            assert_eq!(t.sync(B).readable, ["Plans"], "{name}");
+        }
+        t.edit(B, &plans, "beach ");
+        assert_eq!(titles(&t.v[B]), ["Later", "Plans"], "{name}");
+        std::fs::remove_dir(&plain).unwrap();
+        assert!(t.sync(B).readable.is_empty(), "{name}");
+        t.all();
+        assert_eq!(t.body(A, &plans), "beach zanzibar", "{name}");
+    }
+}
+
 /// Such a device can't tell after a restart, but the damaged file shows it: sealed with the vault
 /// key, as nothing else in its place is.
 #[test]

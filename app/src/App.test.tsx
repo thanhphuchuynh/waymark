@@ -256,6 +256,8 @@ test('a damaged note is not called a failed sync', () => {
   const status = { folder: null, server: 'https://notes.example.com', user: 'ana', locked: false, lastSync: 1, error: '' }
   const damaged = "Couldn't read the note “Plans” on this computer. The rest is synced."
   expect(serverLine({ ...status, error: damaged })).toBe(damaged)
+  const left = "Couldn't remove the readable copy of “Plans” on this computer."
+  expect(serverLine({ ...status, error: left })).toBe(left)
   expect(serverLine({ ...status, error: 'disk full' })).toBe('Sync failed · disk full')
 })
 

@@ -403,11 +403,26 @@ impl Vault {
     /// with its lock key, or the vault key until that is held.
     pub(crate) fn seal_damaged(&self, id: &str, vault_key: Option<&Key>) -> Result<()> {
         for path in self.store.damaged_files(id, "loro").iter().rev() {
-            let sealed = self.seal_piece(id, vault_key, &std::fs::read(path)?)?;
-            self.store.keep_damaged(id, "locked", &sealed)?;
+            let bytes = std::fs::read(path)?;
+            if !self.has_sealed(id, vault_key, &bytes) {
+                let sealed = self.seal_piece(id, vault_key, &bytes)?;
+                self.store.keep_damaged(id, "locked", &sealed)?;
+            }
             std::fs::remove_file(path)?;
         }
         Ok(())
+    }
+
+    /// Whether the note's sealed file, or a damaged one kept beside it, is these bytes sealed: the
+    /// file they came from can't be removed, and is read again each round.
+    pub(crate) fn has_sealed(&self, id: &str, vault_key: Option<&Key>, b: &[u8]) -> bool {
+        let kept = self.store.damaged_files(id, "locked");
+        let kept = kept.iter().filter_map(|path| std::fs::read(path).ok());
+        let own = self.store.read_locked(id).ok().flatten();
+        own.into_iter().chain(kept).any(|sealed| {
+            let late = || open(vault_key?, &pending_aad(id), &sealed).ok();
+            (self.open_held(id, &sealed).or_else(late)).is_some_and(|plain| plain == b)
+        })
     }
 
     pub(crate) fn seal_piece(

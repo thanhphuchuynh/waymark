@@ -200,6 +200,8 @@ pub struct SyncReport {
     /// Notes whose file here can't be read and couldn't be put right (see `Vault::repair`), by
     /// title, or by id if that isn't known.
     pub unreadable: Vec<String>,
+    /// Titles of the locked notes whose plain file, or a damaged one, can't be removed here.
+    pub readable: Vec<String>,
     /// The first note deleted for good that can't be removed here yet, and why.
     pub stuck: Option<String>,
 }
@@ -794,7 +796,13 @@ impl Vault {
         }
         // Said last: what can't be removed here holds up nothing of the round.
         report.stuck = self.purge_deleted();
-        report.unreadable = self.unreadable_names()?;
+        report.unreadable = self.names(&self.unreadable)?;
+        let mut left = self.workspace.locked_ids();
+        left.retain(|id| {
+            !self.workspace.is_purged(id)
+                && (self.store.has_plain(id) || !self.store.damaged_files(id, "loro").is_empty())
+        });
+        report.readable = self.names(&left)?;
         Ok((report, images))
     }
 
@@ -1657,6 +1665,9 @@ impl Vault {
     ///
     /// A damaged file keeps the note's place either way, until `repair` has all that it had: a note
     /// that starts anew from what comes next could lack some of it, and nobody would know.
+    ///
+    /// A file that can't be removed is taken in once, and stays until it can go: `readable` in the
+    /// report names it.
     fn convert_plain_copies(&mut self, key: &Key, state: &mut SyncState) -> Result<()> {
         for id in self.store.sealed_ids()? {
             if !self.workspace.is_locked(&id) && self.sealed_damage(&id) {
@@ -1665,29 +1676,38 @@ impl Vault {
         }
         for id in self.workspace.locked_ids() {
             let _ = self.seal_damaged(&id, Some(key)); // tried again each round
-            let Ok(plain) = self.store.read_note(&id) else {
-                continue;
+            let plain = match self.store.read_note(&id) {
+                Ok(plain) => plain,
+                Err(e) => {
+                    if matches!(e, Error::NotFound(_)) {
+                        let _ = self.store.delete_note(&id); // what a write cut short left
+                    }
+                    continue;
+                }
             };
+            let sealed_here = matches!(self.store.read_locked(&id), Ok(Some(_)));
             // A plain document opened before the record came is no longer this note's state.
             self.notes.remove(&id);
             let doc = plain_doc(&id, &plain);
             if doc.is_err() {
-                let sealed = self.seal_piece(&id, Some(key), &plain)?;
-                self.unreadable.retain(|u| *u != id);
-                if self.store.read_locked(&id)?.is_some() {
-                    self.store.keep_damaged(&id, "locked", &sealed)?;
-                } else {
-                    self.store.write_locked(&id, &sealed)?;
-                    self.set_unreadable(&id);
+                if !self.has_sealed(&id, Some(key), &plain) {
+                    let sealed = self.seal_piece(&id, Some(key), &plain)?;
+                    self.unreadable.retain(|u| *u != id);
+                    if self.store.read_locked(&id)?.is_some() {
+                        self.store.keep_damaged(&id, "locked", &sealed)?;
+                    } else {
+                        self.store.write_locked(&id, &sealed)?;
+                        self.set_unreadable(&id);
+                    }
+                    state.snapshot_due = true;
                 }
-                self.store.delete_note(&id)?;
             } else if self.locked_key(&id).is_ok() && !self.unread(&id) {
-                // Saved sealed even with nothing new: the sealed file may not exist yet, and the
-                // save deletes the plain one.
-                if !self.merge_locked(&id, &plain)? {
+                let new = self.merge_locked(&id, &plain)?;
+                if !new && !sealed_here {
                     self.save(&id)?;
                 }
-            } else {
+                state.snapshot_due |= new || !sealed_here;
+            } else if !self.pending_holds(&id, &plain, key)? {
                 // What this device changed before it knew of the lock is in here, and it may be the
                 // only one to have both without the lock key.
                 if let Ok(doc) = doc {
@@ -1700,9 +1720,9 @@ impl Vault {
                     }
                 }
                 self.keep_plain(&id, &plain, key)?;
-                self.store.delete_note(&id)?;
+                state.snapshot_due |= !sealed_here; // else asked for when it was sealed
             }
-            state.snapshot_due = true;
+            let _ = self.store.delete_note(&id);
         }
         Ok(())
     }
@@ -1914,8 +1934,8 @@ impl Vault {
         Ok(Some(new.id))
     }
 
-    /// The notes in `unreadable` by the title the lists show, or by id.
-    fn unreadable_names(&self) -> Result<Vec<String>> {
+    /// The notes by the title the lists show, or by id.
+    fn names(&self, ids: &[String]) -> Result<Vec<String>> {
         let name = |id: &String| {
             let meta = match self.locked_meta(id) {
                 Some(m) => Some(m),
@@ -1927,7 +1947,7 @@ impl Vault {
                 None => id.clone(),
             })
         };
-        self.unreadable.iter().map(name).collect()
+        ids.iter().map(name).collect()
     }
 
     /// Whether the note has a sealed file that is known to be damaged, and no plain one.

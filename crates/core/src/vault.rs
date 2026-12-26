@@ -593,7 +593,9 @@ impl Vault {
         self.keep_unarrived(key, id, &doc.body(), &mut media);
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;
-        self.store.delete_note(id)?; // a plain copy it was opened from
+        // A plain copy it was opened from. One that can't go is named by each sync round, which
+        // tries again.
+        let _ = self.store.delete_note(id);
         self.workspace.set_locked_media(id, &media);
         self.save_workspace()?;
         for path in merged {

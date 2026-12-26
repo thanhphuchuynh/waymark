@@ -436,26 +436,34 @@ impl SyncCtl {
 
 /// What a round that worked couldn't do, for the sync status.
 fn problem(r: &SyncReport) -> Option<String> {
-    let files =
-        (r.skipped > 0).then(|| format!("{} synced file(s) could not be read yet", r.skipped));
-    let said: Vec<_> = files.into_iter().chain(r.stuck.clone()).collect();
-    let rest = (!said.is_empty()).then(|| said.join(". "));
-    let names: Vec<String> = (r.unreadable.iter().take(3))
-        .map(|name| format!("“{name}”"))
-        .collect();
-    let (notes, names) = match r.unreadable.len() {
-        0 => return rest,
-        1 => ("note", names.concat()),
-        n @ 2..=3 => (
-            "notes",
-            format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
-        ),
-        n => ("notes", format!("{} and {} more", names.join(", "), n - 3)),
+    // “A”, “B” and 2 more
+    let named = |one: &str, more: &str, titles: &[String]| {
+        let names: Vec<_> = titles.iter().take(3).map(|t| format!("“{t}”")).collect();
+        let (last, first) = names.split_last()?;
+        Some(match titles.len() {
+            1 => format!("{one} {last}"),
+            n @ 4.. => format!("{more} {} and {} more", names.join(", "), n - 3),
+            _ => format!("{more} {} and {last}", first.join(", ")),
+        })
     };
-    let rest = rest.unwrap_or_else(|| "The rest is synced".into());
-    Some(format!(
-        "Couldn't read the {notes} {names} on this computer. {rest}."
-    ))
+    let unread = named("note", "notes", &r.unreadable);
+    let left = named("copy of", "copies of", &r.readable);
+    let mut said: Vec<_> = (unread.map(|n| format!("Couldn't read the {n} on this computer")))
+        .into_iter()
+        .chain(left.map(|n| format!("Couldn't remove the readable {n} on this computer")))
+        .collect();
+    let end = if said.is_empty() { "" } else { "." };
+    if r.skipped > 0 {
+        said.push(format!(
+            "{} synced file(s) could not be read yet",
+            r.skipped
+        ));
+    }
+    said.extend(r.stuck.clone());
+    if said.len() == 1 && !r.unreadable.is_empty() {
+        said.push("The rest is synced".into());
+    }
+    (!said.is_empty()).then(|| said.join(". ") + end)
 }
 
 impl Runtime {
@@ -1240,6 +1248,20 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(both.unwrap(), format!("{one} “B” can't be removed."));
+        let mut left = SyncReport {
+            readable: vec!["A".into()],
+            ..Default::default()
+        };
+        let copy = "Couldn't remove the readable copy of “A” on this computer.";
+        assert_eq!(problem(&left).unwrap(), copy);
+        left.skipped = 2;
+        let files = "2 synced file(s) could not be read yet.";
+        assert_eq!(problem(&left).unwrap(), format!("{copy} {files}"));
+        left.unreadable = vec!["A".into()];
+        assert_eq!(problem(&left).unwrap(), format!("{one} {copy} {files}"));
+        left.readable.push("B".into());
+        let copies = "Couldn't remove the readable copies of “A” and “B” on this computer.";
+        assert_eq!(problem(&left).unwrap(), format!("{one} {copies} {files}"));
         for (names, text) in [
             (&["A", "B"][..], "“A” and “B”"),
             (&["A", "B", "C"], "“A”, “B” and “C”"),

@@ -83,9 +83,10 @@ public func syncLine(_ s: SyncState?, folderExists: Bool, syncing: Bool, now: Da
             return SyncLine(title: n == 1 ? "1 change file couldn’t be read" : "\(n) change files couldn’t be read",
                             detail: "Other changes synced.", tone: .error, action: .details)
         }
-        // The round worked, but for a damaged note.
-        if e.hasPrefix("Couldn't read the note") {
-            return SyncLine(title: "Not everything is synced",
+        // The round worked, but for a damaged note, or a locked one's plain file that can't be removed.
+        let unread = e.hasPrefix("Couldn't read the note")
+        if unread || e.hasPrefix("Couldn't remove the readable") {
+            return SyncLine(title: unread ? "Not everything is synced" : "A readable copy is left",
                             detail: e.replacingOccurrences(of: "on this computer.", with: "on this \(thisDevice)."),
                             tone: .error, action: .details)
         }

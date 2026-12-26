@@ -89,6 +89,15 @@ let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), m
     #endif
     #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
             == SyncLine(title: "Not everything is synced", detail: damaged, tone: .error, action: .details))
+    // Or for a locked note's plain file that can't be removed.
+    bad.error = "Couldn't remove the readable copy of “Plans” on this computer."
+    #if os(iOS)
+    let left = "Couldn't remove the readable copy of “Plans” on this iPhone."
+    #else
+    let left = "Couldn't remove the readable copy of “Plans” on this Mac."
+    #endif
+    #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
+            == SyncLine(title: "A readable copy is left", detail: left, tone: .error, action: .details))
     bad.error = "disk full"
     #expect(syncLine(bad, folderExists: true, syncing: false, now: now)
             == SyncLine(title: "Sync failed", detail: "disk full", tone: .error, action: .details))

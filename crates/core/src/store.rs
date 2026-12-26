@@ -94,13 +94,13 @@ impl Store {
 
     pub fn delete_note(&self, id: &str) -> Result<()> {
         check_id(id)?;
-        for path in self.plain_paths(id) {
-            match fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        Ok(())
+        let gone = self
+            .plain_paths(id)
+            .map(|path| match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            });
+        gone.into_iter().collect() // each had its try
     }
 
     /// Whether `delete_note` has something to delete.
