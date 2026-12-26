@@ -253,9 +253,11 @@ struct StyledEditor: NSViewRepresentable {
             guard tv.string == r.from, browser.acceptReload(r) else { browser.declineReload(r); return }
             guard let e = singleEdit(from: r.from, to: r.text) else { return }
             let range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
+            let selection = movedSelection(tv.selectedRange(), from: r.from, to: r.text)
             if tv.shouldChangeText(in: range, replacementString: e.insert) {
                 tv.textStorage?.replaceCharacters(in: range, with: e.insert)
                 tv.didChangeText()  // sends the same text back: no edit
+                tv.setSelectedRange(selection)
             }
         }
 

@@ -172,6 +172,8 @@ struct TitleField: View {
                 if focused, clean != note.meta.title { browser.queueTitle(clean, for: note.meta.id) }
             }
             .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
+            // The window closed with the cursor still here.
+            .onDisappear { Task { await browser.finishRename() } }
     }
 }
 

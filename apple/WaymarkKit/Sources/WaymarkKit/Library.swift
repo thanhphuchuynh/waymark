@@ -406,6 +406,12 @@ public final class Library {
         for w in browsers { await w.browser?.flush() }
     }
 
+    /// Before quitting: Update Links just pressed, and with Always update a rename whose title
+    /// still has the cursor, change the links first.
+    public func finishRenames() async {
+        for w in browsers { await w.browser?.finishRename() }
+    }
+
     func mediaTextChanged() { mediaTextRevision += 1 }
 
     /// The app itself changed the note: every window showing it offers the new text now.

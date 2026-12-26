@@ -681,8 +681,8 @@ public final class Browser {
                     await self.linksChanged(edits, of: id)
                 } else if found.ask > 0 {
                     await self.library.refresh()   // the question can name the new title
-                    // Not Now meanwhile; and an update asked for meanwhile comes next.
-                    guard self.renamedFrom[id]?.title == from.title, !self.isUpdating(id) else { return }
+                    // Not Now or typed on meanwhile; and an update asked for meanwhile comes next.
+                    guard self.renamedFrom[id]?.change == from.change, !self.isUpdating(id) else { return }
                     self.show(RenameBar(noteId: id, oldTitle: from.title, phase: .ask(notes: Int(found.ask))))
                 } else {
                     self.endQuestion(id)
@@ -699,6 +699,13 @@ public final class Browser {
         }
     }
 
+    /// The window closes or the app quits, maybe with the cursor still in the title. Only with
+    /// Always update does the rename end there: nobody would see a question.
+    public func finishRename() async {
+        if library.onRename == .always, let id = openNote?.meta.id { titleDone(id) }
+        await renames?.value
+    }
+
     /// Update Links: every link to the title in the question gets the one the note has now.
     public func updateLinks() async {
         guard let bar = renameBar, case .ask(let notes) = bar.phase else { return }
@@ -710,8 +717,11 @@ public final class Browser {
             do {
                 let (edits, wait) = try await self.library.run {
                     let edits = try $0.renameLinks(id: id, oldTitle: old).filter { !$0.undo.isEmpty }
-                    // None: nothing links there now, or no link can hold this title yet.
-                    return (edits, try edits.isEmpty && $0.renamed(id: id, oldTitle: old) == nil)
+                    // None: nothing links there now, no link can hold this title yet, or what
+                    // does can't be read.
+                    let found = try edits.isEmpty ? $0.renamed(id: id, oldTitle: old) : nil
+                    if let found, found.ask > 0 { throw WaymarkError.Invalid(message: "The notes that link to it can't be changed.") }
+                    return (edits, found == nil)
                 }
                 if !edits.isEmpty {
                     if self.isUpdating(id) { self.showDone(RenameBar(noteId: id, oldTitle: old, phase: .done(edits))) }
@@ -845,10 +855,12 @@ public final class Browser {
         return true
     }
 
-    /// The editor had unsent typing: keep it; the reload is offered again after the next save.
+    /// The editor had unsent typing: keep it; the reload is offered again after the next save,
+    /// or now if that typing was saved since the offer.
     public func declineReload(_ r: Reload) {
         if pendingReload == r { pendingReload = nil }
         stale.insert(r.id)
+        if sent[r.id] != r.from { Task { await offerReload(r.id) } }
     }
 
     // MARK: Agent review
@@ -937,6 +949,7 @@ public final class Browser {
                 let m = try await self.library.run { try $0.setTitle(id: id, title: t) }
                 self.failedSaves.remove(id)
                 if self.openNote?.meta.id == id { self.openNote?.meta = m }
+                self.library.noteEdited(id, by: self)   // other windows on this note show the title too
             } catch {
                 self.notSaved(id, error)
             }
