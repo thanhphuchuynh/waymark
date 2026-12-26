@@ -473,6 +473,28 @@ fn a_restored_note_lives_though_the_first_start_could_not_save() {
     assert_eq!(titles(&t.a), ["Living"]);
 }
 
+/// After the update from v0.1.0 no round of this build has worked yet. Without a connection it is
+/// tried every 30 s, and each save would have the mirror folder exported again.
+#[test]
+fn rounds_that_fail_after_the_update_do_not_save_the_workspace() {
+    let mut t = two();
+    imported(&mut t.a, "Kept");
+    t.a.create_notebook("Work", None).unwrap();
+    both(&mut t);
+    let root = data(&t, 0).to_path_buf();
+    t.a = Vault::open(&root).unwrap();
+    change_state(&t, 0, |s| {
+        s.as_object_mut().unwrap().remove("version");
+    });
+    let file = t._d[2].path().join("no folder");
+    std::fs::write(&file, "").unwrap();
+    for _ in 0..2 {
+        t.a.sync(&FolderStore::new(&file), &t.key, "A").unwrap_err();
+    }
+    assert_eq!(t.a.workspace_saved(), 0);
+    both(&mut t);
+}
+
 /// Deleting or merging its notebook asks every note in it, those in the Trash too.
 #[test]
 fn a_notebook_goes_with_a_note_in_it_that_cannot_be_removed() {

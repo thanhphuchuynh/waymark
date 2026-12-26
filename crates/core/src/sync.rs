@@ -589,8 +589,11 @@ impl Vault {
             state.version = STATE_VERSION;
         }
         if state.last_round_ms == 0 {
-            // From the first round on, the saved list of deleted notes counts (`keep_restored`).
-            self.save_workspace()?;
+            // From the first round on, the saved list of deleted notes counts (`keep_restored`). Not
+            // again: a try without a connection would have the mirror folder exported.
+            if !self.has_sync_history()? {
+                self.save_workspace()?;
+            }
             // Not by date alone: a locked note without its key goes out later, by its mark.
             self.index.mark_all_unsent()?;
         }
