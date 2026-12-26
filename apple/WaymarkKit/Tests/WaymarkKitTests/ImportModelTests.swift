@@ -1,7 +1,10 @@
 #if os(macOS)
+import AppKit
 import Combine
 import Foundation
 import ImageIO
+import Network
+import os
 import SQLite3
 import Testing
 import UniformTypeIdentifiers
@@ -13,7 +16,7 @@ private func tempDir() throws -> URL {
     return dir
 }
 
-private func writeHEIC(_ url: URL, width: Int, height: Int) throws {
+func writeHEIC(_ url: URL, width: Int, height: Int) throws {
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     let ctx = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -22,6 +25,13 @@ private func writeHEIC(_ url: URL, width: Int, height: Int) throws {
     let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil))
     CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), nil)
     #expect(CGImageDestinationFinalize(dest))
+}
+
+/// Width and height in pixels, and the type.
+private func picture(_ data: Data) throws -> (type: UTType?, width: Int, height: Int) {
+    let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    return (CGImageSourceGetType(source).flatMap { UTType($0 as String) }, image.width, image.height)
 }
 
 /// A temp Notes container: the committed synthetic store (written by `write_swift_fixture` in
@@ -64,6 +74,8 @@ private func container() throws -> URL {
     // Pasted bytes go the same way.
     #expect(jpegIfNeeded(try Data(contentsOf: url))?.starts(with: [0xFF, 0xD8, 0xFF]) == true)
     #expect(jpegIfNeeded(Data("hi".utf8)) == nil)
+    let bmp = try #require(NSBitmapImageRep(cgImage: image).representation(using: .bmp, properties: [:]))
+    #expect(jpegIfNeeded(bmp)?.starts(with: [0xFF, 0xD8, 0xFF]) == true)
 }
 
 @MainActor @Test func connectMissingContainerShowsConnectError() async throws {
@@ -225,5 +237,285 @@ private func container() throws -> URL {
     let note = try #require(lib.allNotes.first { $0.meta.title == "Talk" })
     let hash = try #require(try await body(lib, note.meta.id).firstMatch(of: /wm-audio:\/\/([0-9a-f]{64})/)).1
     #expect(await lib.transcript(noteId: note.meta.id, hash: String(hash))?.text == "imported words")
+}
+
+@MainActor @Test func appleNotesPhotosKeepTheirSize() async throws {
+    let lib = await openLibrary(), dir = try container()
+    try writeHEIC(dir.appending(path: "Accounts/ACCOUNT-iCloud/Media/MEDIA-4/1_0/photo.heic"), width: 4400, height: 20)
+    let model = ImportModel(library: lib, container: dir)
+    await model.connectAppleNotes()
+    #expect(model.source?.rootName == "From Apple Notes")
+    await model.run(options: ImportOptionsRecord())
+    #expect(try picture(try await media(lib, in: "Photo")).width == 4400)
+}
+
+// MARK: Pictures the vault takes no file of
+
+@Test func largePhotosOfAnImportGetSmaller() throws {
+    let dir = try tempDir(), large = dir.appending(path: "large.heic"), small = dir.appending(path: "small.heic")
+    try writeHEIC(large, width: 5000, height: 20)
+    try writeHEIC(small, width: 40, height: 24)
+    let jpeg = try picture(try #require(importedPicture(try Data(contentsOf: large), maxPixels: 4096)))
+    #expect(jpeg.type == .jpeg && jpeg.width == 4096)
+    #expect(try picture(try #require(importedPicture(try Data(contentsOf: small), maxPixels: 4096))).width == 40)
+}
+
+@Test func drawingsBecomePNG() throws {
+    func svg(_ size: String, _ inside: String = "<rect width='30' height='10' fill='red'/>") -> Data {
+        Data("<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg' \(size)>\(inside)</svg>".utf8)
+    }
+    let png = try #require(importedPicture(svg("width='30' height='10'"), maxPixels: 4096))
+    // Twice its size, for sharp lines, and it says so.
+    let shown = try picture(png)
+    #expect(shown.type == .png && shown.width == 60 && shown.height == 20)
+    let rep = try #require(NSBitmapImageRep(data: png))
+    #expect(rep.size == NSSize(width: 30, height: 10))
+    #expect(try #require(rep.colorAt(x: 30, y: 10)).redComponent > 0.9)
+    // Never larger than the longest side given.
+    let wide = try picture(try #require(importedPicture(svg("width='30000' height='10000' viewBox='0 0 30 10'"), maxPixels: 4096)))
+    #expect(wide.width == 4096 && wide.height == 1366)
+    // AppKit leaves out HTML, and shows a red box for another file: better listed than half a picture.
+    let dot = png.base64EncodedString()
+    #expect(importedPicture(svg("width='30' height='10'", "<image width='9' height='9' href='data:image/png;base64,\(dot)'/><a href='x'/>"), maxPixels: 4096) != nil)
+    for half in ["<foreignObject width='9' height='9'><p>Hi</p></foreignObject>", "<image width='9' height='9' xlink:href = \"map.png\"/>",
+                 "<image\nhref='http://example.com/a.png' width='9' height='9'/>"] {
+        #expect(importedPicture(svg("width='30' height='10' xmlns:xlink='http://www.w3.org/1999/xlink'", half), maxPixels: 4096) == nil)
+    }
+    #expect(importedPicture(Data("<svg".utf8), maxPixels: 4096) == nil)
+    #expect(importedPicture(Data("<p>not a drawing</p>".utf8), maxPixels: 4096) == nil)
+}
+
+// MARK: Folders and vaults
+
+@MainActor @Test func aVaultIsNamedByTheCore() async throws {
+    let lib = await openLibrary(), vault = try tempDir().appending(path: "Second brain")
+    try FileManager.default.createDirectory(at: vault.appending(path: ".obsidian"), withIntermediateDirectories: true)
+    try "Text".write(to: vault.appending(path: "Plan.md"), atomically: true, encoding: .utf8)
+    let model = ImportModel(library: lib, container: try tempDir())
+    await model.chooseMarkdownFolder(vault)
+    let root = try #require(model.source?.rootName)
+    #expect(root == "From Second brain" && model.source?.version == nil)
+    await model.run(options: ImportOptionsRecord(rootName: root))
+    #expect(lib.notebooks.map(\.name) == ["From Second brain"])
+    let note = try #require(lib.allNotes.first { $0.meta.title == "Plan" })
+    let versions = try await lib.run { try $0.history(id: note.meta.id, before: nil) }
+    #expect(versions.map(versionWho) == ["Imported from Obsidian"])
+}
+
+@MainActor @Test func aFolderThatMayNotBeReadSaysWhatToDo() async throws {
+    let dir = try tempDir()
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+    let model = ImportModel(library: await openLibrary(), container: try tempDir())
+    await model.chooseMarkdownFolder(dir)
+    #expect(model.error == "Waymark may not read this folder. Allow it in System Settings › Privacy & Security › Files and Folders, then choose the folder again.")
+}
+
+@MainActor @Test func aStoppedImportSaysHowToGoOn() async throws {
+    let lib = await openLibrary(), dir = try tempDir().appending(path: "Trips")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try "![](gone.png)".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
+    for name in ["b", "c"] {
+        try "![](\(name).heic) ![](gone.png)".write(to: dir.appending(path: "\(name).md"), atomically: true, encoding: .utf8)
+        try writeHEIC(dir.appending(path: "\(name).heic"), width: 40, height: 24)
+    }
+    let model = ImportModel(library: lib, container: dir)
+    await model.chooseMarkdownFolder(dir)
+    #expect(try preview(model).notes == 3)
+    let aside = dir.deletingLastPathComponent().appending(path: "aside")
+    let watch = model.$step.sink { step in
+        if case .running(1, _) = step { try? FileManager.default.moveItem(at: dir, to: aside) }
+    }
+    await model.run(options: ImportOptionsRecord())
+    watch.cancel()
+    let stopped = try done(model)
+    // First, on screen and in the log: a long list hides its end.
+    #expect(stopped.created == 1 && stopped.issues.map(\.noteTitle) == ["Import stopped", "a"])
+    let stop = try #require(stopped.issues.first?.message)
+    #expect(stop.contains("Trips") && stop.hasSuffix(". Import again to go on: notes already here are skipped."))
+    #expect(try await body(lib, await model.saveLog()).contains("## Things to check\n\n- Import stopped: "))
+
+    // As it says: the rest comes, and nothing twice.
+    try FileManager.default.moveItem(at: aside, to: dir)
+    await model.chooseMarkdownFolder(dir)
+    #expect(try preview(model).alreadyImported == 1)
+    await model.run(options: ImportOptionsRecord())
+    #expect(try done(model).created == 2)
+    #expect(lib.allNotes.map(\.meta.title).filter { $0.count == 1 }.sorted() == ["a", "b", "c"])
+    #expect(try picture(try await media(lib, in: "c")).type == .jpeg)
+}
+
+// MARK: Inkdrop
+
+/// A server on this Mac that plays Inkdrop: `mia`, `hunter2`.
+private final class FakeInkdrop: Sendable {
+    let url: String
+    /// Path and query of each request, and whether it came with a password.
+    private let log = OSAllocatedUnfairLock(initialState: [(path: String, password: Bool)]())
+    var seen: [(path: String, password: Bool)] { log.withLock { $0 } }
+    private let listener: NWListener
+
+    static let file: @Sendable (Data) -> String? = {
+        #"{"name": "x", "_attachments": {"index": {"data": "\#($0.base64EncodedString())"}}}"#
+    }
+
+    static func note(_ n: Int, _ body: String, book: String = "book:a") -> String {
+        #"{"_id": "note:\#(n)", "title": "Note \#(n)", "body": "\#(body)", "bookId": "\#(book)", "status": "active", "tags": ["tag:t"], "createdAt": 1, "updatedAt": 2}"#
+    }
+
+    /// `file` gives the answer for a file id; nil: it never comes.
+    /// `late`: seconds until `/notes` comes.
+    init(_ notes: [String], late: Double = 0, file: @escaping @Sendable (String) -> String? = { _ in nil }) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        let right = "Basic " + Data("mia:hunter2".utf8).base64EncodedString()
+        listener.newConnectionHandler = { [log] connection in
+            connection.start(queue: .global())
+            // The requests are small: one read holds each.
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                let lines = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: "\r\n")
+                let uri = String(lines[0].split(separator: " ").dropFirst().first ?? "")
+                let password = lines.first { $0.lowercased().hasPrefix("authorization:") }
+                log.withLock { $0.append((uri, password != nil)) }
+                let path = String(uri.split(separator: "?").first ?? "")
+                var status = "200 OK", body: String? = "[]"
+                let first = !uri.contains("skip=") || uri.contains("skip=0")
+                if password?.hasSuffix(right) != true { status = "401 Unauthorized" }
+                else if path == "/" { body = #"{"version": "5.11.0", "ok": true}"# }
+                else if path == "/books", first { body = #"[{"_id": "book:a", "name": "Work"}]"# }
+                else if path == "/tags", first { body = #"[{"_id": "tag:t", "name": "idea", "color": "blue"}]"# }
+                else if path == "/notes", first { body = "[" + notes.joined(separator: ",") + "]" }
+                else if path.hasPrefix("/file:") { body = file(String(path.dropFirst())) }
+                guard let body else { return }
+                let answer = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                DispatchQueue.global().asyncAfter(deadline: .now() + (path == "/notes" ? late : 0)) {
+                    connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                }
+            }
+        }
+        listener.start(queue: .global())
+        while listener.state != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        url = "http://127.0.0.1:\(listener.port!.rawValue)"
+    }
+    /// Nothing answers from here on.
+    func quit() { listener.cancel() }
+    var isClosed: Bool { listener.state == .cancelled }
+    deinit { listener.cancel() }
+}
+
+extension ImportModel {
+    fileprivate func connect(_ inkdrop: FakeInkdrop) async {
+        await connectInkdrop(address: inkdrop.url, user: "mia", password: "hunter2")
+    }
+}
+
+/// The only image in the note called `title`.
+@MainActor private func media(_ lib: Library, in title: String) async throws -> Data {
+    let note = try #require(lib.allNotes.first { $0.meta.title == title })
+    let hash = try #require(try await body(lib, note.meta.id).firstMatch(of: /wm-img:\/\/([0-9a-f]{64})/)).1
+    return try #require(await lib.image(String(hash)))
+}
+
+@MainActor private func soon(_ done: () -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(20)
+    while !done() {
+        try #require(ContinuousClock.now < end)
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@MainActor @Test func inkdropErrorsShowOnConnect() async throws {
+    let fake = try await FakeInkdrop([])
+    let model = ImportModel(library: await openLibrary(), container: try tempDir())
+    let elsewhere = "The address must be on this computer, like http://localhost:19840"
+    // The second would reach the fake, if anything were sent.
+    for address in ["http://example.com", fake.url + "/path"] {
+        await model.connectInkdrop(address: address, user: "mia", password: "hunter2")
+        #expect(model.step == .connect && model.error == elsewhere && model.source == nil)
+    }
+    #expect(fake.seen.isEmpty)
+    await model.connectInkdrop(address: fake.url, user: "mia", password: "wrong")
+    #expect(model.step == .connect && model.error == "Username or password is wrong")
+    fake.quit()
+    try await soon { fake.isClosed }
+    await model.connect(fake)
+    #expect(model.step == .connect && model.error == "Can't connect. Is Inkdrop open with its local server on?")
+}
+
+@MainActor @Test func inkdropFromConnectToDone() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    try writeHEIC(dir.appending(path: "a.heic"), width: 40, height: 24)
+    let heic = try Data(contentsOf: dir.appending(path: "a.heic"))
+    let svg = Data("<svg xmlns='http://www.w3.org/2000/svg' width='30' height='10'><rect width='30' height='10'/></svg>".utf8)
+    let fake = try await FakeInkdrop([
+        FakeInkdrop.note(1, "![](inkdrop://file:photo)"), FakeInkdrop.note(2, "![](inkdrop://file:drawing)"),
+        FakeInkdrop.note(3, "Old", book: "trash"),
+    ]) { FakeInkdrop.file($0 == "file:photo" ? heic : svg) }
+    let model = ImportModel(library: lib, container: dir)
+    await model.connect(fake)
+    let found = try preview(model)
+    #expect(found.notes == 2 && found.trashedAvailable == 1)
+    #expect(model.source?.version == "5.11.0" && model.source?.rootName == "From Inkdrop" && model.source?.trashed == 1)
+    let id = try #require(model.source?.scanId)
+    var totals: [Int] = []
+    let watch = model.$step.sink { if case .running(_, let total) = $0 { totals.append(total) } }
+    await model.run(options: ImportOptionsRecord(rootName: "From Inkdrop", includeTrashed: true))
+    watch.cancel()
+    #expect(try done(model) == (3, []))
+    #expect(Set(totals) == [3])
+    #expect(lib.count(.trash) == 1 && lib.tags.map(\.name) == ["idea"])
+    #expect(try picture(try await media(lib, in: "Note 1")).type == .jpeg)
+    #expect(try picture(try await media(lib, in: "Note 2")).type == .png)
+    // The core let go of the connection, and of the password with it.
+    #expect(model.source == nil)
+    await #expect(throws: WaymarkError.self) { _ = try await lib.run { try $0.importPreview(scanId: id) } }
+}
+
+@MainActor @Test func cancelDoesntWaitForAnImage() async throws {
+    let lib = await openLibrary(), b = Browser(library: lib)
+    let notes = [FakeInkdrop.note(1, "One"), FakeInkdrop.note(2, "![](inkdrop://file:slow)")]
+    let hangs = try await FakeInkdrop(notes)
+    let model = ImportModel(library: lib, container: try tempDir())
+    await b.createNote()
+    let typed = try #require(b.selectedNoteId)
+    await model.connect(hangs)
+    let run = Task { await model.run(options: ImportOptionsRecord()) }
+    try await soon { hangs.seen.contains { $0.path.hasPrefix("/file:") } }
+    // Typing is saved while Inkdrop keeps the import waiting.
+    let clock = ContinuousClock()
+    #expect(await clock.measure { await b.edit(text: "typed meanwhile") } < .seconds(4))
+    #expect(try await body(lib, typed) == "typed meanwhile")
+    #expect(model.step == .running(done: 1, total: 2))
+    #expect(await clock.measure { model.cancel(); await run.value } < .seconds(4))
+    // The note that waited isn't there without its image. It isn't an issue either.
+    #expect(try done(model) == (1, []))
+    #expect(!lib.allNotes.contains { $0.meta.title == "Note 2" })
+
+    // The next run brings it, whole.
+    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    let answers = try await FakeInkdrop(notes) { _ in FakeInkdrop.file(png) }
+    await model.connect(answers)
+    await model.run(options: ImportOptionsRecord())
+    #expect(try done(model) == (1, []))
+    #expect(try await media(lib, in: "Note 2") == png)
+    #expect(lib.count(.allNotes) == 3)
+}
+
+@MainActor @Test func aClosedSheetLetsGoOfWhatItWasReading() async throws {
+    let lib = await openLibrary(), dir = try tempDir()
+    try "Text".write(to: dir.appending(path: "a.md"), atomically: true, encoding: .utf8)
+    let model = ImportModel(library: lib, container: dir)
+    let fake = try await FakeInkdrop([FakeInkdrop.note(1, "One")], late: 0.5)
+    let reading = Task { await model.connect(fake) }
+    try await soon { fake.seen.contains { $0.path.hasPrefix("/notes") } }
+    await model.reset()
+    await reading.value
+    #expect(model.step == .connect && model.source == nil && model.error == nil)
+    // Ids count up: every scan before this one is closed, the late one too.
+    let next = try await lib.run { try $0.scanMarkdownFolder(path: dir.path) }.scanId
+    for id in max(1, next - 1)..<next {
+        await #expect(throws: WaymarkError.self) { _ = try await lib.run { try $0.importPreview(scanId: id) } }
+    }
 }
 #endif

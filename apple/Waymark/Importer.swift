@@ -2,15 +2,20 @@ import AppKit
 import UniformTypeIdentifiers
 import WaymarkKit
 
-/// Imports files into the browser's notebook, opens the first new note, and reports skipped files.
+/// Imports files into the browser's notebook, opens the first new note, and says what to check.
 @MainActor
 func runImport(_ urls: [URL], into browser: Browser) async {
     let r = await browser.importFiles(urls)
     if let first = r.ids.first { await browser.selectNote(first) }
-    guard !r.errors.isEmpty else { return }
+    guard !r.issues.isEmpty else { return }
+    let shown = r.issues.prefix(10), more = r.issues.count - shown.count
+    var lines = shown.map { "\($0.noteTitle): \($0.message)" }
+    if more > 0, await library.saveImportLog(created: r.ids.count, issues: r.issues) != nil {
+        lines.append("and \(more) more in the import log")
+    }
     let a = NSAlert()
-    a.messageText = r.ids.isEmpty ? "Nothing was imported." : "Some files weren't imported."
-    a.informativeText = r.errors.map(\.message).joined(separator: "\n")
+    a.messageText = r.ids.isEmpty ? "Nothing was imported." : "Imported \(r.ids.count) note\(r.ids.count == 1 ? "" : "s"), with something to check."
+    a.informativeText = lines.joined(separator: "\n")
     a.runModal()
 }
 

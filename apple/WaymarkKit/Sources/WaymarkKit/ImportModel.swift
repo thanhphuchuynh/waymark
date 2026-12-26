@@ -1,4 +1,4 @@
-#if os(macOS)  // Apple Notes import is Mac only.
+#if os(macOS)  // Import is Mac only.
 import Combine
 import Foundation
 
@@ -16,14 +16,26 @@ public final class ImportModel: ObservableObject {
     /// Why the last connect (or re-read) failed; shown on the Connect step.
     @Published public private(set) var error: String?
     @Published public private(set) var accounts: [AccountRecord] = []
+    /// What was read: its notebook's name, and Inkdrop's version.
+    @Published public private(set) var source: ScanRecord?
 
-    private enum Source { case appleNotes(includeTrashed: Bool), folder(URL) }
+    private enum Kind {
+        case appleNotes(includeTrashed: Bool), folder(URL)
+        case inkdrop(address: String, user: String, password: String)
+    }
+    private typealias Found = (scan: ScanRecord, accounts: [AccountRecord], locked: [String], unsupported: Bool)
+
+    /// Cancel was pressed: the note at hand is still being finished.
+    @Published public private(set) var cancelled = false
+
     private let library: Library
     private let container: URL
-    private var source = Source.appleNotes(includeTrashed: false)
-    private var scan: ScanRecord?
+    private var isAppleNotes = false
     private var locked: [String] = []
-    private var cancelled = false
+    /// Goes up when what was read, or is being read, isn't wanted any more.
+    private var drops = 0
+    /// Ends the running import before its next note.
+    private var stop: (() -> Void)?
     /// The log note of the last run, once written.
     private var logId: String?
     /// Notes' own "Export as Markdown", offered as the other way in, arrived with macOS 26.
@@ -37,7 +49,7 @@ public final class ImportModel: ObservableObject {
         offersMarkdownExport = osMajor >= 26
     }
 
-    /// Back to the start, letting go of what was scanned. Not while importing.
+    /// Back to the start, letting go of what was read or still is. Not while importing.
     public func reset() async {
         if case .running = step { return }
         await drop()
@@ -47,126 +59,116 @@ public final class ImportModel: ObservableObject {
 
     public func connectAppleNotes() async { await load(.appleNotes(includeTrashed: false)) }
 
+    /// An Obsidian vault too: the core knows one.
     public func chooseMarkdownFolder(_ url: URL) async { await load(.folder(url)) }
 
-    private func load(_ source: Source) async {
-        if case .running = step { return }
-        step = .connect
-        do {
-            let id = try await read(source).scanId
-            if step != .unsupported { step = .preview(try await library.run { try $0.importPreview(scanId: id) }) }
-        } catch { fail(error) }
+    /// The password isn't kept here. The core has it for as long as this import is open.
+    public func connectInkdrop(address: String, user: String, password: String) async {
+        await load(.inkdrop(address: address, user: user, password: password))
     }
 
-    /// Scans `source`, replacing the scan held so far. Off the vault's queue: it can take a while.
-    private func read(_ source: Source) async throws -> ScanRecord {
+    private func load(_ kind: Kind) async {
+        if case .running = step { return }
+        step = .connect
         await drop()
         error = nil
-        self.source = source
-        let found: ScanRecord
-        switch source {
+        isAppleNotes = if case .appleNotes = kind { true } else { false }
+        let mine = drops
+        do {
+            let found = try await read(kind)
+            // The sheet was closed meanwhile: nothing of it stays in memory.
+            guard mine == drops else { return await close(found.scan) }
+            take(found)
+            if found.unsupported { return }
+            let preview = try await library.run { try $0.importPreview(scanId: found.scan.scanId) }
+            if mine == drops { step = .preview(preview) }
+        } catch {
+            if mine == drops { fail(error) }
+        }
+    }
+
+    /// Off the vault's queue: it can take a while.
+    private func read(_ kind: Kind) async throws -> Found {
+        switch kind {
         case .appleNotes(let trashed):
             let path = container.path
             let r = try await library.runNetwork { try $0.scanAppleNotes(container: path, includeTrashed: trashed) }
-            (found, accounts, locked) = (r.scan, r.accounts, r.locked)
-            if r.unsupportedVersion { step = .unsupported }
+            return (r.scan, r.accounts, r.locked, r.unsupportedVersion)
         case .folder(let url):
-            found = try await library.runNetwork { try $0.scanMarkdownFolder(path: url.path) }
-            (accounts, locked) = ([], [])
+            return (try await library.runNetwork { try $0.scanMarkdownFolder(path: url.path) }, [], [], false)
+        case .inkdrop(let address, let user, let password):
+            let scan = try await library.runNetwork { try $0.scanInkdrop(address: address, user: user, password: password) }
+            return (scan, [], [], false)
         }
-        scan = found
-        return found
+    }
+
+    private func take(_ found: Found) {
+        (source, accounts, locked) = (found.scan, found.accounts, found.locked)
+        if found.unsupported { step = .unsupported }
     }
 
     private func drop() async {
-        guard let id = scan?.scanId else { return }
-        scan = nil
-        try? await library.run { $0.dropScan(scanId: id) }
+        drops += 1
+        guard let scan = source else { return }
+        source = nil
+        await close(scan)
+    }
+
+    private func close(_ scan: ScanRecord) async {
+        try? await library.run { $0.dropScan(scanId: scan.scanId) }
     }
 
     private func fail(_ e: Error) {
-        // Full Disk Access is only the way in for Apple Notes; a chosen folder just shows the error.
-        if case WaymarkError.PermissionDenied = e, case .appleNotes = source { step = .permissionNeeded; return }
-        step = .connect
-        error = describe(e)
+        guard case WaymarkError.PermissionDenied = e else { return (step, error) = (.connect, describe(e)) }
+        // Full Disk Access is only the way in for Apple Notes.
+        if isAppleNotes { return step = .permissionNeeded }
+        (step, error) = (.connect, "Waymark may not read this folder. Allow it in System Settings › Privacy & Security › Files and Folders, then choose the folder again.")
     }
 
     /// Imports what was previewed. Notes already imported are passed over.
     public func run(options: ImportOptionsRecord) async {
-        guard case .preview(let preview) = step, var scan else { return }
+        guard case .preview(let preview) = step, var scan = source else { return }
         cancelled = false
         logId = nil
-        step = .running(done: 0, total: Int(preview.notes))
-        // Recently Deleted is only read when asked for.
-        if options.includeTrashed, preview.trashedAvailable > 0, case .appleNotes(false) = source {
-            do { scan = try await read(.appleNotes(includeTrashed: true)) } catch { return fail(error) }
-            if step == .unsupported { return }
-        }
-        // What is in the trash comes after the rest.
-        let total = Int(scan.count) + (options.includeTrashed ? Int(scan.trashed) : 0), id = scan.scanId
-        var created = 0
-        var issues = scan.issues + locked.map { ImportIssue(noteTitle: $0, message: "Locked note skipped", noteId: nil) }
-        step = .running(done: 0, total: total)
-        for i in 0..<total {
-            if cancelled { break }
+        step = .running(done: 0, total: Int(preview.notes) + (options.includeTrashed ? Int(preview.trashedAvailable) : 0))
+        // Apple Notes' Recently Deleted is only read when asked for.
+        if options.includeTrashed, preview.trashedAvailable > scan.trashed {
+            await drop()
             do {
-                let index = UInt32(i)
-                let files = try await library.run { try $0.scanAttachments(scanId: id, index: index) }
-                // Decoding photos stays off both the main thread and the vault's queue.
-                let bytes = await Task.detached {
-                    files.map { f in f.isImage ? f.path.flatMap(jpegIfNeeded) : nil }
-                }.value
-                switch try await library.run({ try $0.importOne(scanId: id, index: index, opts: options, attachmentBytes: bytes) }) {
-                case .created(_, let more): created += 1; issues += more
-                case .alreadyImported: break
-                case .failed(let issue): issues.append(issue)
-                }
-            } catch {
-                // The scan or the vault is gone: the remaining notes would fail the same way.
-                issues.append(ImportIssue(noteTitle: "Import stopped", message: describe(error), noteId: nil))
-                break
-            }
-            step = .running(done: i + 1, total: total)
+                let found = try await read(.appleNotes(includeTrashed: true))
+                take(found)
+                if found.unsupported { return }
+                scan = found.scan
+            } catch { return fail(error) }
         }
-        await drop()
-        if created > 0 { library.markStarted() }
-        await library.refresh()
-        // Imported images and recordings get their text now, not at the next launch; not waited for.
-        if created > 0 { Task(priority: .utility) { [library] in await library.mediaText.backfill() } }
+        let total = Int(scan.count) + (options.includeTrashed ? Int(scan.trashed) : 0)
+        step = .running(done: 0, total: total)
+        // Photos from Apple Notes come as large as they are.
+        let loop = Task { [scan, maxPixels = isAppleNotes ? nil : 4096] in
+            await library.importNotes(scan, options: options, maxPixels: maxPixels) { step = .running(done: $0, total: total) }
+        }
+        stop = loop.cancel
+        if cancelled { loop.cancel() }
+        let (ids, found, stopped) = await loop.value
+        (stop, source) = (nil, nil)
+        var issues = scan.issues + locked.map { ImportIssue(noteTitle: $0, message: "Locked note skipped", noteId: nil) } + found
+        if let stopped { issues.insert(.stop(stopped, goOn: "Import again to go on: notes already here are skipped."), at: 0) }
         // Saved before Done shows: opening one issue closes the sheet, and the list must survive that.
-        if !issues.isEmpty { logId = await writeLog(created: created, issues: issues) }
-        step = .done(created: created, issues: issues)
+        if !issues.isEmpty { logId = await library.saveImportLog(created: ids.count, issues: issues) }
+        step = .done(created: ids.count, issues: issues)
     }
 
-    /// Stops before the next note; the ones written stay.
-    public func cancel() { cancelled = true }
+    /// Stops before the next note; the ones written stay. Doesn't wait for a picture.
+    public func cancel() {
+        cancelled = true
+        stop?()
+    }
 
-    /// The id of the note in Inbox holding the result, writing it if there is none yet ("" if it couldn't).
+    /// The id of the note holding the result, writing it if there is none yet ("" if it couldn't).
     public func saveLog() async -> String {
         guard case .done(let created, let issues) = step else { return "" }
-        if logId == nil { logId = await writeLog(created: created, issues: issues) }
+        if logId == nil { logId = await library.saveImportLog(created: created, issues: issues) }
         return logId ?? ""
-    }
-
-    private func writeLog(created: Int, issues: [ImportIssue]) async -> String? {
-        let title = "Import log " + Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
-        var text = "Imported \(created) note\(created == 1 ? "" : "s")\n"
-        if !issues.isEmpty {
-            text += "\n## Things to check\n\n" + issues.map { "- \($0.noteTitle): \($0.message)\n" }.joined()
-        }
-        do {
-            let id = try await library.run { [text] s in
-                let id = try s.createNote(notebookId: nil).id
-                _ = try s.setTitle(id: id, title: title)
-                _ = try s.applyEdit(id: id, edits: [TextEdit(from: 0, to: 0, insert: text)], baseVersion: nil)
-                return id
-            }
-            await library.refresh()
-            return id
-        } catch {
-            library.report(error)
-            return nil
-        }
     }
 }
 #endif

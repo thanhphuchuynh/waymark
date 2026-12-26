@@ -2,12 +2,7 @@ import Foundation
 import Testing
 @testable import WaymarkKit
 
-@Test func titleFromHeadingOrFileName() {
-    #expect(importTitle(text: "intro\n# Plan  \nbody", fileName: "x.md") == "Plan")
-    #expect(importTitle(text: "no heading", fileName: "meeting notes.txt") == "meeting notes")
-    #expect(importTitle(text: "# Plan\r\nbody line\r\nmore", fileName: "x.md") == "Plan")
-}
-
+#if os(macOS)  // The iPhone has no import.
 @MainActor @Test func filesImportIntoTheSelectedNotebook() async throws {
     let lib = await openLibrary(); let b = Browser(library: lib)
     let book = try await lib.run { try $0.createNotebook(name: "Work", parent: nil) }
@@ -17,10 +12,52 @@ import Testing
     let good = dir.appending(path: "plan.md"); try "# Plan\n👋".write(to: good, atomically: true, encoding: .utf8)
     let bad = dir.appending(path: "blob.txt"); try Data([0xFF, 0xFE, 0x00, 0xC3]).write(to: bad)
     let r = await b.importFiles([good, bad])
-    #expect(r.ids.count == 1 && r.errors == [.notText("blob.txt")])
+    #expect(r.ids.count == 1 && r.issues.map(\.noteTitle) == ["blob.txt"])
     let n = try await lib.run { try $0.note(id: r.ids[0]) }
     #expect(n.meta.title == "Plan" && n.body == "# Plan\n👋" && n.meta.notebookId == book)
 }
+
+@MainActor @Test func looseFilesGoThroughTheCore() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let plan = dir.appending(path: "plan.md"), large = dir.appending(path: "large.txt")
+    try "---\ntitle: The plan\ntags: [work]\n---\n![](a.heic) ![](gone.png)".write(to: plan, atomically: true, encoding: .utf8)
+    try writeHEIC(dir.appending(path: "a.heic"), width: 40, height: 24)
+    try Data(repeating: 0x61, count: 10 * 1024 * 1024 + 1).write(to: large)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: plan.path)
+    let r = await b.importFiles([large, plan])
+    let n = try await lib.run { [id = try #require(r.ids.first)] in try $0.note(id: id) }
+    try #require(r.issues.map(\.noteTitle) == ["large.txt", "The plan"] && r.issues.map(\.noteId) == [nil, n.meta.id])
+    #expect(r.issues[0].message.contains("10 MB") && r.issues[1].message.contains("gone.png"))
+    #expect(r.ids.count == 1 && n.meta.title == "The plan" && n.meta.tags == ["work"] && n.meta.notebookId == nil)
+    let hash = try #require(n.body.firstMatch(of: /^!\[\]\(wm-img:\/\/([0-9a-f]{64})\)/)).1
+    #expect(try #require(await lib.image(String(hash))).starts(with: [0xFF, 0xD8, 0xFF]))
+    // A new note, as before: at the top of the list however old the file is.
+    #expect(n.meta.createdAt > 1_700_000_000_000 && n.meta.updatedAt > 1_700_000_000_000)
+    #expect(lib.phase == .ready)
+}
+
+/// "Import again" would bring the first ones twice: loose files aren't recognised.
+@MainActor @Test func stoppedLooseFilesSayWhatIsMissing() async throws {
+    let vault = tempVault(), lib = await openLibrary(vault); let b = Browser(library: lib)
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let files = ["blob.txt", "a.md", "b.md", "c.md"].map { dir.appending(path: $0) }
+    for f in files { try (f == files[2] ? "![](x.heic)" : "Text").write(to: f, atomically: true, encoding: .utf8) }
+    try Data([0xFF, 0xFE, 0x00, 0xC3]).write(to: files[0])
+    try writeHEIC(dir.appending(path: "x.heic"), width: 40, height: 24)
+    // The disk refuses pictures.
+    let images = vault.appending(path: "images")
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: images.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: images.path) }
+    let part = await b.importFiles(files)
+    #expect(part.ids.count == 1 && lib.count(.allNotes) == 1)
+    #expect(part.issues.map(\.noteTitle) == ["Import stopped", "blob.txt"])
+    #expect(part.issues.first?.message.hasSuffix(". The rest of these files weren't imported.") == true)
+}
+#endif
 
 @MainActor @Test func droppingANoteOnSidebarItems() async throws {
     let lib = await openLibrary(); let b = Browser(library: lib)

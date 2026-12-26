@@ -1,9 +1,12 @@
 import SwiftUI
 import WaymarkKit
 
-/// File › Import…: Apple Notes or a folder of Markdown, through Connect → Preview → Done.
+/// File › Import…: Apple Notes, Inkdrop, an Obsidian vault or a folder of Markdown, through
+/// Connect → Preview → Done.
 struct ImportWindow: View {
-    private enum Tab: String, CaseIterable { case appleNotes = "Apple Notes", markdown = "Markdown files" }
+    private enum Tab: String, CaseIterable {
+        case appleNotes = "Apple Notes", inkdrop = "Inkdrop", obsidian = "Obsidian vault", markdown = "Markdown files"
+    }
 
     let browser: Browser
     @StateObject private var model = makeImportModel()
@@ -16,7 +19,10 @@ struct ImportWindow: View {
     @State private var atTopLevel = false
     @State private var keepDates = true
     @State private var includeTrashed = false
-    @State private var folderName = ""
+    @State private var address = "http://localhost:19840"
+    @State private var user = ""
+    /// Only here, and only until Inkdrop let us in.
+    @State private var password = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -40,10 +46,18 @@ struct ImportWindow: View {
         .interactiveDismissDisabled(isRunning)
         .task { await connect() }
         .onChange(of: tab) {
-            continued = false
+            (continued, includeTrashed) = (false, false)
             Task { await model.reset(); await connect() }
         }
-        .onDisappear { Task { await model.reset() } }
+        .onChange(of: model.error) { if let e = model.error { announce(e) } }
+        .onChange(of: isDone) {
+            guard case .done(let created, let issues) = model.step else { return }
+            announce(issues.first { $0.isStop }.map { "\($0.noteTitle). \($0.message)" } ?? "Imported \(count(created, "note"))")
+        }
+        .onDisappear {
+            password = ""
+            Task { await model.reset() }
+        }
     }
 
     // MARK: Steps
@@ -51,12 +65,12 @@ struct ImportWindow: View {
     private var isRunning: Bool { if case .running = model.step { true } else { false } }
     private var isDone: Bool { if case .done = model.step { true } else { false } }
     private var found: ImportPreview? { if case .preview(let p) = model.step { p } else { nil } }
-    private var showsPreview: Bool { found != nil && (tab == .markdown || continued) }
+    private var showsPreview: Bool { found != nil && (tab != .appleNotes || continued) }
 
     private var stepsRow: some View {
         let at = isDone ? 2 : showsPreview || isRunning ? 1 : 0
         return HStack(spacing: 18) {
-            ForEach(Array([tab == .appleNotes ? "Connect" : "Choose", "Preview", "Done"].enumerated()), id: \.offset) { i, name in
+            ForEach(Array([tab == .appleNotes || tab == .inkdrop ? "Connect" : "Choose", "Preview", "Done"].enumerated()), id: \.offset) { i, name in
                 Label(name, systemImage: i < at ? "checkmark.circle.fill" : "\(i + 1).circle\(i == at ? ".fill" : "")")
                     .fontWeight(i == at ? .semibold : .regular)
                     .foregroundStyle(i == at ? .primary : .secondary)
@@ -77,14 +91,19 @@ struct ImportWindow: View {
         case .done(let created, let issues): doneView(created, issues)
         case .preview(let p) where showsPreview: previewView(p)
         case .connect, .preview:
-            if tab == .appleNotes { appleConnect } else { markdownChoose }
+            switch tab {
+            case .appleNotes: appleConnect
+            case .inkdrop: inkdropConnect
+            case .obsidian: vaultChoose
+            case .markdown: markdownChoose
+            }
         }
     }
 
     @ViewBuilder private var appleConnect: some View {
         secondary("Reads your notes from Apple Notes on this Mac. Notes only on your iPhone need to be in iCloud first.")
         if busy {
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for Apple Notes…") }
+            working("Looking for Apple Notes…")
         } else if found != nil {
             let total = model.accounts.reduce(0) { $0 + Int($1.noteCount) }
             Label("Found Apple Notes · \(count(total, "note")) in \(count(model.accounts.count, "account"))",
@@ -100,17 +119,53 @@ struct ImportWindow: View {
         fallbackLink("Or import notes you exported with File › Export as › Markdown")
     }
 
-    @ViewBuilder private var markdownChoose: some View {
-        secondary("Import a folder of Markdown files. Subfolders become notebooks, and tags and images come across.")
-        Button("Choose Folder…") {
+    @ViewBuilder private var inkdropConnect: some View {
+        secondary("Waymark reads your notes from Inkdrop's local server, so notebooks, tags, statuses, pinned notes and images all come across. Inkdrop must be open on this Mac.")
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("In Inkdrop, once:").bold()
+                secondary("1. Open Preferences and turn on the local HTTP server.\n2. Set a username and password, then restart Inkdrop.")
+                Link("How to turn on Inkdrop's server", destination: URL(string: "https://developers.inkdrop.app/data-access/local-http-server")!)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+        }
+        // Not disabled while it connects: that would take the focus out of the password.
+        Form {
+            // Said again for VoiceOver: a form shows a field's title beside it, and tells it nothing.
+            TextField("Address", text: $address).accessibilityLabel("Address")
+            TextField("Username", text: $user).accessibilityLabel("Username")
+            SecureField("Password", text: $password).accessibilityLabel("Password")
+        }
+        .formStyle(.columns)
+        if busy { working("Reading your notes from Inkdrop…") }
+        errorText
+        Spacer()
+        HStack(spacing: 4) {
+            secondary("Can't run the server?")
+            Button("Import an exported Markdown folder instead") { tab = .markdown }.buttonStyle(.link).disabled(busy)
+        }
+    }
+
+    @ViewBuilder private var vaultChoose: some View {
+        secondary("Folders become notebooks, and tags, images and links between notes come across.")
+        folderButton("Choose Vault…")
+        errorText
+    }
+
+    @ViewBuilder private func folderButton(_ title: String) -> some View {
+        Button(title) {
             guard let url = chooseFolder() else { return }
-            folderName = url.lastPathComponent
             Task { await scanning { await model.chooseMarkdownFolder(url) } }
         }
         .disabled(busy)
+        if busy { working("Reading the folder…") }
+    }
+
+    @ViewBuilder private var markdownChoose: some View {
+        secondary("Import a folder of Markdown files. Subfolders become notebooks, and tags and images come across.")
+        folderButton("Choose Folder…")
         secondary("Or add single .md or .txt files to the selected notebook. You can also drop them on the note list.")
         Button("Choose Files…") { if chooseAndImport(into: browser) { dismiss() } }.disabled(busy)
-        if busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the folder…") } }
         errorText
     }
 
@@ -141,6 +196,10 @@ struct ImportWindow: View {
     }
 
     @ViewBuilder private func previewView(_ p: ImportPreview) -> some View {
+        if let version = model.source?.version {
+            Label("Connected to Inkdrop \(shortVersion(version)) · \(count(Int(p.notes), "note")) found", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        }
         HStack(spacing: 10) {
             tile(p.notes, "note"); tile(p.notebooks, "notebook"); tile(p.images, "image")
             tile(p.alreadyImported, "already imported", plural: false)
@@ -152,24 +211,44 @@ struct ImportWindow: View {
         if p.possibleDuplicates > 0 {
             secondary("\(count(Int(p.possibleDuplicates), "note")) may duplicate notes already in Waymark (same title and date).")
         }
-        Picker("Put notebooks", selection: $atTopLevel) {
-            Text("Inside “\(rootName)”").tag(false)
-            Text("At the top level").tag(true)
+        Picker("Put the notebooks", selection: $atTopLevel) {
+            Text("Inside a notebook called \(Text(rootName).bold())").tag(false)
+            Text("At the top level, next to my notebooks").tag(true)
         }
         .pickerStyle(.radioGroup)
-        Toggle("Keep dates", isOn: $keepDates)
+        Toggle("Keep created and edited dates", isOn: $keepDates)
         if tab == .appleNotes {
             Toggle("Include Recently Deleted (\(p.trashedAvailable))", isOn: $includeTrashed)
                 .disabled(p.trashedAvailable == 0)
+        } else if p.trashedAvailable > 0 {
+            Toggle("Include notes in Inkdrop's Trash (\(p.trashedAvailable))", isOn: $includeTrashed)
         }
+        if p.alreadyImported > 0 {
+            let new = newNotes(p)
+            let added = new == 0 ? "There are no new ones." : "Only the \(count(new, "new note")) \(new == 1 ? "is" : "are") added."
+            secondary(Text("\(Text("Already imported \(p.alreadyImported.formatted()) of these.").bold()) \(added) Notes you changed in Waymark are never overwritten."))
+        }
+        // Files that can't be read: with nothing new to import, this is the only place to say so.
+        toCheck(model.source?.issues ?? [])
+    }
+
+    // ponytail: how much of the trash is already here isn't known, so the number can be high by that.
+    private func newNotes(_ p: ImportPreview) -> Int {
+        Int(p.notes) - Int(p.alreadyImported) + (includeTrashed ? Int(p.trashedAvailable) : 0)
     }
 
     @ViewBuilder private func doneView(_ created: Int, _ issues: [ImportIssue]) -> some View {
-        Label("Imported \(created) note\(created == 1 ? "" : "s")", systemImage: "checkmark.circle.fill")
-            .font(.headline).foregroundStyle(.green)
+        let stopped = issues.first?.isStop == true
+        Label("Imported \(count(created, "note"))", systemImage: stopped ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+            .font(.headline).foregroundStyle(stopped ? .orange : .green)
+        toCheck(issues, atMost: 200)
+        secondary("Run the import again later to bring in only new notes.")
+    }
+
+    @ViewBuilder private func toCheck(_ issues: [ImportIssue], atMost: Int = .max) -> some View {
         if !issues.isEmpty {
-            Text("Things to check · \(issues.count)").font(.headline)
-            List(Array(issues.enumerated()), id: \.offset) { _, issue in
+            Text("Things to check · \(issues.count.formatted())").font(.headline)
+            List(Array(issues.prefix(atMost).enumerated()), id: \.offset) { _, issue in
                 HStack {
                     Text("\(Text(issue.noteTitle).bold()) · \(Text(issue.message).foregroundStyle(.secondary))")
                     Spacer()
@@ -177,8 +256,8 @@ struct ImportWindow: View {
                 }
             }
             .listStyle(.bordered)
+            if issues.count > atMost { secondary("and \((issues.count - atMost).formatted()) more in the import log") }
         }
-        secondary("Run the import again later to bring in only new notes.")
     }
 
     // MARK: Footer
@@ -187,7 +266,8 @@ struct ImportWindow: View {
         switch model.step {
         case .running:
             Spacer()
-            Button("Cancel") { model.cancel() }.keyboardShortcut(.cancelAction)
+            Button(model.cancelled ? "Cancelling…" : "Cancel") { model.cancel() }
+                .keyboardShortcut(.cancelAction).disabled(model.cancelled)
         case .done:
             Button("Show Import Log") {
                 Task { let id = await model.saveLog(); if !id.isEmpty { open(id) } }
@@ -205,33 +285,39 @@ struct ImportWindow: View {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             if showsPreview, let p = found {
-                let total = Int(p.notes) + (includeTrashed ? Int(p.trashedAvailable) : 0)
-                // ponytail: alreadyImported also counts Recently Deleted, so the label can be low by those.
-                Button("Import \(count(max(total - Int(p.alreadyImported), 0), "Note"))") { start() }
-                    .keyboardShortcut(.defaultAction).disabled(total == 0)
+                Button("Import \(count(newNotes(p), "Note"))") { start() }
+                    .keyboardShortcut(.defaultAction).disabled(newNotes(p) == 0)
             } else if tab == .appleNotes {
                 Button("Continue") { continued = true }
                     .keyboardShortcut(.defaultAction).disabled(found == nil)
+            } else if tab == .inkdrop {
+                Button("Continue") { connectInkdrop() }
+                    .keyboardShortcut(.defaultAction).disabled(busy || address.isEmpty || user.isEmpty || password.isEmpty)
             }
         }
     }
 
     // MARK: Actions
 
-    private var rootName: String { tab == .appleNotes ? "From Apple Notes" : "From \(folderName)" }
+    private var rootName: String { model.source?.rootName ?? "" }
 
     private func start() {
         let options = ImportOptionsRecord(rootName: atTopLevel ? nil : rootName, keepDates: keepDates,
-                                          includeTrashed: tab == .appleNotes && includeTrashed)
+                                          includeTrashed: includeTrashed)
         Task { await model.run(options: options) }
     }
 
-    /// Apple Notes connects by itself; a folder waits to be chosen.
+    /// Apple Notes connects by itself; the others wait to be asked.
     private func connect() async {
         guard tab == .appleNotes else { return }
         await scanning { await model.connectAppleNotes() }
-        // The sheet closed while the scan ran: don't leave the notes held in the session.
-        if Task.isCancelled { await model.reset() }
+    }
+
+    private func connectInkdrop() {
+        Task {
+            await scanning { await model.connectInkdrop(address: address, user: user, password: password) }
+            if found != nil { password = "" }
+        }
     }
 
     private func scanning(_ work: () async -> Void) async {
@@ -246,12 +332,28 @@ struct ImportWindow: View {
         library.openRequest = id  // RootView shows it
     }
 
+    /// VoiceOver says it: nothing else tells that the answer came.
+    private func announce(_ text: String) {
+        var words = AttributedString(text)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
+    }
+
     // MARK: Pieces
+
+    private func working(_ what: String) -> some View {
+        HStack(spacing: 8) { ProgressView().controlSize(.small); Text(what) }
+    }
+
+    /// "5.11.0" → "5.11". A server wrote it: no more than fits.
+    private func shortVersion(_ v: String) -> String { String(v.split(separator: ".").prefix(2).joined(separator: ".").prefix(20)) }
 
     private func count(_ n: Int, _ noun: String) -> String { "\(n.formatted()) \(noun)\(n == 1 ? "" : "s")" }
 
-    private func secondary(_ text: String) -> some View {
-        Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    private func secondary(_ text: String) -> some View { secondary(Text(verbatim: text)) }
+
+    private func secondary(_ text: Text) -> some View {
+        text.foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func tile(_ n: UInt32, _ noun: String, plural: Bool = true) -> some View {
