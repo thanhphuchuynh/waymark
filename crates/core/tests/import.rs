@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use waymark_core::import::*;
-use waymark_core::{MediaKind, NewNote, NoteFilter, NoteMeta, Notebook, Status, Vault};
+use waymark_core::{MediaKind, NewNote, NoteDoc, NoteFilter, NoteMeta, Notebook, Status, Vault};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 const M4A: &[u8] = b"\0\0\0\x18ftypM4A fixture";
@@ -283,7 +283,7 @@ fn folder_reader_embeds_and_limits() {
     assert_eq!(
         n.body,
         "\u{FFFC}0\u{FFFC} \u{FFFC}1\u{FFFC}\n\
-         \u{FFFC}2\u{FFFC} [[Other note]] \u{FFFC}3\u{FFFC} ![w](https://e.com/a.png)\n\
+         \u{FFFC}2\u{FFFC} ![[Other note]] \u{FFFC}3\u{FFFC} ![w](https://e.com/a.png)\n\
          ```\n#no ![[My Pic.png]]\n```\n[x](#anchor) #2024 #Công-việc\n"
     );
     let pic = Some(root.join("files/My Pic.png"));
@@ -309,9 +309,16 @@ fn preview_counts() {
         att(AttachmentKind::Image, "1", None),
         att(AttachmentKind::Image, "2", None),
         att(AttachmentKind::Audio, "3", None),
+        att(AttachmentKind::Audio, "gone", None),
+        att(AttachmentKind::Image, "gone", None),
     ];
+    a.attachments[0].path = Some("1.png".into());
+    a.attachments[1].remote = Some("file:2".into());
+    a.attachments[2].path = Some("3.m4a".into());
     let mut b = item("applenotes:3", "B", &["Work"]);
     b.tags = vec!["x".into()];
+    // The same ones again.
+    b.attachments = a.attachments.clone();
     let mut c = item("applenotes:4", "C", &["Bin"]);
     c.trashed = true;
     let items = [item("applenotes:1", "Seen", &[]), a, b, c];
@@ -539,6 +546,38 @@ fn the_imported_set_is_saved_once_per_flush() {
     let v = Vault::open(d.path()).unwrap();
     assert_eq!(count(&v), 50);
     assert!((0..50).all(|n| v.was_imported(&format!("inkdrop:{n}"))));
+}
+
+/// Beside an import the timer writes what is typed at once, and the set every few seconds.
+#[test]
+fn the_timer_doesnt_save_the_imported_set_each_time() {
+    let (d, mut v) = vault();
+    let typed = v.create_note(None).unwrap().id;
+    let read = |file: &str| fs::read(d.path().join(file)).unwrap();
+    v.create_notebook("Any", None).unwrap();
+    let now = waymark_core::now_ms();
+    let before = read("workspace.loro");
+
+    write(&mut v, item("inkdrop:1", "N", &[]));
+    v.set_title(&typed, "Typed").unwrap();
+    v.set_now_for_tests(Some(now + 1_000));
+    v.flush_on_timer().unwrap();
+    assert!(read("workspace.loro") == before, "saved for one note");
+    assert!(v.has_unsaved());
+    let saved = NoteDoc::from_snapshot(&read(&format!("notes/{typed}.loro"))).unwrap();
+    assert_eq!(saved.meta().title, "Typed");
+
+    v.set_now_for_tests(Some(now + 6_000));
+    v.flush_on_timer().unwrap();
+    assert!(!v.has_unsaved());
+    let after = read("workspace.loro");
+    assert!(after != before);
+
+    // The clock was set back.
+    write(&mut v, item("inkdrop:2", "N", &[]));
+    v.set_now_for_tests(Some(now - 3_600_000));
+    v.flush_on_timer().unwrap();
+    assert!(read("workspace.loro") != after && !v.has_unsaved());
 }
 
 #[test]

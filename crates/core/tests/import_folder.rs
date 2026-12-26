@@ -279,7 +279,7 @@ fn hashtags_only_where_they_are_tags() {
     ] {
         let n = note(line);
         assert_eq!(n.tags, tags, "{line}");
-        assert_eq!(n.body, line.replace('!', ""));
+        assert_eq!(n.body, line);
     }
 }
 
@@ -452,8 +452,14 @@ fn hostile_lines_are_quick() {
     lines.push(("nested links", nest("[a", "](x.pdf)")));
     lines.push(("nested targets", nest("[a](x", ")")));
     lines.push(("nested pictures", nest("![a", "](https://a.b)")));
+    let half = |s: &str| s.repeat(MB / 2 / s.len());
+    lines.push(("nested brackets", half("[a") + &half("]")));
+    lines.push(("nested titles", half("[a](") + &half("\")")));
+    lines.push(("quotes", long(">")));
+    lines.push(("spaces", long(" ")));
     for (name, line) in lines {
-        let (_top, dir) = folder(&[("n.md", &line), ("x.pdf", "")]);
+        let defined = format!("[x]: y\n\n{line}");
+        let (_top, dir) = folder(&[("n.md", &line), ("o.md", &defined), ("x.pdf", "")]);
         let start = Instant::now();
         let found = within(Duration::from_secs(120), move || {
             read_markdown_folder(&dir).unwrap()
@@ -579,8 +585,203 @@ fn a_picture_is_never_another_one_of_that_name() {
     let deep = Some("b/deep/more/pics/x.png".to_string());
     assert_eq!(paths("a/n.md"), [a.clone(), a.clone(), None, None]);
     assert_eq!(paths("b/deep/n.md"), [deep.clone(), deep, None, None]);
-    assert_eq!(paths("n.md"), [a, b.clone(), b, None]);
-    assert!(item(&found, "n.md").body.ends_with(" [[a/n#Part]]"));
+    assert_eq!(paths("n.md"), [b.clone(), b, None]);
+    let n = item(&found, "n.md");
+    assert!(n.body.starts_with("![[X.png]] ") && n.body.ends_with(" [[a/n#Part]]"));
+    assert_eq!(n.issues, ["Several files are called X.png"]);
+}
+
+/// Where the name alone doesn't tell: what the path says, else the nearest, else none.
+#[test]
+fn of_equally_near_pictures_none_is_taken() {
+    let pictures = [
+        "x.png",
+        "a/x.png",
+        "img/y.png",
+        "a/img/y.png",
+        "d/z.png",
+        "e/z.png",
+        "long/v.png",
+        "f/v.png",
+        "d/Lease.pdf",
+        "e/Lease.pdf",
+    ];
+    // The link, and what it takes in the note `a/n.md` of a vault and of a plain folder.
+    for (link, in_vault, in_folder) in [
+        ("![[/x.png]]", Some("x.png"), Some("x.png")),
+        ("![](/x.png)", Some("x.png"), Some("x.png")),
+        ("![[x.png]]", Some("a/x.png"), Some("a/x.png")),
+        ("![](/img/x.png)", None, None),
+        ("![[img/y.png]]", Some("img/y.png"), Some("a/img/y.png")),
+        ("![](./img/y.png)", Some("a/img/y.png"), Some("a/img/y.png")),
+        ("![](../img/y.png)", Some("img/y.png"), Some("img/y.png")),
+        ("![[z.png]]", None, None),
+        ("[see](z.png)", None, None),
+        ("[[z.png]]", None, None),
+        ("[[Lease.pdf#page=2]]", None, None),
+        ("![[e/z.png]]", Some("e/z.png"), Some("e/z.png")),
+        ("![[v.png]]", Some("f/v.png"), None),
+    ] {
+        for (vault, want) in [(true, in_vault), (false, in_folder)] {
+            let (_top, dir) = folder(&[("a/n.md", link)]);
+            for rel in pictures {
+                put(&dir, rel, PNG);
+            }
+            if vault {
+                put(&dir, ".obsidian/app.json", "{}");
+            }
+            let found = read_markdown_folder(&dir).unwrap();
+            let n = &found.items[0];
+            let path = n.attachments.first().and_then(|a| a.path.clone());
+            assert_eq!(
+                path,
+                want.map(|rel| dir.join(rel)),
+                "{link}, vault: {vault}"
+            );
+            let several = want.is_none() && !link.contains("/img/");
+            assert_eq!(
+                n.issues.len(),
+                usize::from(several),
+                "{link}, vault: {vault}"
+            );
+            if several {
+                assert_eq!(n.body, link);
+                let name = if link.contains("Lease") {
+                    "Lease.pdf"
+                } else {
+                    &link[link.len() - 7..]
+                };
+                let name = name
+                    .trim_end_matches([']', ')'])
+                    .trim_start_matches(['[', '(']);
+                assert_eq!(n.issues, [format!("Several files are called {name}")]);
+            }
+            // They are linked to, though none could be taken.
+            let unlinked = if several {
+                8
+            } else {
+                10 - usize::from(want.is_some())
+            };
+            let count = format!("Not imported: {unlinked} files that no note links to");
+            assert_eq!(issues(&found), [("Notes", count.as_str())], "{link}");
+        }
+    }
+}
+
+#[test]
+fn an_embed_of_nothing_stays_and_is_listed() {
+    let gone =
+        "![[gone.webm]] ![[gone.canvas]] ![[Gone note#Part]] ![](gone.webm) ![](a.png?raw=1)";
+    let text = format!("{gone} ![[m]] ![[m#Part]] ![[#Part]] ![[m.md]] ![m](m.md) [x](gone.webm)");
+    let found = read(&[("n.md", &text), ("m.md", "")]);
+    let (body, listed) = written(item(&found, "n.md"));
+    assert_eq!(
+        body,
+        format!("{gone} [[m]] [[m#Part]] [[#Part]] [[m]] ![m](m.md) [x](gone.webm)")
+    );
+    assert_eq!(
+        listed,
+        [
+            "Not found: gone.webm",
+            "Not found: gone.canvas",
+            "Not found: Gone note",
+            "Not found: gone.webm",
+            "Not found: a.png?raw=1",
+        ]
+    );
+}
+
+#[test]
+fn a_caption_goes_behind_the_alt_text() {
+    for (text, want) in [
+        ("![](a.png \"The caption\")", "![The caption](@)"),
+        ("![Map](a.png 'It \"is\"')", "![Map: It \"is\"](@)"),
+        ("![Map|300](a.png \"Map\")", "![Map](@)"),
+        ("![Map|300](a.png  \"Old map\" )", "![Map: Old map](@)"),
+        ("![](<a.png> \"say \\\"hi\\\"\")", "![say \"hi\"](@)"),
+        ("<img src=a.png title=\"Words here\">", "![Words here](@)"),
+        ("<img title='Words' alt=Map src=a.png>", "![Map: Words](@)"),
+        ("[the map](a.png \"Old\")", "the map ![Old](@)"),
+        ("![](a.png \"\") ![](a.png \")", "![](@) ![](@)"),
+        ("![Map](gone.png \"cap\")", "![Map](gone.png \"cap\")"),
+        (
+            "[m](m.md \"A hint\") [m](m.md)",
+            "[m](m.md \"A hint\") [[Plan]]",
+        ),
+    ] {
+        let (_top, dir) = folder(&[("n.md", text), ("m.md", "---\ntitle: Plan\n---\n")]);
+        put(&dir, "a.png", PNG);
+        let found = read_markdown_folder(&dir).unwrap();
+        let mut body = written(item(&found, "n.md")).0;
+        while let Some(at) = body.find("wm-img://") {
+            body.replace_range(at..at + 9 + 64, "@");
+        }
+        assert_eq!(body, want, "{text}");
+    }
+}
+
+#[test]
+fn code_in_quotes_and_indented_code_is_code() {
+    let read = |text: &str| {
+        let found = read(&[("n.md", text), ("plan-2024.md", "---\ntitle: Plan\n---\n")]);
+        let n = item(&found, "n.md");
+        (n.body.clone(), n.tags.clone())
+    };
+    let link = "[plan-2024](plan-2024.md) [[plan-2024]]";
+    for code in [
+        "> ```c\n> #define X\n> @\n> ```\n",
+        "> [!note] Title\n> ~~~\n> #include\n>\n> @\n> ~~~\n",
+        "> > ```\n> > #x @\n> > ```\n",
+        "> ```\n> > ```\n> #x @\n",
+        "1. step\n\n    > ```\n    > #x @\n    > ```\n",
+        "text\n\n    #include\n    @\n\n    @\n",
+        "\t#define X\n  \t@\n",
+        ">     #x\n>     @\n",
+        "- a list\n\nIts end\n\n    #x @\n",
+        "- ```c\n  #x @\n  ```\n",
+    ] {
+        let text = code.replace('@', link);
+        assert_eq!(read(&text), (text.clone(), vec![]), "{text}");
+    }
+    for text in [
+        "> ```\n> a fence ends with its quote\n@ #x\n",
+        "> > ```\n> @ #x\n",
+        "- item\n\n    more\n\n    @ #x\n",
+        "> 2) item\n>\n>     @ #x\n",
+        "- item\n\n  > quote\n\n    @ #x\n",
+        "text\n    @ #x\n",
+        "> text\n    @ #x\n",
+        "[^1]: a footnote\n\n    @ #x\n",
+        "- ```\n  code\n  ```\n@ #x\n",
+    ] {
+        let (body, tags) = read(&text.replace('@', "[plan-2024](plan-2024.md)"));
+        assert_eq!(body, text.replace('@', "[[Plan]]"));
+        assert_eq!(tags, ["x"], "{text}");
+    }
+}
+
+#[test]
+fn odd_titles_in_front_matter() {
+    for (lines, title, yaml) in [
+        ("title: null", "n", ""),
+        ("title: ~", "n", ""),
+        ("title: \"  \"", "n", ""),
+        ("title: 'null'", "null", ""),
+        ("title: Plan # note", "Plan", ""),
+        ("title: \"Plan # 1\" # note", "Plan # 1", ""),
+        ("title: #1 of them", "#1 of them", ""),
+        ("title: C# notes", "C# notes", ""),
+        ("title: Plan\ntitle: Other", "Plan", "title: Other"),
+        ("title:\ntitle: Other", "Other", ""),
+    ] {
+        let n = note(&format!("---\n{lines}\n---\ntext"));
+        assert_eq!(n.title, title, "{lines}");
+        let body = match yaml {
+            "" => "text".into(),
+            yaml => format!("```yaml\n{yaml}\n```\n\ntext"),
+        };
+        assert_eq!(n.body, body, "{lines}");
+    }
 }
 
 #[test]
