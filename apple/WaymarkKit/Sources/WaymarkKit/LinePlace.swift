@@ -38,7 +38,7 @@ import AppKit
             }
             // Also when it is: the window can still show what it had at this height before.
             tv.textLayoutManager?.textViewportLayoutController.layoutViewport()
-            if isThere { return }
+            if isThere, let now = tv.top(of: line), abs(now - y - tv.visibleRect.minY) < 0.5 { return }
         }
     }
 }

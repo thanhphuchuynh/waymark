@@ -49,10 +49,10 @@ import Testing
     /// The text gets another look, all of it: heights are estimated anew.
     func restyle() {
         tv.textStorage!.setAttributes([.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.red], range: NSRange(location: 0, length: tv.textStorage!.length))
-        if let tall { room(tall.height, under: tall.line) }
+        for (line, height) in rooms { room(height, under: line) }
     }
-    /// A line with room under it, as that of a closed diagram.
-    var tall: (line: Int, height: CGFloat)?
+    /// Lines with room under them, as that of a closed diagram.
+    var rooms: [Int: CGFloat] = [:]
     private func room(_ height: CGFloat, under line: Int) {
         let p = NSMutableParagraphStyle()
         p.paragraphSpacing = height
@@ -107,7 +107,7 @@ import Testing
 
 @MainActor @Test(arguments: [700, 1200, 2000] as [CGFloat], [150, 400, 600] as [CGFloat]) func insideABlockTallerThanTheWindow(height: CGFloat, above: CGFloat) {
     let page = Page(lines: 860)
-    page.tall = (301, height)
+    page.rooms[301] = height
     page.restyle()
     page.scroll(to: 301, below: -above)
     let y = page.tv.top(of: page.start(301))! - page.tv.visibleRect.minY
@@ -122,10 +122,28 @@ import Testing
     }
     // A click opens it, and its text is at the top: that comes into the window.
     let place = LinePlace(in: page.tv, at: page.tv.line(at: page.tv.visibleRect.minY + 50)?.location)
-    page.tall = (301, height + 200)
+    page.rooms[301] = height + 200
     page.restyle()
     page.show()
     place?.restore(in: page.tv)
     #expect(isNear(page.y(301), 0) && page.isWhole)
+}
+
+@MainActor @Test(arguments: [400, 1200] as [CGFloat]) func aBlockThatClosesRightAboveKeepsTheCaretInSight(height: CGFloat) {
+    let page = Page(lines: 430)
+    page.rooms[38] = 400   // a picture
+    page.restyle()
+    page.show()
+    page.tv.setSelectedRange(NSRange(location: page.start(41), length: 0))
+    page.scroll(to: 41, below: 470)
+    let place = LinePlace(in: page.tv)
+    // The block gets its height in the last layout, when the caret's line is in its place already.
+    page.rooms[40] = height
+    page.restyle()
+    page.show()
+    place?.restore(in: page.tv)
+    #expect(isNear(page.y(41), 470))
+    page.show()
+    #expect(isNear(page.y(41), 470) && page.isWhole)
 }
 #endif
