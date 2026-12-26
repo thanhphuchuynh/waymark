@@ -115,8 +115,12 @@ public func tableActions(_ text: String, selection: NSRange, click: Int) -> Set<
     let columns = t.table.aligns.count
     var can: Set = [TableAction.rowBelow]
     if t.row >= 2 { can.formUnion([.rowAbove, .deleteRow]) }
-    if t.column < columns { can.formUnion([.columnLeft, .columnRight, .alignLeft, .alignCenter, .alignRight]) }
-    if t.column < columns, columns > 1 { can.insert(.deleteColumn) }
+    // With several cells selected they would act on the first, not on the clicked one. A right-click selects a pipe: that is one.
+    let last = cellIndex(t.lines[t.row] as NSString, NSMaxRange(selection) - start, columns: columns)
+    if t.column < columns, selection.length < 2 || max(0, t.column) == max(0, last) {
+        can.formUnion([.columnLeft, .columnRight, .alignLeft, .alignCenter, .alignRight])
+        if columns > 1 { can.insert(.deleteColumn) }
+    }
     if lineUp(text, tableAt: selection.location, keeping: selection) != nil { can.insert(.lineUp) }
     return can
 }

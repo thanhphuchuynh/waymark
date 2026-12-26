@@ -182,6 +182,26 @@ private struct Seeded: RandomNumberGenerator {
     #expect(menu(row.location, NSMaxRange(row) + 1, click: "r2") == nil)
 }
 
+/// They would act on the first of the cells, wherever the click was.
+@Test func severalCellsOfARowOfferNoColumnItems() {
+    let row = "| laptop | 40 | good |"
+    let columns: Set<TableAction> = [.columnLeft, .columnRight, .alignLeft, .alignCenter, .alignRight, .deleteColumn]
+    for eol in ["\n", "\r\n"] {
+        let text = ["| Name | Speed | Note |", "|---|--:|---|", row, "| phone | 95 | slow |"].joined(separator: eol), s = text as NSString
+        func menu(_ selected: String) -> Set<TableAction>? { tableActions(text, selection: s.range(of: selected), click: s.range(of: "good").location) }
+        // The whole row, with its line break as after a triple click, and parts of it.
+        for selected in [row, row + eol, "laptop | 40 | good", "laptop | 40", "40 | good |"] {
+            #expect(menu(selected) == [.rowAbove, .rowBelow, .deleteRow, .lineUp], "\(selected)")
+        }
+        // In one cell they stay, also with its pipe in front, and with the one pipe or space a right-click selects.
+        for selected in ["laptop", "| laptop", " good ", "good"] { #expect(menu(selected)?.isSuperset(of: columns) == true, "\(selected)") }
+        for at in 0..<(row as NSString).length {
+            let selection = NSRange(location: s.range(of: row).location + at, length: 1)
+            #expect(tableActions(text, selection: selection, click: selection.location)?.isSuperset(of: columns) == true, "\(at)")
+        }
+    }
+}
+
 /// It reads the note once for all of them: each has to be what the command itself would say.
 @Test func theMenuKnowsWhatEachCommandCanDo() {
     let actions = Set(TableAction.allCases).subtracting([.nextCell, .previousCell, .newRow, .insertTable])
