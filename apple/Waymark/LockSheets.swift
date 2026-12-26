@@ -86,7 +86,8 @@ struct SetLockPasswordSheet: View {
         }
         .padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         Text("Save it somewhere safe. It is shown only once.").foregroundStyle(.secondary)
-        HStack { Spacer(); Button("Done") { done(true) }.keyboardShortcut(.defaultAction) }
+        // No Return: a second one, meant for the step before, would take the key away unread.
+        HStack { Spacer(); Button("Done") { done(true) } }
     }
 
     private func setUp(_ vaultRecoveryKey: String?) {

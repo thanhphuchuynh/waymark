@@ -170,7 +170,8 @@ struct RecoveryKeySheet: View {
                 ? "If you forget your passphrase, this key is the only way back into your synced notes. Waymark can’t recover it for you."
                 : "Save this recovery key. Waymark can't show it again.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack { Spacer(); Button("I’ve saved it") { library.recoveryKeySaved() }.keyboardShortcut(.defaultAction) }
+            // No Return: this comes to the front by itself, and a Return typed for a note would delete the key.
+            HStack { Spacer(); Button("I’ve saved it") { library.recoveryKeySaved() } }
         }
         .padding(20).frame(width: 440)
     }

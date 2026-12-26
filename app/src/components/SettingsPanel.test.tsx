@@ -344,11 +344,13 @@ test("a key on screen can't be lost: the server's", async () => {
   await screen.findByLabelText('Server')
   type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
   type('Setup code', '1234'); type('Confirm password', 'correct horse battery')
+  button('Sign In').focus()
   fireEvent.click(button('Sign In'))
   stuck(seen)
   expect(asks()).toBe(true)
   signIn.answer('WXYZ-2345')
   await screen.findByText('WXYZ-2345')
+  expect(document.activeElement).toBe(document.body) // a second Return presses nothing
   expect(screen.getByText('alice on https://notes.example.com')).toBeTruthy()
   stuck(seen)
   await wait(20)

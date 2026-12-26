@@ -323,7 +323,7 @@ impl SyncCtl {
                 Some(Err(_)) => None,
             };
             if let Some(stored) = stored {
-                w.read = true;
+                (w.read, w.kept) = (true, true);
                 w.keys.splice(..0, stored.clone());
                 before = stored;
             }
@@ -1316,7 +1316,8 @@ impl Runtime {
                 .map(|(acct, _)| acct.clone())
         };
         if let Some(acct) = acct {
-            self.sync.keys(&acct, Vec::clear);
+            // Another one may still wait: the account was removed and made again.
+            (self.sync).keys(&acct, |keys| keys.retain(|p| p.recovery != key));
         }
     }
 

@@ -1641,8 +1641,28 @@ fn a_key_made_while_the_keychain_is_locked_is_at_risk_until_it_is_kept() {
     assert_eq!(unsaved(&a).map(|k| k.0), key);
 }
 
+/// Once the keychain can be read again, the key in it is safe, and nothing says otherwise.
+#[test]
+fn a_waiting_key_that_is_read_late_is_not_at_risk() {
+    let (s, d) = (Server::spawn(), tempfile::tempdir().unwrap());
+    let a = device_at(d.path(), "late");
+    lose_the_answer(&s, &a);
+    drop(a);
+    LOCKED.lock().unwrap().insert("late".into());
+    let a = device_at(d.path(), "late");
+    let sign_in = |code| a.server_sign_in(&s.url(), USER, NEW_PASSWORD, code);
+    sign_in(Some(&s.code)).unwrap_err(); // used up, and not the password set
+    LOCKED.lock().unwrap().remove("late");
+    assert_eq!(
+        sign_in(None),
+        Err(format!("wrong username or password. {MAY_COME}."))
+    );
+    assert!(!a.recovery_key_at_risk());
+}
+
 /// The admin removed the account and made it again. The new one's key waits while this device
-/// still has the old one's sync key: a start in between must not take it for a stray.
+/// still has the old one's sync key: neither a start in between nor saving the old one's key
+/// takes it for a stray.
 #[test]
 fn a_start_keeps_the_waiting_key_of_an_account_that_was_made_again() {
     let (s, d) = (Server::spawn(), tempfile::tempdir().unwrap());
@@ -1651,7 +1671,6 @@ fn a_start_keeps_the_waiting_key_of_an_account_that_was_made_again() {
         .server_sign_in(&s.url(), USER, PASSWORD, Some(&s.code))
         .unwrap()
         .unwrap();
-    a.recovery_key_saved(&old);
     let db = Db::open(s.data()).unwrap();
     db.remove_user(USER).unwrap();
     let code = db.add_user(USER).unwrap();
@@ -1661,7 +1680,13 @@ fn a_start_keeps_the_waiting_key_of_an_account_that_was_made_again() {
         .unwrap_err();
     drop(a);
     let a = device_at(d.path(), "again");
-    assert_eq!(unsaved(&a), None, "not this device's account yet");
+    assert_eq!(
+        unsaved(&a).unwrap().0,
+        old,
+        "this device's account, for now"
+    );
+    a.recovery_key_saved(&old);
+    assert_eq!(unsaved(&a), None);
     let key = a
         .server_sign_in(&s.url(), USER, NEW_PASSWORD, None)
         .unwrap()
