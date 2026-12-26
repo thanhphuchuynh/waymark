@@ -122,6 +122,7 @@ struct EditorPane: View {
                 ForEach(LineWidth.allCases) { w in Text(w.points.map { "\(w.label) (\(Int($0)) pt)" } ?? w.label).tag(w.rawValue) }
             }
             Toggle("Check spelling while typing", isOn: $spellcheck)
+            OnRenamePicker(library: library)
         }
         .formStyle(.grouped)
     }

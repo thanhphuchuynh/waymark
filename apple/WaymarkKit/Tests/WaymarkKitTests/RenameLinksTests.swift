@@ -1,5 +1,8 @@
 import Foundation
 import Testing
+#if os(macOS)
+import AppKit
+#endif
 @testable import WaymarkKit
 
 private struct Setup {
@@ -556,3 +559,37 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     await s.lib.refresh()
     #expect(b.renameText == "2 notes link to “Old”.")
 }
+
+#if os(macOS)
+/// A word still being composed (Telex) never reaches the title's binding when another note is
+/// chosen by a menu key or the app quits. What it shows is saved, and is what the question names.
+@MainActor @Test func renameSavesAWordStillBeingComposed() async throws {
+    let s = try await renameSetup(), b = s.b
+    let title = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+    title.placeholderString = titlePlaceholder
+    let window = NSWindow(contentRect: title.frame, styleMask: [.titled], backing: .buffered, defer: true)
+    window.contentView = title
+    #expect(window.makeFirstResponder(title))
+    let editor = try #require(title.currentEditor() as? NSTextView)
+    let place = NSRange(location: NSNotFound, length: 0)
+    let watch = NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: editor, queue: nil) { n in
+        nonisolated(unsafe) let n = n
+        MainActor.assumeIsolated {
+            if let text = titleFieldText(after: n, in: editor, undone: false) { b.queueTitle(text, for: s.old) }
+        }
+    }
+    defer { NotificationCenter.default.removeObserver(watch) }
+    for form in ["k", "kh", "kho", "khô", "không"] {
+        editor.setMarkedText(form, selectedRange: NSRange(location: form.utf16.count, length: 0), replacementRange: place)
+        // SwiftUI's field says so for each form; a plain one only for the word committed.
+        NotificationCenter.default.post(name: NSText.didChangeNotification, object: editor)
+    }
+    #expect(editor.hasMarkedText())
+    await b.selectNote(s.one)
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == ask(s.old, "Old") && b.renameText == "2 notes link to “Old”, now “không”.")
+    // Committed: the binding has it now.
+    editor.insertText("không", replacementRange: place)
+    #expect(titleFieldText(after: Notification(name: NSText.didChangeNotification, object: editor), in: editor, undone: false) == nil)
+}
+#endif
