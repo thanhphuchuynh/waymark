@@ -21,21 +21,18 @@ final class EditorController {
         Task { await browser.library.recorder.start(noteId: id, at: caret, in: shown) }
     }
 
-    /// The note's text, only when it has the focus: ⌘B in the title or search field never edits the body. Nor in
-    /// Quick Note, in front of this window: its text is still what this window would type in.
-    private var focused: MarkdownTextView? {
-        guard let tv = textView, let window = tv.window, window.isKeyWindow, window.firstResponder === tv else { return nil }
-        return tv
-    }
+    /// The text that is typed in, so ⌘B in the title or search field never edits a body. With Quick Note in front that
+    /// is its own, never the note's in the window behind.
+    private var focused: MarkdownTextView? { NSApp.keyWindow?.firstResponder as? MarkdownTextView }
 
-    /// Applies a text command to the note, if its text has the focus.
+    /// Applies a text command to that text.
     func run(_ make: (String, NSRange) -> TextCommand?) {
         guard let tv = focused, tv.isEditable,
               let c = make(tv.string, tv.selectedRange()) else { return }
         applyCommand(c, in: tv)
     }
 
-    /// A table command from the menu bar, for the text only, as above. Beeps when it isn't possible at the caret.
+    /// A table command from the menu bar, for the same text. Beeps when it isn't possible at the caret.
     func table(_ action: TableAction) {
         guard let tv = focused else { return }
         if !runTable(action, in: tv) { NSSound.beep() }
