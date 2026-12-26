@@ -465,7 +465,11 @@ impl Imports {
                 if e.kind() == io::ErrorKind::NotFound {
                     return Ok(());
                 }
-                e.to_string()
+                // The others are our own words.
+                match e.raw_os_error() {
+                    Some(_) => "it can't be read".into(),
+                    None => e.to_string(),
+                }
             }
         };
         a.kind = AttachmentKind::Unsupported(what.into());

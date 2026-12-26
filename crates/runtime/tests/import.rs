@@ -347,6 +347,20 @@ fn images_are_let_go_one_by_one() {
     assert_eq!(body(&rt, &note).matches("wm-img://").count(), 3);
 }
 
+/// The system's own words mean nothing to a person.
+#[cfg(unix)]
+#[test]
+fn an_image_that_may_not_be_read_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, f) = (dir(), dir());
+    let rt = open(d.path());
+    note(f.path(), "a");
+    let id = rt.imports().scan_folder(f.path()).unwrap().scan_id;
+    fs::set_permissions(f.path().join("a.png"), fs::Permissions::from_mode(0)).unwrap();
+    let (_, issues) = created(write(&rt, id, 0).unwrap());
+    assert_eq!(issues, ["Image not imported: a.png (it can't be read)"]);
+}
+
 #[test]
 fn a_dropped_import_says_so() {
     let (d, f) = (dir(), dir());
