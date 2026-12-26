@@ -177,6 +177,35 @@ test('closing leaves a note that hangs, and still writes the log', async () => {
   expect(calls('import_one')).toHaveLength(2)
 })
 
+test.each([0, 2])('closing in the middle says so in the log, with %i other issues', async (n) => {
+  const slow = held()
+  vault.imports.scan.issues = issues(n)
+  vault.imports.one = (i) => (i ? slow.promise : { kind: 'created', noteId: 'n0', issues: [] })
+  show()
+  await chooseFolder()
+  press('Import 3 Notes')
+  await screen.findByText('1 of 3 notes')
+  const closing = stopImport()
+  slow.answer({ kind: 'created', noteId: 'n1', issues: [] })
+  await closing
+  expect(calls('import_log')).toEqual([{ created: 2, issues: [
+    { noteTitle: 'Import stopped', message: 'Waymark was closing. Import again to go on: notes already here are skipped.', noteId: null }, ...issues(n),
+  ] }])
+})
+
+test('closing at the last note cuts nothing short', async () => {
+  const last = held()
+  vault.imports.one = (i) => (i < 2 ? { kind: 'alreadyImported' } : last.promise)
+  show()
+  await chooseFolder()
+  press('Import 3 Notes')
+  await screen.findByText('2 of 3 notes')
+  const closing = stopImport()
+  last.answer({ kind: 'alreadyImported' })
+  await closing
+  expect(calls('import_log')).toEqual([])
+})
+
 test('closing waits 4 seconds at most, also for the log', async () => {
   Object.assign(vault.imports.scan, { version: '5.11.0', issues: issues(1) })
   vault.imports.image = () => new Promise(() => {}) // Inkdrop hangs
@@ -345,13 +374,16 @@ test.each<[string, number, number, string | null]>([
   ['height="1.5em" viewBox="0 0 1024 1024"', 24, 24, '48x48'],
   ['width="8000" height="4000"', 8000, 4000, '8192x4096'],
   ['viewBox="0 0 1 1"', 150, 150, '300x300'],
-  ['viewBox="0 0 1e9 1e9"', 150, 150, '8192x8192'],
+  ['viewBox="0 0 1e7 1e7"', 150, 150, '8192x8192'],
+  // Larger ones the web view draws wrong, or not at all.
+  ['viewBox="0 0 1e9 1e9"', 150, 150, null],
+  ['viewBox="0 0 5 1e8"', 150, 150, null],
+  ['width="300" height="150" viewBox="0 0 1e8 5e7"', 300, 150, null],
   ['viewBox="0 0 200000 100000"', 300, 150, '8192x4096'],
   // The web view draws one with a wrong viewBox as if it had none.
   ['viewBox="none"', 300, 150, '600x300'],
   ['viewBox="0 0 1000"', 300, 150, '600x300'],
   ['viewBox="0 0 1000 -5"', 300, 150, '600x300'],
-  ['viewBox="0 0 1e999 5"', 300, 150, '600x300'],
   // It draws nothing of this one.
   ['viewBox="0 0 0 0"', 300, 150, null],
 ])('an SVG with %s is large enough to read', async (attributes, width, height, size) => {

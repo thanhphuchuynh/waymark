@@ -1,6 +1,6 @@
 //! Imports for both apps: what was read from a source stays here, by id, while it is previewed
 //! and its notes are written one by one.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -88,6 +88,8 @@ struct Remote {
     files: HashMap<String, Fetched>,
     /// The last ones asked for, as far as Inkdrop couldn't give them.
     lost_in_a_row: Vec<String>,
+    /// The last one that came. If it does so again, Inkdrop gives images.
+    came: Option<String>,
 }
 
 struct Scan {
@@ -110,9 +112,9 @@ struct Scan {
 pub struct Imports {
     vault: Arc<Mutex<Vault>>,
     scans: Mutex<HashMap<u64, Arc<Mutex<Scan>>>>,
-    /// The files that stopped an import from Inkdrop. They don't count towards the next stop:
-    /// a note with ten of them would stop every import.
-    passed: Mutex<HashSet<String>>,
+    /// The files that stopped an import from Inkdrop, and how often it stopped at the note of each.
+    /// They don't count towards the next stop: a note with ten of them would stop every import.
+    passed: Mutex<HashMap<String, u32>>,
     /// `NO_IMAGE_FOR`, but in a test.
     no_image_for: Duration,
 }
@@ -206,6 +208,7 @@ impl Imports {
             inkdrop,
             files: HashMap::new(),
             lost_in_a_row: vec![],
+            came: None,
         };
         Ok(ScanInfo {
             version: Some(version),
@@ -224,13 +227,14 @@ impl Imports {
     }
 
     /// For each attachment its file, and whether it is an image: the Mac converts some itself.
-    /// No path: there is no file, it may not be read, or its bytes are here already.
+    /// No path: there is no file, it may not be read, or its bytes or the note are here already.
     pub fn attachments(&self, id: u64, index: u32) -> Result<Vec<(Option<PathBuf>, bool)>> {
         let scan = self.scan(id)?;
         let scan = lock(&scan);
         let item = scan.items.get(index as usize).ok_or_else(closed)?;
+        let seen = lock(&self.vault).was_imported(&item.source);
         let path = |a: &ImportAttachment| {
-            let path = a.path.as_ref().filter(|_| a.bytes.is_none())?;
+            let path = a.path.as_ref().filter(|_| a.bytes.is_none() && !seen)?;
             match &scan.folder {
                 Some(folder) => inside(folder, path).ok(),
                 None => Some(path.clone()),
@@ -277,9 +281,10 @@ impl Imports {
         }
     }
 
-    /// `ask` for a file of the first of `items`. If it is lost, those of the notes after it are
-    /// asked for too, until one comes: when Inkdrop gives none at all, the import has to stop
-    /// before a note is made, because an imported note never gets its images later.
+    /// `ask` for a file of the first of `items`. An imported note never gets its images later, so
+    /// a lost one is only given up when Inkdrop gives another after it: the last one that came,
+    /// or one of the notes that follow. If none comes, the import stops before the note is made.
+    /// Whoever imports again goes on without the files that stopped it.
     fn fetch(
         &self,
         remote: &mut Remote,
@@ -287,7 +292,23 @@ impl Imports {
         id: &str,
     ) -> Result<Option<Vec<u8>>> {
         let bytes = self.ask(remote, id)?;
+        if remote.lost_in_a_row.is_empty() {
+            return Ok(bytes);
+        }
         let first_lost = Instant::now();
+        let stops = |id: &str| lock(&self.passed).get(id).copied();
+        let mut stopped = false;
+        match remote.came.as_deref().map(|id| remote.inkdrop.file(id)) {
+            None => {}
+            Some(Ok(_)) => remote.lost_in_a_row.clear(),
+            Some(Err(FileError::Gone(message))) => return Err(Error::Invalid(message)),
+            // Twice at most for the same file: it may be the one that Inkdrop fails after.
+            Some(Err(FileError::Bad { .. })) => stopped = stops(id) < Some(2),
+        }
+        let failed = |f: Option<&Fetched>| match f {
+            Some(Fetched::Lost { why, .. }) => why.as_deref() == Some(CANT_READ),
+            _ => false,
+        };
         let mut asked = vec![id];
         // The trash comes last, and may not be wanted.
         let mut ahead = (items.iter())
@@ -298,42 +319,43 @@ impl Imports {
                     .filter_map(move |a| Some((i, in_inkdrop(a)?)))
             });
         while !remote.lost_in_a_row.is_empty() {
-            let why = if remote.lost_in_a_row.len() >= TOO_MANY_LOST {
+            let row = remote.lost_in_a_row.iter();
+            let new: Vec<_> = row.filter(|id| stops(id).is_none()).collect();
+            if new.is_empty() && !stopped {
+                return Ok(bytes);
+            }
+            let why = if new.len() >= TOO_MANY_LOST {
                 format!("couldn't give {TOO_MANY_LOST} images in a row")
             } else if first_lost.elapsed() >= self.no_image_for {
                 "gave no images for a minute".into()
             } else if let Some((_, next)) = ahead.find(|(i, id)| {
-                let lost = |f| matches!(f, &Fetched::Lost { convertible, .. } if !convertible);
-                !remote.files.get(*id).is_some_and(lost)
-                    && !lock(&self.vault).was_imported(&i.source)
+                !remote.files.contains_key(*id) && !lock(&self.vault).was_imported(&i.source)
             }) {
-                if remote.files.contains_key(next) {
-                    remote.lost_in_a_row.clear(); // this one came: they aren't in a row
-                    break;
-                }
                 self.ask(remote, next)?;
                 asked.push(next);
                 continue;
+            } else if stopped || new.iter().any(|id| failed(remote.files.get(*id))) {
+                "gives no images".into()
             } else {
-                break;
+                return Ok(bytes); // it doesn't have these, and says so
             };
-            lock(&self.passed).extend(remote.lost_in_a_row.drain(..));
+            let mut passed = lock(&self.passed);
+            for id in remote.lost_in_a_row.drain(..) {
+                passed.entry(id).or_default();
+            }
+            *passed.entry(id.into()).or_default() += 1;
             return Err(Error::Invalid(format!(
                 "Inkdrop {why}. Check Inkdrop, or import again to go on without them"
             )));
         }
         // One came. If that was only a bad moment, the files lost in it can come too: this one
         // now, the others at their own notes.
-        if asked.len() > 1 && remote.lost_in_a_row.is_empty() {
-            let failed =
-                |f: &Fetched| matches!(f, Fetched::Lost { why: Some(w), .. } if w == CANT_READ);
-            asked.retain(|id| remote.files.get(*id).is_some_and(failed));
-            asked.iter().for_each(|id| drop(remote.files.remove(*id)));
-            if asked.first() == Some(&id) {
-                return self.ask(remote, id);
-            }
+        asked.retain(|id| failed(remote.files.get(*id)));
+        asked.iter().for_each(|id| drop(remote.files.remove(*id)));
+        match asked.first() == Some(&id) {
+            true => self.ask(remote, id),
+            false => Ok(bytes),
         }
-        Ok(bytes)
     }
 
     /// Asks Inkdrop for a file, without the vault, and remembers what became of it. Gives the
@@ -350,13 +372,12 @@ impl Imports {
                     convertible: false,
                 };
                 remote.files.insert(id.into(), lost);
-                if !lock(&self.passed).contains(id) {
-                    remote.lost_in_a_row.push(id.into());
-                }
+                remote.lost_in_a_row.push(id.into());
                 return Ok(None);
             }
         };
         remote.lost_in_a_row.clear();
+        remote.came = Some(id.into());
         let stored = lock(&self.vault).add_media(&file.bytes);
         let (fetched, bytes) = match stored {
             Ok((hash, kind)) => (Fetched::Stored(kind, hash), None),
@@ -583,6 +604,8 @@ fn is_there(folder: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
     use serde_json::json;
 
     use super::*;
@@ -626,5 +649,53 @@ mod tests {
             assert_eq!(made(), past as usize);
             imports.drop_scan(id);
         }
+    }
+
+    /// Every answer takes longer than the limit. While one still comes, that is only slow.
+    #[test]
+    fn a_slow_inkdrop_stops_nothing() {
+        let run = |lost: &'static [&'static str]| {
+            let d = tempfile::tempdir().unwrap();
+            let vault = Arc::new(Mutex::new(Vault::open(d.path()).unwrap()));
+            let imports = Imports {
+                no_image_for: Duration::from_millis(40),
+                ..Imports::new(vault.clone())
+            };
+            let notes = (0..4).map(|n| {
+                let mut note = note(n);
+                note["body"] = json!(format!("![](inkdrop://file:{n})"));
+                note
+            });
+            let rest = inkdrop(notes.collect());
+            let fake = Fake::new(move |uri, right| {
+                let Some((_, file)) = uri.split_once("file:") else {
+                    return rest(uri, right);
+                };
+                std::thread::sleep(Duration::from_millis(60));
+                match lost.contains(&file.split('?').next().unwrap()) {
+                    true => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    false => {
+                        axum::Json(json!({"_attachments": {"index": {"data": "iVBORw0KGgo="}}}))
+                            .into_response()
+                    }
+                }
+            });
+            let scan = imports.scan_inkdrop(&fake.url, "mia", "hunter2-Zürich:x");
+            let id = scan.unwrap().scan_id;
+            let o = WriteOptions {
+                root_name: None,
+                keep_dates: true,
+                include_trashed: false,
+                notebook_id: None,
+            };
+            (0..4).find_map(|i| Some((i, imports.write_one(id, i, &o, vec![]).err()?.to_string())))
+        };
+        assert_eq!(run(&[]), None);
+        assert_eq!(run(&["0"]), None, "the first");
+        assert_eq!(run(&["2"]), None);
+        assert_eq!(run(&["3"]), None, "the last");
+        // And this one gives no more.
+        let (at, why) = run(&["0", "1", "2", "3"]).unwrap();
+        assert!(at == 0 && why.contains("no images for a minute"), "{why}");
     }
 }

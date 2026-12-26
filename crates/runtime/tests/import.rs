@@ -907,7 +907,9 @@ mod inkdrop {
         assert_eq!(fetch(3), None);
         assert_eq!(fetch(3), None);
         assert_eq!(fetch(9), None, "no such attachment");
-        assert_eq!(server.asked(), ["a", "photo", "photo", "drawing", "gone"]);
+        // The last one again, to see that Inkdrop still gives any.
+        let asked = ["a", "photo", "photo", "drawing", "gone", "drawing"];
+        assert_eq!(server.asked(), asked);
 
         // The photo was converted, the drawing couldn't be.
         let bytes = vec![None, Some(png("converted")), None, None];
@@ -1042,8 +1044,8 @@ mod inkdrop {
         assert_eq!(images(d.path()), 30);
     }
 
-    /// After a lost file the next ones show whether Inkdrop gives any. Only those the import
-    /// needs are asked for, and none of them twice.
+    /// After a lost file the next ones show whether Inkdrop gives any, or one that came before.
+    /// Only those the import needs are asked for.
     #[test]
     fn a_lost_file_asks_ahead_until_one_comes() {
         let d = dir();
@@ -1073,9 +1075,9 @@ mod inkdrop {
         assert!(created(write(4)).1.is_empty());
         // Nothing comes after the last one but the trash, and not everybody imports that.
         assert_eq!(created(write(5)).1, ["Image not found: file:lost3"]);
-        assert_eq!(server.asked(), ["later", "lost3"]);
+        assert_eq!(server.asked(), ["later", "lost3", "later"]);
         assert_eq!(created(write(6)).1, ["Image not found: file:trashed"]);
-        assert_eq!(server.asked(), ["trashed"]);
+        assert_eq!(server.asked(), ["trashed", "later"]);
     }
 
     /// Inkdrop fails for a moment: only the files asked for in it are lost, unless they get
@@ -1116,6 +1118,307 @@ mod inkdrop {
         let lost = "Image not imported: file:0 (Inkdrop can't read it)";
         assert_eq!(issues, [vec![lost.to_string()], vec![], vec![]]);
         assert_eq!(server.asked(), ["0", "0", "1", "0", "0", "2"]);
+    }
+
+    /// What Inkdrop does with a file: `(note at hand, requests before this one, file)`.
+    type Gives = fn(usize, usize, &str) -> Response;
+
+    fn fails() -> Response {
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    }
+
+    /// An import as the apps do it: every image first, HEIC made a PNG, then the note. Gives why
+    /// it stopped, if it did.
+    fn run(rt: &Runtime, server: &Inkdrop, at: &AtomicUsize) -> Option<String> {
+        let scan = server.scan(rt);
+        let one = |i: u32| {
+            at.store(i as usize, Ordering::SeqCst);
+            let all = rt.imports().attachments(scan.scan_id, i)?.len() as u32;
+            let get = |n| rt.imports().fetch_image(scan.scan_id, i, n);
+            let photo = |bytes: Option<Vec<u8>>| bytes.map(|_| png("converted"));
+            let files = (0..all).map(|n| Ok(photo(get(n)?)));
+            let files = files.collect::<waymark_core::Result<Vec<_>>>()?;
+            rt.imports().write_one(scan.scan_id, i, &options(), files)
+        };
+        let stopped = (0..scan.count).find_map(|i| one(i).err());
+        rt.imports().drop_scan(scan.scan_id);
+        stopped.map(|e| e.to_string())
+    }
+
+    /// The notes that show a picture Inkdrop has and they haven't.
+    fn without(rt: &Runtime) -> Vec<String> {
+        (bodies(rt).into_iter())
+            .filter(|(_, body)| body.contains("inkdrop://"))
+            .map(|(title, _)| title)
+            .collect()
+    }
+
+    /// An imported note never gets its images later. So no note is made without its picture
+    /// because Inkdrop stopped giving any, and one that is only broken itself stops nothing.
+    #[test]
+    fn inkdrop_that_stopped_and_a_file_that_is_broken() {
+        let logo = |n: usize| {
+            let mut all = one_each(n);
+            for note in &mut all {
+                let body = note["body"].as_str().unwrap();
+                note["body"] = json!(format!("![](inkdrop://file:logo) {body}"));
+            }
+            all
+        };
+        let links: String = (0..16)
+            .map(|n| format!("![](inkdrop://file:{n})"))
+            .collect();
+        let one = vec![note("00", &links)];
+        const NONE: &[&str] = &[];
+        // Name, notes, what Inkdrop does; the notes made when it stops, and those without a
+        // picture then.
+        type Case = (
+            &'static str,
+            Vec<Value>,
+            Gives,
+            Option<usize>,
+            &'static [&'static str],
+        );
+        let stopped: Gives = |at, _, id| if at < 5 { any_png(id) } else { fails() };
+        let late: Gives = |at, _, id| if at < 18 { any_png(id) } else { fails() };
+        let far: Gives = |_, _, id| match id {
+            "0" | "9" | "19" => fails(),
+            _ => any_png(id),
+        };
+        let nine: Gives = |_, _, id| match id.parse() {
+            Ok(0..=8 | 10) => fails(),
+            _ => any_png(id),
+        };
+        let cases: [Case; 20] = [
+            (
+                "never gives any",
+                one_each(20),
+                |_, _, _| fails(),
+                Some(0),
+                NONE,
+            ),
+            (
+                "never gives any of a few",
+                one_each(3),
+                |_, _, _| fails(),
+                Some(0),
+                NONE,
+            ),
+            (
+                "has none of a few",
+                one_each(3),
+                |_, _, id| missing(id),
+                None,
+                &["00", "01", "02"],
+            ),
+            ("stops", one_each(20), stopped, Some(5), NONE),
+            ("stops, a logo", logo(20), stopped, Some(5), NONE),
+            ("stops near the end", one_each(20), late, Some(18), NONE),
+            ("stops near the end, a logo", logo(20), late, Some(18), NONE),
+            (
+                "loses all, a logo",
+                logo(20),
+                |at, _, id| if at < 5 { any_png(id) } else { missing(id) },
+                Some(5),
+                NONE,
+            ),
+            (
+                "loses all near the end",
+                one_each(20),
+                |at, _, id| if at < 18 { any_png(id) } else { missing(id) },
+                Some(18),
+                NONE,
+            ),
+            (
+                "stops within a note",
+                one,
+                |_, before, id| if before < 1 { any_png(id) } else { fails() },
+                Some(0),
+                NONE,
+            ),
+            (
+                "a broken one here and there",
+                one_each(20),
+                far,
+                None,
+                &["00", "09", "19"],
+            ),
+            ("the same, a logo", logo(20), far, None, &["00", "09", "19"]),
+            (
+                "one it doesn't have here and there",
+                one_each(20),
+                |_, _, id| {
+                    if matches!(id, "0" | "9" | "19") {
+                        missing(id)
+                    } else {
+                        any_png(id)
+                    }
+                },
+                None,
+                &["00", "09", "19"],
+            ),
+            (
+                "nine broken, a good one, a broken one",
+                one_each(11),
+                nine,
+                None,
+                &["00", "01", "02", "03", "04", "05", "06", "07", "08", "10"],
+            ),
+            (
+                "the same, a logo",
+                logo(11),
+                nine,
+                None,
+                &["00", "01", "02", "03", "04", "05", "06", "07", "08", "10"],
+            ),
+            (
+                "a photo, then a broken one",
+                one_each(2),
+                |_, _, id| {
+                    if id == "0" {
+                        attached("p.heic", &heic())
+                    } else {
+                        fails()
+                    }
+                },
+                None,
+                &["01"],
+            ),
+            (
+                "photos, then stops",
+                one_each(20),
+                |at, _, _| {
+                    if at < 5 {
+                        attached("p.heic", &heic())
+                    } else {
+                        fails()
+                    }
+                },
+                Some(5),
+                NONE,
+            ),
+            (
+                "a broken one, then a photo",
+                one_each(2),
+                |_, _, id| {
+                    if id == "1" {
+                        attached("p.heic", &heic())
+                    } else {
+                        fails()
+                    }
+                },
+                None,
+                &["00"],
+            ),
+            (
+                "fails for a moment",
+                one_each(20),
+                |_, before, id| {
+                    if (5..13).contains(&before) {
+                        fails()
+                    } else {
+                        any_png(id)
+                    }
+                },
+                None,
+                NONE,
+            ),
+            (
+                "fails for a moment at the last note",
+                logo(6),
+                |_, before, id| {
+                    if (6..8).contains(&before) {
+                        fails()
+                    } else {
+                        any_png(id)
+                    }
+                },
+                None,
+                NONE,
+            ),
+        ];
+        let mut wrong = vec![];
+        for (name, notes, gives, stops_at, lost) in cases {
+            let d = dir();
+            let rt = open(d.path());
+            let all = notes.len();
+            let (at, before) = (Arc::new(AtomicUsize::new(0)), AtomicUsize::new(0));
+            let (now, before) = (at.clone(), Arc::new(before));
+            let server = Inkdrop::new(notes, move |id: &str| {
+                let before = before.fetch_add(1, Ordering::SeqCst);
+                gives(now.load(Ordering::SeqCst), before, id)
+            });
+            let why = run(&rt, &server, &at);
+            let got = (why.is_some(), count(&rt), without(&rt));
+            let lost: Vec<_> = lost.iter().map(|n| n.to_string()).collect();
+            if got != (stops_at.is_some(), stops_at.unwrap_or(all), lost) {
+                wrong.push(format!("{name}: {why:?}, {} notes, {:?}", got.1, got.2));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Every stop gets the import further, sooner or later, and a repair between two of them
+    /// gives every note its picture.
+    #[test]
+    fn importing_again_goes_on() {
+        let with_logo = |n: usize| {
+            let link = |n| format!("![](inkdrop://file:logo) ![](inkdrop://file:{n})");
+            (0..n)
+                .map(|n| note(&format!("{n:02}"), &link(n)))
+                .collect::<Vec<_>>()
+        };
+        // Where each import breaks; the last one doesn't. The files of the first stop don't count
+        // in the second, but Inkdrop stopped again.
+        for breaks in [
+            vec![5, 99],
+            vec![0, 5, 99],
+            vec![0, 5, 7, 99],
+            vec![5, 18, 99],
+        ] {
+            let d = dir();
+            let rt = open(d.path());
+            let (at, broken) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (now, from) = (at.clone(), broken.clone());
+            let server = Inkdrop::new(with_logo(20), move |id: &str| {
+                match now.load(Ordering::SeqCst) < from.load(Ordering::SeqCst) {
+                    true => any_png(id),
+                    false => fails(),
+                }
+            });
+            for &n in &breaks {
+                broken.store(n, Ordering::SeqCst);
+                assert_eq!(run(&rt, &server, &at).is_some(), n < 20, "{breaks:?} {n}");
+                assert_eq!(
+                    (count(&rt), without(&rt)),
+                    (n.min(20), vec![]),
+                    "{breaks:?}"
+                );
+            }
+        }
+        // It never gets better: the first image comes, and with the next one Inkdrop fails until
+        // it is started again.
+        let d = dir();
+        let rt = open(d.path());
+        let ok = Arc::new(AtomicBool::new(true));
+        let is_ok = ok.clone();
+        let server = Inkdrop::new(with_logo(12), move |id: &str| match id {
+            "logo" if is_ok.load(Ordering::SeqCst) => any_png(id),
+            _ => {
+                is_ok.store(false, Ordering::SeqCst);
+                fails()
+            }
+        });
+        let runs = (1..100).find(|_| {
+            ok.store(true, Ordering::SeqCst);
+            run(&rt, &server, &AtomicUsize::new(0)).is_none()
+        });
+        assert!(
+            runs.is_some_and(|n| n < 30),
+            "{runs:?}, {} notes",
+            count(&rt)
+        );
+        assert_eq!(count(&rt), 12);
     }
 
     /// Nine that are lost, one that came, one more that is lost: not ten in a row, also when the
@@ -1267,4 +1570,20 @@ mod inkdrop {
         assert!(server.asked().is_empty());
         assert_eq!(count(&rb), 2);
     }
+}
+
+/// A picture of a note that is here would be converted for nothing.
+#[test]
+fn a_note_that_is_here_names_no_file() {
+    let (d, f) = (dir(), dir());
+    let rt = open(d.path());
+    note(f.path(), "a");
+    let id = rt.imports().scan_folder(f.path()).unwrap().scan_id;
+    created(write(&rt, id, 0).unwrap());
+    rt.imports().drop_scan(id);
+    fs::write(f.path().join("b.md"), "the same ![](a.png)").unwrap();
+    let id = rt.imports().scan_folder(f.path()).unwrap().scan_id;
+    let all = [0, 1].map(|i| rt.imports().attachments(id, i).unwrap());
+    let png = f.path().canonicalize().unwrap().join("a.png");
+    assert_eq!(all, [[(None, true)], [(Some(png), true)]]);
 }
