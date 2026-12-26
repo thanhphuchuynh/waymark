@@ -9,7 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
-use crate::store::write_atomic;
+use crate::store::{write_atomic, write_through};
 use crate::{Error, NoteDoc, Result, Vault};
 
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -138,9 +138,9 @@ pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind
     let path = dir.join(format!("{hash}.{}", KINDS[i].0));
     if !path.exists() {
         fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".{hash}.tmp"));
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &path)?;
+        // On disk for good before any note shows it: a file cut short would keep its name, and
+        // is never written again. A leftover's name starts with a dot: `image_hashes` skips it.
+        write_through(&dir.join(format!(".{hash}.tmp")), &path, bytes)?;
     }
     Ok((hash, kind_of(i)))
 }
