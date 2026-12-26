@@ -599,6 +599,8 @@ public final class Browser {
                 (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
                 guard self.selectedNoteId == id else { continue }
                 (self.openNote, self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, nil, false, nil)
+                // Again, as at a lock: until now the editor could still ask for its pictures.
+                if self.deleted[id] == true { self.library.renderer.drop() }
             }
             self.library.keepUnsavedError()
         }

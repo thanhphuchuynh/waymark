@@ -43,6 +43,14 @@ export const saves = {
     s.version = version
     s.body = body.includes('\r\n') ? body : undefined
   },
+  /** Notes that locked or are gone: no text of them stays here once the saves that need it are through. */
+  forget(ids: string[]) {
+    for (const id of ids) {
+      saves.flush(id)
+      const s = sessions.get(id)
+      if (s) s.queue = s.queue.then(() => { s.body = undefined })
+    }
+  },
   /** Unsent edits, relative to the last body sent to the Vault. */
   pending: (id: string) => sessions.get(id)?.pending ?? null,
   flush(id: string): Promise<void> {

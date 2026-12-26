@@ -89,6 +89,7 @@ export default function App() {
     // Vim's registers are shared by every editor: they must not outlive a lock.
     // Pictures of diagrams and formulas hold a note's text too.
     if (ids.some((id) => !away().has(id))) { Vim.resetVimGlobalState_(); clearDrawings() }
+    saves.forget(ids)
     // Its history closes, and stays closed after an unlock.
     if (ids.includes(historyOf()!)) setHistoryOf(undefined)
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
@@ -177,8 +178,9 @@ export default function App() {
     if (summaryOf(id)) return
     api.note(id).catch((e) => {
       if (!isGone(e)) return
-      if (metas()[id]?.locked) Vim.resetVimGlobalState_()
+      if (metas()[id]?.locked) { Vim.resetVimGlobalState_(); clearDrawings() }
       if (historyOf() === id) setHistoryOf(undefined)
+      saves.forget([id])
       closeEverywhere(id)
       setBodies((all) => Object.fromEntries(Object.entries(all).filter(([other]) => other !== id)))
     })

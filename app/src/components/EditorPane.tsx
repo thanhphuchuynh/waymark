@@ -201,7 +201,9 @@ export default function EditorPane(props: {
     const start = props.takeStart?.(id)
     if (!start || !view) return
     if (mode() !== 'source') pickMode('source')
-    view.dispatch({ selection: { anchor: Math.min(start.cursor ?? body.length, view.state.doc.length) }, scrollIntoView: true })
+    // The core counts a Windows line end as two characters, the editor as one.
+    const cursor = start.cursor == null ? body.length : n.body.slice(0, start.cursor).replace(/\r\n/g, '\n').length
+    view.dispatch({ selection: { anchor: Math.min(cursor, view.state.doc.length) }, scrollIntoView: true })
     if (start.title) { titleInput.focus(); titleInput.select() } // typing replaces the template's title
     else view.focus()
   }

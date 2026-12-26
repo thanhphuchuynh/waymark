@@ -8,6 +8,7 @@ import { api, type NoteMeta } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { cachedDrawing, draw } from './lib/diagrams'
+import { saves } from './lib/saves'
 import { installFakeVault } from './test/fakeVault'
 import { FakeWorker } from './test/fakeWorker'
 
@@ -444,6 +445,28 @@ test('a locked note deleted for good elsewhere leaves nothing on the screen afte
   expect(other.state.doc.toString()).toBe('')
 })
 
+test('of a locked note deleted for good elsewhere no drawing stays, nor the text its saves go by', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  const forget = vi.spyOn(saves, 'forget')
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  const drawn = draw('inline', 'secret')
+  FakeWorker.all[FakeWorker.all.length - 1].answer({ html: 'secret' })
+  await drawn
+  expect(cachedDrawing('inline', 'secret')).toBeTruthy()
+  vault.notes.delete(id)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(cachedDrawing('inline', 'secret')).toBeUndefined()
+  expect(forget).toHaveBeenCalledWith([id])
+  forget.mockRestore()
+  vi.unstubAllGlobals()
+})
+
 test('a note deleted for good elsewhere while typed in gives one message', async () => {
   render(() => <App />)
   const view = await newNote()
@@ -669,6 +692,21 @@ test("Today's Note pressed twice quickly makes one note and opens it", async () 
   await screen.findByRole('tab', { selected: true })
   expect(calls('daily_note')).toHaveLength(1)
   expect(vault.notes.size).toBe(1)
+})
+
+test('the cursor of a template goes into its cell of a table, also with Windows line ends', async () => {
+  const sheet = ['Intro', '', '| Day | What |', '| --- | --- |', '| x | {{cursor}} |', 'end']
+  for (const end of ['\n', '\r\n']) {
+    seed('t1', { title: 'Sheet', template: true }, sheet.join(end))
+    vault.daily.template = 't1'
+    const { unmount } = render(() => <App />)
+    await library().findByText('Sheet')
+    today()
+    await waitFor(() => expect(editor().state.doc.toString()).toContain('| x |  |'))
+    await waitFor(() => expect(editor().state.selection.main.head).toBe(editor().state.doc.toString().indexOf('| x |  |') + 6))
+    unmount()
+    vault.notes.clear()
+  }
 })
 
 test("today's note from the daily template has the cursor in the text", async () => {

@@ -78,3 +78,13 @@ test('a reload while a save is on its way: later edits of a note with Windows li
   await saves.flush('n1')
   expect(calls.map((c) => c.args.changes)).toEqual([[{ from: 1, to: 3, insert: '' }], [{ from: 5, to: 5, insert: '!' }]])
 })
+
+test('the text kept for a note with Windows line ends goes when the note locks, after the saves that need it', async () => {
+  saves.setVersion('n1', 'v0', 'a\r\nb')
+  saves.edit('n1', insert(3, 3, 'c'))
+  saves.forget(['n1', 'never opened'])
+  await saves.flush('n1')
+  saves.edit('n1', insert(4, 4, 'd'))
+  await saves.flush('n1')
+  expect(calls.map((c) => c.args.changes[0].from)).toEqual([4, 4]) // the second doesn't know the line end
+})
