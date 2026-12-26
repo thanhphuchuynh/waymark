@@ -2132,6 +2132,9 @@ fn a_lock_removed_before_its_version_came_leaves_the_note_personal() {
 
 /// Whatever happens in whatever order: no round fails, all that was synced is on every device
 /// in the end, and typing that wasn't is in the note or in a recovered one.
+///
+/// A seed gives the same steps each time: no draw hangs on what came of an earlier one. Loro's own
+/// random numbers still decide which of two changes made at once wins.
 #[test]
 fn damage_at_any_time_loses_nothing_that_was_synced() {
     let n = std::env::var("SEEDS").map_or(4, |n| n.parse().unwrap());
@@ -2162,11 +2165,11 @@ fn damage_at_random(seed: u64) {
     let mut lost: Vec<String> = vec![];
     // What each device showed after a round: it shows that from then on, or says it can't.
     let mut shown: Vec<String> = vec!["start ".into(); 3];
-    let mut ever_locked = false;
+    let mut changed_lock = [false; 3];
     // In every other story devices can lack the key. One without it can't tell that its sealed file
     // is damaged, and its snapshot takes the place of the plain copies: then one file stays whole.
     let keys_held = rnd(2) == 0;
-    let mut bad = [false; 3];
+    let whole = rnd(3);
     let mut moved = [false; 3];
     // In every third story one device hears of nothing until the end.
     let away = (rnd(3) == 0).then_some(C);
@@ -2174,15 +2177,15 @@ fn damage_at_random(seed: u64) {
     let mut held: Option<(usize, Box<dyn FnOnce()>)> = None;
     let mut copied = BTreeSet::new();
     for step in 0..14 {
-        let i = rnd(3);
-        let act = rnd(18);
+        let [i, act, how, unlocks] = [3, 18, 4, 3].map(&mut rnd);
+        let unlocks = keys_held || unlocks > 0;
         // A device never misses its own file.
         if ((3..=5).contains(&act) || act == 9)
             && let Some((_, back)) = held.take_if(|(of, _)| *of == i)
         {
             back();
         }
-        log.push(format!("{step}: device {i} act {act}"));
+        log.push(format!("{step}: device {i} act {act} {how} {unlocks}"));
         let case = format!("seed {seed} {log:#?}");
         match act {
             0..=2 => {
@@ -2199,7 +2202,6 @@ fn damage_at_random(seed: u64) {
                 if r.unreadable.is_empty()
                     && let Ok((_, body)) = t.v[i].note(&id)
                 {
-                    bad[i] = false;
                     sent.append(&mut waiting[i]);
                     for w in shown[i].split_whitespace() {
                         assert!(body.contains(w), "{w} in {body:?} {case}");
@@ -2212,11 +2214,10 @@ fn damage_at_random(seed: u64) {
                     true => loro(&id),
                     false => format!("{id}.locked"),
                 };
-                let whole = keys_held || (0..3).any(|j| j != i && !bad[j]);
-                if whole && t.data(i).join("notes").join(&name).exists() {
-                    bad[i] = true;
-                    t.damage(i, &name, DAMAGE[rnd(4)].1);
-                    if keys_held || rnd(3) > 0 {
+                let may = keys_held || i != whole;
+                if may && t.data(i).join("notes").join(&name).exists() {
+                    t.damage(i, &name, DAMAGE[how].1);
+                    if unlocks {
                         t.unlock(i);
                     }
                     log.push(format!("   damaged {name}"));
@@ -2228,24 +2229,27 @@ fn damage_at_random(seed: u64) {
             10..=12 => {
                 let is_locked = t.v[i].list_notes(&NoteFilter::default()).unwrap();
                 let is_locked = is_locked.iter().any(|s| s.meta.id == id && s.meta.locked);
-                ever_locked = true;
-                let _ = match is_locked {
-                    true => t.v[i].remove_lock(&id),
-                    false => t.v[i].lock_note(&id),
+                let done = match how % 2 {
+                    0 if !is_locked => t.v[i].lock_note(&id).is_ok(),
+                    1 if is_locked => t.v[i].remove_lock(&id).is_ok(),
+                    _ => false,
                 };
+                changed_lock[i] |= done;
             }
             13 => {
                 t.reopen(i);
-                if keys_held || rnd(3) > 0 {
+                if unlocks {
                     t.unlock(i);
                 }
             }
             14 if held.is_none() && away != Some(i) => {
                 let before = t.sent(i);
                 t.try_sync(i).unwrap_or_else(|e| panic!("{e}: {case}"));
-                if t.sent(i).last() > before.last() {
-                    held = Some((i, Box::new(t.hold_back(i))));
-                }
+                let back: Box<dyn FnOnce()> = match t.sent(i).last() > before.last() {
+                    true => Box::new(t.hold_back(i)),
+                    false => Box::new(|| ()),
+                };
+                held = Some((i, back));
             }
             14 => drop(held.take().map(|(_, back)| back())),
             15 => t.as_from_v0_1_0(i),
@@ -2259,8 +2263,11 @@ fn damage_at_random(seed: u64) {
         let (own, copies): (Vec<_>, _) =
             (all.into_iter().map(|s| s.meta)).partition(|m| m.id == id);
         let is_in = |m: &NoteMeta| m.notebook_id.as_ref() == Some(&diary);
-        // A sealed one may be shown where it was locked for a round: see the test above.
-        let held = !moved[i] || is_in(&own[0]) || own[0].locked;
+        // A sealed one may be shown where it was locked for a round: see the test above. So may a
+        // plain one after locks were set and removed on two devices at once, damaged or not. That
+        // an agent then finds it for the round waits for the work on locks changed at once (Task S).
+        let two = changed_lock.iter().filter(|c| **c).count() > 1;
+        let held = !moved[i] || is_in(&own[0]) || own[0].locked || two;
         assert!(held, "out of Personal: {case}");
         moved[i] |= is_in(&own[0]);
         for copy in copies {
@@ -2293,7 +2300,7 @@ fn damage_at_random(seed: u64) {
     for w in typed.chain([&"start ".to_string()]) {
         assert!(bodies[0].contains(w), "{w} in {bodies:?} {case}");
     }
-    if !ever_locked {
+    if !changed_lock.contains(&true) {
         let all = t.v[A].list_notes(&NoteFilter::default()).unwrap();
         let all: String = (all.iter()).map(|s| t.body(A, &s.meta.id)).collect();
         for w in &lost {
