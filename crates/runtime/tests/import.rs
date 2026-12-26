@@ -834,6 +834,39 @@ mod inkdrop {
         assert_eq!(server.asked(), ["photo"]);
     }
 
+    /// Locking a note takes the open copy of its images away, and the next note needs one.
+    #[test]
+    fn an_image_a_lock_took_away_is_fetched_again() {
+        let d = dir();
+        let rt = open(d.path());
+        let link = "![](inkdrop://file:a)";
+        let notes = ["a", "b", "c"].map(|id| note(id, link));
+        let server = Inkdrop::new(notes.into(), any_png);
+        let id = server.scan(&rt).scan_id;
+        let vault = rt.vault();
+        let lock = |note: &str| {
+            vault.lock().unwrap().lock_note(note).unwrap();
+            assert_eq!(images(d.path()), 0);
+        };
+        let set_up = |v: &mut Vault| v.set_up_lock("correct horse", None, None).map(drop);
+        set_up(&mut vault.lock().unwrap()).unwrap();
+        let (a, _) = created(write(&rt, id, 0).unwrap());
+        lock(&a);
+        let (b, issues) = created(write(&rt, id, 1).unwrap());
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            images(d.path()),
+            1,
+            "the second note shows an image that isn't here"
+        );
+        lock(&b);
+        // And where the app asks for the images first.
+        assert_eq!(rt.imports().fetch_image(id, 2, 0).unwrap(), None);
+        assert_eq!(images(d.path()), 1);
+        created(write(&rt, id, 2).unwrap());
+        assert_eq!(server.asked(), ["a", "a", "a"]);
+    }
+
     const TEN: &str = "invalid: Inkdrop couldn't give 10 images in a row. \
                        Check Inkdrop, or import again to go on without them";
 

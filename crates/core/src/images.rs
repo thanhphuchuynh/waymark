@@ -260,7 +260,8 @@ impl Vault {
         Ok(None)
     }
 
-    pub(crate) fn has_plain_media(&self, hash: &str) -> bool {
+    /// Whether an open copy is on this device: locking the note that shows it takes it away.
+    pub fn has_plain_media(&self, hash: &str) -> bool {
         let dir = self.images_dir();
         KINDS
             .iter()

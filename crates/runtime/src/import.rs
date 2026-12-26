@@ -237,6 +237,7 @@ impl Imports {
         let (Some(remote), Some(file)) = (&mut scan.inkdrop, a.and_then(in_inkdrop)) else {
             return Ok(None);
         };
+        self.forget_taken(remote, file);
         // One to convert is asked for again: the import may have stopped before the app handed
         // the picture over.
         let done = remote.files.get(file).is_some_and(|f| match f {
@@ -247,6 +248,16 @@ impl Imports {
             return Ok(None);
         }
         self.fetch(remote, file)
+    }
+
+    /// A note that shows the image may have been locked since it was stored, and its open copy
+    /// went with that: the next note needs one of its own.
+    fn forget_taken(&self, remote: &mut Remote, id: &str) {
+        if let Some(Fetched::Stored(_, hash)) = remote.files.get(id)
+            && !lock(&self.vault).has_plain_media(hash)
+        {
+            remote.files.remove(id);
+        }
     }
 
     /// Asks Inkdrop for a file, without the vault, and remembers what became of it. Gives the
@@ -404,6 +415,7 @@ impl Imports {
         let Some(id) = in_inkdrop(a).map(String::from) else {
             return Ok(());
         };
+        self.forget_taken(remote, &id);
         if converted.is_none() && !remote.files.contains_key(&id) {
             self.fetch(remote, &id)?;
         }
