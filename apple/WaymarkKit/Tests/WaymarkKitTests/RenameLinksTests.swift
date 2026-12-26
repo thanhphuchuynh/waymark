@@ -1,0 +1,452 @@
+import Foundation
+import Testing
+@testable import WaymarkKit
+
+private struct Setup {
+    let lib: Library, b: Browser
+    let old: String, one: String, two: String
+}
+
+@MainActor
+private func addNote(_ lib: Library, _ title: String, _ text: String) async throws -> String {
+    let id = try await lib.run { s in
+        let id = try s.createNote(notebookId: nil).id
+        _ = try s.setTitle(id: id, title: title)
+        if !text.isEmpty { _ = try s.applyEdit(id: id, edits: [TextEdit(from: 0, to: 0, insert: text)], baseVersion: nil) }
+        return id
+    }
+    await lib.refresh()
+    return id
+}
+
+/// "Old", open in `b`, and two notes that link to it, "One" once and "Two" twice.
+@MainActor
+private func renameSetup(_ dir: URL = tempVault()) async throws -> Setup {
+    let lib = await openLibrary(dir); let b = Browser(library: lib)
+    let old = try await addNote(lib, "Old", "")
+    let one = try await addNote(lib, "One", "see [[Old]] now")
+    let two = try await addNote(lib, "Two", "[[old]] and [[Old]]")
+    await b.selectNote(old)
+    return Setup(lib: lib, b: b, old: old, one: one, two: two)
+}
+
+private func ask(_ id: String, _ title: String, _ notes: Int = 2) -> RenameBar {
+    RenameBar(noteId: id, oldTitle: title, phase: .ask(notes: notes))
+}
+
+@MainActor
+private func rename(_ b: Browser, _ id: String, to title: String) async {
+    b.queueTitle(title, for: id)
+    await b.titleDone(id).value
+}
+
+/// How many links the bar says were changed; nil when it says something else.
+@MainActor
+private func updated(_ b: Browser) -> Int? {
+    guard case .done(let edits)? = b.renameBar?.phase else { return nil }
+    return edits.reduce(0) { $0 + $1.undo.count }
+}
+
+/// Keeps the vault busy, as a big autosave does, until the returned `release` is called: calls
+/// made meanwhile wait, in their order.
+@MainActor
+private func busy(_ lib: Library) async -> () -> Void {
+    let gate = DispatchSemaphore(value: 0)
+    Task { try await lib.run { _ in gate.wait() } }
+    await turns()
+    return { gate.signal() }
+}
+
+/// What was started gets as far as it can without the vault.
+@MainActor
+private func turns() async { for _ in 0..<20 { await Task.yield() } }
+
+// MARK: The question
+
+@MainActor @Test func renameAsksOnceWhenTheTitleIsLeft() async throws {
+    let s = try await renameSetup(), b = s.b
+    for t in ["K", "Ke", "Key"] {
+        b.queueTitle(t, for: s.old)
+        await b.flush()
+        #expect(b.renameBar == nil)
+    }
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == ask(s.old, "Old") && b.renameText == "2 notes link to “Old”.")
+    b.dismissRename()
+    #expect(b.renameBar == nil)
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == nil)
+    _ = try await addNote(s.lib, "Three", "[[Key]]")
+    await rename(b, s.old, to: "Keys")
+    #expect(b.renameBar == ask(s.old, "Key", 1))
+}
+
+@MainActor @Test func renameUnansweredKeepsTheFirstTitle() async throws {
+    let s = try await renameSetup(), b = s.b
+    for t in ["B", "C"] {
+        await rename(b, s.old, to: t)
+        #expect(b.renameBar == ask(s.old, "Old"))
+    }
+    await rename(b, s.old, to: "Old")
+    #expect(b.renameBar == nil)
+}
+
+@MainActor @Test func renameWaitsForATitleALinkCanHold() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "")
+    #expect(b.renameBar == nil)
+    await rename(b, s.old, to: "C")
+    #expect(b.renameBar == ask(s.old, "Old"))
+    await rename(b, s.old, to: "C|D")
+    #expect(b.renameBar == nil)
+    await rename(b, s.old, to: "D")
+    #expect(b.renameBar == ask(s.old, "Old"))
+}
+
+/// Emptied with the question still there: nothing can be changed yet, and "Old" isn't forgotten.
+@MainActor @Test func renameUpdateWithNoTitleYetKeepsTheOldOne() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "B")
+    b.queueTitle("", for: s.old)
+    await b.updateLinks()
+    #expect(b.renameBar == nil && s.lib.actionError == nil)
+    #expect(try await body(s.lib, s.one) == "see [[Old]] now")
+    await rename(b, s.old, to: "C")
+    #expect(b.renameBar == ask(s.old, "Old"))
+}
+
+@MainActor @Test func renameAsksWhenAnotherNoteIsChosen() async throws {
+    let s = try await renameSetup(), b = s.b
+    b.queueTitle("Key", for: s.old)
+    await b.selectNote(s.one)
+    // Looked at as soon as it is there: it never says "now “Old”".
+    let deadline = Date.now + 10
+    while b.renameBar == nil, .now < deadline { await Task.yield() }
+    #expect(b.renameBar == ask(s.old, "Old"))
+    #expect(b.renameText == "2 notes link to “Old”, now “Key”.")
+}
+
+/// A letter that arrives for the note just left: the open note's title isn't what it had. That
+/// one is a template, as the core asks nothing about a title a note still has.
+@MainActor @Test func renameNeverAsksAboutAnotherNotesTitle() async throws {
+    let s = try await renameSetup(), b = s.b
+    _ = try await addNote(s.lib, "Three", "[[One]]")
+    await b.selectNote(s.one)
+    await b.setTemplate(true)
+    await rename(b, s.old, to: "Older")
+    #expect(b.renameBar == nil)
+    #expect(try await s.lib.run { try $0.note(id: s.old).meta.title } == "Older")
+}
+
+/// The one question goes, and the title it was about: by the next rename there are links to "B".
+@MainActor @Test func renameOfASecondNoteReplacesTheQuestion() async throws {
+    let s = try await renameSetup(), b = s.b
+    _ = try await addNote(s.lib, "Three", "[[One]]")
+    await rename(b, s.old, to: "B")
+    await b.selectNote(s.two)
+    await rename(b, s.two, to: "Second")   // nobody links to it
+    #expect(b.renameBar == ask(s.old, "Old"))
+    await b.selectNote(s.one)
+    await rename(b, s.one, to: "First")
+    #expect(b.renameBar == ask(s.one, "One", 1))
+    _ = try await addNote(s.lib, "Four", "[[B]]")
+    await b.selectNote(s.old)
+    await rename(b, s.old, to: "C")
+    #expect(b.renameBar == ask(s.old, "B", 1))
+}
+
+@MainActor @Test func renameByAnAgentOrElsewhereAsksNothing() async throws {
+    let dir = tempVault()
+    let s = try await renameSetup(dir), b = s.b
+    _ = try await agentCall(dir, agent: "Claude Code", tool: "update_note", args: ["id": s.old, "title": "Agent's"])
+    s.lib.listener.noteChanged(id: s.old, source: .agent)
+    for _ in 0..<300 where b.openNote?.meta.title != "Agent's" { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(b.openNote?.meta.title == "Agent's")
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == nil)
+    let other = Browser(library: s.lib)
+    _ = try await addNote(s.lib, "Three", "[[Agent's]]")
+    await other.selectNote(s.old)
+    await rename(other, s.old, to: "Elsewhere")
+    #expect(other.renameBar == ask(s.old, "Agent's", 1))
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == nil)
+}
+
+/// Not Now while the question is being asked again: it doesn't come back.
+@MainActor @Test func renameNotNowHoldsWhileTheVaultIsBusy() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "B")
+    #expect(b.renameBar == ask(s.old, "Old"))
+    let release = await busy(s.lib)
+    let again = b.titleDone(s.old)
+    await turns()
+    b.dismissRename()
+    release()
+    await again.value
+    #expect(b.renameBar == nil)
+}
+
+/// Back at the first title there is nothing to ask, but the person types on before that is known.
+@MainActor @Test func renameTypedOnWhileItAsksKeepsTheOldTitle() async throws {
+    let s = try await renameSetup(), b = s.b
+    b.queueTitle("Olds", for: s.old)
+    b.queueTitle("Old", for: s.old)
+    await b.flush()
+    let release = await busy(s.lib)
+    let done = b.titleDone(s.old)
+    await turns()
+    b.queueTitle("Older", for: s.old)
+    release()
+    await done.value
+    #expect(b.renameBar == nil)
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == ask(s.old, "Old"))
+}
+
+// MARK: Update Links, Undo and the setting
+
+@MainActor @Test func renameUpdateThenUndo() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "Key")
+    await b.updateLinks()
+    #expect(updated(b) == 3 && b.renameText == "Updated 3 links")
+    #expect(try await body(s.lib, s.one) == "see [[Key]] now")
+    #expect(try await body(s.lib, s.two) == "[[Key]] and [[Key]]")
+    await linksSettled(b)
+    #expect(Set(b.links.linked.map(\.id)) == [s.one, s.two])
+    await b.undoLinks()
+    #expect(b.renameBar == nil)
+    #expect(try await body(s.lib, s.one) == "see [[Old]] now")
+    #expect(try await body(s.lib, s.two) == "[[old]] and [[Old]]")
+    await linksSettled(b)
+    #expect(b.links.linked.isEmpty)
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == nil)
+}
+
+@MainActor @Test func renameAlwaysUpdatesAtOnce() async throws {
+    let dir = tempVault()
+    let s = try await renameSetup(dir), b = s.b
+    #expect(s.lib.onRename == .ask)
+    await s.lib.setOnRename(.always)
+    #expect(s.lib.onRename == .always)
+    b.queueTitle("Key", for: s.old)
+    let first = b.titleDone(s.old), second = b.titleDone(s.old)
+    await first.value
+    await second.value
+    #expect(updated(b) == 3)
+    #expect(try await body(s.lib, s.one) == "see [[Key]] now")
+    await b.titleDone(s.old).value
+    #expect(updated(b) == 3)
+    s.lib.shutdown()
+    try await s.lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: nil))
+    #expect(s.lib.onRename == .always)
+}
+
+@MainActor @Test func renameNeverAsksNothing() async throws {
+    let s = try await renameSetup(), b = s.b
+    await s.lib.setOnRename(.never)
+    #expect(s.lib.onRename == .never)
+    await rename(b, s.old, to: "Key")
+    #expect(b.renameBar == nil)
+    #expect(try await body(s.lib, s.one) == "see [[Old]] now")
+}
+
+@MainActor @Test func renameUndoGoesAwayByItself() async throws {
+    let s = try await renameSetup(), b = s.b
+    b.undoShown = .milliseconds(50)
+    await rename(b, s.old, to: "Key")
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(b.renameBar == ask(s.old, "Old"))   // the question stays
+    await b.updateLinks()
+    for _ in 0..<300 where b.renameBar != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(b.renameBar == nil)
+    #expect(try await body(s.lib, s.one) == "see [[Key]] now")
+}
+
+@MainActor @Test func renameKeepsTypingInAnotherWindow() async throws {
+    let s = try await renameSetup(), b = s.b
+    let other = Browser(library: s.lib)
+    await other.selectNote(s.one)
+    await rename(b, s.old, to: "Key")
+    var editor = "see [[Old]] now"
+    for letter in " and [[Old]]" {
+        editor.append(letter)
+        other.type(text: editor, in: s.one)
+    }
+    await b.updateLinks()
+    #expect(try await body(s.lib, s.one) == "see [[Key]] now and [[Key]]")
+    try await settle(other, &editor)
+    #expect(editor == "see [[Key]] now and [[Key]]")
+    editor = "Do " + editor
+    other.type(text: editor, in: s.one)
+    editor += ", always"
+    other.type(text: editor, in: s.one)
+    await b.undoLinks()
+    #expect(try await body(s.lib, s.one) == "Do see [[Old]] now and [[Old]], always")
+    try await settle(other, &editor)
+    #expect(editor == "Do see [[Old]] now and [[Old]], always")
+}
+
+/// Typed after the update asked for the notes, before the window has their new text: it gets
+/// that without another letter being typed.
+@MainActor @Test func renameKeepsTypingDuringTheUpdate() async throws {
+    let s = try await renameSetup(), b = s.b
+    let other = Browser(library: s.lib)
+    await other.selectNote(s.one)
+    await rename(b, s.old, to: "Key")
+    let release = await busy(s.lib)
+    let update = Task { await b.updateLinks() }
+    await turns()
+    var editor = "see [[Old]] now and then"
+    other.type(text: editor, in: s.one)
+    release()
+    await update.value
+    await other.flush()
+    #expect(try await body(s.lib, s.one) == "see [[Key]] now and then")
+    try await settle(other, &editor)
+    #expect(editor == "see [[Key]] now and then")
+    editor += "!"
+    await other.edit(text: editor, in: s.one)
+    #expect(try await body(s.lib, s.one) == editor)
+}
+
+@MainActor @Test func renameTypedOnDuringAnUpdateCountsFromTheNewTitle() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "B")
+    let release = await busy(s.lib)
+    let update = Task { await b.updateLinks() }
+    await turns()
+    #expect(b.renameBar?.phase == .updating(notes: 2))
+    b.queueTitle("BC", for: s.old)
+    release()
+    await update.value
+    #expect(try await body(s.lib, s.one) == "see [[B]] now")
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == ask(s.old, "B"))
+    await b.updateLinks()
+    #expect(try await body(s.lib, s.one) == "see [[BC]] now")
+    #expect(try await body(s.lib, s.two) == "[[BC]] and [[BC]]")
+}
+
+/// Its answer is on the way: an older look at the links doesn't bring the buttons back.
+@MainActor @Test func renameUpdateIsPressedOnce() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "B")
+    let release = await busy(s.lib)
+    let again = b.titleDone(s.old)
+    let update = Task { await b.updateLinks() }
+    await turns()
+    release()
+    await again.value
+    #expect(b.renameBar?.phase == .updating(notes: 2))
+    await b.updateLinks()   // a second press
+    await update.value
+    #expect(updated(b) == 3)
+}
+
+/// The links were fixed by hand meanwhile: there is nothing to say.
+@MainActor @Test func renameUpdateThatChangesNothingTakesTheQuestionAway() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "Key")
+    #expect(b.renameBar == ask(s.old, "Old"))
+    try await s.lib.run { v in
+        for id in [s.one, s.two] {
+            let n = try v.note(id: id)
+            _ = try v.applyEdit(id: id, edits: [TextEdit(from: 0, to: UInt32(n.body.utf16.count), insert: "")], baseVersion: nil)
+        }
+    }
+    await b.updateLinks()
+    #expect(b.renameBar == nil && s.lib.actionError == nil)
+}
+
+// MARK: Failures
+
+@MainActor @Test func renameUpdateThatFailsIsSaidAndTheQuestionStays() async throws {
+    let dir = tempVault()
+    let s = try await renameSetup(dir), b = s.b
+    await rename(b, s.old, to: "Key")
+    // The vault can't be opened again, so every call fails.
+    try FileManager.default.removeItem(at: dir)
+    try Data().write(to: dir)
+    _ = try? await s.lib.reopen(options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: nil))
+    await b.updateLinks()
+    #expect(s.lib.actionError == "The vault isn't open." && b.renameBar == ask(s.old, "Old"))
+    // An error isn't "wait": it is said, and the question stays.
+    s.lib.actionError = nil
+    await b.titleDone(s.old).value
+    #expect(s.lib.actionError == "The vault isn't open." && b.renameBar == ask(s.old, "Old"))
+    // But once: a title that can't be saved says it already.
+    s.lib.actionError = nil
+    b.queueTitle("Keys", for: s.old)
+    await b.flush()
+    #expect(s.lib.actionError == "The vault isn't open.")
+    s.lib.actionError = nil
+    await b.titleDone(s.old).value
+    #expect(s.lib.actionError == nil)
+}
+
+@MainActor @Test func renameOfANoteDeletedElsewhereAsksAndSaysNothing() async throws {
+    let s = try await renameSetup(), b = s.b
+    b.queueTitle("Key", for: s.old)
+    await b.flush()
+    try await s.lib.run { _ = try $0.trashNote(id: s.old); _ = try $0.emptyTrash() }
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == nil && s.lib.actionError == nil)
+}
+
+@MainActor @Test func renameQuestionGoesWithItsNote() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "Key")
+    #expect(b.renameBar == ask(s.old, "Old"))
+    try await s.lib.run { _ = try $0.trashNote(id: s.old); _ = try $0.emptyTrash() }
+    await s.lib.refresh()
+    await b.flush()
+    #expect(b.renameBar == nil && s.lib.actionError == nil)
+}
+
+/// Deleted, but the lists don't know yet: Update Links says so once, and the question goes.
+@MainActor @Test func renameUpdateForADeletedNoteIsSaidOnce() async throws {
+    let s = try await renameSetup(), b = s.b
+    await rename(b, s.old, to: "Key")
+    try await s.lib.run { _ = try $0.trashNote(id: s.old); _ = try $0.emptyTrash() }
+    await b.updateLinks()
+    #expect(b.renameBar == nil && s.lib.actionError == "That note is no longer here.")
+    s.lib.actionError = nil
+    await s.lib.refresh()
+    await b.titleDone(s.old).value
+    #expect(b.renameBar == nil && s.lib.actionError == nil)
+}
+
+// MARK: Copy
+
+@Test func renameLineCopy() {
+    func line(_ phase: RenameBar.Phase, open: String? = "a", locked: Bool = false) -> String {
+        renameLine(RenameBar(noteId: "a", oldTitle: "Old", phase: phase), open: open, newTitle: "New", lockedNotes: locked)
+    }
+    func edit(_ links: Int) -> LinkEdit {
+        LinkEdit(id: "b", title: "New", version: "", undo: Array(repeating: TextEdit(from: 0, to: 3, insert: "Old"), count: links))
+    }
+    #expect(line(.ask(notes: 1)) == "1 note links to “Old”.")
+    #expect(line(.ask(notes: 3)) == "3 notes link to “Old”.")
+    #expect(line(.ask(notes: 3), open: "b") == "3 notes link to “Old”, now “New”.")
+    #expect(line(.ask(notes: 1), open: nil) == "1 note links to “Old”, now “New”.")
+    #expect(line(.ask(notes: 3), locked: true) == "3 notes link to “Old”. Locked notes aren't checked.")
+    #expect(line(.ask(notes: 3), open: "b", locked: true) == "3 notes link to “Old”, now “New”. Locked notes aren't checked.")
+    #expect(line(.updating(notes: 3)) == "3 notes link to “Old”.")
+    #expect(line(.done([edit(1)]), open: "b", locked: true) == "Updated 1 link")
+    #expect(line(.done([edit(1), edit(2)])) == "Updated 3 links")
+}
+
+@MainActor @Test func renameSaysLockedNotesArentChecked() async throws {
+    let s = try await renameSetup(), b = s.b
+    _ = try await s.lib.setUpLock(password: "correct horse", hint: nil, vaultRecoveryKey: nil)
+    let secret = try await addNote(s.lib, "Secret", "[[Old]]")
+    try await s.lib.lockNote(secret)
+    await rename(b, s.old, to: "Key")
+    #expect(b.renameText == "2 notes link to “Old”. Locked notes aren't checked.")
+    try await s.lib.run { _ = try $0.trashNote(id: secret) }
+    await s.lib.refresh()
+    #expect(b.renameText == "2 notes link to “Old”.")
+}
