@@ -641,7 +641,7 @@ impl MetaFields {
     }
 
     /// A field as it shows: a title or tags can be shown over the stored ones, see `take_late`.
-    fn now(&self, k: &str) -> LoroValue {
+    pub(crate) fn now(&self, k: &str) -> LoroValue {
         let raw = self.raw(k);
         match TEXT_KEYS
             .contains(&k)

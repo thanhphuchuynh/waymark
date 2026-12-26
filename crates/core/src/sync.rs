@@ -1112,7 +1112,7 @@ impl Vault {
             {
                 self.workspace.put_back(&record, &k, value)?;
             }
-            commit_copied(self.workspace.doc(), None);
+            commit_copied(self.workspace.doc(), "");
             state.received(k, bytes);
             if self.workspace.doc().oplog_vv() != before {
                 // The records first: cut off in between, this is read again.
@@ -1285,7 +1285,7 @@ impl Vault {
             let meta = doc.doc().get_map(meta.clone());
             meta.insert(k, value.clone()).map_err(loro_err)?;
         }
-        commit_copied(doc.doc(), None);
+        commit_copied(doc.doc(), "");
         Ok(!back.is_empty())
     }
 

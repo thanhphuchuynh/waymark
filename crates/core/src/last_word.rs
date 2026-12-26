@@ -12,6 +12,10 @@
 //! one follows from the versions noted by
 //! - Lock (`base:`) and Remove Lock (`removed_locks`): the note's, when both places held the same;
 //! - a device that got news from the other place: its commit says which changes it saw there.
+//!
+//! If one of those versions isn't here, nothing is judged. But a plain note is what agents read, so
+//! until then a move into Personal that nobody is known to have undone holds, also one that only
+//! the copy of such a lock tells of.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -26,13 +30,21 @@ use crate::{NoteDoc, WorkspaceDoc};
 /// Starts the message of a commit of copies. The rest names the changes seen in the other document,
 /// or is empty if nothing was judged by the rule.
 pub(crate) const COPIED: &str = "copied:";
+/// Follows it if nothing was judged, but the note went into Personal to be safe: whoever moves it
+/// out after that knew of the changes named then.
+const UNSURE: char = '?';
 
-/// Commits what was written since the last commit as copies, made after seeing `seen`; `None`: not
-/// judged.
-pub(crate) fn commit_copied(doc: &LoroDoc, seen: Option<&Frontiers>) {
-    doc.set_next_commit_message(&format!("{COPIED}{}", seen.map(token).unwrap_or_default()));
+/// Commits what was written since the last commit as copies, made after seeing `seen`: a version as
+/// `token` writes it.
+pub(crate) fn commit_copied(doc: &LoroDoc, seen: &str) {
+    doc.set_next_commit_message(&format!("{COPIED}{seen}"));
     doc.commit();
     doc.clear_next_commit_options(); // with nothing to commit, the next one would get them
+}
+
+/// Whether a copy of which `commit_copied` noted `seen` was judged by the rule.
+fn by_rule(seen: &str) -> bool {
+    !seen.is_empty() && !seen.starts_with(UNSURE)
 }
 
 /// What the rule needs of a document's history: the writes into the maps of metadata and of removed
@@ -120,7 +132,8 @@ fn changes<'a>(all: &'a [&Write]) -> impl Iterator<Item = (usize, &'a Write)> {
 }
 
 /// The `fields` that no device judged by the rule, knowing all that was written of them but other such
-/// copies. One that did may have seen more than this one, so what it wrote stays.
+/// copies. One that did may have seen more than this one, so what it wrote stays. Not what a device
+/// wrote to be safe either: `Vault::carry` comes next, and sees if that is still needed.
 pub(crate) fn unjudged(
     doc: &LoroDoc,
     history: &RefCell<History>,
@@ -131,11 +144,16 @@ pub(crate) fn unjudged(
     }
     let mut history = history.borrow_mut();
     history.read(doc);
-    fields.retain(|(map, key, _)| {
+    fields.retain(|(map, key, value)| {
         let all = history.of(map);
+        let from = (all.iter()).filter(|w| w.key == *key && w.value == *value);
+        let from = from.max_by_key(|w| w.at).and_then(|w| w.copied.as_deref());
+        if from.is_some_and(|seen| seen.starts_with(UNSURE)) {
+            return false;
+        }
         let mut marks = all.iter().filter(|w| {
             let mark = w.key.strip_prefix("late:") == Some(key);
-            mark && w.copied.as_deref().is_some_and(|seen| !seen.is_empty())
+            mark && w.copied.as_deref().is_some_and(by_rule)
         });
         !marks.any(|m| {
             let known = doc.frontiers_to_vv(&m.id.into()).unwrap_or_default();
@@ -165,7 +183,8 @@ struct Change<'a> {
     place: usize,
     key: &'a str,
     value: LoroValue,
-    /// No change: Remove Lock, and the notebook it left the note in.
+    /// No change: Remove Lock, and the notebook it left the note in. Or a lock that came or went at a
+    /// version that isn't here, and the notebook its record had.
     removal: bool,
     /// `updated_at` as the change set it. None for a removal: any change goes before it.
     time: Option<i64>,
@@ -191,13 +210,14 @@ struct Link {
 
 /// The fields to write in the place the metadata is in now, with what they should hold: those that
 /// don't, and those with news from the other place, or a choice between changes, that isn't noted
-/// yet. And the changes in the other place that are news here. `None` from `last_words`: something
-/// that another device had when it locked the note, removed the lock or copied isn't here, so this
-/// one can't judge.
+/// yet. And the changes in the other place that are news here, for `commit_copied`. `unsure`:
+/// something that another device had when it locked the note, removed the lock or copied isn't here,
+/// so this one can't judge. Then the only field is the notebook, if it has to be a Personal one.
 #[derive(Default)]
 pub(crate) struct LastWords {
     pub(crate) fields: Vec<(&'static str, LoroValue)>,
-    pub(crate) seen: Frontiers,
+    pub(crate) seen: String,
+    pub(crate) unsure: bool,
 }
 
 pub(crate) fn last_words(
@@ -205,10 +225,10 @@ pub(crate) fn last_words(
     ws: &WorkspaceDoc,
     id: &str,
     private: impl Fn(&LoroValue) -> bool,
-) -> Option<LastWords> {
+) -> LastWords {
     let docs = [note.doc(), ws.doc()];
     let Some(record) = ws.record(id).filter(|_| !ws.same_at(id).is_empty()) else {
-        return Some(LastWords::default()); // never locked
+        return LastWords::default(); // never locked
     };
     let here = if ws.is_locked(id) { RECORD } else { NOTE };
     let removed = WorkspaceDoc::removed_id(id);
@@ -224,13 +244,13 @@ pub(crate) fn last_words(
         let names = w.map == removed || w.key.starts_with("base:");
         as_str(&w.value).filter(|_| names)
     };
+    let ids = |seen: &str| parse_version(seen.trim_start_matches(UNSURE)).unwrap_or_default();
     let mut peers = [HashSet::new(), HashSet::new()];
     for (place, other) in [(NOTE, RECORD), (RECORD, NOTE)] {
         for w in &all[place] {
             peers[place].insert(w.id.peer);
             for version in [named(w), w.copied.clone()].into_iter().flatten() {
-                let ids = parse_version(&version).unwrap_or_default();
-                peers[other].extend(ids.iter().map(|id| id.peer));
+                peers[other].extend(ids(&version).iter().map(|id| id.peer));
             }
         }
     }
@@ -257,7 +277,7 @@ pub(crate) fn last_words(
         known
     };
 
-    let (mut made, mut marks, mut links) = (vec![], vec![], vec![]);
+    let (mut made, mut marks, mut links, mut unsure) = (vec![], vec![], vec![], false);
     for (place, other) in [(NOTE, RECORD), (RECORD, NOTE)] {
         for (i, w) in all[place].iter().copied().enumerate() {
             let mut link = |then| {
@@ -266,18 +286,33 @@ pub(crate) fn last_words(
             };
             let first = i == 0 || all[place][i - 1].change != w.change;
             if let Some(seen) = w.copied.as_deref().filter(|_| first) {
-                for id in parse_version(seen).unwrap_or_default().iter() {
-                    // Judged without it, this would later look as if it had been known.
-                    link(version(other, &id.into())?);
+                for id in ids(seen).iter() {
+                    match version(other, &id.into()) {
+                        Some(saw) => link(saw),
+                        // Judged without it, this would later look as if it had been known.
+                        None => unsure = true,
+                    }
                 }
             }
-            let named = match named(w) {
-                Some(at) => {
-                    let at = parse_version(&at).ok()?;
-                    Some((version(other, &at)?, at)) // `None`: not here yet
-                }
-                None => None,
-            };
+            let named = named(w).map(|at| {
+                let at = parse_version(&at).ok()?;
+                Some((version(other, &at)?, at))
+            });
+            if named == Some(None) {
+                unsure = true; // not here yet
+                let known = known(place, w);
+                let then = |id| known[place].includes_id(id);
+                made.push(Change {
+                    place,
+                    key: "notebook_id",
+                    value: held(&all[place], "notebook_id", then),
+                    removal: true,
+                    time: None,
+                    write: w,
+                    known,
+                });
+            }
+            let named = named.flatten();
             if w.map == removed {
                 if let Some((left, at)) = named {
                     link(left.clone());
@@ -318,13 +353,13 @@ pub(crate) fn last_words(
                 if judged && w.copied.is_none() && w.value != LoroValue::Null {
                     let same = |o: &&&Write| o.key == key && o.value == w.value;
                     let mut saw = all[other].iter().filter(same).peekable();
-                    saw.peek()?; // `None`: the same
+                    unsure |= saw.peek().is_none();
                     for saw in saw {
                         link(version(other, &saw.id.into()).unwrap_or_default());
                     }
                 }
                 // Taken away, it says nothing: that is before what the lock's end writes.
-                if place == here && !w.deleted && w.copied.as_deref() != Some("") {
+                if place == here && !w.deleted && w.copied.as_deref().is_none_or(by_rule) {
                     let (key, known) = (Some(key), with(known(place, w), place, w));
                     let held = known[place].clone();
                     marks.push(Mark { key, held, known });
@@ -365,7 +400,7 @@ pub(crate) fn last_words(
     made.iter_mut().for_each(|c| close(&mut c.known));
     marks.iter_mut().for_each(|m| close(&mut m.known));
     let mut now = Known::default();
-    now[here] = version(here, &docs[here].oplog_frontiers())?;
+    now[here] = version(here, &docs[here].oplog_frontiers()).unwrap_or_default();
     close(&mut now);
 
     let has = |known: &Known, c: &Change| known[c.place].includes_id(c.write.id);
@@ -373,13 +408,20 @@ pub(crate) fn last_words(
     let mut fields = vec![];
     for key in META_KEYS {
         let of: Vec<&Change> = made.iter().filter(|c| c.key == key).collect();
-        let private = |c: &Change| key == "notebook_id" && private(&c.value);
+        let private = |v: &LoroValue| key == "notebook_id" && private(v);
         let mut open = of.clone();
         open.retain(|c| !of.iter().any(|o| !o.removal && has(&o.known, c)));
-        let rank = |c: &&&Change| (private(c), c.time, c.write.at);
+        let rank = |c: &&&Change| (private(&c.value), c.time, c.write.at);
         let Some(last) = open.iter().max_by_key(rank) else {
             continue; // never set
         };
+        let shown = held(&all[here], key, |_| true);
+        if unsure {
+            if private(&last.value) && !private(&shown) {
+                fields.push((key, last.value.clone())); // the safe side
+            }
+            continue;
+        }
         // Judged once, knowing also of the removals that don't count now: that a notebook becomes
         // Personal later moves no note.
         let judged =
@@ -393,7 +435,7 @@ pub(crate) fn last_words(
             }),
         };
         let choice = judged.is_empty() && open.iter().any(|c| c.value != value);
-        if value != held(&all[here], key, |_| true) || choice || of.iter().any(news) {
+        if value != shown || choice || of.iter().any(news) {
             fields.push((key, value));
         }
     }
@@ -401,8 +443,16 @@ pub(crate) fn last_words(
     for c in made.iter().filter(news) {
         seen.extend_to_include_last_id(c.write.id);
     }
-    let seen = seen.get_frontiers();
-    Some(LastWords { fields, seen })
+    let seen = match (unsure, token(&seen.get_frontiers())) {
+        (false, seen) => seen,
+        (true, _) if fields.is_empty() => String::new(),
+        (true, seen) => format!("{UNSURE}{seen}"),
+    };
+    LastWords {
+        fields,
+        seen,
+        unsure,
+    }
 }
 
 #[cfg(test)]

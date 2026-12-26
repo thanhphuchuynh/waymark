@@ -5102,6 +5102,65 @@ fn a_plain_note_stays_in_personal_while_no_device_can_judge() {
     }
 }
 
+/// The iPad moves a note into Personal and locks it, and its key goes: all that others get of the
+/// move is what the lock copied. The Mac locks the note too and removes its lock. Plain, it must not
+/// show outside Personal on any device that heard of the iPad's lock, until a person moves it out.
+#[test]
+fn a_move_into_personal_that_only_a_lock_tells_of_holds() {
+    let base = Books::new(false);
+    for moved_out in [false, true] {
+        for order in ORDERS {
+            let mut t = base.t.copy(true);
+            t.move_to(PAD, &base.diary);
+            t.turn_lock(PAD);
+            t.v[PAD].lock_now().unwrap();
+            t.turn_lock(MAC);
+            t.turn_lock(MAC);
+            t.sync(PAD);
+            for i in order.into_iter().chain(order) {
+                t.sync(i);
+                let m = t.listed(i);
+                let held = m.locked || m.notebook_id.as_ref() == Some(&base.diary);
+                assert!(held, "{order:?}: {i}");
+            }
+            let to = if moved_out { &base.work } else { &base.diary };
+            if moved_out {
+                t.move_to(MAC, to);
+            }
+            for unlocked in [false, true] {
+                if unlocked {
+                    t.unlock(PAD);
+                }
+                let case = format!("moved out: {moved_out}, unlocked: {unlocked}, {order:?}");
+                assert_eq!(t.settled(&case).notebook_id.as_ref(), Some(to), "{case}");
+            }
+        }
+    }
+}
+
+/// The Mac moves a note into Personal and then hears of the iPad's lock, which went out without its
+/// text. No device can judge, but the Mac knows of its own move: Remove Lock must not undo it.
+#[test]
+fn removing_a_lock_nobody_can_judge_leaves_the_note_in_personal() {
+    let base = Books::new(false);
+    let mut t = base.t.copy(true);
+    t.patch(PAD, &pinned(true));
+    t.turn_lock(PAD);
+    t.v[PAD].lock_now().unwrap();
+    t.sync(PAD);
+    t.move_to(MAC, &base.diary);
+    t.sync(MAC);
+    assert!(t.listed(MAC).locked);
+    t.turn_lock(MAC);
+    assert_eq!(t.listed(MAC).notebook_id.as_ref(), Some(&base.diary));
+    t.unlock(PAD);
+    let m = t.settled("the iPad unlocked");
+    assert_eq!(
+        (m.notebook_id.as_ref(), m.pinned),
+        (Some(&base.diary), true)
+    );
+}
+
 /// Both remove the lock in Work, and the Mac moves the note to Home. Once that is settled, it stays,
 /// also if Work becomes Personal later: the iPad's removal was none in Personal.
 #[test]
@@ -5225,13 +5284,15 @@ fn story(seed: u64) -> Vec<Step> {
 }
 
 /// Moves, pins and due dates by three devices, any of which turns the lock, more than once, drops
-/// its key, restarts: judged by the rule, each device after every sync and all in the end.
+/// its key, restarts: judged by the rule, each device after every sync and all in the end. And at
+/// every step agents find no note that was moved into Personal.
 #[test]
 fn random_changes_around_locks_end_with_the_last_word() {
     let bases = [Books::new(true), Books::new(false)];
     let mut judged = 0;
-    // The last ones: each failed while a part of the rule was missing.
-    for seed in (1..=16).chain([37, 122, 341, 860]) {
+    // The last ones: each failed while a part of the rule was missing, from 289 on because agents
+    // could find the note.
+    for seed in (1..=16).chain([37, 122, 341, 860, 289, 1883, 2442]) {
         let base = &bases[(seed % 2) as usize];
         let ok = play(base, &story(seed)).unwrap_or_else(|e| panic!("{seed}: {e}"));
         judged += usize::from(ok);
@@ -5370,6 +5431,29 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
                 perhaps: heard[i][f].clone(),
             });
             knows[i][f].insert(acts[f].len() - 1);
+        }
+        use Step::*;
+        let (Move(i, _)
+        | Pin(i)
+        | Due(i)
+        | Turn(i)
+        | Unlock(i)
+        | Drop(i)
+        | Restart(i)
+        | Busy(i)
+        | Sync(i)) = *step;
+        // Plain, agents read it. So a move into Personal that this device has heard of, if only by
+        // the lock that came with it, holds there until someone moves the note out knowing of it.
+        let told = &knows[i][0] | &heard[i][0];
+        let undone = |a: &usize| {
+            let knew = |b: &Act| b.knew.contains(a) || b.perhaps.contains(a);
+            told.iter().any(|b| knew(&acts[0][*b]))
+        };
+        let holds = |a: &usize| acts[0][*a].private && !undone(a);
+        let m = t.listed(i);
+        let open = !m.locked && m.notebook_id.as_ref() != Some(&base.diary);
+        if open && locked[i] && told.iter().any(holds) {
+            return Err(format!("{n}: {i} shows it to agents, {steps:?}"));
         }
     }
     for i in [MAC, PAD, PHONE] {

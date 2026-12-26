@@ -9,7 +9,7 @@ use loro::LoroValue;
 use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
 use crate::last_word::{COPIED, commit_copied, last_words};
-use crate::note::{META_KEYS, TEXT_KEYS, as_str};
+use crate::note::{META_KEYS, TEXT_KEYS, as_str, token};
 use crate::store::pending_gen;
 use crate::sync::landed;
 use crate::vault::locked_aad;
@@ -505,7 +505,7 @@ impl Vault {
             w.new_locked(id, &key_id, &fields, &version);
             if !judged {
                 // Else what this device can't see for now would count as given up.
-                commit_copied(w.doc(), None);
+                commit_copied(w.doc(), "");
             }
             w.set_locked_media(id, &media);
             w.doc().commit();
@@ -547,7 +547,7 @@ impl Vault {
         // A version no other device had yet, even if there was nothing to copy: whoever has it knows
         // that the lock is gone.
         doc.fields().touch(record.updated_at());
-        commit_copied(doc.doc(), Some(&seen));
+        commit_copied(doc.doc(), &token(&seen));
         let version = doc.version();
         let snapshot = doc.snapshot();
         let body = doc.body();
@@ -620,15 +620,16 @@ impl Vault {
         let was = || note.common(&same_at);
         let private = |nb: &LoroValue| self.is_private_book(as_str(nb).as_deref());
         let last = last_words(note, ws, id, private);
-        let judged = last.as_ref().map_or(&[][..], |last| &last.fields);
+        let judged = &last.fields;
         // If something that another device saw isn't here, by the values: judged once it is.
-        let mut keys = if last.is_none() {
+        let mut keys = if last.unsure {
             META_KEYS.to_vec()
         } else {
             vec![]
         };
         let fields = note.fields();
-        if !ws.is_locked(id) && self.is_private_book(fields.meta(id).notebook_id.as_deref()) {
+        let shown = if ws.is_locked(id) { &record } else { &fields };
+        if private(&shown.now("notebook_id")) {
             keys.retain(|k| *k != "notebook_id"); // the safe side: plain, agents would read it
         }
         let (took, doc) = if ws.is_locked(id) {
@@ -642,9 +643,9 @@ impl Vault {
             (took, note.doc())
         };
         if took {
-            commit_copied(doc, last.as_ref().map(|last| &last.seen));
+            commit_copied(doc, &last.seen);
         }
-        (took, last.is_some())
+        (took, !last.unsure)
     }
 
     /// Writes back to `images/` what the locked note's body references. Returns the blob ids of
