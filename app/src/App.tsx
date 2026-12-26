@@ -209,7 +209,8 @@ export default function App() {
       if (metas()[id]?.locked) forgetText()
       // Before its tabs: a dialog that closes gives the keyboard back, and what is typed must not go into the next note.
       if (historyOf() === id) setHistoryOf(undefined)
-      if (reminding()?.id === id) setReminding(undefined)
+      // The reminder can be that of a note behind the open one, which would get the keyboard.
+      if (reminding()?.id === id) { setReminding(undefined); letGo() }
       saves.forget([id])
       closeEverywhere(id)
       setBodies((all) => Object.fromEntries(Object.entries(all).filter(([other]) => other !== id)))

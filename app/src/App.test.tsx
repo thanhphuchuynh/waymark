@@ -2918,6 +2918,25 @@ test('the reminder dialog of a note that is deleted for good elsewhere closes, a
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('typing goes on into no other note when the reminder of a note in a tab behind goes with its note', async () => {
+  threeNotes()
+  const { listNotes } = api
+  vi.spyOn(api, 'listNotes').mockImplementation(async (f) => (await listNotes(f)).map((n) =>
+    n.meta.title === 'One' ? { ...n, reminder: { dueAt: null, dueKey: null, nextAt: 9e15, nextKey: 'k', missed: 0, bucket: 'upcoming' } } : n))
+  render(() => <App />)
+  await openAll('One', 'Two')
+  fireEvent.click(screen.getByLabelText('Reminders'))
+  fireEvent.click(await screen.findByLabelText('Edit reminder for One'))
+  within(await screen.findByRole('dialog', { name: 'Remind Me' })).getByLabelText('Message').focus()
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(dialogs()).toEqual([]))
+  nobody()
+  await waitFor(() => expect(tabs()).toEqual(['Two']))
+  await pause()
+  nobody()
+})
+
 test('a picture that can no longer be put into its note is reported', async () => {
   threeNotes()
   render(() => <App />)
