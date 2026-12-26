@@ -448,3 +448,547 @@ fn ten_thousand_notes() {
     let v = Vault::open(d.path()).unwrap();
     assert_eq!(v.imported_sources().len(), 10_000);
 }
+
+/// Reading from Inkdrop, played by a server on this computer.
+mod inkdrop {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    use axum::http::{StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use serde_json::{Value, json};
+    use waymark_core::Status;
+
+    use super::*;
+
+    struct Inkdrop {
+        url: String,
+        /// The files asked for, in order.
+        files: Arc<Mutex<Vec<String>>>,
+        /// Dropping it closes the server.
+        _rt: tokio::runtime::Runtime,
+    }
+
+    impl Inkdrop {
+        /// `file` answers for `file:<name>`.
+        fn new(
+            notes: Vec<Value>,
+            file: impl Fn(&str) -> Response + Clone + Send + Sync + 'static,
+        ) -> Self {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let bind = tokio::net::TcpListener::bind("127.0.0.1:0");
+            let listener = rt.block_on(bind).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let files: Arc<Mutex<Vec<String>>> = Arc::default();
+            let log = files.clone();
+            let password = format!("Basic {}", BASE64_STANDARD.encode("mia:secret"));
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let sent = req.headers().get(header::AUTHORIZATION);
+                let right = sent.is_some_and(|v| v.as_bytes() == password.as_bytes());
+                let uri = req.uri().to_string();
+                let path = uri.split('?').next().unwrap();
+                let first = |all: Value| match uri.contains("&skip=0") {
+                    true => axum::Json(all).into_response(),
+                    false => axum::Json(json!([])).into_response(),
+                };
+                let answer = match path {
+                    _ if !right => StatusCode::UNAUTHORIZED.into_response(),
+                    "/" => axum::Json(json!({"version": "5.11.0", "ok": true})).into_response(),
+                    "/books" => first(json!([
+                        {"_id": "book:work", "name": "Work"},
+                        {"_id": "book:plans", "name": "Plans", "parentBookId": "book:work"},
+                    ])),
+                    "/tags" => {
+                        first(json!([{"_id": "tag:idea", "name": "Idea", "color": "violet"}]))
+                    }
+                    "/notes" => first(json!(notes)),
+                    _ => {
+                        let id = path.strip_prefix("/file:").unwrap();
+                        log.lock().unwrap().push(id.into());
+                        file(id)
+                    }
+                };
+                async { answer }
+            });
+            rt.spawn(async { axum::serve(listener, app).await.unwrap() });
+            Inkdrop {
+                url,
+                files,
+                _rt: rt,
+            }
+        }
+
+        fn scan(&self, rt: &Runtime) -> ScanInfo {
+            (rt.imports().scan_inkdrop(&self.url, "mia", "secret")).unwrap()
+        }
+
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.files.lock().unwrap())
+        }
+    }
+
+    fn note(id: &str, body: &str) -> Value {
+        json!({
+            "_id": format!("note:{id}"), "title": id, "body": body, "bookId": "book:work",
+            "status": "none", "tags": [], "pinned": false,
+            "createdAt": 1_546_300_800_000_i64, "updatedAt": 1_546_387_200_000_i64, // 2019
+        })
+    }
+
+    fn with(mut note: Value, fields: Value) -> Value {
+        let more = fields.as_object().unwrap().clone();
+        note.as_object_mut().unwrap().extend(more);
+        note
+    }
+
+    /// Inkdrop's answer for a file it has.
+    fn attached(name: &str, bytes: &[u8]) -> Response {
+        let data = BASE64_STANDARD.encode(bytes);
+        let index = json!({"content_type": "image/png", "data": data});
+        axum::Json(json!({"name": name, "_attachments": {"index": index}})).into_response()
+    }
+
+    /// Every file is an image of its own.
+    fn any_png(id: &str) -> Response {
+        attached(&format!("{id}.png"), &png(id))
+    }
+
+    fn missing(_: &str) -> Response {
+        StatusCode::NOT_FOUND.into_response()
+    }
+
+    fn heic() -> Vec<u8> {
+        b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec()
+    }
+
+    fn names(books: &[waymark_core::Notebook]) -> Vec<String> {
+        let under = |b: &waymark_core::Notebook| {
+            let below = names(&b.children).into_iter();
+            [b.name.clone()]
+                .into_iter()
+                .chain(below.map(|n| format!("{}/{n}", b.name)))
+                .collect::<Vec<_>>()
+        };
+        books.iter().flat_map(under).collect()
+    }
+
+    /// The bodies of all notes, by title.
+    fn bodies(rt: &Runtime) -> Vec<(String, String)> {
+        let vault = rt.vault();
+        let mut v = vault.lock().unwrap();
+        let all = v.list_notes(&NoteFilter::default()).unwrap();
+        let mut all: Vec<_> = (all.into_iter())
+            .map(|s| (s.meta.title, v.note(&s.meta.id).unwrap().1))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn from_connect_to_the_notes() {
+        let d = dir();
+        let rt = open(d.path());
+        let full = json!({
+            "bookId": "book:plans", "status": "onHold", "tags": ["tag:idea"], "pinned": true,
+        });
+        let server = Inkdrop::new(
+            vec![
+                with(note("gone", "old"), json!({"bookId": "trash"})),
+                with(
+                    note("a", "![Map](inkdrop://file:map) [x](inkdrop://note/b)"),
+                    full,
+                ),
+                note("b", "<img src=\"inkdrop://file:map\">"),
+                note("c", "plain"),
+            ],
+            any_png,
+        );
+        let scan = server.scan(&rt);
+        assert_eq!((scan.count, scan.trashed), (3, 1));
+        assert_eq!(scan.version.as_deref(), Some("5.11.0"));
+        assert_eq!(scan.root_name, "From Inkdrop");
+        assert!(scan.issues.is_empty());
+        let p = rt.imports().preview(scan.scan_id).unwrap();
+        assert_eq!((p.notes, p.trashed_available, p.images), (3, 1, 2));
+        assert_eq!((p.notebooks, p.tags), (2, 1));
+        assert!(server.asked().is_empty(), "the preview opens no image");
+
+        let o = WriteOptions {
+            root_name: Some(scan.root_name.clone()),
+            include_trashed: true,
+            ..options()
+        };
+        let made: Vec<_> = (0..4)
+            .map(|i| rt.imports().write_one(scan.scan_id, i, &o, vec![]).unwrap())
+            .map(created)
+            .collect();
+        assert!(made.iter().all(|(_, issues)| issues.is_empty()), "{made:?}");
+        assert_eq!(server.asked(), ["map"], "once, for two notes");
+        let vault = rt.vault();
+        let mut v = vault.lock().unwrap();
+        let (a, body) = v.note(&made[0].0).unwrap();
+        let link = body.strip_suffix(" [[b]]").unwrap();
+        assert!(link.starts_with("![Map](wm-img://"), "{body}");
+        assert_eq!(v.note(&made[1].0).unwrap().1, link.replace("Map", ""));
+        assert_eq!((a.status, a.pinned), (Some(Status::OnHold), true));
+        assert_eq!(a.tags, ["idea"]);
+        assert_eq!(a.created_at, 1_546_300_800_000);
+        assert_eq!(a.updated_at, 1_546_387_200_000);
+        assert_eq!(a.source.as_deref(), Some("inkdrop:note:a"));
+        let tags = v.tags();
+        let color = tags
+            .iter()
+            .find(|t| t.name == "idea")
+            .unwrap()
+            .color
+            .clone();
+        assert_eq!(color, "#B79CF2");
+        assert!(v.note(&made[3].0).unwrap().0.trashed);
+        assert_eq!(
+            names(&v.notebooks()),
+            [
+                "From Inkdrop",
+                "From Inkdrop/Work",
+                "From Inkdrop/Work/Plans"
+            ]
+        );
+    }
+
+    #[test]
+    fn it_quits_in_the_middle() {
+        let d = dir();
+        let rt = open(d.path());
+        let notes = || {
+            let image = |id: &str| note(id, &format!("![](inkdrop://file:{id})"));
+            vec![image("a"), image("b"), image("c")]
+        };
+        let server = Inkdrop::new(notes(), any_png);
+        let id = server.scan(&rt).scan_id;
+        created(write(&rt, id, 0).unwrap());
+        drop(server);
+        for _ in 0..2 {
+            let stopped = write(&rt, id, 1).unwrap_err().to_string();
+            assert_eq!(stopped, "invalid: Inkdrop stopped answering");
+            assert_eq!((count(&rt), images(d.path())), (1, 1));
+        }
+        rt.imports().drop_scan(id);
+        let server = Inkdrop::new(notes(), any_png);
+        assert_eq!(write_all(&rt, &server.scan(&rt)), 2);
+        assert_eq!((count(&rt), images(d.path())), (3, 3));
+        assert_eq!(
+            server.asked(),
+            ["b", "c"],
+            "nothing for the note that is here"
+        );
+    }
+
+    #[test]
+    fn a_note_that_is_here_asks_for_no_image() {
+        let d = dir();
+        let rt = open(d.path());
+        let notes = vec![note("a", "![](inkdrop://file:a)"), note("b", "")];
+        let server = Inkdrop::new(notes, any_png);
+        assert_eq!(write_all(&rt, &server.scan(&rt)), 2);
+        assert_eq!(server.asked(), ["a"]);
+        let again = server.scan(&rt).scan_id;
+        assert!(rt.imports().fetch_image(again, 0, 0).unwrap().is_none());
+        for i in 0..2 {
+            let seen = write(&rt, again, i).unwrap();
+            assert!(matches!(seen, Written::AlreadyImported), "{seen:?}");
+        }
+        assert!(server.asked().is_empty());
+    }
+
+    /// An issue names a file as Inkdrop does, where it does; the note keeps the link.
+    #[test]
+    fn an_image_it_cant_give_is_listed() {
+        let d = dir();
+        let rt = open(d.path());
+        let links = ["gone", "empty", "damaged", "text", "gone"];
+        let links = links.map(|f| format!("![](inkdrop://file:{f})")).join(" ");
+        let file = |id: &str| match id {
+            "empty" => axum::Json(json!({"name": "empty.png"})).into_response(),
+            "damaged" => {
+                let index = json!({"index": {"data": "*"}});
+                axum::Json(json!({"name": "cat.png", "_attachments": index})).into_response()
+            }
+            "text" => attached("notes.txt", b"words"),
+            _ => missing(id),
+        };
+        let server = Inkdrop::new(vec![note("a", &links)], file);
+        let (made, issues) = created(write(&rt, server.scan(&rt).scan_id, 0).unwrap());
+        assert_eq!(
+            issues[..3],
+            [
+                "Image not found: file:gone",
+                "Image not found: empty.png",
+                "Image not imported: cat.png (Inkdrop's copy is damaged)",
+            ]
+        );
+        let refused = "Image not imported: notes.txt (invalid: only PNG";
+        assert!(issues[3].starts_with(refused), "{issues:?}");
+        assert_eq!(issues[4..], ["Image not found: file:gone"]);
+        assert_eq!(body(&rt, &made), links);
+        assert_eq!(server.asked(), ["gone", "empty", "damaged", "text"]);
+    }
+
+    /// Only a link around a picture goes there: a picture can't take its place.
+    #[test]
+    fn a_file_behind_a_picture_isnt_fetched() {
+        let d = dir();
+        let rt = open(d.path());
+        let link = "[![a](inkdrop://file:a)](inkdrop://file:b)";
+        let server = Inkdrop::new(vec![note("n", link)], any_png);
+        let id = server.scan(&rt).scan_id;
+        let all = rt.imports().attachments(id, 0).unwrap().len() as u32;
+        for n in 0..all {
+            assert_eq!(rt.imports().fetch_image(id, 0, n).unwrap(), None);
+        }
+        let (made, issues) = created(write(&rt, id, 0).unwrap());
+        assert_eq!(issues, ["Image not imported: file:b"]);
+        let text = body(&rt, &made);
+        assert!(text.starts_with("[![a](wm-img://"), "{text}");
+        assert!(text.ends_with(")](inkdrop://file:b)"), "{text}");
+        assert_eq!(server.asked(), ["a"]);
+    }
+
+    /// The app asks for each image before the note, and converts what the core can't keep.
+    #[test]
+    fn images_are_fetched_one_by_one() {
+        let d = dir();
+        let rt = open(d.path());
+        let files = ["a", "photo", "drawing", "gone"];
+        let links = files.map(|f| format!("![](inkdrop://file:{f})")).join(" ");
+        const SVG: &str = "<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<svg></svg>";
+        let file = |id: &str| match id {
+            "photo" => attached("IMG_1.HEIC", &heic()),
+            "drawing" => attached("d.svg", SVG.as_bytes()),
+            "gone" => missing(id),
+            _ => any_png(id),
+        };
+        let server = Inkdrop::new(
+            vec![
+                note("n", &links),
+                note("m", "![Again](inkdrop://file:photo)"),
+            ],
+            file,
+        );
+        let id = server.scan(&rt).scan_id;
+        let fetch = |n| rt.imports().fetch_image(id, 0, n).unwrap();
+        let all = rt.imports().attachments(id, 0).unwrap();
+        assert!(all.iter().all(|a| *a == (None, true)), "{all:?}");
+        assert_eq!(fetch(0), None);
+        assert_eq!(
+            (count(&rt), images(d.path())),
+            (0, 1),
+            "stored before the note"
+        );
+        assert_eq!(fetch(1), Some(heic()));
+        // The app may ask again: the import stopped before it handed the picture over.
+        assert_eq!(fetch(1), Some(heic()));
+        assert_eq!(fetch(2), Some(SVG.into()));
+        assert_eq!(fetch(3), None);
+        assert_eq!(fetch(3), None);
+        assert_eq!(fetch(9), None, "no such attachment");
+        assert_eq!(server.asked(), ["a", "photo", "photo", "drawing", "gone"]);
+
+        // The photo was converted, the drawing couldn't be.
+        let bytes = vec![None, Some(png("converted")), None, None];
+        let w = rt.imports().write_one(id, 0, &options(), bytes).unwrap();
+        let (made, issues) = created(w);
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        let refused = "Image not imported: d.svg (invalid: only PNG";
+        assert!(issues[0].starts_with(refused), "{issues:?}");
+        assert_eq!(issues[1], "Image not found: file:gone");
+        let text = body(&rt, &made);
+        assert_eq!(text.matches("![](wm-img://").count(), 2, "{text}");
+        assert!(text.ends_with(" ![](inkdrop://file:drawing) ![](inkdrop://file:gone)"));
+
+        // The next note that shows the photo gets the converted one.
+        assert_eq!(rt.imports().fetch_image(id, 1, 0).unwrap(), None);
+        let (made, issues) = created(write(&rt, id, 1).unwrap());
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(body(&rt, &made).starts_with("![Again](wm-img://"));
+        assert!(server.asked().is_empty());
+        assert_eq!(images(d.path()), 2);
+    }
+
+    /// Windows and Linux: nobody converts, so the photo is listed and the note keeps its link.
+    #[test]
+    fn a_photo_nobody_converts_is_listed() {
+        let d = dir();
+        let rt = open(d.path());
+        let link = "![](inkdrop://file:photo)";
+        let server = Inkdrop::new(vec![note("a", link), note("b", link)], |_| {
+            attached("IMG_1.HEIC", &heic())
+        });
+        let id = server.scan(&rt).scan_id;
+        for i in 0..2 {
+            let (made, issues) = created(write(&rt, id, i).unwrap());
+            assert_eq!(issues.len(), 1);
+            let refused = "Image not imported: IMG_1.HEIC (invalid: only PNG";
+            assert!(issues[0].starts_with(refused), "{issues:?}");
+            assert_eq!(body(&rt, &made), link);
+        }
+        assert_eq!(server.asked(), ["photo"]);
+    }
+
+    const TEN: &str = "invalid: Inkdrop couldn't give 10 images in a row. \
+                       Check Inkdrop, or import again to go on without them";
+
+    #[test]
+    fn ten_files_in_a_row_that_dont_come_stop_the_import() {
+        let d = dir();
+        let rt = open(d.path());
+        let image = |n: usize| note(&format!("{n:02}"), &format!("![](inkdrop://file:{n})"));
+        let server = Inkdrop::new((0..25).map(image).collect(), missing);
+        let id = server.scan(&rt).scan_id;
+        for i in 0..9 {
+            created(write(&rt, id, i).unwrap());
+        }
+        let stopped = rt.imports().fetch_image(id, 9, 0).unwrap_err();
+        assert_eq!(stopped.to_string(), TEN);
+        assert_eq!(count(&rt), 9, "the note at hand isn't made");
+        assert_eq!(server.asked().len(), 10);
+        // Going on lists the file without asking for it, and counts from the start.
+        for i in 9..19 {
+            let (_, issues) = created(write(&rt, id, i).unwrap());
+            assert_eq!(issues, [format!("Image not found: file:{i}")]);
+        }
+        assert_eq!(write(&rt, id, 19).unwrap_err().to_string(), TEN);
+        let again: Vec<_> = (10..20).map(|n| n.to_string()).collect();
+        assert_eq!(server.asked(), again);
+        assert_eq!(count(&rt), 19);
+    }
+
+    #[test]
+    fn an_image_that_comes_starts_the_count_anew() {
+        let d = dir();
+        let rt = open(d.path());
+        let links = |n: std::ops::Range<usize>| -> String {
+            n.map(|n| format!("![](inkdrop://file:{n})")).collect()
+        };
+        let server = Inkdrop::new(vec![note("a", &links(0..19))], |id: &str| match id {
+            "9" => any_png(id),
+            _ => missing(id),
+        });
+        let (_, issues) = created(write(&rt, server.scan(&rt).scan_id, 0).unwrap());
+        assert_eq!(issues.len(), 18);
+    }
+
+    /// The app starts from the top after a stop. A note with ten lost images of its own must
+    /// not stop every import there.
+    #[test]
+    fn a_new_import_gets_past_the_ten() {
+        let d = dir();
+        let rt = open(d.path());
+        let links: String = (0..25)
+            .map(|n| format!("![](inkdrop://file:{n})"))
+            .collect();
+        let notes = || vec![note("a", &links)];
+        let server = Inkdrop::new(notes(), missing);
+        for _ in 0..2 {
+            let id = server.scan(&rt).scan_id;
+            assert_eq!(write(&rt, id, 0).unwrap_err().to_string(), TEN);
+            rt.imports().drop_scan(id);
+        }
+        assert_eq!(count(&rt), 0);
+        // Asked for again each time: Inkdrop may have found them meanwhile.
+        assert_eq!(server.asked().len(), 10 + 20);
+        let better = Inkdrop::new(notes(), |id: &str| match id {
+            "0" => any_png(id),
+            _ => missing(id),
+        });
+        let (made, issues) = created(write(&rt, better.scan(&rt).scan_id, 0).unwrap());
+        assert_eq!(issues.len(), 24);
+        assert!(body(&rt, &made).starts_with("![](wm-img://"));
+    }
+
+    #[test]
+    fn the_vault_is_free_while_an_image_is_fetched() {
+        const SOON: Duration = Duration::from_secs(5);
+        let d = dir();
+        let rt = open(d.path());
+        let ((tell, asked), (go_on, wait)) = (mpsc::channel(), mpsc::channel::<()>());
+        let wait = Arc::new(Mutex::new(wait));
+        let server = Inkdrop::new(vec![note("a", "![](inkdrop://file:a)")], move |id: &str| {
+            tell.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv();
+            any_png(id)
+        });
+        let id = server.scan(&rt).scan_id;
+        let r = rt.clone();
+        let fetch = std::thread::spawn(move || r.imports().fetch_image(id, 0, 0).unwrap());
+        let asked = asked.recv_timeout(SOON);
+        let (vault, (tell, free)) = (rt.vault(), mpsc::channel());
+        std::thread::spawn(move || tell.send(vault.lock().unwrap().notebooks().len()));
+        let free = free.recv_timeout(SOON);
+        let _ = go_on.send(());
+        assert_eq!(fetch.join().unwrap(), None);
+        assert!(asked.is_ok(), "the image was never asked for");
+        assert!(free.is_ok(), "the vault waited for the image");
+    }
+
+    /// What is refused leaves nothing open, and says so in words meant for a person.
+    #[test]
+    fn a_refused_connection_says_why() {
+        let d = dir();
+        let rt = open(d.path());
+        let server = Inkdrop::new(vec![], missing);
+        let says = |address: &str, password: &str| {
+            let r = rt.imports().scan_inkdrop(address, "mia", password);
+            r.unwrap_err().to_string()
+        };
+        assert_eq!(
+            says("http://example.com", "secret"),
+            "invalid: The address must be on this computer, like http://localhost:19840"
+        );
+        let wrong = "invalid: Username or password is wrong";
+        assert_eq!(says(&server.url, "Secret"), wrong);
+    }
+
+    #[test]
+    fn an_import_syncs_once() {
+        let (a, b, shared) = (dir(), dir(), dir());
+        let folder = shared.path().to_str().unwrap();
+        let (ra, rb) = (open(a.path()), open(b.path()));
+        let on_hold = json!({"status": "onHold", "bookId": "book:plans"});
+        let server = Inkdrop::new(
+            vec![
+                with(note("a", "![](inkdrop://file:a)"), on_hold),
+                note("b", "two"),
+            ],
+            any_png,
+        );
+        assert_eq!(write_all(&ra, &server.scan(&ra)), 2);
+        ra.sync_setup(folder, "correct horse").unwrap();
+        ra.sync_now().unwrap();
+        rb.sync_unlock(folder, "correct horse").unwrap();
+        rb.sync_now().unwrap();
+        assert_eq!(bodies(&rb), bodies(&ra));
+        assert!(bodies(&rb)[0].1.starts_with("![](wm-img://"));
+        assert_eq!(images(b.path()), 1);
+        {
+            let vault = rb.vault();
+            let v = vault.lock().unwrap();
+            let all = v.list_notes(&NoteFilter::default()).unwrap();
+            let note = &all.iter().find(|s| s.meta.title == "a").unwrap().meta;
+            assert_eq!(note.source.as_deref(), Some("inkdrop:note:a"));
+            assert_eq!(note.status, Some(Status::OnHold));
+            assert_eq!(note.created_at, 1_546_300_800_000);
+            assert_eq!(note.updated_at, 1_546_387_200_000);
+            assert_eq!(
+                names(&v.notebooks()),
+                ["From Notes", "From Notes/Work", "From Notes/Work/Plans"]
+            );
+        }
+        server.asked();
+        let there = server.scan(&rb);
+        let p = rb.imports().preview(there.scan_id).unwrap();
+        assert_eq!((p.notes, p.already_imported), (2, 2));
+        assert_eq!(write_all(&rb, &there), 0);
+        assert!(server.asked().is_empty());
+        assert_eq!(count(&rb), 2);
+    }
+}

@@ -254,6 +254,36 @@ fn attachment_files_are_read_without_the_vault_lock() {
     s.shutdown();
 }
 
+/// The rest is tested in `waymark-runtime`, with a server that plays Inkdrop.
+#[test]
+fn inkdrop_through_ffi() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let s = session(vault.path());
+    let refused = |address: &str| {
+        let r = s.scan_inkdrop(address.into(), "mia".into(), "secret".into());
+        r.unwrap_err().to_string()
+    };
+    assert_eq!(
+        refused("http://example.com"),
+        "The address must be on this computer, like http://localhost:19840"
+    );
+    assert_eq!(
+        refused("https://localhost:19840/"),
+        "Leave out the s in https://, like http://localhost:19840"
+    );
+    // The app may ask for any image: only Inkdrop's are fetched.
+    std::fs::write(folder.path().join("Plan.md"), "![](p.png)").unwrap();
+    let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
+    let id = found.unwrap().scan_id;
+    assert_eq!(s.fetch_image(id, 0, 0).unwrap(), None);
+    s.drop_scan(id);
+    assert!(matches!(
+        s.fetch_image(id, 0, 0),
+        Err(WaymarkError::NotFound { .. })
+    ));
+    s.shutdown();
+}
+
 /// Regenerates the store `ImportModelTests` uses:
 /// `cargo test -p waymark-ffi --test import -- --ignored`.
 #[test]

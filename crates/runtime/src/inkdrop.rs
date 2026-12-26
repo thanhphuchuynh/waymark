@@ -1,5 +1,4 @@
 //! Requests to Inkdrop's local server, on this computer only.
-#![allow(dead_code)] // until imports use it
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -18,6 +17,7 @@ const CANT_CONNECT: &str = "Can't connect. Is Inkdrop open with its local server
 const WRONG_PASSWORD: &str = "Username or password is wrong";
 const NOT_INKDROP: &str = "Something else answers at this address, not Inkdrop";
 const BAD_ADDRESS: &str = "The address must be on this computer, like http://localhost:19840";
+const NO_TLS: &str = "Leave out the s in https://, like http://localhost:19840";
 const STOPPED: &str = "Inkdrop stopped answering";
 const TOO_LARGE: &str = "Inkdrop's answer is too large";
 
@@ -25,13 +25,15 @@ const DEFAULT_PORT: u16 = 19840;
 const STALL: Duration = Duration::from_secs(10);
 const PAGE: usize = 100;
 const MAX_HELLO: u64 = 1024 * 1024;
+/// All notebooks, or all tags.
+const MAX_LIST: u64 = 10 * 1024 * 1024;
 /// 20 MB in base64, with room.
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 
 struct Limits {
     /// Bytes of one answer.
     page: u64,
-    /// Bytes of all pages of one list.
+    /// Bytes of all pages of notes.
     text: u64,
     notes: usize,
 }
@@ -50,11 +52,21 @@ pub(crate) struct Inkdrop {
     limits: Limits,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct File {
+    /// As Inkdrop calls it, if it does.
+    pub(crate) name: Option<String>,
+    pub(crate) bytes: Vec<u8>,
+}
+
 /// Why a file didn't come.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum FileError {
-    /// Only this file: a line for the things to check.
-    Bad(String),
+    /// Only this file, a thing to check. No `why`: Inkdrop doesn't have it.
+    Bad {
+        name: Option<String>,
+        why: Option<&'static str>,
+    },
     /// Going on would lose the files after it too: the import stops with this.
     Gone(String),
 }
@@ -95,7 +107,7 @@ impl Inkdrop {
         let mut authorization =
             HeaderValue::try_from(format!("Basic {basic}")).expect("base64 is plain text");
         authorization.set_sensitive(true); // kept out of what the HTTP library logs
-        for base in servers(address).ok_or(BAD_ADDRESS)? {
+        for base in servers(address).ok_or_else(|| refuse(address))? {
             let inkdrop = Inkdrop {
                 agent: agent_config(&base, stall).build().into(),
                 base,
@@ -116,10 +128,12 @@ impl Inkdrop {
         let mut answer = self.get("", false, MAX_HELLO);
         if let Ok((401, _)) = answer {
             answer = self.get("", true, MAX_HELLO);
+            if let Ok((401 | 403, _)) = answer {
+                return Err(WRONG_PASSWORD);
+            }
         }
         let hello = match answer {
             Err(Failed::NoAnswer) => return Err(CANT_CONNECT),
-            Ok((401, _)) => return Err(WRONG_PASSWORD),
             Ok((200, bytes)) => json(bytes).unwrap_or_default(),
             _ => Value::Null,
         };
@@ -167,15 +181,15 @@ impl Inkdrop {
     /// same one again: the end is where `add` finds nothing new.
     fn pages(&self, path: &str, add: &mut dyn FnMut(Value) -> bool) -> Result<(), String> {
         // An edit must not move a note behind our back. Inkdrop's docs give `sort` for notes only.
-        let sort = if path == "notes" {
-            "&sort=createdAt"
-        } else {
-            ""
+        // The other lists are kept whole while they are read.
+        let (sort, max) = match path {
+            "notes" => ("&sort=createdAt", self.limits.text),
+            _ => ("", MAX_LIST),
         };
         let (mut skip, mut text) = (0, 0);
         loop {
             let page = format!("{path}?limit={PAGE}&skip={skip}{sort}");
-            let bytes = match self.get(&page, true, self.limits.page) {
+            let bytes = match self.get(&page, true, max.min(self.limits.page)) {
                 Ok((200, bytes)) => bytes,
                 Ok((status, _)) => return Err(refused(status).into()),
                 Err(Failed::NoAnswer) => return Err(STOPPED.into()),
@@ -187,7 +201,7 @@ impl Inkdrop {
             };
             // Not `PAGE`: the server may have a smaller one.
             skip += entries.len();
-            if skip > self.limits.notes || text > self.limits.text {
+            if skip > self.limits.notes || text > max {
                 return Err(TOO_LARGE.into());
             }
             let mut new = false;
@@ -200,9 +214,9 @@ impl Inkdrop {
         }
     }
 
-    /// The bytes of the image `id` (`file:…`). One that fails while Inkdrop still answers is
-    /// asked for once more, and then given up: else every import would stop at its note.
-    pub(crate) fn file(&self, id: &str) -> Result<Vec<u8>, FileError> {
+    /// The image `id` (`file:…`). One that fails while Inkdrop still answers is asked for once
+    /// more, and then given up: else every import would stop at its note.
+    pub(crate) fn file(&self, id: &str) -> Result<File, FileError> {
         for _ in 0..2 {
             match self.fetch(id) {
                 Err(FileError::Gone(why)) => {
@@ -213,37 +227,54 @@ impl Inkdrop {
                 done => return done,
             }
         }
-        let message = format!("Image not imported: {id} (Inkdrop can't read it)");
-        Err(FileError::Bad(message))
+        Err(FileError::Bad {
+            name: None,
+            why: Some("Inkdrop can't read it"),
+        })
     }
 
     /// One try. `Gone`: it may be this file only.
-    fn fetch(&self, id: &str) -> Result<Vec<u8>, FileError> {
+    fn fetch(&self, id: &str) -> Result<File, FileError> {
         let gone = |message: &str| Err(FileError::Gone(message.into()));
-        let bad = |why: &str| FileError::Bad(format!("Image not imported: {id} ({why})"));
-        let missing = || FileError::Bad(format!("Image not found: {id}"));
+        let bad = |name, why| Err(FileError::Bad { name, why });
         let bytes = match self.get(&format!("{id}?attachments=true"), true, MAX_FILE) {
             Ok((200, bytes)) => bytes,
-            Ok((400 | 402..=499, _)) => return Err(missing()),
+            Ok((400 | 402 | 404..=499, _)) => return bad(None, None),
             Ok((status, _)) => return gone(refused(status)),
             Err(Failed::NoAnswer) => return gone(STOPPED),
-            Err(Failed::TooLarge) => return Err(bad("over 20 MB")),
+            Err(Failed::TooLarge) => return bad(None, Some("over 20 MB")),
         };
         let Some(file) = json(bytes) else {
             return gone(NOT_INKDROP);
         };
-        let data = file["_attachments"]["index"]["data"].as_str();
-        (BASE64_STANDARD.decode(data.ok_or_else(missing)?))
-            .map_err(|_| bad("Inkdrop's copy is damaged"))
+        let name = file["name"].as_str().filter(|n| !n.trim().is_empty());
+        let name = name.map(String::from);
+        let Some(data) = file["_attachments"]["index"]["data"].as_str() else {
+            return bad(name, None);
+        };
+        match BASE64_STANDARD.decode(data) {
+            Ok(bytes) => Ok(File { name, bytes }),
+            Err(_) => bad(name, Some("Inkdrop's copy is damaged")),
+        }
     }
 }
 
 /// What a status other than 200 means, once Inkdrop has answered.
 fn refused(status: u16) -> &'static str {
     match status {
-        401 => WRONG_PASSWORD,
+        401 | 403 => WRONG_PASSWORD,
         500.. => STOPPED,
         _ => NOT_INKDROP,
+    }
+}
+
+/// Why `servers` finds none. Inkdrop's own docs write `https://` in places.
+fn refuse(address: &str) -> &'static str {
+    let address = address.trim().to_ascii_lowercase();
+    let plain = address.replacen("https://", "http://", 1);
+    match address.starts_with("https://") && servers(&plain).is_some() {
+        true => NO_TLS,
+        false => BAD_ADDRESS,
     }
 }
 
@@ -437,6 +468,13 @@ mod tests {
         }
     }
 
+    fn bad(name: Option<&str>, why: Option<&'static str>) -> FileError {
+        FileError::Bad {
+            name: name.map(String::from),
+            why,
+        }
+    }
+
     /// The message of a failure, once it is sure that no secret is in it.
     fn message<T>(r: Result<T, String>) -> String {
         let message = r.err().expect("it should have failed");
@@ -588,9 +626,10 @@ mod tests {
         let fake = Fake::new(inkdrop(vec![]));
         let port = fake.port;
         for bad in [
-            "https://localhost".to_string(),
-            format!("https://localhost:{port}"),
-            "http://example.com".into(),
+            "http://example.com".to_string(),
+            "https://example.com".into(),
+            format!("https://localhost:{port}/path"),
+            "https://http://localhost".into(),
             format!("http://localhost@example.com:{port}"),
             format!("http://localhost:{port}@example.com"),
             format!("http://mia:pw@localhost:{port}"),
@@ -616,6 +655,15 @@ mod tests {
         ] {
             assert_eq!(servers(&bad), None, "{bad}");
             assert_eq!(message(connect(&bad)), BAD_ADDRESS, "{bad}");
+        }
+        // As Inkdrop's own docs write it in places.
+        for tls in [
+            "https://localhost".to_string(),
+            format!("https://localhost:{port}/"),
+            format!(" HTTPS://127.0.0.1:{port}"),
+        ] {
+            assert_eq!(servers(&tls), None, "{tls}");
+            assert_eq!(message(connect(&tls)), NO_TLS, "{tls}");
         }
         assert!(fake.seen().is_empty());
 
@@ -698,6 +746,49 @@ mod tests {
     }
 
     #[test]
+    fn some_servers_say_403_to_a_wrong_password() {
+        let forbidden = |uri: &str, right: bool| match uri {
+            "/" if !right => StatusCode::UNAUTHORIZED.into_response(),
+            _ => StatusCode::FORBIDDEN.into_response(),
+        };
+        let fake = Fake::new(forbidden);
+        assert_eq!(message(connect(&fake.url)), WRONG_PASSWORD);
+        let fake = Fake::new(move |uri, right| match uri {
+            "/" => hello(),
+            _ => forbidden(uri, right),
+        });
+        assert_eq!(message(fake.connect().read()), WRONG_PASSWORD);
+        // Nobody asked for the password there: it isn't sent to find out.
+        let fake = Fake::new(|_, _| StatusCode::FORBIDDEN.into_response());
+        assert_eq!(message(connect(&fake.url)), NOT_INKDROP);
+        assert!(!fake.password_sent());
+    }
+
+    /// They are kept whole while they are read.
+    #[test]
+    fn the_lists_of_notebooks_and_tags_are_short() {
+        for (list, size, fits) in [
+            ("/books", 11, false),
+            ("/tags", 11, false),
+            ("/tags", 9, true),
+        ] {
+            let name = "x".repeat(size * 1024 * 1024 / 2);
+            let fake = Fake::new(move |uri, right| match uri.starts_with(list) {
+                // Too large together, not each.
+                true => match page_of(uri).1 {
+                    n @ 0..2 => json(json!([{"_id": format!("tag:{n}"), "name": name}])),
+                    _ => json(json!([])),
+                },
+                false => inkdrop(vec![])(uri, right),
+            });
+            match (fake.connect().read(), fits) {
+                (Ok(_), true) => {}
+                (r, _) => assert_eq!(message(r), TOO_LARGE, "{list}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_slow_server_gives_up() {
         let stall = Duration::from_millis(200);
         // Takes the connection and never says a word.
@@ -744,8 +835,8 @@ mod tests {
         // A file that is too large is a thing to check, not the end of the import.
         let (url, _) = endless(HEAD, &[b' '; 65536]);
         inkdrop.base = url;
-        let too_large = "Image not imported: file:a (over 20 MB)";
-        assert!(matches!(inkdrop.file("file:a"), Err(FileError::Bad(m)) if m == too_large));
+        let too_large = bad(None, Some("over 20 MB"));
+        assert_eq!(inkdrop.file("file:a"), Err(too_large));
     }
 
     #[test]
@@ -779,71 +870,67 @@ mod tests {
 
     #[test]
     fn a_file_is_bad_or_the_server_is_gone() {
-        let attached =
-            |data: Value| json(json!({"_id": "file:a", "_attachments": {"index": data}}));
+        let attached = |name: Value, index: Value| {
+            json(json!({"_id": "file:a", "name": name, "_attachments": {"index": index}}))
+        };
         let fake = Fake::new(move |uri, right| match uri {
-            "/file:good?attachments=true" if right => attached(json!({"data": "aGkgw7w="})),
-            "/file:garbled?attachments=true" => attached(json!({"data": "aGk*"})),
-            "/file:stub?attachments=true" => attached(json!({"stub": true})),
+            "/file:good?attachments=true" if right => {
+                attached(json!("map.png"), json!({"data": "aGkgw7w="}))
+            }
+            "/file:nameless?attachments=true" => attached(json!(" "), json!({"data": "aGk="})),
+            "/file:garbled?attachments=true" => attached(json!("b.png"), json!({"data": "aGk*"})),
+            "/file:stub?attachments=true" => attached(json!("c.png"), json!({"stub": true})),
             "/file:bare?attachments=true" => json(json!({"_id": "file:bare"})),
             "/file:refused?attachments=true" => StatusCode::BAD_REQUEST.into_response(),
             "/file:locked?attachments=true" => StatusCode::UNAUTHORIZED.into_response(),
+            "/file:forbidden?attachments=true" => StatusCode::FORBIDDEN.into_response(),
             "/file:page?attachments=true" => "<html>".into_response(),
             _ => inkdrop(vec![])(uri, right),
         });
         let mut inkdrop = fake.connect();
-        assert_eq!(inkdrop.file("file:good").unwrap(), "hi ü".as_bytes());
-        let bad = |id: &str| match inkdrop.file(id) {
-            Err(FileError::Bad(m)) => message::<()>(Err(m)),
-            other => panic!("{id}: {other:?}"),
+        let file = |name: Option<&str>, bytes: &str| {
+            Ok(File {
+                name: name.map(String::from),
+                bytes: bytes.into(),
+            })
         };
-        assert_eq!(bad("file:none"), "Image not found: file:none");
-        assert_eq!(bad("file:stub"), "Image not found: file:stub");
-        assert_eq!(bad("file:bare"), "Image not found: file:bare");
-        assert_eq!(bad("file:refused"), "Image not found: file:refused");
-        assert_eq!(
-            bad("file:garbled"),
-            "Image not imported: file:garbled (Inkdrop's copy is damaged)"
-        );
-        let unread = "Image not imported: file:page (Inkdrop can't read it)";
-        assert_eq!(bad("file:page"), unread);
-        let gone = |inkdrop: &Inkdrop, id: &str| match inkdrop.file(id) {
-            Err(FileError::Gone(m)) => message::<()>(Err(m)),
-            other => panic!("{id}: {other:?}"),
-        };
-        assert_eq!(gone(&inkdrop, "file:locked"), WRONG_PASSWORD);
+        assert_eq!(inkdrop.file("file:good"), file(Some("map.png"), "hi ü"));
+        assert_eq!(inkdrop.file("file:nameless"), file(None, "hi"));
+        for (id, expected) in [
+            ("file:none", bad(None, None)),
+            ("file:stub", bad(Some("c.png"), None)),
+            ("file:bare", bad(None, None)),
+            ("file:refused", bad(None, None)),
+            (
+                "file:garbled",
+                bad(Some("b.png"), Some("Inkdrop's copy is damaged")),
+            ),
+            ("file:page", bad(None, Some("Inkdrop can't read it"))),
+            ("file:locked", FileError::Gone(WRONG_PASSWORD.into())),
+            ("file:forbidden", FileError::Gone(WRONG_PASSWORD.into())),
+        ] {
+            assert_eq!(inkdrop.file(id), Err(expected), "{id}");
+        }
         inkdrop.base = closed();
-        assert_eq!(gone(&inkdrop, "file:good"), STOPPED);
+        let gone = FileError::Gone(STOPPED.into());
+        assert_eq!(inkdrop.file("file:good"), Err(gone));
         assert_eq!(message(inkdrop.read()), STOPPED);
     }
 
     #[test]
     fn a_file_that_fails_is_asked_for_once_more() {
-        const UNREAD: &str = "Image not imported: file:a (Inkdrop can't read it)";
-        let missing = "Image not found: file:a";
+        let unread = || bad(None, Some("Inkdrop can't read it"));
         let quiet = SILENT.as_u16();
         // What the server answers, one by one. The first is for `connect`; between the files it
         // is asked whether it is still Inkdrop.
         let cases = [
             (vec![200, 500, 200, 200], Ok(())),
             (vec![200, quiet, 200, 200], Ok(())),
-            (
-                vec![200, 500, 200, 500, 200],
-                Err(FileError::Bad(UNREAD.into())),
-            ),
-            (
-                vec![200, quiet, 200, quiet, 200],
-                Err(FileError::Bad(UNREAD.into())),
-            ),
-            (
-                vec![200, 302, 200, 302, 200],
-                Err(FileError::Bad(UNREAD.into())),
-            ),
-            (
-                vec![200, 500, 200, 404],
-                Err(FileError::Bad(missing.into())),
-            ),
-            (vec![200, 404], Err(FileError::Bad(missing.into()))),
+            (vec![200, 500, 200, 500, 200], Err(unread())),
+            (vec![200, quiet, 200, quiet, 200], Err(unread())),
+            (vec![200, 302, 200, 302, 200], Err(unread())),
+            (vec![200, 500, 200, 404], Err(bad(None, None))),
+            (vec![200, 404], Err(bad(None, None))),
             (vec![200, 401], Err(FileError::Gone(WRONG_PASSWORD.into()))),
             (
                 vec![200, 500, 200, 401],
@@ -872,8 +959,8 @@ mod tests {
             });
             let stall = Duration::from_millis(500);
             let (inkdrop, _) = Inkdrop::connect_with(&fake.url, USER, PASSWORD, stall).unwrap();
-            let got = inkdrop.file("file:a").map(|bytes| assert_eq!(bytes, b"hi"));
-            assert_eq!(format!("{got:?}"), format!("{expected:?}"), "{answers:?}");
+            let got = inkdrop.file("file:a").map(|f| assert_eq!(f.bytes, b"hi"));
+            assert_eq!(got, expected, "{answers:?}");
             assert_eq!(fake.seen().len(), answers.len(), "{answers:?}");
         }
     }
@@ -895,7 +982,8 @@ mod tests {
             inkdrop.base = fake.url.clone();
             message(inkdrop.read());
             match inkdrop.file("file:a").unwrap_err() {
-                FileError::Bad(m) | FileError::Gone(m) => message::<()>(Err(m)),
+                FileError::Bad { why, .. } => message::<()>(Err(why.unwrap_or_default().into())),
+                FileError::Gone(m) => message::<()>(Err(m)),
             };
         }
         for address in [

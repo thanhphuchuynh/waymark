@@ -1,6 +1,6 @@
 //! Imports for both apps: what was read from a source stays here, by id, while it is previewed
 //! and its notes are written one by one.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,9 @@ use waymark_core::import::{
     self, AttachmentKind, Found, ImportAttachment, ImportIssue, ImportItem, ImportOptions,
     ImportPreview, ImportSession, WriteOutcome,
 };
-use waymark_core::{Error, MAX_AUDIO_BYTES, NoteMeta, Result, Vault};
+use waymark_core::{Error, MAX_AUDIO_BYTES, MediaKind, NoteMeta, Result, Vault};
+
+use crate::inkdrop::{FileError, Inkdrop};
 
 /// An open import.
 #[derive(Clone, Debug, Serialize)]
@@ -59,6 +61,31 @@ pub enum Written {
     },
 }
 
+/// So many files that Inkdrop can't give, one after another, are no accident: the notes would
+/// all come without their images, for good.
+const TOO_MANY_LOST: usize = 10;
+
+/// What became of a file of Inkdrop's.
+enum Fetched {
+    Stored(MediaKind, String),
+    /// Listed with every note that shows it. No `why`: Inkdrop doesn't have it. `convertible`:
+    /// the app may still make an image of it that the core can keep.
+    Lost {
+        name: String,
+        why: Option<String>,
+        convertible: bool,
+    },
+}
+
+/// Where an import from Inkdrop gets its images.
+struct Remote {
+    inkdrop: Inkdrop,
+    /// By id: a file is asked for once, however many notes show it.
+    files: HashMap<String, Fetched>,
+    /// The last ones asked for, as far as Inkdrop couldn't give them.
+    lost_in_a_row: Vec<String>,
+}
+
 struct Scan {
     /// What is in the source's trash comes last, from `count` on.
     items: Vec<ImportItem>,
@@ -69,6 +96,7 @@ struct Scan {
     tag_colors: HashMap<String, String>,
     /// The only place files are read from, without symbolic links. None: wherever the items say.
     folder: Option<PathBuf>,
+    inkdrop: Option<Remote>,
     /// Made by the first `write_one`: it remembers the notebooks it created.
     session: Option<ImportSession>,
 }
@@ -78,6 +106,9 @@ struct Scan {
 pub struct Imports {
     vault: Arc<Mutex<Vault>>,
     scans: Mutex<HashMap<u64, Arc<Mutex<Scan>>>>,
+    /// The files that stopped an import from Inkdrop. They don't count towards the next stop:
+    /// a note with ten of them would stop every import.
+    passed: Mutex<HashSet<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -93,6 +124,7 @@ impl Imports {
         Imports {
             vault,
             scans: Default::default(),
+            passed: Default::default(),
         }
     }
 
@@ -103,7 +135,7 @@ impl Imports {
     /// `trashed_left_out`: notes in the source's trash that `found` doesn't hold (Apple Notes
     /// reads again for them).
     pub fn keep(&self, found: Found, locked: u32, trashed_left_out: u32) -> ScanInfo {
-        self.keep_from(found, locked, trashed_left_out, None)
+        self.keep_from(found, locked, trashed_left_out, None, None)
     }
 
     fn keep_from(
@@ -112,6 +144,7 @@ impl Imports {
         locked: u32,
         trashed_left_out: u32,
         folder: Option<PathBuf>,
+        inkdrop: Option<Remote>,
     ) -> ScanInfo {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let scan_id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -133,6 +166,7 @@ impl Imports {
             commit_message: found.commit_message,
             tag_colors: found.tag_colors,
             folder,
+            inkdrop,
             session: None,
         };
         lock(&self.scans).insert(scan_id, Arc::new(Mutex::new(scan)));
@@ -142,7 +176,24 @@ impl Imports {
     pub fn scan_folder(&self, dir: &Path) -> Result<ScanInfo> {
         let folder = dir.canonicalize()?;
         let found = import::read_markdown_folder(dir)?;
-        Ok(self.keep_from(found, 0, 0, Some(folder)))
+        Ok(self.keep_from(found, 0, 0, Some(folder), None))
+    }
+
+    /// Reads all but the images from Inkdrop on this computer. The password stays in this
+    /// import, in memory only, and goes with it.
+    pub fn scan_inkdrop(&self, address: &str, user: &str, password: &str) -> Result<ScanInfo> {
+        let connected = Inkdrop::connect(address, user, password);
+        let (inkdrop, version) = connected.map_err(Error::Invalid)?;
+        let found = inkdrop.read().map_err(Error::Invalid)?;
+        let remote = Remote {
+            inkdrop,
+            files: HashMap::new(),
+            lost_in_a_row: vec![],
+        };
+        Ok(ScanInfo {
+            version: Some(version),
+            ..self.keep_from(found, 0, 0, None, Some(remote))
+        })
     }
 
     /// Counts what isn't in the source's trash.
@@ -174,9 +225,80 @@ impl Imports {
             .collect())
     }
 
+    /// Gets one image of a note from Inkdrop, before `write_one`, so that the app can stop
+    /// between two. Gives bytes only if the app has to convert them (HEIC, HEIF, SVG) and pass
+    /// them to `write_one`; else the image is in the vault, or the note's issues will name it.
+    /// Nothing happens for an image that isn't Inkdrop's. `Err` stops the import, as there.
+    pub fn fetch_image(&self, id: u64, index: u32, attachment: u32) -> Result<Option<Vec<u8>>> {
+        let scan = self.scan(id)?;
+        let scan = &mut *lock(&scan);
+        let item = scan.items.get(index as usize).ok_or_else(closed)?;
+        let a = item.attachments.get(attachment as usize);
+        let (Some(remote), Some(file)) = (&mut scan.inkdrop, a.and_then(in_inkdrop)) else {
+            return Ok(None);
+        };
+        // One to convert is asked for again: the import may have stopped before the app handed
+        // the picture over.
+        let done = remote.files.get(file).is_some_and(|f| match f {
+            Fetched::Stored(..) => true,
+            Fetched::Lost { convertible, .. } => !convertible,
+        });
+        if done || lock(&self.vault).was_imported(&item.source) {
+            return Ok(None);
+        }
+        self.fetch(remote, file)
+    }
+
+    /// Asks Inkdrop for a file, without the vault, and remembers what became of it. Gives the
+    /// bytes of one the app may convert.
+    fn fetch(&self, remote: &mut Remote, id: &str) -> Result<Option<Vec<u8>>> {
+        let called = |name: Option<String>| name.unwrap_or_else(|| id.into());
+        let file = match remote.inkdrop.file(id) {
+            Ok(file) => file,
+            Err(FileError::Gone(message)) => return Err(Error::Invalid(message)),
+            Err(FileError::Bad { name, why }) => {
+                let lost = Fetched::Lost {
+                    name: called(name),
+                    why: why.map(String::from),
+                    convertible: false,
+                };
+                remote.files.insert(id.into(), lost);
+                let mut passed = lock(&self.passed);
+                if !passed.contains(id) {
+                    remote.lost_in_a_row.push(id.into());
+                }
+                if remote.lost_in_a_row.len() < TOO_MANY_LOST {
+                    return Ok(None);
+                }
+                passed.extend(remote.lost_in_a_row.drain(..));
+                return Err(Error::Invalid(format!(
+                    "Inkdrop couldn't give {TOO_MANY_LOST} images in a row. Check Inkdrop, or import \
+                     again to go on without them"
+                )));
+            }
+        };
+        remote.lost_in_a_row.clear();
+        let stored = lock(&self.vault).add_media(&file.bytes);
+        let (fetched, bytes) = match stored {
+            Ok((hash, kind)) => (Fetched::Stored(kind, hash), None),
+            Err(e @ Error::Io(_)) => return Err(e),
+            Err(e) => {
+                let convertible = convertible(&file.bytes);
+                let lost = Fetched::Lost {
+                    name: called(file.name),
+                    why: Some(e.to_string()),
+                    convertible,
+                };
+                (lost, convertible.then_some(file.bytes))
+            }
+        };
+        remote.files.insert(id.into(), fetched);
+        Ok(bytes)
+    }
+
     /// Writes one note. `bytes[n]` replaces attachment `n`'s file (converted images); where None
-    /// or missing, the file is read here. `Err` stops the import: this note wasn't made, and the
-    /// next run starts with it.
+    /// or missing, the file is read here, or fetched if `fetch_image` wasn't asked for it. `Err`
+    /// stops the import: this note wasn't made, and the next run starts with it.
     pub fn write_one(
         &self,
         id: u64,
@@ -211,7 +333,10 @@ impl Imports {
             let mut bytes = bytes.into_iter();
             for a in &mut item.attachments {
                 let given = bytes.next().flatten().or(a.bytes.take());
-                self.store(a, given, scan.folder.as_deref())?;
+                match &mut scan.inkdrop {
+                    Some(remote) => self.store_fetched(remote, a, given)?,
+                    None => self.store(a, given, scan.folder.as_deref())?,
+                }
             }
         }
         Ok(match session.write(&mut lock(&self.vault), item)? {
@@ -269,6 +394,43 @@ impl Imports {
         Ok(())
     }
 
+    /// `store` for an image of Inkdrop's: what became of it, or of the app's version of it.
+    fn store_fetched(
+        &self,
+        remote: &mut Remote,
+        a: &mut ImportAttachment,
+        converted: Option<Vec<u8>>,
+    ) -> Result<()> {
+        let Some(id) = in_inkdrop(a).map(String::from) else {
+            return Ok(());
+        };
+        if converted.is_none() && !remote.files.contains_key(&id) {
+            self.fetch(remote, &id)?;
+        }
+        let why = match remote.files.get(&id) {
+            Some(Fetched::Stored(kind, hash)) => {
+                a.kind = AttachmentKind::Stored(*kind, hash.clone());
+                return Ok(());
+            }
+            Some(Fetched::Lost { name, why, .. }) => {
+                a.name = name.clone();
+                why.clone()
+            }
+            None => None,
+        };
+        if converted.is_some() {
+            self.store(a, converted, None)?;
+            if let AttachmentKind::Stored(kind, hash) = &a.kind {
+                let stored = Fetched::Stored(*kind, hash.clone());
+                remote.files.insert(id, stored);
+            }
+        } else if let Some(why) = why {
+            a.kind = AttachmentKind::Unsupported("Image".into());
+            a.name = format!("{} ({why})", a.name);
+        }
+        Ok(())
+    }
+
     /// The result of an import as a note.
     pub fn write_log(&self, created: u32, issues: &[ImportIssue]) -> Result<NoteMeta> {
         import::write_log(&mut lock(&self.vault), created as usize, issues)
@@ -278,6 +440,26 @@ impl Imports {
     pub fn drop_scan(&self, id: u64) {
         lock(&self.scans).remove(&id);
     }
+}
+
+/// The id of an image that Inkdrop has. Not of one only a link around a picture goes to: that
+/// one is listed.
+fn in_inkdrop(a: &ImportAttachment) -> Option<&str> {
+    a.remote
+        .as_deref()
+        .filter(|_| a.kind == AttachmentKind::Image)
+}
+
+/// HEIC, HEIF or SVG by its content, whatever it is called.
+fn convertible(bytes: &[u8]) -> bool {
+    const BRANDS: [&[u8]; 10] = [
+        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs", b"mif1", b"msf1",
+    ];
+    let heif = bytes.get(4..8) == Some(b"ftyp")
+        && (bytes.get(8..12)).is_some_and(|brand| BRANDS.contains(&brand));
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let text = start.trim_start_matches('\u{feff}').trim_start();
+    heif || (text.starts_with('<') && text.contains("<svg"))
 }
 
 /// Where `path` really is, if that is in `folder`: it may have changed since the folder was read.
