@@ -2,6 +2,9 @@ import Foundation
 import ImageIO
 import Observation
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 /// One window's view of the library: what's selected, searched and open.
 @Observable @MainActor
@@ -106,6 +109,22 @@ public final class Browser {
     /// The edit time of the note whose history is open, as last loaded; nil to load again.
     @ObservationIgnored private var historyAt: Int64?
 
+    /// The question after a rename in this window, then what Update Links did.
+    public private(set) var renameBar: RenameBar? { didSet { showBar() } }
+    /// `renameBar` as the window shows it: see `isPressing`. While that is still the one about another note, its
+    /// buttons don't answer the new one.
+    public private(set) var shownBar: RenameBar?
+    @ObservationIgnored private var showsLater = false
+    /// When the last press of the mouse in the note's text ended.
+    @ObservationIgnored private var pressEnd = -TimeInterval.infinity
+    /// How long Undo shows (shorter in tests).
+    @ObservationIgnored var undoShown = Duration.seconds(10)
+    /// Per note whose title was typed here: the title from before that, which links may still
+    /// say, and the last change's number.
+    @ObservationIgnored private var renamedFrom: [String: (title: String, change: Int)] = [:]
+    @ObservationIgnored private var titleChanges = 0
+    @ObservationIgnored private var renames: Task<Void, Never>?
+
     public init(library: Library, defaults: UserDefaults = .standard) {
         self.library = library
         self.defaults = defaults
@@ -183,6 +202,9 @@ public final class Browser {
         picks += 1
         picked = id
         await flush()
+        // Once the other note shows: until then the title can still be typed in.
+        let left = selectedNoteId
+        defer { if let left, left != id { titleDone(left) } }
         if id != selectedNoteId {
             (panel, links, linksStamp) = (nil, NoteLinks(), nil)
             // Going through a list asks once, for the note it stops on: a mentions scan holds
@@ -600,6 +622,8 @@ public final class Browser {
                     self.deleted[id] = nil
                     continue
                 } catch WaymarkError.NotFound {} catch { continue }
+                self.endQuestion(id)
+                self.renamedFrom[id] = nil
                 if self.selectedNoteId == id {
                     self.links = NoteLinks()
                     self.lockHistory()
@@ -665,6 +689,185 @@ public final class Browser {
         if id == nil || id == selectedNoteId { historyAt = nil }
     }
 
+    // MARK: Links to a renamed note
+
+    /// The title field of note `id` was left: asks about the links to the title it had, or
+    /// changes them at once, as the vault is set.
+    @discardableResult
+    public func titleDone(_ id: String) -> Task<Void, Never> {
+        let left = renamedFrom[id]?.change
+        return afterRenames {
+            guard self.renamedFrom[id] != nil else { return }
+            await self.library.drain()
+            // Typed on since: that rename isn't over, and ends when the title is left again.
+            guard let from = self.renamedFrom[id], from.change == left else { return }
+            do {
+                let found = try await self.library.run { try $0.renamed(id: id, oldTitle: from.title) }
+                if let found, found.ask > 0 { await self.library.refresh() }   // the question can name the new title
+                // No link can hold this title: the old one counts for the next.
+                guard let found else { self.endQuestion(id); return }
+                let edits = found.edits.filter { !$0.undo.isEmpty }
+                if !edits.isEmpty {
+                    self.showDone(RenameBar(noteId: id, oldTitle: from.title, phase: .done(edits)))
+                    await self.linksChanged(edits, of: id, change: from.change)
+                } else if found.ask > 0 {
+                    // Not Now or typed on meanwhile; and an update asked for meanwhile comes next.
+                    guard self.renamedFrom[id]?.change == from.change, !self.isUpdating(id) else { return }
+                    self.show(RenameBar(noteId: id, oldTitle: from.title, phase: .ask(notes: Int(found.ask))))
+                } else {
+                    self.endQuestion(id)
+                    self.forgetTitle(id, unlessTypedSince: from.change)
+                }
+            } catch {
+                if isDeleted(error) {
+                    self.endQuestion(id)
+                    self.renamedFrom[id] = nil
+                } else if !self.failedSaves.contains(id) {   // else said already
+                    self.library.report(error)
+                }
+            }
+        }
+    }
+
+    /// The window closes or the app quits, maybe with the cursor still in the title. Only with
+    /// Always update does the rename end there: nobody would see a question.
+    public func finishRename() async {
+        if library.onRename == .always, let id = selectedNoteId { titleDone(id) }   // not `openNote`: Lock Now takes that away
+        await renames?.value
+    }
+
+    /// Update Links: every link to the title in the question gets the one the note has now.
+    /// `pressed`: the bar whose button it was. By the time this runs another one can show.
+    public func updateLinks(_ pressed: RenameBar? = nil) async {
+        guard let bar = renameBar, bar.noteId == (pressed ?? shownBar)?.noteId, case .ask(let notes) = bar.phase else { return }
+        let id = bar.noteId, old = bar.oldTitle
+        renameBar?.phase = .updating(notes: notes)
+        await afterRenames {
+            let change = self.renamedFrom[id]?.change
+            await self.library.drain()   // typing in the linking notes comes first, in every window
+            do {
+                let (edits, wait) = try await self.library.run {
+                    let edits = try $0.renameLinks(id: id, oldTitle: old).filter { !$0.undo.isEmpty }
+                    // None: nothing links there now, no link can hold this title yet, or what
+                    // does can't be read.
+                    let found = try edits.isEmpty ? $0.renamed(id: id, oldTitle: old) : nil
+                    if let found, found.ask > 0 { throw WaymarkError.Invalid(message: "The notes that link to it can't be changed.") }
+                    return (edits, found == nil)
+                }
+                if !edits.isEmpty {
+                    if self.isUpdating(id) { self.showDone(RenameBar(noteId: id, oldTitle: old, phase: .done(edits))) }
+                    await self.linksChanged(edits, of: id, change: change)
+                } else {
+                    if self.isUpdating(id) { self.renameBar = nil }
+                    if !wait { self.forgetTitle(id, unlessTypedSince: change) }
+                }
+            } catch {
+                self.library.report(error)
+                if self.isUpdating(id) { self.renameBar = isDeleted(error) ? nil : bar }
+            }
+        }.value
+    }
+
+    /// Puts the links back as they were spelled, and keeps what was typed since.
+    public func undoLinks(_ pressed: RenameBar? = nil) async {
+        // Not `renameBar`: its time can have run out during the press.
+        guard let bar = pressed ?? shownBar, case .done(let edits) = bar.phase else { return }
+        if renameBar == bar { renameBar = nil }   // at once: a second press has nothing to undo
+        await afterRenames {
+            await self.library.drain()
+            do {
+                let ids = try await self.library.run { try $0.undoRenameLinks(edits: edits) }
+                await self.replaced(ids)
+            } catch {
+                self.library.report(error)
+                if self.renameBar == nil { self.showDone(bar) }
+            }
+        }.value
+    }
+
+    /// Not Now: this rename isn't asked about again.
+    public func dismissRename(_ pressed: RenameBar? = nil) {
+        guard let bar = renameBar, bar.noteId == (pressed ?? shownBar)?.noteId, case .ask = bar.phase else { return }
+        (renameBar, renamedFrom[bar.noteId]) = (nil, nil)
+    }
+
+    /// One after another. Not in the window's own queue: they wait for that one (`drain`).
+    @discardableResult
+    private func afterRenames(_ op: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = renames
+        let task = Task { @MainActor in
+            await previous?.value
+            await op()
+        }
+        renames = task
+        return task
+    }
+
+    private func isUpdating(_ id: String) -> Bool {
+        if case .updating? = renameBar?.phase { renameBar?.noteId == id } else { false }
+    }
+
+    private func show(_ bar: RenameBar) {
+        // Takes the place of a question about another note, as Not Now would.
+        if let last = renameBar, last.noteId != bar.noteId { renamedFrom[last.noteId] = nil }
+        renameBar = bar
+    }
+
+    private func showDone(_ bar: RenameBar) {
+        show(bar)
+        Task { [weak self, undoShown] in
+            try? await Task.sleep(for: undoShown)
+            if self?.renameBar == bar { self?.renameBar = nil }
+        }
+    }
+
+    /// The bar moves the note's lines when it comes and when it goes. A mouse button that is down would
+    /// then select those that pass under the pointer, and the second press of a double click the word
+    /// that is there by then: the next letter replaces them.
+    private var isPressing: Bool {
+        #if os(macOS)
+        // AppKit follows the mouse in a loop of its own until the button is up.
+        RunLoop.main.currentMode == .eventTracking || ProcessInfo.processInfo.systemUptime - pressEnd < NSEvent.doubleClickInterval
+        #else
+        false
+        #endif
+    }
+
+    /// The mouse button was pressed in the note's text, and is up again.
+    public func textPressed() { pressEnd = ProcessInfo.processInfo.systemUptime }
+
+    private func showBar() {
+        guard !showsLater else { return }
+        guard isPressing else { shownBar = renameBar; return }
+        showsLater = true
+        Task {
+            while isPressing { try? await Task.sleep(for: .milliseconds(20)) }
+            (showsLater, shownBar) = (false, renameBar)
+        }
+    }
+
+    private func endQuestion(_ id: String) {
+        if let bar = renameBar, bar.noteId == id, case .ask = bar.phase { renameBar = nil }
+    }
+
+    private func forgetTitle(_ id: String, unlessTypedSince change: Int?) {
+        if renamedFrom[id]?.change == change { renamedFrom[id] = nil }
+    }
+
+    private func linksChanged(_ edits: [LinkEdit], of id: String, change: Int?) async {
+        // That rename is over: the next one by an agent or a sync isn't the person's. A title
+        // typed on meanwhile counts from what the links say now.
+        forgetTitle(id, unlessTypedSince: change)
+        renamedFrom[id]?.title = edits[0].title
+        await replaced(edits.map(\.id))
+    }
+
+    /// No change event comes for these: the windows showing them get the new text.
+    private func replaced(_ ids: [String]) async {
+        for id in ids { await library.noteReplaced(id) }
+        await library.refresh()
+    }
+
     // MARK: Changes from elsewhere (agents, sync, other windows)
 
     func externalChange(_ id: String?) async {
@@ -684,14 +887,18 @@ public final class Browser {
 
     func offerReload(_ id: String) async {
         guard id == selectedNoteId, let from = sent[id] else { return }
-        guard let n = try? await library.run({ try $0.note(id: id) }), id == selectedNoteId else { return }
+        // Before the read: a change that lands during it marks the note again.
+        stale.remove(id)
+        guard let n = try? await library.run({ try $0.note(id: id) }) else { stale.insert(id); return }
+        guard id == selectedNoteId else { return }
         openNote?.meta = n.meta
         await loadReview(id)
-        // A save landed meanwhile: its text is newer than this read. Try again after it.
-        guard sent[id] == from else { stale.insert(id); return }
-        stale.remove(id)
+        // A save landed meanwhile: its text is newer than this read. No other may come to offer
+        // it again, so read again now.
+        guard sent[id] == from else { await offerReload(id); return }
         if n.body == from {
             versions[id] = n.version
+            pendingReload = nil   // the change it offered was taken back
         } else {
             pendingReload = Reload(id: id, from: from, text: n.body, version: n.version)
         }
@@ -710,10 +917,12 @@ public final class Browser {
         return true
     }
 
-    /// The editor had unsent typing: keep it; the reload is offered again after the next save.
+    /// The editor had unsent typing: keep it; the reload is offered again after the next save,
+    /// or now if that typing was saved since the offer.
     public func declineReload(_ r: Reload) {
         if pendingReload == r { pendingReload = nil }
         stale.insert(r.id)
+        if sent[r.id] != r.from { Task { await offerReload(r.id) } }
     }
 
     // MARK: Agent review
@@ -792,11 +1001,17 @@ public final class Browser {
 
     /// Queues a title change for note `id` without waiting (the title field calls this as you type).
     public func queueTitle(_ t: String, for id: String) {
+        // Now, not when it is saved: the open note still has the title from before this letter.
+        if let old = renamedFrom[id]?.title ?? (openNote?.meta.id == id ? openNote?.meta.title : nil) {
+            titleChanges += 1
+            renamedFrom[id] = (old, titleChanges)
+        }
         enqueue {
             do {
                 let m = try await self.library.run { try $0.setTitle(id: id, title: t) }
                 self.failedSaves.remove(id)
                 if self.openNote?.meta.id == id { self.openNote?.meta = m }
+                self.library.noteEdited(id, by: self)   // other windows on this note show the title too
             } catch {
                 self.notSaved(id, error)
             }

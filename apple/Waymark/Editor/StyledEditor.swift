@@ -94,6 +94,10 @@ struct StyledEditor: NSViewRepresentable {
         tv.tableMenu = { [weak coordinator] in coordinator?.tableMenu(click: $0) }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }
+            tv.onPressed = { [weak browser, weak coordinator] in
+                browser?.textPressed()
+                coordinator?.takeWaiting()
+            }
             let openWindow = context.environment.openWindow
             tv.footer = BacklinksFooter(browser: browser) { id, inNewTab in
                 if inNewTab { openTab(openWindow, note: id) } else { Task { await browser.show(id) } }
@@ -249,7 +253,7 @@ struct StyledEditor: NSViewRepresentable {
             scheduleRestyle()
             if byUser { lineUpLater() }
             // Just typed "[[": offer note titles.
-            if let p = wikiPrefix(tv.string, cursor: tv.selectedRange().location), p.length == 0 {
+            if byUser, let p = wikiPrefix(tv.string, cursor: tv.selectedRange().location), p.length == 0 {
                 DispatchQueue.main.async { tv.complete(nil) }
             }
         }
@@ -361,21 +365,34 @@ struct StyledEditor: NSViewRepresentable {
 
         // MARK: Reloads (agents, sync, other windows)
 
+        private var waiting: Browser.Reload?
+
+        func takeWaiting() {
+            guard let r = waiting else { return }
+            waiting = nil
+            DispatchQueue.main.async { [weak self] in self?.take(r) }   // after the press has had its effect
+        }
+
         /// Shows text changed elsewhere as one undoable replacement that keeps the cursor —
         /// unless something was typed since the reload was offered.
         func take(_ r: Browser.Reload) {
             guard let tv, let browser = parent.browser else { return }
+            // The text view goes on selecting from the old place: not until the button is up.
+            guard !tv.isSelecting else { waiting = r; return }
             taking = true
             defer { taking = false; restyleAll() }   // tints follow the note's current lines either way
             guard tv.string == r.from, browser.acceptReload(r) else { browser.declineReload(r); return }
             guard let e = singleEdit(from: r.from, to: r.text) else { return }
-            let range = NSRange(location: Int(e.from), length: Int(e.to - e.from))
             undoStep(in: tv) {
-                guard tv.shouldChangeText(in: range, replacementString: e.insert) else { return }
-                tv.holdPlace()   // before the text changes: after it TextKit has other heights for the lines above
-                tv.textStorage?.replaceCharacters(in: range, with: e.insert)
-                tv.placeMoved(range, to: e.insert, in: r.from)
-                tv.didChangeText()  // sends the same text back: no edit
+                // It sends the same text back: no edit.
+                takeChange(e, in: tv) { [weak self] range, new in
+                    guard let self, let tv = self.tv else { return }
+                    let old = tv.string
+                    tv.holdPlace()   // before the text changes: after it TextKit has other heights for the lines above
+                    tv.textStorage?.replaceCharacters(in: range, with: new)
+                    tv.placeMoved(range, to: new, in: old)
+                    self.restyleAll()   // for ⌘Z too: in the same layout, or the line that is held moves
+                }
             }
         }
 

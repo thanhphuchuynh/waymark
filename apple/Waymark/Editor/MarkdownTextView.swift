@@ -15,6 +15,8 @@ final class MarkdownTextView: NSTextView {
     var onLook: (() -> Void)?
     /// The text got the focus, or a click ended: the selection counts, also if it is the same. Shows at once.
     var onSelect: (() -> Void)?
+    /// The mouse button was pressed in the text, and is up again.
+    var onPressed: (() -> Void)?
     /// Where a click on a closed table, diagram or formula puts the caret. Nil: there is none at the point.
     var closedCaret: ((NSPoint) -> Int?)?
     /// Where something dropped at an offset goes if a closed block is there: behind it. Nil: there is none.
@@ -148,6 +150,7 @@ final class MarkdownTextView: NSTextView {
         isSelecting = true
         super.mouseDown(with: event)   // until the button is up
         isSelecting = false
+        onPressed?()
         if plain, selectedRange().length == 0, let caret = closedCaret?(point) { open(caret, clicked: point) } else { onSelect?() }
     }
 
@@ -217,6 +220,14 @@ final class MarkdownTextView: NSTextView {
         var line: CGRect?
         layout.enumerateTextSegments(in: caret, type: .standard) { _, frame, _, _ in line = frame; return false }
         return line?.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    /// The caret's line, if it is in the window. Not laid out for this when it isn't: that would move what is.
+    var caretInSight: CGRect? {
+        let at = selectedRange().location, seen = visibleRect
+        guard window?.firstResponder === self, let first = line(at: seen.minY + 1), let last = line(at: seen.maxY - 1),
+              first.location <= at, at <= NSMaxRange(last), let line = lineFrame(at: at), seen.intersects(line) else { return nil }
+        return line
     }
 
     /// The footer moves with every change, also while an input method is composing.
@@ -314,8 +325,16 @@ final class MarkdownTextView: NSTextView {
     }
 }
 
-/// A text view hides its subviews from VoiceOver: the footer comes after the text instead.
 final class EditorScrollView: NSScrollView {
+    /// A bar that comes above the text takes its room from the bottom: the line with the caret, often just clicked, stays in view.
+    override func setFrameSize(_ size: NSSize) {
+        let tv = documentView as? MarkdownTextView
+        let caret = size.height < frame.height && !inLiveResize ? tv?.caretInSight : nil
+        super.setFrameSize(size)
+        if let caret { tv?.scrollToVisible(caret.insetBy(dx: 0, dy: -8)) }
+    }
+
+    /// A text view hides its subviews from VoiceOver: the footer comes after the text instead.
     override func accessibilityChildren() -> [Any]? {
         let footer = (documentView as? MarkdownTextView)?.footer
         return (super.accessibilityChildren() ?? []) + NSAccessibility.unignoredChildren(from: footer.map { [$0] } ?? [])

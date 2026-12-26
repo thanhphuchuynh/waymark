@@ -7,8 +7,9 @@ import { EditorView } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
+import { children, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, batch } from 'solid-js'
 import { api, isGone, type NoteMeta } from '../api'
+import { changesBetween } from '../lib/changes'
 import { editorLook, tabKeys } from '../lib/editorKeys'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
@@ -88,6 +89,12 @@ export default function EditorPane(props: {
   template: boolean
   /** Not for one in the Trash. */
   onNewFromThis?: () => void
+  /** Something was typed in the title, which was `before` until then. */
+  onTitleTyped?: (before: string) => void
+  /** The title isn't being typed in any more: the person went elsewhere, or the note closes. Not when only the window lost the focus. */
+  onTitleLeft?: () => void
+  /** Shown between the title and the text. */
+  bar?: JSX.Element
   /** For a note just made: where its cursor goes, and whether the title is typed first. Without a cursor it only takes the keyboard. */
   takeStart?: (id: string) => { cursor?: number | null; title: boolean; quiet?: boolean } | undefined
 }) {
@@ -217,8 +224,10 @@ export default function EditorPane(props: {
   })
 
   let failed = false // to load `props.noteId`: a click tries again, and so does giving the pane the keyboard
+  let titlesTyped = 0
   const load = async (id: string, reload = false) => {
     failed = false
+    const titles = titlesTyped, doc = view?.state.doc // before the flush: what is typed during it isn't in it
     await saves.flush(id)
     let n
     // Locked meanwhile: the app swaps this pane for the placeholder.
@@ -228,6 +237,8 @@ export default function EditorPane(props: {
       return reload || disposed ? undefined : props.onError?.(e)
     }
     if (disposed || id !== props.noteId) return
+    // Typed on meanwhile: the answer may be from before that, and would take it out of the editor.
+    if (reload && ready() && (view?.state.doc !== doc || titlesTyped !== titles)) return load(id, true)
     // Edits typed in another pane while this one was loading are not in n.body yet.
     let body = n.body.replace(/\r\n?/g, '\n') // as the editor keeps it
     saves.setVersion(id, n.version, n.body)
@@ -240,13 +251,11 @@ export default function EditorPane(props: {
     props.onBody(body)
     if (ready() && view) {
       // Same note, new content from elsewhere: apply just the difference so cursor and undo survive.
-      const old = view.state.doc.toString()
-      if (old === body) return
-      let a = 0
-      while (a < old.length && a < body.length && old[a] === body[a]) a++
-      let b = 0
-      while (b < old.length - a && b < body.length - a && old[old.length - 1 - b] === body[body.length - 1 - b]) b++
-      view.dispatch({ changes: { from: a, to: old.length - b, insert: body.slice(a, body.length - b) }, annotations: Mirrored.of(true) })
+      const changes = view.state.changes(changesBetween(view.state.doc.toString(), body))
+      if (changes.empty) return
+      view.dispatch({ changes, annotations: Mirrored.of(true) })
+      // To the other pane at once: its next letter is sent as one in this text.
+      window.dispatchEvent(new CustomEvent(MIRROR_EVENT, { detail: { id, origin: props.paneId, changes: changes.toJSON() } }))
       return
     }
     setReady(true)
@@ -277,7 +286,7 @@ export default function EditorPane(props: {
   const onReload = (e: Event) => { if ((e as CustomEvent).detail.id === props.noteId) load(props.noteId, true) }
   const onTitleMirror = (e: Event) => {
     const { id, origin, title } = (e as CustomEvent).detail
-    if (id === props.noteId && origin !== props.paneId) setTitleDraft(title)
+    if (id === props.noteId && origin !== props.paneId) { titlesTyped++; setTitleDraft(title) }
   }
   const onGoto = (e: Event) => {
     const { id, line } = (e as CustomEvent).detail
@@ -327,6 +336,7 @@ export default function EditorPane(props: {
   onCleanup(() => {
     disposed = true
     flush()
+    props.onTitleLeft?.()
     window.removeEventListener(MIRROR_EVENT, onMirror)
     window.removeEventListener(RELOAD_EVENT, onReload)
     window.removeEventListener('waymark:title', onTitleMirror)
@@ -344,10 +354,21 @@ export default function EditorPane(props: {
     focusText()
   }
 
+  const bar = children(() => props.bar)
+  // It takes its room from the text, at the bottom: the line with the cursor, often just clicked, stays in sight.
+  createEffect(on(bar, (el) => {
+    if (!(el instanceof HTMLElement) || !view || document.activeElement !== view.contentDOM) return
+    const { head } = view.state.selection.main, line = view.coordsAtPos(head), { bottom } = view.scrollDOM.getBoundingClientRect()
+    if (line && line.bottom > bottom && line.top - el.offsetHeight < bottom) view.dispatch({ effects: EditorView.scrollIntoView(head) })
+  }, { defer: true }))
+
   const onTitle = (v: string) => {
+    props.onTitleTyped?.(titleDraft())
+    titlesTyped++
     setTitleDraft(v)
     saves.title(props.noteId, v)
     window.dispatchEvent(new CustomEvent('waymark:title', { detail: { id: props.noteId, origin: props.paneId, title: v } }))
+    if (document.activeElement !== titleInput) props.onTitleLeft?.() // an input method ended after the field was left
   }
 
   return (
@@ -386,8 +407,10 @@ export default function EditorPane(props: {
       <label style={{ display: 'flex', padding: '14px 22px 4px' }}>
         <span class="sr-only">Title</span>
         <input ref={titleInput} value={titleDraft()} placeholder="Untitled" readOnly={!ready()} onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
+          onBlur={() => { if (document.activeElement !== titleInput) props.onTitleLeft?.() }}
           style={{ flex: 1, height: '34px', background: 'none', border: 0, outline: 'none', 'font-size': '20px', 'font-weight': 600, 'letter-spacing': '-0.01em', color: 'var(--text-strong)' }} />
       </label>
+      {bar()}
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
         <Show when={mode() === 'preview'}>

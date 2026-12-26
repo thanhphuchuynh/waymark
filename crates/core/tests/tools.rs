@@ -1212,3 +1212,75 @@ fn list_tags_hides_the_tags_of_a_personal_template() {
     v.set_agents_see_personal(true).unwrap();
     assert_eq!(call(&mut v, "list_tags", json!({})).unwrap(), "#therapy");
 }
+
+#[test]
+fn an_agents_rename_says_how_many_notes_still_link() {
+    let (_d, mut v) = vault();
+    let id = create(&mut v, "Plan", "");
+    let one = create(&mut v, "a", "[[Plan]] and [[plan]]");
+    let two = create(&mut v, "b", "see [[Plan]]");
+    let plain = format!("Updated note {id}");
+    let update = |v: &mut Vault, args: serde_json::Value| {
+        let mut all = json!({ "id": id });
+        all.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        call(v, "update_note", all).unwrap()
+    };
+    // The links still work.
+    assert_eq!(update(&mut v, json!({ "append": "x" })), plain);
+    assert_eq!(update(&mut v, json!({ "title": "PLAN" })), plain);
+    for (on, title) in [(OnRename::Ask, "Roadmap"), (OnRename::Always, "a [b]")] {
+        v.set_on_rename(on).unwrap();
+        assert_eq!(
+            update(&mut v, json!({ "title": title })),
+            format!("{plain}\n2 notes still link to the old title")
+        );
+        assert_eq!(v.note(&one).unwrap().1, "[[Plan]] and [[plan]]");
+        assert_eq!(v.note(&two).unwrap().1, "see [[Plan]]");
+        update(&mut v, json!({ "title": "Plan" }));
+    }
+    v.trash_note(&two).unwrap();
+    assert_eq!(
+        update(&mut v, json!({ "title": "Roadmap" })),
+        format!("{plain}\n1 note still links to the old title")
+    );
+    assert_eq!(update(&mut v, json!({ "title": "Roads" })), plain);
+}
+
+#[test]
+fn an_agents_rename_gives_no_hidden_note_away() {
+    let (_d, mut v) = vault();
+    v.set_up_lock("open sesame", None, None).unwrap();
+    let id = create(&mut v, "Plan", "");
+    let (home, diary) = personal(&mut v);
+    let link = |at| TextChange {
+        from: at,
+        to: at,
+        insert: "[[Plan]]".into(),
+    };
+    v.apply_edit(&diary, &[link(0)]).unwrap();
+    let locked = create(&mut v, "a", "[[Plan]]");
+    v.lock_note(&locked).unwrap();
+    let plain = format!("Updated note {id}");
+    let one = format!("{plain}\n1 note still links to the old title");
+    let rename = |v: &mut Vault| {
+        let done = call(v, "update_note", json!({ "id": id, "title": "Roadmap" })).unwrap();
+        v.set_title(&id, "Plan").unwrap();
+        done
+    };
+    assert_eq!(rename(&mut v), plain);
+    create(&mut v, "b", "[[Plan]]");
+    assert_eq!(rename(&mut v), one);
+    // The links lead to a note the agent doesn't know of.
+    let other = v.create_note(Some(&home)).unwrap().id;
+    v.set_title(&other, "Plan").unwrap();
+    assert_eq!(rename(&mut v), one);
+    v.set_agents_see_personal(true).unwrap();
+    assert_eq!(rename(&mut v), plain);
+    v.set_title(&other, "Other").unwrap();
+    assert_eq!(
+        rename(&mut v),
+        format!("{plain}\n2 notes still link to the old title")
+    );
+}

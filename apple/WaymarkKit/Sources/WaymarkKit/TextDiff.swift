@@ -226,3 +226,55 @@ private func matches(_ a: [[UInt16]], _ b: [[UInt16]], _ work: inout Int) -> [(I
     }
     return (0..<p).map { ($0, $0) } + middle + (0..<s).map { (a.count - s + $0, b.count - s + $0) }
 }
+
+/// Where a selection in `old` belongs once the text is `new`: by the same words, also between
+/// two changes, where a text view would move it to the end of the last one.
+public func movedSelection(_ s: NSRange, from old: String, to new: String) -> NSRange {
+    guard let e = singleEdit(from: old, to: new) else { return s }
+    let start = movedCaret(s.location, past: e, from: old, to: new)
+    return NSRange(location: start, length: s.length == 0 ? 0 : movedCaret(NSMaxRange(s), past: e, from: old, to: new) - start)
+}
+
+/// `e`: any one replacement that turns `old` into `new`.
+func movedCaret(_ at: Int, past e: TextEdit, from old: String, to new: String) -> Int {
+    let first = Int(e.from), last = Int(e.to)
+    if at <= first { return at }
+    if at >= last { return at - (last - first) + e.insert.utf16.count }
+    var a = units(old as NSString)[first..<last], b = units(e.insert as NSString)[...]
+    var at = at - first, moved = first
+    // As many lines as before, as when links change: only the cursor's own is looked at.
+    let was = a.split(separator: 10, omittingEmptySubsequences: false)
+    let now = b.split(separator: 10, omittingEmptySubsequences: false)
+    if was.count == now.count {
+        var i = 0
+        while at > was[i].count { at -= was[i].count + 1; moved += now[i].count + 1; i += 1 }
+        (a, b) = (was[i], now[i])
+    }
+    let (p, s) = commonEnds(a, b) ?? (a.count, 0)
+    var place = at
+    if at > p, at >= a.count - s {
+        place = b.count - (a.count - at)
+    } else if at > p {
+        // ponytail: between two changes of a longer line it goes to the end; word by word if that ever matters.
+        guard a.count <= 4000, b.count <= 4000 else { return moved + b.count }
+        var removed: Set<Int> = [], inserted: Set<Int> = []
+        for c in Array(b).difference(from: Array(a)) {
+            switch c {
+            case .remove(let i, _, _): removed.insert(i)
+            case .insert(let i, _, _): inserted.insert(i)
+            }
+        }
+        // Right behind the letter it was behind, or behind what took that letter's place.
+        place = 0
+        for i in 0..<at where !removed.contains(i) {
+            while inserted.contains(place) { place += 1 }
+            place += 1
+        }
+        if removed.contains(at - 1) { while inserted.contains(place) { place += 1 } }
+    }
+    moved += place
+    let text = new as NSString
+    guard moved < text.length else { return moved }
+    let letter = text.rangeOfComposedCharacterSequence(at: moved)   // never inside one
+    return letter.location == moved ? moved : NSMaxRange(letter)
+}

@@ -87,6 +87,14 @@ struct NoteDetailView: View {
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
+                if browser.shownBar != nil {
+                    RenameBarView(browser: browser)
+                        .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
+                        .padding(.horizontal, 24).padding(.bottom, 6)
+                        // No least height: at the least width its text is a tall column, and the window would grow to hold that.
+                        .frame(minHeight: 0).frame(maxWidth: .infinity)
+                        .layoutPriority(1)   // all its lines before the text takes the rest
+                }
                 if let summary, summary.reminder != nil {
                     ReminderChip(note: summary) { Task { await library.clearReminder(id: note.meta.id) } }
                         .onTapGesture { browser.metaSheet = .reminder(note.meta.id) }
@@ -135,8 +143,9 @@ struct TitleField: View {
     let note: NoteWithVersion
     let browser: Browser
     @State private var title = ""
-    /// What an undo or redo left in the field. AppKit tells the binding nothing, and assigning
-    /// it then would throw the redo away: saved at once, the binding put right on leaving.
+    /// What an undo, a redo or a word being composed left in the field. AppKit tells the binding
+    /// nothing, and assigning it then would throw the redo away: saved at once, the binding put
+    /// right on leaving.
     @State private var undone: String?
     /// `focused` stays true in a window that isn't key, whose keyboard another window has.
     @Environment(\.controlActiveState) private var window
@@ -163,15 +172,21 @@ struct TitleField: View {
                 browser.queueTitle(shown, for: note.meta.id)
             }
             .onChange(of: focused) { _, now in
-                if !now, let shown = undone { title = shown }
+                guard !now else { return }
+                if let shown = undone { title = shown }
+                // Not when the focus goes with the app: the rename isn't over.
+                if NSApp.isActive { browser.titleDone(note.meta.id) }
             }
             .onChange(of: title) { _, t in
                 undone = nil
                 let clean = t.replacingOccurrences(of: "\n", with: " ")
                 if clean != t { title = clean; return }
-                if focused, clean != note.meta.title { browser.queueTitle(clean, for: note.meta.id) }
+                // Also when it is the saved title again: the letter just taken back can still be on its way there.
+                if focused { browser.queueTitle(clean, for: note.meta.id) }
             }
             .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
+            // The window closed with the cursor still here.
+            .onDisappear { Task { await browser.finishRename() } }
     }
 }
 

@@ -20,7 +20,7 @@ pub fn definitions() -> Value {
         { "name": "create_note", "description": "Create a note. `notebook` is a path like Work/infra; missing notebooks are created. `template` is a title from list_templates: the note starts with that template's text, tags and status, `body` is added after the text, `tags` are added and `status` replaces (`none` clears it).",
           "inputSchema": s(json!({ "title": { "type": "string" }, "body": { "type": "string" }, "notebook": { "type": "string" },
             "tags": { "type": "array", "items": { "type": "string" } }, "status": { "type": "string" }, "template": { "type": "string" } }), &["title"]) },
-        { "name": "update_note", "description": "Change a note. `body` replaces the text (merged by diff with the user's edits); `append` adds a line at the end.",
+        { "name": "update_note", "description": "Change a note. `body` replaces the text (merged by diff with the user's edits); `append` adds a line at the end. Renaming a note leaves [[links]] to its old title in other notes as they are.",
           "inputSchema": s(json!({ "id": { "type": "string" }, "title": { "type": "string" }, "body": { "type": "string" }, "append": { "type": "string" },
             "notebook": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } } }), &["id"]) },
         { "name": "list_notebooks", "description": "All notebooks as paths.", "inputSchema": s(json!({}), &[]) },
@@ -430,7 +430,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         }
         "update_note" => {
             let id = need(a, "id")?.to_string();
-            v.note(&id)?;
+            let old_title = v.note(&id)?.0.title;
             if let Some(t) = arg(a, "title") {
                 v.set_title(&id, t)?;
             }
@@ -473,7 +473,14 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                 },
             )?;
             v.mark_agent(&id, agent, before.as_deref().unwrap_or(""))?;
-            Ok(format!("Updated note {id}"))
+            // Only what this agent may know of. An error adds nothing: the note is updated.
+            let left = v.linking_notes(&id, &old_title, |v, m| !v.hidden_from_agents(m));
+            let left = match left.map_or(0, |notes| notes.len()) {
+                0 => String::new(),
+                1 => "\n1 note still links to the old title".into(),
+                n => format!("\n{n} notes still link to the old title"),
+            };
+            Ok(format!("Updated note {id}{left}"))
         }
         "set_status" => {
             let id = need(a, "id")?.to_string();

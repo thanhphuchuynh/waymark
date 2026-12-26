@@ -159,13 +159,15 @@ extension SidebarItem {
 public let titlePlaceholder = "Untitled"
 
 /// The text to save when the title's own editor changed in a way its binding doesn't hear of:
-/// an undo or redo, and (`undone`) the typing after one. `responder`: what has the keyboard in
-/// the title's window. Nil: another view's, as a search or find field sharing that editor.
+/// an undo or redo, and (`undone`) the typing after one; and a word still being composed, as
+/// with Telex, which would be lost if another note is chosen before it is committed.
+/// `responder`: what has the keyboard in the title's window. Nil: another view's, as a search
+/// or find field sharing that editor.
 @MainActor public func titleFieldText(after change: Notification, in responder: NSResponder?, undone: Bool) -> String? {
     guard let editor = responder as? NSTextView, editor.isFieldEditor,
           (editor.delegate as? NSTextField)?.placeholderString == titlePlaceholder else { return nil }
     let ours = change.name == NSText.didChangeNotification
-        ? undone && change.object as? NSTextView === editor
+        ? (undone || editor.hasMarkedText()) && change.object as? NSTextView === editor
         : change.object as? UndoManager === editor.undoManager
     return ours ? editor.string.replacingOccurrences(of: "\n", with: " ") : nil
 }
