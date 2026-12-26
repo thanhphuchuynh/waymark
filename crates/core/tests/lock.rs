@@ -1676,6 +1676,58 @@ fn a_locked_note_is_never_a_mention_or_edited_by_link() {
 }
 
 #[test]
+fn links_in_a_locked_note_stay() {
+    let (_d, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let [target, locked, later, plain] = [
+        ("Old", ""),
+        ("a", "[[Old]]"),
+        ("b", "[[Old]]"),
+        ("c", "[[Old]]"),
+    ]
+    .map(|(title, body)| {
+        let id = v.create_note(None).unwrap().id;
+        v.set_title(&id, title).unwrap();
+        v.apply_edit(&id, &ins(body)).unwrap();
+        id
+    });
+    v.lock_note(&locked).unwrap();
+    assert!(v.is_unlocked());
+    let was = v.note_with_version(&locked).unwrap();
+    v.set_title(&target, "New").unwrap();
+    let edits = v.rename_links(&target, "Old").unwrap();
+    let mut changed: Vec<&str> = edits.iter().map(|e| e.id.as_str()).collect();
+    changed.sort();
+    let mut want = [later.as_str(), plain.as_str()];
+    want.sort();
+    assert_eq!(changed, want);
+    assert_eq!(v.note_with_version(&locked).unwrap(), was);
+
+    v.lock_note(&later).unwrap();
+    let was = v.note_with_version(&later).unwrap();
+    assert_eq!(
+        v.undo_rename_links(&edits).unwrap(),
+        std::slice::from_ref(&plain)
+    );
+    assert_eq!(v.note_with_version(&later).unwrap(), was);
+    assert_eq!(v.note(&plain).unwrap().1, "[[Old]]");
+
+    // The renamed note is locked itself: its title isn't sealed.
+    v.set_title(&target, "Old").unwrap();
+    v.lock_note(&target).unwrap();
+    v.lock_now().unwrap();
+    v.set_title(&target, "Newer").unwrap();
+    let edits = v.rename_links(&target, "Old").unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(v.note(&plain).unwrap().1, "[[Newer]]");
+    // And a locked note's title counts as any: the links lead to it.
+    let other = v.create_note(None).unwrap().id;
+    v.set_title(&other, "newer").unwrap();
+    v.set_title(&other, "Newest").unwrap();
+    assert!(v.rename_links(&other, "newer").unwrap().is_empty());
+}
+
+#[test]
 fn a_template_is_never_locked() {
     let (_d, mut v, locked) = locked_note();
     let id = v.create_note(None).unwrap().id;

@@ -769,6 +769,64 @@ fn notebooks_match_in_any_case() {
     assert!(v.hidden_from_agents(&m));
 }
 
+/// The app keeps an open and a Personal notebook of one name apart, and agents read the open one.
+#[test]
+fn a_folder_goes_into_the_notebook_of_its_exact_name_else_the_personal_one() {
+    // The notebooks in order, `true` for Personal; the one the folder "Work" goes into.
+    type Case = (&'static [(&'static str, bool)], usize);
+    let cases: [Case; 5] = [
+        (&[("work", false), ("Work", true)], 1),
+        (&[("WORK", true), ("Work", false)], 1),
+        (&[("work", false), ("WORK", true)], 1),
+        (&[("Work", false), ("Work", true)], 1),
+        (&[("work", false), ("WORK", false)], 0),
+    ];
+    for (names, wanted) in cases {
+        let (_d, mut v) = vault();
+        let mut ids = vec![];
+        for &(name, personal) in names {
+            let id = v.create_notebook(name, None).unwrap();
+            v.set_notebook_personal(&id, personal).unwrap();
+            ids.push(id);
+        }
+        let m = created(write(&mut v, item("folder:1", "N", &["Work"])));
+        assert_eq!(m.notebook_id.as_ref(), Some(&ids[wanted]), "{names:?}");
+        assert_eq!(v.hidden_from_agents(&m), names[wanted].1, "{names:?}");
+        assert_eq!(v.notebooks().len(), 2, "{names:?}");
+    }
+}
+
+/// Every other note of the import was going there too. The next run makes it again.
+#[test]
+fn a_notebook_deleted_meanwhile_stops_the_import() {
+    let (_d, mut v) = vault();
+    let given = v.create_notebook("Given", None).unwrap();
+    let mut o = opts(None);
+    o.notebook_id = Some(given.clone());
+    let mut into_given = ImportSession::new(&mut v, o).unwrap();
+    let mut s = ImportSession::new(&mut v, opts(None)).unwrap();
+    let first = created(s.write(&mut v, item("folder:1", "A", &["Work"])).unwrap());
+    v.delete_notebook(&first.notebook_id.unwrap()).unwrap();
+    v.delete_notebook(&given).unwrap();
+    let before = v.notebooks();
+    for (given, folders) in [
+        (false, &["Work"][..]),
+        (false, &["Work", "Sub"]),
+        (true, &[]),
+        (true, &["Sub"]),
+    ] {
+        let s = if given { &mut into_given } else { &mut s };
+        let stopped = s.write(&mut v, item("folder:2", "B", folders));
+        assert!(
+            matches!(&stopped, Err(waymark_core::Error::NotFound(m)) if m.starts_with("notebook ")),
+            "{folders:?}: {stopped:?}"
+        );
+    }
+    assert_eq!(v.notebooks(), before);
+    assert!(!v.was_imported("folder:2"));
+    created(write(&mut v, item("folder:2", "B", &["Work"])));
+}
+
 #[test]
 fn loose_items_repeat_and_go_to_the_given_notebook() {
     let (_d, mut v) = vault();
@@ -855,6 +913,46 @@ fn the_log_lists_everything_to_check() {
         assert_eq!(log.notebook_id.as_ref(), Some(&personal.id));
         assert!(v.hidden_from_agents(&log));
     }
+}
+
+/// Agents read what is in Inbox: the log is only there when all it names is known to be open.
+#[test]
+fn a_log_that_may_name_a_private_note_is_private() {
+    let issue = |note_id: Option<&String>| ImportIssue {
+        note_title: "2019 diary.md".into(),
+        message: "Skipped: the file isn't UTF-8 text".into(),
+        note_id: note_id.cloned(),
+    };
+    let hidden = |v: &mut Vault, issues: &[ImportIssue]| {
+        let log = write_log(v, 1, issues).unwrap();
+        v.hidden_from_agents(&log)
+    };
+    let (_d, mut v) = vault();
+    let open = v.create_note(None).unwrap().id;
+    let locked = v.create_note(None).unwrap().id;
+    let gone = v.create_note(None).unwrap().id;
+    assert!(!hidden(&mut v, &[issue(None)]), "nothing here is Personal");
+
+    let journal = v.create_notebook("Journal", None).unwrap();
+    v.set_notebook_personal(&journal, true).unwrap();
+    assert!(!hidden(&mut v, &[]));
+    assert!(!hidden(&mut v, &[issue(Some(&open))]));
+    // A file that was skipped, or a note that wasn't made: it may have been for Personal.
+    assert!(hidden(&mut v, &[issue(Some(&open)), issue(None)]));
+    v.set_up_lock("correct horse", None, None).unwrap();
+    v.lock_note(&locked).unwrap();
+    assert!(hidden(&mut v, &[issue(Some(&locked))]));
+    v.trash_note(&gone).unwrap();
+    v.empty_trash().unwrap();
+    assert!(hidden(&mut v, &[issue(Some(&gone))]));
+
+    // The only Personal notebook was deleted during the import: what it held is in the Trash.
+    let (_d, mut v) = vault();
+    let journal = v.create_notebook("Journal", None).unwrap();
+    v.set_notebook_personal(&journal, true).unwrap();
+    v.create_note(Some(&journal)).unwrap();
+    v.delete_notebook(&journal).unwrap();
+    assert!(hidden(&mut v, &[issue(None)]));
 }
 
 #[test]

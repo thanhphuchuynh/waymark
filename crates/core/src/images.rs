@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -136,7 +136,11 @@ pub(crate) fn store_media(dir: &Path, bytes: &[u8]) -> Result<(String, MediaKind
     let i = check_media(bytes)?;
     let hash = sha256_hex(&[bytes]);
     let path = dir.join(format!("{hash}.{}", KINDS[i].0));
-    if !path.exists() {
+    if path.exists() {
+        // Unused for 30 days, it could go before the note that shows it again is saved.
+        let file = fs::File::options().write(true).open(&path);
+        let _ = file.and_then(|f| f.set_modified(SystemTime::now()));
+    } else {
         fs::create_dir_all(dir)?;
         // On disk for good before any note shows it: a file cut short would keep its name, and
         // is never written again. A leftover's name starts with a dot: `image_hashes` skips it.
