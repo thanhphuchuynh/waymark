@@ -711,7 +711,7 @@ public final class Browser {
     /// The window closes or the app quits, maybe with the cursor still in the title. Only with
     /// Always update does the rename end there: nobody would see a question.
     public func finishRename() async {
-        if library.onRename == .always, let id = openNote?.meta.id { titleDone(id) }
+        if library.onRename == .always, let id = selectedNoteId { titleDone(id) }   // not `openNote`: Lock Now takes that away
         await renames?.value
     }
 

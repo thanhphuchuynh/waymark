@@ -180,7 +180,8 @@ struct TitleField: View {
                 undone = nil
                 let clean = t.replacingOccurrences(of: "\n", with: " ")
                 if clean != t { title = clean; return }
-                if focused, clean != note.meta.title { browser.queueTitle(clean, for: note.meta.id) }
+                // Also when it is the saved title again: the letter just taken back can still be on its way there.
+                if focused { browser.queueTitle(clean, for: note.meta.id) }
             }
             .onChange(of: note.meta.title) { _, t in if !focused { title = t } }
             // The window closed with the cursor still here.

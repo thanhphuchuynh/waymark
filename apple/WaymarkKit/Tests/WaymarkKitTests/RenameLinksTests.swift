@@ -306,6 +306,20 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(try await body(s.lib, s.one) == "see [[Keys]] now")
 }
 
+/// Lock Now takes the note away with the cursor in its title; then the app quits.
+@MainActor @Test func renameEndsWithTheAppAlsoAfterLockNow() async throws {
+    let s = try await renameSetup(), b = s.b
+    _ = try await s.lib.setUpLock(password: "correct horse", hint: nil, vaultRecoveryKey: nil)
+    try await s.lib.lockNote(s.old)
+    await s.lib.setOnRename(.always)
+    b.queueTitle("Key", for: s.old)
+    await b.flush()
+    await s.lib.lockNow()
+    #expect(b.openNote == nil)
+    await s.lib.finishRenames()
+    #expect(try await body(s.lib, s.one) == "see [[Key]] now")
+}
+
 /// Pressed, and the app quits: the links are changed first.
 @MainActor @Test func renameUpdateIsWaitedForBeforeQuitting() async throws {
     let s = try await renameSetup(), b = s.b

@@ -219,6 +219,14 @@ final class MarkdownTextView: NSTextView {
         return line?.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
+    /// The caret's line, if it is in the window. Not laid out for this when it isn't: that would move what is.
+    var caretInSight: CGRect? {
+        let at = selectedRange().location, seen = visibleRect
+        guard window?.firstResponder === self, let first = line(at: seen.minY + 1), let last = line(at: seen.maxY - 1),
+              first.location <= at, at <= NSMaxRange(last), let line = lineFrame(at: at), seen.intersects(line) else { return nil }
+        return line
+    }
+
     /// The footer moves with every change, also while an input method is composing.
     override func didChangeText() {
         super.didChangeText()
@@ -314,8 +322,16 @@ final class MarkdownTextView: NSTextView {
     }
 }
 
-/// A text view hides its subviews from VoiceOver: the footer comes after the text instead.
 final class EditorScrollView: NSScrollView {
+    /// A bar that comes above the text takes its room from the bottom: the line with the caret, often just clicked, stays in view.
+    override func setFrameSize(_ size: NSSize) {
+        let tv = documentView as? MarkdownTextView
+        let caret = size.height < frame.height && !inLiveResize ? tv?.caretInSight : nil
+        super.setFrameSize(size)
+        if let caret { tv?.scrollToVisible(caret.insetBy(dx: 0, dy: -8)) }
+    }
+
+    /// A text view hides its subviews from VoiceOver: the footer comes after the text instead.
     override func accessibilityChildren() -> [Any]? {
         let footer = (documentView as? MarkdownTextView)?.footer
         return (super.accessibilityChildren() ?? []) + NSAccessibility.unignoredChildren(from: footer.map { [$0] } ?? [])
