@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark app icon directions</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1440px;height:620px;box-sizing:border-box;padding:56px 72px;display:flex;flex-direction:column;gap:40px;background:#0E1013;color:#E6E8EB;font-family:Inter,system-ui,sans-serif">
+<div style="display:flex;align-items:baseline;justify-content:space-between">
+<h1 style="margin:0;font-family:'Space Grotesk',Inter,sans-serif;font-size:36px;font-weight:600;letter-spacing:-0.02em">App icon: three directions</h1>
+<span style="font-size:13px;color:#8A919C">Shown at 200, 64, 32 and 16 px</span>
+</div>
+
+<div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:48px">
+
+<div style="display:flex;flex-direction:column;gap:20px">
+<div style="display:flex;align-items:flex-end;gap:20px">
+<svg width="200" height="200" viewBox="0 0 100 100" role="img" aria-label="Trail marker icon"><rect x="2" y="2" width="96" height="96" rx="22" fill="#15181D" stroke="#2A303B"/><path d="M28 76 L50 22 L72 76" fill="none" stroke="{{accent}}" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/><path d="M38 56 H62" stroke="{{accent}}" stroke-width="9" stroke-linecap="round"/></svg>
+<sc-for list="{{sizes}}" as="s" hint-placeholder-count="3">
+<svg width="{{s}}" height="{{s}}" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="#15181D" stroke="#2A303B"/><path d="M28 76 L50 22 L72 76" fill="none" stroke="{{accent}}" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/><path d="M38 56 H62" stroke="{{accent}}" stroke-width="9" stroke-linecap="round"/></svg>
+</sc-for>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:18px;font-weight:600">A · Trail marker</span>
+<span style="font-size:14px;line-height:1.5;color:#A3AAB4">A signpost peak with a crossbar. Reads as a path upward, and quietly as a W turned over. Calm on a dark dock.</span>
+</div>
+</div>
+
+<div style="display:flex;flex-direction:column;gap:20px">
+<div style="display:flex;align-items:flex-end;gap:20px">
+<svg width="200" height="200" viewBox="0 0 100 100" role="img" aria-label="Stacked stones icon"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<sc-for list="{{sizes}}" as="s" hint-placeholder-count="3">
+<svg width="{{s}}" height="{{s}}" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+</sc-for>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:18px;font-weight:600">B · Stacked stones</span>
+<span style="font-size:14px;line-height:1.5;color:#A3AAB4">Notes piling up into a marker others can follow. Loudest of the three, and the easiest to spot in a crowded dock.</span>
+</div>
+</div>
+
+<div style="display:flex;flex-direction:column;gap:20px">
+<div style="display:flex;align-items:flex-end;gap:20px">
+<svg width="200" height="200" viewBox="0 0 100 100" role="img" aria-label="Ribbon blaze icon"><rect x="2" y="2" width="96" height="96" rx="22" fill="#111418" stroke="#2A303B"/><path d="M33 18 H67 V82 L50 68 L33 82 Z" fill="{{accent}}"/><path d="M41 48 L50 39 L59 48" fill="none" stroke="#111418" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<sc-for list="{{sizes}}" as="s" hint-placeholder-count="3">
+<svg width="{{s}}" height="{{s}}" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="#111418" stroke="#2A303B"/><path d="M33 18 H67 V82 L50 68 L33 82 Z" fill="{{accent}}"/><path d="M41 48 L50 39 L59 48" fill="none" stroke="#111418" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</sc-for>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:18px;font-weight:600">C · Ribbon blaze</span>
+<span style="font-size:14px;line-height:1.5;color:#A3AAB4">A bookmark with an upward chevron: a mark that points the way. Most obviously a notes app at small sizes.</span>
+</div>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":620}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { accent: this.props.accent ?? '#F2A93B', sizes: [64, 32, 16] };
+  }
+}
+</script>
+</body>
+</html>

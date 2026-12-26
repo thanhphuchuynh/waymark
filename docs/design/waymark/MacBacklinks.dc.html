@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark for Mac backlinks</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#8a8f99}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.mono{font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;display:flex;background:{{t.editor}};color:{{t.ink}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:12px;border:1px solid {{t.frame}}">
+
+<nav aria-label="Library" style="width:240px;flex-shrink:0;box-sizing:border-box;display:flex;flex-direction:column;background:{{t.side}};border-right:1px solid {{t.line}};padding:0 10px 12px">
+<div style="height:52px;display:flex;align-items:center;gap:8px;padding:0 4px">
+<span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+<span style="flex:1"></span>
+<button aria-label="Hide sidebar (⌃⌘S)" title="Hide sidebar ⌃⌘S" style="width:30px;height:26px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:{{t.muted}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M9 5v14"/></svg></button>
+</div>
+<sc-for list="{{side}}" as="g" hint-placeholder-count="3">
+<div style="display:flex;flex-direction:column;gap:1px;margin-bottom:14px">
+<span style="padding:0 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">{{g.name}}</span>
+<sc-for list="{{g.rows}}" as="r" hint-placeholder-count="4">
+<button style="height:28px;display:flex;align-items:center;gap:6px;padding:0 8px 0 {{r.pad}};border-radius:6px;text-align:left;background:{{r.bg}};color:{{r.fg}}">
+<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{r.chevColor}}" stroke-width="3" aria-hidden="true" style="flex-shrink:0;width:{{r.chevW}}"><path d="{{r.chev}}"/></svg>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{r.iconColor}}" stroke-width="2" aria-hidden="true"><path d="{{r.icon}}"/></svg>
+<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{r.name}}</span>
+<span style="font-size:12px;color:{{t.muted}}">{{r.count}}</span>
+</button>
+</sc-for>
+</div>
+</sc-for>
+<div style="flex:1"></div>
+<button title="Sync settings" style="height:28px;display:flex;align-items:center;gap:7px;padding:0 8px;border-radius:6px;font-size:12px;color:{{t.muted}};text-align:left"><span style="width:7px;height:7px;border-radius:50%;background:#34c759"></span>Synced 2 min ago · iCloud Drive</button>
+</nav>
+
+<section aria-label="Notes" style="width:320px;flex-shrink:0;display:flex;flex-direction:column;background:{{t.list}};border-right:1px solid {{t.line}}">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 14px 0 18px">
+<div style="flex:1;display:flex;flex-direction:column;line-height:1.25"><span style="font-weight:600;font-size:14px">waymark</span><span style="font-size:11px;color:{{t.muted}}">5 notes</span></div>
+<button aria-label="Sort and view options" title="Sorted by date edited" style="height:28px;padding:0 6px;border-radius:6px;display:flex;align-items:center;gap:2px;color:{{t.muted}}">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+</button>
+<button aria-label="New note (⌘N)" title="New note ⌘N" style="width:30px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:{{t.muted}}">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+</button>
+</div>
+<div style="padding:0 12px 10px">
+<label aria-label="Search notes in waymark" style="height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;border-radius:7px;background:{{t.field}};color:{{t.muted}}">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+<input id="note-search" placeholder="Search waymark" style="flex:1;min-width:0;background:none;border:0;outline:0;font:inherit;color:{{t.ink}}">
+</label>
+</div>
+<div style="display:flex;flex-direction:column;padding:0 8px;gap:2px">
+<sc-for list="{{notes}}" as="n" hint-placeholder-count="5">
+<button style="display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:8px;text-align:left;background:{{n.bg}};border-bottom:1px solid {{n.sep}}">
+<span style="display:flex;align-items:center;gap:6px"><span style="flex:1;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{n.title}}</span><sc-if value="{{n.agent}}" hint-placeholder-val="{{false}}"><span title="Edited by an agent" style="display:flex;align-items:center;gap:3px;font-size:11px;font-weight:600;color:{{t.agentInk}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="{{accent}}" aria-hidden="true"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/></svg>Agent</span></sc-if></span>
+<span style="font-size:12px;line-height:1.4;color:{{t.muted}};display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">{{n.snip}}</span>
+<span style="display:flex;gap:6px;font-size:11px;color:{{t.faint}}"><span>{{n.when}}</span><span>{{n.tags}}</span></span>
+</button>
+</sc-for>
+</div>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:0 14px">
+<button aria-haspopup="menu" aria-label="Status: Active" style="display:flex;align-items:center;gap:6px;height:24px;padding:0 8px 0 10px;border-radius:12px;background:{{t.field}};font-size:12px;margin-left:30px"><span style="width:7px;height:7px;border-radius:50%;background:{{t.active}}"></span>Active<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+<span style="display:flex;gap:6px;margin-right:auto;margin-left:6px;font-size:12px;color:{{t.muted}}"><span>#sync</span><button aria-label="Add tag" style="color:{{t.faint}}">+ tag</button></span>
+<sc-for list="{{tools}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="width:32px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:{{t.muted}}">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="{{b.icon}}"/></svg>
+</button>
+</sc-for>
+</div>
+<article style="flex:1;min-height:0;overflow:hidden;display:flex;justify-content:center">
+<div style="width:640px;padding:18px 0 40px;font-size:15px;line-height:1.65">
+<h1 style="margin:0 0 14px;font-size:28px;line-height:1.2;font-weight:700;letter-spacing:-0.01em"><span style="color:{{t.mark}};font-weight:500"># </span>Encryption design</h1>
+<p style="margin:0 0 16px">A random <span style="color:{{t.mark}}">**</span><b>master key</b><span style="color:{{t.mark}}">**</span> encrypts every sync file. It is wrapped twice: once by your passphrase and once by a recovery key you print.</p>
+<h2 style="margin:24px 0 8px;font-size:20px;line-height:1.3;font-weight:700"><span style="color:{{t.mark}};font-weight:500">## </span>Keys</h2>
+<sc-for list="{{keys}}" as="b" hint-placeholder-count="3">
+<div style="display:flex;gap:10px;margin:0 0 2px"><span style="color:{{t.muted}};font-weight:700">•</span><span><code class="mono" style="font-size:13px;padding:1px 6px;border-radius:5px;background:{{t.code}}">{{b.code}}</code> {{b.text}}</span></div>
+</sc-for>
+
+<section aria-labelledby="bl-head" style="margin-top:34px;padding-top:18px;border-top:1px solid {{t.line}}">
+<button id="bl-head" aria-expanded="true" style="display:flex;align-items:center;gap:7px;margin-bottom:10px;font-size:13px;font-weight:600;color:{{t.ink}}">
+<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.faint}}" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{t.icon}}" stroke-width="2" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+Linked from 3 notes</button>
+<div style="display:flex;flex-direction:column;gap:6px">
+<sc-for list="{{links}}" as="l" hint-placeholder-count="3">
+<a href="#" style="display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:8px;background:{{t.card}};text-decoration:none;color:{{t.ink}};font-size:13px;line-height:1.45">
+<span style="display:flex;gap:8px;align-items:baseline"><b style="font-weight:600;flex:1">{{l.title}}</b><span style="font-size:11.5px;color:{{t.faint}}">{{l.book}} · {{l.when}}</span></span>
+<span style="color:{{t.muted}}">{{l.before}}<span style="color:{{t.link}};background:{{t.hit}};border-radius:3px;padding:0 2px">{{l.hit}}</span>{{l.after}}</span>
+</a>
+</sc-for>
+</div>
+
+<div style="display:flex;align-items:center;gap:7px;margin:20px 0 10px;font-size:13px;font-weight:600;color:{{t.muted}}">
+<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.faint}}" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+Mentioned without a link · 1</div>
+<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:8px;border:1px dashed {{t.line2}};font-size:13px;line-height:1.45">
+<span style="flex:1;display:flex;flex-direction:column;gap:3px"><b style="font-weight:600">Launch checklist</b><span style="color:{{t.muted}}">…ask Sam to review the <span style="color:{{t.ink}};background:{{t.hit}};border-radius:3px;padding:0 2px">encryption design</span> before the public post.</span></span>
+<button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.line2}};background:{{t.editor}};font-size:12px;font-weight:500">Link</button>
+</div>
+</section>
+</div>
+</article>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"appearance":{"editor":"select","options":["Light","Dark"],"default":"Light"},"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const dark = (this.props.appearance ?? 'Light') === 'Dark';
+    const t = dark ? {
+      editor: '#1e1e20', side: '#2a2a2d', list: '#232325', field: '#323236', ink: '#ececee', muted: '#9a9aa0', faint: '#7c7c82',
+      line: '#38383c', frame: '#3a3a3e', mark: '#6a6a70', code: '#2b2b2f', codeHead: '#303034', link: '#8fb4ff', linkLine: '#8fb4ff66',
+      sel: accent + '33', selSide: '#3a3a3e', kw: '#c49cff', fn: '#7fd6b8', active: '#5aa9f0', icon: '#9a9aa0', check: '#d0d0d4', tick: '#1e1e20', agentBg: accent + '22', agentInk: '#f5c77a', changed: accent + '1c', card: '#28282b', hit: '#8fb4ff26', line2: '#4a4a50',
+    } : {
+      editor: '#ffffff', side: '#efeeeb', list: '#fafaf9', field: '#e9e8e4', ink: '#1d1d1f', muted: '#6e6e73', faint: '#8a8a8e',
+      line: '#e2e1dd', frame: '#c9c8c4', mark: '#b5b5ba', code: '#f4f3f0', codeHead: '#ecebe7', link: '#2f63d9', linkLine: '#2f63d955',
+      sel: accent + '38', selSide: '#dedcd7', kw: '#8a3fd1', fn: '#1d7d63', active: '#2f7fd0', icon: '#86868b', check: '#3a3a3c', tick: '#ffffff', agentBg: accent + '26', agentInk: '#7a4a05', changed: accent + '1f', card: '#f6f5f2', hit: '#2f63d91a', line2: '#cfcdc8',
+    };
+    const I = {
+      book: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18',
+      inbox: 'M3 13h5l1 3h6l1-3h5M5 5h14l2 8v6H3v-6z',
+      dot: 'M12 12m-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0',
+      pause: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 9v6M14 9v6',
+      check: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12l3 3 5-6',
+      x: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
+      tag: 'M3 12V4h8l10 10-8 8zM7.5 8.5h.01',
+      spark: 'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z',
+    };
+    const CH = { open: 'm6 9 6 6 6-6', closed: 'm9 6 6 6-6 6', none: '' };
+    const r = (name, icon, count, o = {}) => ({ name, icon: I[icon], count, pad: o.pad || '4px', bg: o.sel ? t.selSide : 'transparent', fg: t.ink, iconColor: o.color || t.icon,
+      chev: CH[o.chev || 'none'], chevColor: t.faint, chevW: o.noChevSlot ? '0px' : '10px' });
+    const side = [
+      { name: 'Library', rows: [r('Inbox', 'inbox', 4), r('Edited by agents', 'spark', 2, { color: accent })] },
+      { name: 'Notebooks', rows: [r('Work', 'book', 14, { chev: 'open' }), r('waymark', 'book', 5, { pad: '20px', sel: true }), r('api-design', 'book', 9, { pad: '20px' }), r('Personal', 'book', 31, { chev: 'closed' })] },
+      { name: 'Statuses', rows: [r('Active', 'dot', 12, { color: t.active }), r('On hold', 'pause', 3, { color: '#a77fd8' }), r('Completed', 'check', 28, { color: '#34a77d' }), r('Dropped', 'x', 6)] },
+      { name: 'Tags', rows: [r('sync', 'tag', 7), r('rust', 'tag', 14), r('design', 'tag', 5)] },
+    ];
+    const n = (title, snip, when, tags, o = {}) => ({ title, snip, when, tags, agent: !!o.agent, bg: o.sel ? t.sel : 'transparent', sep: 'transparent' });
+    const notes = [
+      n('Sync protocol v1', 'Each device appends encrypted change files to a folder you already sync. There is no server.', '4 min ago', '#sync #rust', { agent: true }),
+      n('Encryption design', 'A random master key encrypts every sync file. It is wrapped twice: by the passphrase and a recovery key.', '1 hour ago', '#sync', { sel: true }),
+      n('Editor ↔ Loro binding', 'Text changes become Loro ops in UTF-16 offsets, so emoji never split.', '3 hours ago', '#rust', { agent: true }),
+      n('MCP tool list', 'Seven tools: search, read, create, update, set status, list notebooks, list tags.', 'Tuesday', '#agents'),
+      n('Launch checklist', 'Ship v0.1 to a few friends before the public post. CI green on all three systems.', 'Monday', ''),
+    ];
+    const tools = [
+      { label: 'Share', icon: 'M12 3v12M8 7l4-4 4 4M5 12v7h14v-7' },
+      { label: 'Note info', icon: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01' },
+      { label: 'More', icon: 'M5 12h.01M12 12h.01M19 12h.01' },
+    ];
+    const keys = [
+      { code: 'master key', text: '32 random bytes, never leaves your devices' },
+      { code: 'vault.json', text: 'holds the two wrapped copies' },
+      { code: 'recovery key', text: 'for a lost passphrase' },
+    ];
+    const links = [
+      { title: 'Sync protocol v1', book: 'waymark', when: '4 min ago', before: 'Key handling is in ', hit: 'Encryption design', after: '.' },
+      { title: 'Launch blog post draft', book: 'waymark', when: 'Tuesday', before: 'No server ever sees your notes; see ', hit: 'Encryption design', after: ' for how keys are wrapped.' },
+      { title: 'Threat model', book: 'api-design', when: '2 Dec', before: 'Stolen laptop: the vault stays locked until the passphrase (', hit: 'Encryption design', after: ').' },
+    ];
+    return { accent, t, side, notes, tools, keys, links };
+  }
+}
+</script>
+</body>
+</html>

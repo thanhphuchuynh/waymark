@@ -35,6 +35,12 @@ public final class Browser {
     public private(set) var pendingReload: Reload?
     /// The open note's unreviewed agent edits; `nil` when there are none.
     public private(set) var agentReview: AgentReview?
+    /// What points at the open note.
+    public private(set) var links = NoteLinks()
+    /// The backlinks section is expanded.
+    public var backlinksOpen = true
+    /// Non-nil while the open note's Version History is open.
+    public private(set) var history: HistoryModel?
     /// The review sheet is open (the agent bar and Note › Show Changes open it).
     public var showingChanges = false
     /// The Mac's import sheet (File › Import…).
@@ -60,6 +66,26 @@ public final class Browser {
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
+
+    /// The newest load of `links`, and it again while it hasn't started.
+    @ObservationIgnored private(set) var linksTask: Task<Void, Never>?
+    @ObservationIgnored private var linksWaiting: Task<Void, Never>?
+    /// The notes as `links` were last asked for; nil to ask again at the next refresh.
+    @ObservationIgnored private var linksStamp: [String: NoteMeta]?
+    /// How often the core was asked (for tests).
+    @ObservationIgnored private(set) var linkLoads = 0
+    /// When the newly selected note's links may be asked for.
+    @ObservationIgnored private var linksDue = ContinuousClock.now
+    /// How long a note stays selected before they are (longer in a test on a busy Mac).
+    @ObservationIgnored var linksDelay = Duration.milliseconds(250)
+    /// Notes whose mention is being made a link.
+    @ObservationIgnored private var linking: Set<String> = []
+    /// The last history closed, while a view still has it.
+    @ObservationIgnored private weak var closedHistory: HistoryModel?
+    /// Deleted elsewhere with text of it here: whether each was locked.
+    @ObservationIgnored private var deleted: [String: Bool] = [:]
+    /// The edit time of the note whose history is open, as last loaded; nil to load again.
+    @ObservationIgnored private var historyAt: Int64?
 
     public init(library: Library, defaults: UserDefaults = .standard) {
         self.library = library
@@ -125,7 +151,13 @@ public final class Browser {
 
     public func selectNote(_ id: String?) async {
         await flush()
-        if id != selectedNoteId { panel = nil }
+        if id != selectedNoteId {
+            (panel, links, linksStamp) = (nil, NoteLinks(), nil)
+            // Going through a list asks once, for the note it stops on: a mentions scan holds
+            // the vault, and the next note would wait behind it.
+            linksDue = .now + linksDelay
+        }
+        closeHistory()
         selectedNoteId = id
         pendingReload = nil
         agentReview = nil
@@ -138,6 +170,7 @@ public final class Browser {
         versions[id] = n.version
         stale.remove(id)
         await loadReview(id)
+        reloadLinks()   // not waited for: the note shows first
     }
 
     /// A new note in the selected notebook (or unfiled), selected.
@@ -239,11 +272,32 @@ public final class Browser {
     /// Locked, and no held key opens it.
     private func isAway(_ id: String) -> Bool { library.lockedAway.contains(id) }
 
-    var holdsUnsavedLockedText: Bool { typed.keys.contains { isAway($0) && unsaved($0) } }
+    /// The selected note, while it is locked and no held key opens it (it opens again by itself
+    /// once one does).
+    public var lockedNote: NoteMeta? {
+        guard let id = selectedNoteId, isAway(id) else { return nil }
+        // Deleted elsewhere, it is in no list, but typing in it that isn't saved is still here.
+        return library.allNotes.first { $0.meta.id == id }?.meta ?? openNote?.meta
+    }
+
+    var holdsUnsavedLockedText: Bool { typed.keys.contains { deleted[$0] == nil && isAway($0) && unsaved($0) } }
+    var holdsUnsavedDeletedText: Bool { deleted.keys.contains { unsaved($0) } }
+    /// Not only unsaved text: a letter typed and taken back leaves what was saved last.
+    var heldDeletedLocked: [String] { deleted.filter { $0.value && (typed[$0.key] ?? sent[$0.key]) != nil }.map(\.key) }
+
+    /// Notes that left the lists, `locked` the locked ones: those this window has text of.
+    func notesGone(_ ids: Set<String>, locked: Set<String>) {
+        for id in ids where sent[id] != nil || typed[id] != nil { deleted[id] = locked.contains(id) }
+    }
 
     /// Notes no held key opens: after the saves still queued, forget their text and close
     /// their image or recording. Typing that couldn't be saved stays.
     func dropLockedText() {
+        // Now, not behind the queued saves.
+        if let id = selectedNoteId, isAway(id) {
+            links = NoteLinks()
+            lockHistory()
+        }
         enqueue {
             for id in Set(self.sent.keys).union(self.typed.keys) where self.isAway(id) && !self.unsaved(id) {
                 (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
@@ -307,11 +361,180 @@ public final class Browser {
         if let id = selectedNoteId, ids.contains(id), openNote == nil { await selectNote(id) }
     }
 
+    // MARK: Backlinks
+
+    /// Asks the core again who links to the open note. One load runs at a time, with at most
+    /// one more waiting: mentions can hold the vault for seconds.
+    @discardableResult
+    func reloadLinks() -> Task<Void, Never> {
+        if let linksWaiting { return linksWaiting }
+        let previous = linksTask
+        let task = Task { @MainActor in
+            await previous?.value
+            while ContinuousClock.now < linksDue { try? await Task.sleep(until: linksDue, clock: .continuous) }
+            linksWaiting = nil
+            await loadLinks()
+        }
+        (linksTask, linksWaiting) = (task, task)
+        return task
+    }
+
+    /// Every note's details, less what typing in note `id` changes: that can't move its links.
+    private func stamp(_ id: String) -> [String: NoteMeta] {
+        Dictionary(library.allNotes.map { n in
+            var m = n.meta
+            if m.id == id { m.updatedAt = 0 }
+            return (m.id, m)
+        }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private func loadLinks() async {
+        // Nothing beside "This note is locked".
+        guard let id = selectedNoteId, openNote?.meta.id == id, !isAway(id) else { links = NoteLinks(); return }
+        linksStamp = stamp(id)
+        linkLoads += 1
+        do {
+            // Two questions: "Linked from" doesn't wait for the mentions scan.
+            let linked = try await library.run { try $0.backlinks(id: id) }
+            // Another note, or a lock, since the question.
+            guard id == selectedNoteId, !isAway(id) else { return }
+            links = withoutLocked(NoteLinks(linked: linked, mentions: links.mentions))
+            let mentions = try await library.run { try $0.unlinkedMentions(id: id) }
+            guard id == selectedNoteId, !isAway(id) else { return }
+            links = withoutLocked(NoteLinks(linked: links.linked, mentions: mentions))
+        } catch {
+            // What is shown stays, and the next refresh asks again.
+            if id == selectedNoteId { linksStamp = nil }
+        }
+    }
+
+    private func withoutLocked(_ l: NoteLinks) -> NoteLinks {
+        let locked = Set(library.allNotes.filter { $0.meta.locked }.map(\.meta.id))
+        return NoteLinks(linked: l.linked.filter { !locked.contains($0.id) },
+                         mentions: l.mentions.filter { !locked.contains($0.id) && !linking.contains($0.id) })
+    }
+
+    /// Makes the first plain mention of the open note in note `src` a link.
+    public func link(mentionIn src: String) async {
+        // The row goes at once: a second press would link the next mention too.
+        guard let target = selectedNoteId, let row = links.mentions.firstIndex(where: { $0.id == src }) else { return }
+        links.mentions.remove(at: row)
+        linking.insert(src)   // and a load under way doesn't bring it back
+        await library.drain()   // typing in `src` in any window comes first
+        do { _ = try await library.run { try $0.linkMention(src: src, target: target) } } catch { library.report(error) }
+        linking.remove(src)
+        // No change event comes for this: tell the windows showing `src`.
+        library.noteEdited(src, by: self)
+        await offerReload(src)
+        linksStamp = nil   // also when there was nothing to link: the list was out of date
+        await library.refresh()
+        await linksTask?.value
+    }
+
+    // MARK: Version History
+
+    public func showHistory() {
+        guard let id = selectedNoteId, openNote?.meta.id == id, !isAway(id) else { return }
+        guard history?.noteId != id else { return }   // open already: keep the chosen version
+        closeHistory()
+        historyAt = editedAt(id)
+        let model = HistoryModel(noteId: id, library: library) { [weak self] in await self?.flush() }
+        history = model
+        Task { await model.load() }
+    }
+
+    public func closeHistory() {
+        if let history { closedHistory = history }
+        history?.stop()   // its sheet still shows it while closing
+        history = nil
+    }
+
+    /// Notes deleted for good elsewhere: after the saves still queued, nothing of them stays.
+    /// Typing that can't be saved stays in the editor, as through a lock.
+    private func dropGone(_ ids: Set<String>) {
+        enqueue {
+            for id in ids {
+                // The two lists are read one after the other: a note can fall between them.
+                do {
+                    _ = try await self.library.run { try $0.note(id: id) }
+                    self.deleted[id] = nil
+                    continue
+                } catch WaymarkError.NotFound {} catch { continue }
+                if self.selectedNoteId == id {
+                    self.links = NoteLinks()
+                    self.lockHistory()
+                }
+                guard !self.unsaved(id) else { continue }
+                (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
+                guard self.selectedNoteId == id else { continue }
+                (self.openNote, self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, nil, false, nil)
+            }
+            self.library.keepUnsavedError()
+        }
+    }
+
+    /// The note locked or is gone: what was loaded goes too.
+    private func lockHistory() {
+        closedHistory?.drop()   // a sheet can still hold it
+        history?.drop()
+        history = nil
+    }
+
+    private func editedAt(_ id: String) -> Int64? { library.allNotes.first { $0.meta.id == id }?.meta.updatedAt }
+
+    /// Brings back the open note's text at `version`, after the typing still queued, which
+    /// stays in the history. The editor gets it as one undoable reload.
+    public func restoreVersion(_ version: String) async {
+        guard let id = selectedNoteId else { return }
+        await update(id) {
+            let meta = try $0.restoreVersion(id: $1, version: version)
+            // The agent's lines can be gone: nothing is left to review.
+            return meta.agent ? try $0.keepAgentEdits(id: $1) : meta
+        }
+        closeHistory()
+        library.noteEdited(id, by: self)
+        await offerReload(id)
+        await library.refresh()
+    }
+
+    /// The library's lists are new. `justLocked`: notes locked since the last ones. `gone`:
+    /// notes that were in the last ones and are deleted now.
+    func libraryRefreshed(justLocked: Set<String>, gone: Set<String> = []) {
+        // At once: a load can take seconds.
+        links = withoutLocked(links)
+        if !gone.isEmpty { dropGone(gone) }
+        guard let id = selectedNoteId, !gone.contains(id) else { return }
+        if justLocked.contains(id) || isAway(id) { lockHistory() }
+        if isAway(id) { links = NoteLinks() }
+        if linksStamp != stamp(id) { reloadLinks() }
+        // Only for its own note's changes: each load restarts the lock's idle time.
+        if let history, historyAt != editedAt(id) {
+            historyAt = editedAt(id)
+            Task { await history.load() }
+        }
+    }
+
+    /// An agent or sync changed note `id` (nil: any). The stamp can miss a change that didn't
+    /// move a note's edit time.
+    func changedOutside(_ id: String?) {
+        if id == nil || id != selectedNoteId { linksStamp = nil }
+        if id == nil || id == selectedNoteId { historyAt = nil }
+    }
+
     // MARK: Changes from elsewhere (agents, sync, other windows)
 
     func externalChange(_ id: String?) async {
         guard let open = selectedNoteId, id == nil || id == open else { return }
-        if Date.now.timeIntervalSince(lastTyped) < 0.3 { stale.insert(open); return }
+        let pause = 0.3 - Date.now.timeIntervalSince(lastTyped)
+        if pause > 0 {
+            stale.insert(open)
+            // The last keystroke may be saved already: with no save left to offer it, look again.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(pause))
+                if let self, self.stale.contains(open) { await self.externalChange(open) }
+            }
+            return
+        }
         await offerReload(open)
     }
 

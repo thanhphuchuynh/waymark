@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         library.recorder.onStoppedUnexpectedly = Self.tellIfAway
         // Before launching ends: a notification button that launched Waymark comes to it.
-        library.reminders.start()
+        library.reminders.start(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         Task {
             await library.open(dataDir: dir, keychain: keychain)
             await library.reminders.summarizeMissed()   // looks at the center again, then sums up what was missed
@@ -105,6 +105,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Stop and Quit")
             alert.addButton(withTitle: "Cancel")
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
+        }
+        if library.recoveryKeyAtRisk {
+            let alert = NSAlert()
+            alert.messageText = "Save your recovery key"
+            alert.informativeText = "Waymark shows it only once, in Settings › Sync. Quit without saving it?"
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit")
+            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
         }
         var replied = false, asking = false
         let finish = { (quit: Bool) in

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="kit.css"></head><body><script src="kit.js"></script><script>
+const note = noteNav('waymark') + body(`<div class="tx"><h1>Encryption design</h1><p>A random <span class="m">**</span><b>master key</b><span class="m">**</span> encrypts every sync file. It is wrapped twice: once by your passphrase and once by a recovery key you print.</p><h2><span class="m">## </span>Keys</h2><p>32 random bytes, never leaves your devices.</p></div>`);
+const info = [row({ t: 'Created', v: '2 Dec 2026, 21:14' }), row({ t: 'Edited', v: 'Today, 09:41' }), row({ t: 'Notebook', v: 'waymark' })];
+const hist = () => group('', [row({ i: 'clock', c: 'var(--blue)', t: 'Version History', go: 1 })]);
+const done = '<button><b style="color:var(--blue)">Done</b></button>';
+const hit = (t) => `<span class="hit">${t}</span>`;
+const from = [
+  row({ t: '<b style="font-weight:600">Sync protocol v1</b>', s: `waymark · 4 min ago<br>Key handling is in ${hit('Encryption design')}.`, go: 1 }),
+  row({ t: '<b style="font-weight:600">Launch blog post draft</b>', s: `waymark · Tuesday<br>No server ever sees your notes; see ${hit('Encryption design')} for how keys are wrapped.`, go: 1 }),
+  row({ t: '<b style="font-weight:600">Threat model</b>', s: `api-design · 2 Dec<br>Stolen laptop: the vault stays locked until the passphrase (${hit('Encryption design')}).`, go: 1 }),
+];
+const mention = [`<div class="rw"><span class="t"><b style="font-weight:600">Launch checklist</b><small>waymark · Monday<br>…ask Sam to review the ${hit('encryption design')} before the public post.</small></span><button class="btn s" style="min-height:44px" aria-label="Link the mention in Launch checklist">Link</button></div>`];
+const av = (agent) => `<span style="width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:${agent ? 'var(--amber-bg)' : 'var(--field)'}">${agent ? I('spark', 15, 'var(--amber)') : I('person', 16, 'var(--muted)')}</span>`;
+const ver = (time, who, size, agent) => `<button class="rw">${av(agent)}<span class="t"><b style="font-weight:600">${time}</b><small>${who}</small></span><span class="v" style="font-size:13px">${size}</span>${I('next', 14, 'var(--faint)')}</button>`;
+const line = (k, t) => `<div class="df ${k}"><i>${{ a: '+', d: '−' }[k] || ''}</i><span>${t}</span></div>`;
+const verHead = (sub) => `<div style="padding:4px 20px 10px;font-size:14px;color:var(--muted)">${sub}</div>`;
+const toggle = (on) => group('', [`<div class="rw"><span class="t">Highlight changes since this version</span>${sw(on)}</div>`]);
+const foot = (off) => `<div class="ft"><button class="btn">Copy Text</button><button class="btn p" ${off ? 'disabled style="opacity:.4"' : ''}>Restore This Version</button></div>`;
+const shell = (inner) => note + sheet(776, inner);
+
+board('iPhone: backlinks and version history', 'Both live in Note Info, opened from the ⋯ menu. The sheet opens at half height and drags up. Same words and colours as the Mac boards.', `<div class="shots">
+${phone('1 · Note Info', 'Half height. The dates as today, then Version History, then who links here.', note + sheet(420, nav('', 'Note Info', done) + body(group('', info) + hist() + group('Linked from 3 notes', from, '', 1))))}
+${phone('2 · Note Info, pulled up', 'Tapping a row closes the sheet and opens that note. Link turns the mention into [[encryption design]]. Over 20 rows, “Show all” appears.', shell(nav('', 'Note Info', done) + body(group('', info) + hist() + group('Linked from 3 notes', from, '', 1) + group('Mentioned without a link · 1', mention, '', 1))))}
+${phone('3 · Version History', 'By day, newest first. Only an agent’s versions are amber.', shell(nav(back('Note Info'), 'Version History') + body(group('Today', [ver('10:42', 'Claude Code · agent edit', '+2 lines', 1), ver('10:15', 'MacBook Pro', '+1 line'), ver('09:03', 'iPhone', '+6 lines')]) + group('Yesterday', [ver('18:20', 'MacBook Pro', '−3 lines'), ver('14:02', 'Imported from sync-notes.md', 'Created')]) + group('No date', [ver('Earlier', 'Written by an older Waymark', '+12 lines')]) + group('', [row({ t: 'Show older versions', k: 'b' })]))))}
+${phone('4 · One version', 'What changed since then: a sign, a colour, and removed lines struck through.', shell(nav(back('Versions'), '10:15') + verHead('Today · MacBook Pro · <b style="color:var(--green)">+2</b> since, <b style="color:var(--red)">−1</b>') + body(toggle(1) + `<div style="padding-top:16px">${line('', '<b># Encryption design</b>')}${line('', 'A random **master key** encrypts every sync file.')}${line('d', 'It is wrapped by your passphrase.')}${line('a', 'It is wrapped twice: once by your passphrase and once by a recovery key you print.')}${line('', '<b>## Keys</b>')}${line('', '- `master key` 32 random bytes, never leaves your devices')}${line('', '- `vault.json` holds the wrapped copies')}${line('a', '- `recovery key` for a lost passphrase')}</div>`) + `<p style="margin:0;padding:10px 20px;font-size:13px;color:var(--muted)">Restoring keeps today’s text as a version, so nothing is lost.</p>` + foot()))}
+${phone('5 · A new note', 'With one version, Restore is off. When no note links here, Note Info leaves those sections out.', shell(nav(back('Versions'), '09:41') + verHead('Today · iPhone · Newest version') + body(toggle(0) + '<div class="tx" style="padding-top:18px"><p>Ask the landlord about the heating and the deposit.</p></div>') + foot(1)))}
+${phone('6 · A locked note', 'Leaving the app covers the sheet. When the note locks, the sheet closes and no old text stays on screen.', noteNav('Personal') + body(`<div class="ctr">${I('lock', 42)}<h2>Health</h2>This note is locked<button class="btn p" style="margin-top:8px">${I('face', 20)}Use Face ID</button><button class="btn" style="background:none">Use Lock Password…</button></div>`))}
+</div>`);
+</script></body></html>

@@ -196,6 +196,28 @@ async fn devices_list_marks_this_device() {
 }
 
 #[tokio::test]
+async fn signing_another_device_out_keeps_its_files() {
+    let s = start().await;
+    let phone = s.token_for("dev-2").await;
+    s.put(&phone, "devices/dev-2/000000000001.bin", b"12345")
+        .await;
+    for (id, status) in [
+        ("dev-1", StatusCode::BAD_REQUEST), // its own
+        ("dev-2", StatusCode::NO_CONTENT),
+        ("dev-2", StatusCode::NO_CONTENT), // signed out already
+        ("Dev_2", StatusCode::BAD_REQUEST),
+    ] {
+        let path = format!("/devices/{id}/session");
+        let (got, body) = s.call(Method::DELETE, &path, Some(&s.token), None).await;
+        assert_eq!(got, status, "{id}: {body}");
+    }
+    assert_eq!(s.whoami(&phone).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.whoami(&s.token).await, StatusCode::OK);
+    let file = s.user_dir().join("devices/dev-2/000000000001.bin");
+    assert!(file.exists());
+}
+
+#[tokio::test]
 async fn revoking_a_device_401s_it_and_deletes_its_files() {
     let s = start().await;
     let phone = s.token_for("dev-2").await;

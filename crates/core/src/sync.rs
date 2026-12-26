@@ -5,19 +5,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::json::MapOp;
+use loro::{
+    ContainerID, ContainerTrait, ExportMode, Frontiers, ID, JsonOpContent, LoroDoc, LoroValue,
+    VersionVector,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
+use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
 use crate::store::{pending_gen, write_atomic};
-use crate::vault::{locked_aad, pending_aad};
+use crate::vault::{Waits, locked_aad, pending_aad, read_workspace};
 use crate::{
     Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, TextChange, Vault, new_id, now_ms,
 };
 
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
 pub const SNAPSHOT_EVERY: u64 = 50;
+
+/// `SyncState::version`; `exported` of an older one can't be trusted.
+const STATE_VERSION: u32 = 1;
 
 /// The image blobs a round found to move. `run` moves them; it needs no vault lock, so a
 /// caller can let editing go on meanwhile.
@@ -130,6 +138,7 @@ pub struct SyncState {
     pub read_upto: BTreeMap<String, u64>,
     /// Doc key (`workspace`, `note:<id>`) → version already sent or received, encoded.
     pub exported: BTreeMap<String, Vec<u8>>,
+    /// Start of the last round that worked. Until one did, each round looks at every note.
     pub last_round_ms: i64,
     /// Image blobs already uploaded or downloaded (blob ids).
     #[serde(default)]
@@ -140,6 +149,42 @@ pub struct SyncState {
     /// A note was locked: the next round writes a snapshot, so the plain copy leaves the folder.
     #[serde(default)]
     pub snapshot_due: bool,
+    #[serde(default)]
+    pub version: u32,
+    /// By device, its first file with a change that waits here for one that hasn't come. The
+    /// file is read and the change kept, but a snapshot covers only what comes before.
+    #[serde(default)]
+    pub waiting_from: BTreeMap<String, u64>,
+    /// The store is another one than before: the next round reads every snapshot there.
+    #[serde(default)]
+    pub read_snapshots: bool,
+    /// Own numbers kept for the snapshot that is due: they have no file, and others stop there
+    /// until they find it (see `fill_gaps`).
+    #[serde(default)]
+    pub gaps: BTreeSet<u64>,
+}
+
+impl SyncState {
+    /// Whether the plain note `id` holds changes this device neither sent nor received.
+    pub(crate) fn lacks(&self, id: &str, doc: &NoteDoc) -> bool {
+        !vv_of(self, &format!("note:{id}")).includes_vv(&doc.doc().oplog_vv())
+    }
+
+    /// `updates` to `key` came from another device: they needn't go out from here, whether they
+    /// are in the document now or still wait. Just they are recorded: what was made here and
+    /// never went out has to, as other devices can't apply what builds on it.
+    fn received(&mut self, key: &str, updates: &[u8]) {
+        if let Ok(meta) = LoroDoc::decode_import_blob_meta(updates, false) {
+            self.known(key, &meta.partial_end_vv);
+        }
+    }
+
+    /// Adds to what was sent or received of `key`.
+    fn known(&mut self, key: &str, version: &VersionVector) {
+        let mut all = vv_of(self, key);
+        all.merge(version);
+        self.exported.insert(key.into(), all.encode());
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -147,7 +192,7 @@ pub struct SyncState {
 pub struct SyncReport {
     /// Change files written (0 or 1).
     pub sent: usize,
-    /// Change files imported from other devices.
+    /// Change files imported from other devices, and times snapshots brought something.
     pub received: usize,
     /// Files that could not be opened this round (still uploading, damaged, or another key).
     pub skipped: usize,
@@ -205,18 +250,105 @@ impl Vault {
         Ok(out)
     }
 
-    /// Removes another device's files from the store (it re-joins from snapshots if it ever syncs again).
-    pub fn forget_device(&self, store: &dyn SyncStore, id: &str) -> Result<()> {
+    /// Removes another device's files from the store (it re-joins from snapshots if it ever
+    /// syncs again). First they are read and a snapshot is written: what is in them stays, for
+    /// devices that haven't read them and for new ones. If that fails, nothing is removed.
+    /// Returns how many of its files were not read: a damaged or half delivered one, and those
+    /// after it. They go too, as they may never get better.
+    pub fn forget_device(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        device_name: &str,
+        id: &str,
+    ) -> Result<usize> {
         let me = self.store.read_sync_state()?.unwrap_or_default().device_id;
         if id == me || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(Error::Invalid("not a device you can forget".into()));
         }
-        Ok(store.remove_device(id)?)
+        let mut unread = vec![];
+        loop {
+            // Its images aren't among its files: they come with a later round.
+            let _ = self.sync_round(store, key, device_name)?;
+            self.write_snapshot_now(store, key)?;
+            // Once more: a device still in use may have written something meanwhile.
+            let read = self.own_sync_state()?.read_upto.get(id).copied();
+            let mut left = store.list(&format!("devices/{id}"))?;
+            left.retain(|n| {
+                (n.trim_end_matches(".bin").parse::<u64>()).is_ok_and(|n| n > read.unwrap_or(0))
+            });
+            left.sort();
+            if left == unread {
+                break;
+            }
+            unread = left;
+        }
+        // What waits here for another device's change is in no snapshot, and soon in no file:
+        // it goes out from here once it lands.
+        let mut state = self.own_sync_state()?;
+        for note in self.waits.keys() {
+            state.exported.remove(&format!("note:{note}"));
+            state.exported.remove(&format!("lnote:{note}"));
+        }
+        if self.workspace.waiting()?.is_some() {
+            state.exported.remove("workspace");
+        }
+        self.store.write_sync_state(&state)?;
+        store.remove_device(id)?;
+        Ok(unread.len())
     }
 }
 
 fn file_name(seq: u64) -> String {
     format!("{seq:012}.bin")
+}
+
+/// A map, a key in it, and the value.
+type Field = (ContainerID, String, LoroValue);
+
+/// One write into a map of a document. `Null`: the key was deleted.
+struct Write {
+    map: ContainerID,
+    key: String,
+    value: LoroValue,
+    id: ID,
+    /// Loro keeps the highest.
+    at: (u32, u64),
+    /// What it was made knowing.
+    known: Frontiers,
+    change: ID,
+}
+
+/// All writes into maps since `from`.
+fn writes(doc: &LoroDoc, from: &VersionVector) -> Result<Vec<Write>> {
+    let new = doc
+        .export_json_updates_without_peer_compression(from, &doc.oplog_vv())
+        .map_err(loro_err)?;
+    let mut out = vec![];
+    for change in new.changes {
+        let (id, deps) = (change.id, change.deps);
+        for (i, op) in change.ops.into_iter().enumerate() {
+            let (key, value) = match op.content {
+                JsonOpContent::Map(MapOp::Insert { key, value }) => (key, value),
+                JsonOpContent::Map(MapOp::Delete { key }) => (key, LoroValue::Null),
+                _ => continue,
+            };
+            let known = match i {
+                0 => deps.clone(),
+                _ => vec![ID::new(id.peer, op.counter - 1)],
+            };
+            out.push(Write {
+                map: op.container,
+                key,
+                value,
+                id: ID::new(id.peer, op.counter),
+                at: (change.lamport + (op.counter - id.counter) as u32, id.peer),
+                known: known.into(),
+                change: id,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Change-file body: repeated `[u32 key len][key][u32 len][Loro updates]`.
@@ -278,6 +410,20 @@ fn updates_since(doc: &LoroDoc, sent: &VersionVector) -> Option<Vec<u8>> {
     doc.export(ExportMode::updates(sent)).ok()
 }
 
+/// Imports `updates`. What builds on a change that isn't here yet stays out of the document:
+/// Loro keeps it in memory only, and adds it when that change comes. See `landed`.
+fn import(doc: &LoroDoc, updates: &[u8]) -> Result<()> {
+    doc.import(updates)
+        .map(drop)
+        .map_err(|e| Error::Loro(e.to_string()))
+}
+
+/// Whether all of `updates` is in `doc`. If not, it has to be kept on disk until it is.
+pub(crate) fn landed(doc: &LoroDoc, updates: &[u8]) -> bool {
+    LoroDoc::decode_import_blob_meta(updates, false)
+        .is_ok_and(|meta| doc.oplog_vv().includes_vv(&meta.partial_end_vv))
+}
+
 impl Vault {
     /// Sync state with a device id assigned: one identity per vault, even if the caller then fails.
     fn own_sync_state(&self) -> Result<SyncState> {
@@ -303,19 +449,38 @@ impl Vault {
     /// Starts sync over under `device_id`: every local note and image is sent again and
     /// nobody's read position for the old id hides a file. For joining a store this vault's
     /// sync history doesn't belong to.
-    pub fn reset_sync_identity(&self, device_id: &str) -> Result<()> {
+    pub fn reset_sync_identity(&mut self, device_id: &str) -> Result<()> {
+        self.snapshots_read.clear();
         self.store.write_sync_state(&SyncState {
             device_id: device_id.into(),
             ..Default::default()
         })
     }
 
+    /// For syncing through another folder from now on: the next round that works writes a
+    /// snapshot there, for new devices and for those behind (see `write_snapshot_now`), and
+    /// reads every one. A device may have received there what never came here, and doesn't send
+    /// it on.
+    pub fn enter_sync_folder(&mut self) -> Result<()> {
+        self.snapshots_read.clear(); // those were another folder's
+        if let Some(mut state) = self.store.read_sync_state()? {
+            state.seq += 1;
+            state.gaps = BTreeSet::from([state.seq]); // older ones were the other folder's
+            state.snapshot_due = true;
+            state.read_snapshots = true;
+            self.store.write_sync_state(&state)?;
+        }
+        Ok(())
+    }
+
     /// Copies this device's unpruned change files and state to `to`, then writes a snapshot there.
+    /// The next round reads the others' (see `enter_sync_folder`).
     /// Idempotent: files already present on `to` with the same length are skipped.
     /// Sealed bytes are copied as they are: their AAD is the path, the same on both stores.
     pub fn move_sync(&mut self, from: &dyn SyncStore, to: &dyn SyncStore, key: &Key) -> Result<()> {
         self.flush()?;
-        let state = self.own_sync_state()?;
+        self.snapshots_read.clear(); // those were another store's
+        let mut state = self.own_sync_state()?;
         let dir = format!("devices/{}", state.device_id);
         for name in from.list(&dir)?.into_iter().chain(["state".to_string()]) {
             let rel = format!("{dir}/{name}");
@@ -333,16 +498,44 @@ impl Vault {
         // Last, so it being there means an earlier move finished.
         let snap = format!("{}-{}", state.device_id, file_name(state.seq));
         if !to.list("snapshots")?.contains(&snap) {
-            self.write_snapshot(to, key, &state.device_id, &state)?;
+            self.write_snapshot_now(to, key)?;
+            state = self.own_sync_state()?;
         }
-        Ok(())
+        state.read_snapshots = true;
+        self.store.write_sync_state(&state)
     }
 
-    /// A snapshot of everything on `store` now, whatever the change-file number.
+    /// A snapshot of everything on `store` now, under a number no change file has or gets. A
+    /// device that read every file from here looks for that number next, finds only this, and
+    /// reads it: it may lack what this one received from a third device.
     pub fn write_snapshot_now(&mut self, store: &dyn SyncStore, key: &Key) -> Result<()> {
         self.flush()?;
-        let state = self.own_sync_state()?;
-        self.write_snapshot(store, key, &state.device_id, &state)
+        let mut state = self.own_sync_state()?;
+        self.skip_landed_files(store, &mut state)?;
+        let due = state.snapshot_due;
+        state.seq += 1;
+        state.gaps.insert(state.seq);
+        state.snapshot_due = true; // cut off here, the next round writes it: a gap stops others
+        self.store.write_sync_state(&state)?;
+        let written = self.write_snapshot(store, key, &mut state);
+        // The caller hears of it. The rounds go on without one, unless they need it anyway.
+        if written.is_err() && !due && self.fill_gaps(store, key, &mut state).is_ok() {
+            state.snapshot_due = false;
+            self.store.write_sync_state(&state)?;
+        }
+        written
+    }
+
+    /// Writes an empty change file under each number kept for a snapshot the store didn't take
+    /// (no room for a big file), so that others read on. Nothing else ever gets that number: the
+    /// snapshot may be there after all, its reply lost, and who read it skips the number.
+    fn fill_gaps(&self, store: &dyn SyncStore, key: &Key, state: &mut SyncState) -> Result<()> {
+        while let Some(n) = state.gaps.first().copied() {
+            let rel = format!("devices/{}/{}", state.device_id, file_name(n));
+            store.write(&rel, &seal(key, rel.as_bytes(), &encode(&[])))?;
+            state.gaps.remove(&n);
+        }
+        Ok(())
     }
 
     /// One sync round against `store`: send local changes, import other devices' files,
@@ -382,8 +575,21 @@ impl Vault {
     ) -> Result<(SyncReport, ImageWork)> {
         self.late_key = Some(Key(key.0));
         self.flush()?;
+        self.purge_deleted()?; // also here: the round that brought the news may have failed
         self.fold_pending(Some(key))?;
         let mut state = self.own_sync_state()?;
+        if state.version < STATE_VERSION {
+            // Older builds could record as sent what never went out, which nothing here shows:
+            // everything goes out once more. The number can be saved before a round has worked:
+            // from here on `exported` is right, and `last_round_ms` says there's more to do.
+            state.exported.clear();
+            state.last_round_ms = 0;
+            state.version = STATE_VERSION;
+        }
+        if state.last_round_ms == 0 {
+            // Not by date alone: a locked note without its key goes out later, by its mark.
+            self.index.mark_all_unsent()?;
+        }
         // Also once per round: a record that came in a round cut short is converted here.
         self.convert_plain_copies(key, &mut state)?;
         let me = state.device_id.clone();
@@ -395,7 +601,8 @@ impl Vault {
         if let Some(u) = updates_since(self.workspace.doc(), &vv_of(&state, "workspace")) {
             entries.push(("workspace".to_string(), u));
         }
-        // ponytail: a 1 s margin covers clock steps between rounds; a persisted outbox would be exact.
+        // Every save of something to send marks its note. The dates are for a mark lost with the
+        // index file (1 s margin: clock steps).
         for id in self.index.changed_since(state.last_round_ms - 1000)? {
             // A locked note goes sealed with its lock key; without the key, nothing goes (its
             // metadata rides in the workspace).
@@ -407,6 +614,10 @@ impl Vault {
             let sent = vv_of(&state, &k);
             let Ok(doc) = self.doc(&id) else { continue };
             let Some(u) = updates_since(doc.doc(), &sent) else {
+                // Marked when it was received. (`None` can also be an export that failed.)
+                if sent.includes_vv(&doc.doc().oplog_vv()) {
+                    self.index.sent(&id)?;
+                }
                 continue;
             };
             if locked {
@@ -434,7 +645,14 @@ impl Vault {
         }
 
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
-        let mut snapshots_read = false;
+        let mut snapshots_read = state.read_snapshots;
+        if state.read_snapshots {
+            self.import_snapshots(store, key, &me, &mut state)?;
+            report.received += 1;
+            state.read_snapshots = false;
+            self.store.write_sync_state(&state)?;
+        }
+        let snapshots = store.list("snapshots")?;
         for dev in store.devices()?.into_iter().filter(|d| *d != me) {
             let mut next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
             loop {
@@ -442,21 +660,31 @@ impl Vault {
                 let sealed = match store.read(&rel) {
                     Ok(sealed) => sealed,
                     Err(StoreError::NotFound) => {
-                        // Usually just "nothing new". It means "pruned" only for a device we've never read
-                        // or when later files exist: then catch up from snapshots, once per round.
+                        // Usually just "nothing new". It means "pruned", or sent to another folder,
+                        // only for a device we've never read or when a later file or snapshot of
+                        // it exists: then catch up from snapshots, once per round.
                         let pruned = !state.read_upto.contains_key(&dev)
                             || store.list(&format!("devices/{dev}"))?.iter().any(|n| {
                                 n.trim_end_matches(".bin")
                                     .parse::<u64>()
                                     .is_ok_and(|q| q > next)
+                            })
+                            || snapshots.iter().any(|n| {
+                                n.trim_end_matches(".bin")
+                                    .strip_prefix(&format!("{dev}-"))
+                                    .and_then(|q| q.parse::<u64>().ok())
+                                    .is_some_and(|q| q >= next)
                             });
                         if pruned && !snapshots_read {
                             snapshots_read = true;
                             if self.import_snapshots(store, key, &me, &mut state)? {
+                                report.received += 1;
                                 next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
                                 continue;
                             }
                         }
+                        // One that never sent anything isn't "never read" the next time.
+                        state.read_upto.entry(dev.clone()).or_insert(0);
                         break;
                     }
                     Err(e) => return Err(e.into()),
@@ -466,12 +694,18 @@ impl Vault {
                     report.skipped += 1;
                     break;
                 };
-                self.import_entries(&entries, key, &mut state)?;
+                if self.import_entries(&entries, key, &mut state)? {
+                    state.waiting_from.entry(dev.clone()).or_insert(next);
+                }
                 state.read_upto.insert(dev.clone(), next);
                 self.store.write_sync_state(&state)?;
                 report.received += 1;
                 next += 1;
             }
+        }
+        self.fold_pending(Some(key))?;
+        if !self.awaits_changes()? {
+            state.waiting_from.clear();
         }
 
         // Keys merged away elsewhere: what arrived under one moves to the kept key.
@@ -481,9 +715,19 @@ impl Vault {
 
         // A lock asks for one at once, so the plain copy leaves the folder with the pruning.
         if state.snapshot_due || (report.sent == 1 && state.seq.is_multiple_of(SNAPSHOT_EVERY)) {
-            self.write_snapshot(store, key, &me, &state)?;
-            state.snapshot_due = false;
-            self.store.write_sync_state(&state)?;
+            let written = self.write_snapshot(store, key, &mut state);
+            // Others stop at a gap before what was sent since. Filled, it no longer makes them
+            // look for the snapshot, so that gets another number.
+            if written.is_err()
+                && state.gaps.first().is_some_and(|n| *n < state.seq)
+                && self.fill_gaps(store, key, &mut state).is_ok()
+            {
+                self.skip_landed_files(store, &mut state)?;
+                state.seq += 1;
+                state.gaps.insert(state.seq);
+                self.store.write_sync_state(&state)?;
+            }
+            written?;
         }
         self.prune(store, key, &me)?;
 
@@ -501,7 +745,33 @@ impl Vault {
         )?;
         state.last_round_ms = round_start;
         self.store.write_sync_state(&state)?;
+        // What a change here still waits for may come in a snapshot: the next one of the device
+        // that sent it has it for sure. Last, and no reason to fail the round: one that can't be
+        // read is tried again in the next, and holds up nothing else.
+        if self.awaits_changes()? && !snapshots_read {
+            match self.read_for_waiting(store, key, &me, state) {
+                Ok(brought) => report.received += usize::from(brought),
+                Err(_) => report.skipped += 1,
+            }
+        }
         Ok((report, images))
+    }
+
+    fn read_for_waiting(
+        &mut self,
+        store: &dyn SyncStore,
+        key: &Key,
+        me: &str,
+        mut state: SyncState,
+    ) -> Result<bool> {
+        let helped = self.import_snapshots(store, key, me, &mut state)?;
+        self.fold_pending(Some(key))?;
+        let landed = !self.awaits_changes()?;
+        if landed {
+            state.waiting_from.clear();
+        }
+        self.store.write_sync_state(&state)?;
+        Ok(helped || landed)
     }
 
     /// Records a blob `ImageWork::run` moved, unless sync started over under another id since.
@@ -537,10 +807,13 @@ impl Vault {
         &mut self,
         store: &dyn SyncStore,
         key: &Key,
-        me: &str,
-        state: &SyncState,
+        state: &mut SyncState,
     ) -> Result<()> {
+        let me = state.device_id.as_str();
         let mut covered = state.read_upto.clone();
+        for (dev, first) in &state.waiting_from {
+            covered.insert(dev.clone(), first - 1); // what waits isn't in the documents below
+        }
         covered.insert(me.to_string(), state.seq);
         let mut entries = vec![(
             "covered".to_string(),
@@ -557,10 +830,15 @@ impl Vault {
             }
         }
         // Locked notes as they are here, sealed: no key needed. Plain pending entries go as
-        // plain ones, which the snapshot's seal covers.
-        for id in &locked {
+        // plain ones, which the snapshot's seal covers. A plain note's sealed ones go too: typing
+        // sealed under a lock that is gone may be nowhere else. (Its plain ones wait for another
+        // device's change: see `waiting_from`.)
+        let mut ids = self.store.pending_ids()?;
+        ids.retain(|id| !locked.contains(id));
+        for id in locked.iter().chain(&ids) {
+            let is_locked = locked.contains(id);
             let lnote = format!("lnote:{id}");
-            if let Some(sealed) = self.store.read_locked(id)? {
+            if is_locked && let Some(sealed) = self.store.read_locked(id)? {
                 entries.push(lgen_entry(id, self.workspace.locked_gen(id)));
                 entries.push((lnote.clone(), sealed));
             }
@@ -570,6 +848,7 @@ impl Vault {
                         entries.push(lgen_entry(id, pending_gen(&path)));
                         entries.push((lnote.clone(), bytes));
                     }
+                    PendingKind::Plain if !is_locked => {}
                     PendingKind::Plain => {
                         if let Ok(u) = open(key, &pending_aad(id), &bytes) {
                             entries.push((format!("note:{id}"), u));
@@ -578,8 +857,10 @@ impl Vault {
                 }
             }
         }
-        let rel = format!("snapshots/{me}-{}", file_name(state.seq));
+        let name = format!("{me}-{}", file_name(state.seq));
+        let rel = format!("snapshots/{name}");
         store.write(&rel, &seal(key, rel.as_bytes(), &encode(&entries)))?;
+        self.snapshots_read.insert(name); // holds nothing new for this device
         for old in store
             .list("snapshots")?
             .into_iter()
@@ -587,10 +868,13 @@ impl Vault {
         {
             store.remove(&format!("snapshots/{old}"))?;
         }
-        Ok(())
+        state.gaps.clear();
+        state.snapshot_due = false;
+        self.store.write_sync_state(state)
     }
 
-    /// Imports every readable snapshot; raises `read_upto` to what they cover. Returns whether any helped.
+    /// Imports every readable snapshot not read yet; raises `read_upto` to what they cover.
+    /// Returns whether any helped.
     fn import_snapshots(
         &mut self,
         store: &dyn SyncStore,
@@ -599,7 +883,12 @@ impl Vault {
         state: &mut SyncState,
     ) -> Result<bool> {
         let mut helped = false;
-        for name in store.list("snapshots")? {
+        let names = store.list("snapshots")?;
+        self.snapshots_read.retain(|n| names.contains(n));
+        for name in names {
+            if self.snapshots_read.contains(&name) {
+                continue;
+            }
             let rel = format!("snapshots/{name}");
             let sealed = match store.read(&rel) {
                 Ok(sealed) => sealed,
@@ -614,14 +903,20 @@ impl Vault {
             };
             let covered: BTreeMap<String, u64> =
                 serde_json::from_slice(cov).map_err(|e| Error::Invalid(e.to_string()))?;
-            self.import_entries(&entries, key, state)?;
+            let waits = self.import_entries(&entries, key, state)?;
             for (dev, seq) in covered.into_iter().filter(|(d, _)| d != me) {
-                let cur = state.read_upto.entry(dev).or_insert(0);
+                let cur = state.read_upto.entry(dev.clone()).or_insert(0);
                 if seq > *cur {
+                    if waits {
+                        state.waiting_from.entry(dev).or_insert(*cur + 1);
+                    }
                     *cur = seq;
                     helped = true;
                 }
             }
+            // Before it counts as read: a round cut off here goes on from what is saved.
+            self.store.write_sync_state(state)?;
+            self.snapshots_read.insert(name);
         }
         Ok(helped)
     }
@@ -753,46 +1048,58 @@ impl Vault {
                 None => None, // `lgen:` tags: nothing to track
             };
             if let Some(vv) = vv {
-                state.exported.insert(k, vv.encode());
+                state.known(&k, &vv);
             }
         }
     }
 
     /// Imports one change file (or snapshot); `key` is the vault key, which seals what this
-    /// device keeps pending.
+    /// device keeps pending. True if some of it waits for a change that isn't here yet: that is
+    /// on disk then too.
     fn import_entries(
         &mut self,
         entries: &[(String, Vec<u8>)],
         key: &Key,
         state: &mut SyncState,
-    ) -> Result<()> {
-        let mut touched = vec![];
+    ) -> Result<bool> {
+        let (mut changed, mut waits) = (false, false);
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
             let before = self.workspace.doc().oplog_vv();
-            self.workspace
-                .doc()
-                .import(bytes)
-                .map_err(|e| Error::Loro(e.to_string()))?;
+            let records = self.workspace.records();
+            let mut back = self.import_fields(self.workspace.doc(), bytes)?;
+            // Always: what is noted for a removed record has to follow what still changes in it.
+            for record in self.workspace.locked_twice() {
+                let fields = self.under_copies(self.workspace.doc(), &record)?;
+                // It knows a move from a copy.
+                back.retain(|(m, k, _)| !fields.iter().any(|(map, key, _)| map == m && key == k));
+                back.extend(fields);
+            }
+            for (record, k, value) in back {
+                self.workspace.put_back(&record, &k, value)?;
+            }
+            self.workspace.doc().commit();
+            state.received(k, bytes);
             if self.workspace.doc().oplog_vv() != before {
-                self.save_workspace()?;
+                // The records first: cut off in between, this is read again and they still differ.
+                let carried = self.carry_changed(&records);
+                if let Err(e) = carried.and_then(|()| self.save_workspace()) {
+                    self.workspace = read_workspace(&self.store)?; // see `save_received`
+                    return Err(e);
+                }
                 self.hold_retired(); // lock keys may have been merged elsewhere
                 // Records may have come or changed: locked rows lose their text, get new titles.
                 self.index_locked_notes()?;
-                touched.push(k.clone());
+                changed = true;
             }
+            // After the save, which has what waited until now.
+            let waiting = self.workspace.waiting()?;
+            self.store.write_workspace_waiting(waiting.as_deref())?;
+            waits |= waiting.is_some();
         }
         // Only a changed workspace can have new purges; the list only grows, so don't rescan it per file.
-        for id in if touched.is_empty() {
-            vec![]
-        } else {
-            self.workspace.purged()
-        } {
-            if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
-                self.purge_local(&id)?;
-            }
-        }
-        if !touched.is_empty() {
+        if changed {
+            self.purge_deleted()?;
             self.convert_plain_copies(key, state)?;
         }
         // The lock generation each note's next `lnote:` entries were sealed under.
@@ -808,57 +1115,229 @@ impl Vault {
             if self.workspace.is_purged(id) {
                 continue;
             }
-            let merged = if k.starts_with("lnote:") {
+            waits |= if k.starts_with("lnote:") {
                 let lock_gen = gens.get(id).map(String::as_str).filter(|g| !g.is_empty());
-                self.import_sealed(id, bytes, lock_gen)?
+                self.import_sealed(k, id, bytes, lock_gen, key, state)?
             } else if self.workspace.is_locked(id) {
                 self.import_plain_for_locked(id, bytes, key)?
-            } else if self.store.read_locked(id)?.is_some()
-                || self
-                    .store
-                    .pending(id)?
-                    .iter()
-                    .any(|(kind, _, _)| *kind == PendingKind::Plain)
-            {
-                // Sealed entries alone (waiting for a key or for their lock to be seen) don't
-                // need this: the fold merges them once they may go plain.
-                self.import_unlocked_elsewhere(id, bytes, key)?;
-                false // what this device had sealed isn't sent yet: `mark_unsent` sends it
             } else {
-                self.import_plain(k, id, bytes)?
+                state.received(k, bytes);
+                if self.store.read_locked(id)?.is_some()
+                    || (self.store.pending_files(id)?.iter())
+                        .any(|(kind, _)| *kind == PendingKind::Plain)
+                {
+                    // Sealed entries alone (waiting for a key or for their lock to be seen) don't
+                    // need this: the fold merges them once they may go plain.
+                    self.import_with_pending(id, bytes, key)?
+                } else {
+                    self.import_plain(k, id, bytes, key)?
+                }
             };
-            if merged {
-                touched.push(k.clone());
+        }
+        Ok(waits)
+    }
+
+    /// `carry` for the notes whose record isn't what it was `before`.
+    fn carry_changed(&mut self, before: &HashMap<String, [LoroValue; 3]>) -> Result<()> {
+        for (id, record) in self.workspace.records() {
+            if before.get(&id) == Some(&record) {
+                continue;
+            }
+            let locked = self.workspace.is_locked(&id);
+            // A plain note that isn't here yet gets it when it comes. (One still open from when it
+            // was locked isn't here as a plain one.)
+            let here = locked || self.store.read_note(&id).is_ok();
+            if here && self.doc(&id).is_ok() && self.carry(&id) && !locked {
+                self.save_received(&id)?;
             }
         }
-        self.mark_exported(state, touched.into_iter());
         Ok(())
     }
 
-    fn import_plain(&mut self, k: &str, id: &str, bytes: &[u8]) -> Result<bool> {
-        match self.doc(id) {
+    /// `import`, for a document with notes' metadata. Of two changes made at once Loro keeps one,
+    /// and a private note must not come out by that. Returns the notebooks to write again, with the
+    /// map they are in.
+    fn import_fields(&self, doc: &LoroDoc, updates: &[u8]) -> Result<Vec<Field>> {
+        let (before, heads) = (doc.oplog_vv(), doc.oplog_frontiers());
+        import(doc, updates)?;
+        let now = doc.oplog_frontiers();
+        if doc.oplog_vv() == before || !heads.iter().any(|h| now.contains(&h)) {
+            return Ok(vec![]); // the usual case: nothing new, or made knowing all that is here
+        }
+        // The last move of each note among the new ones, by the map it is in.
+        let mut moves: HashMap<ContainerID, Write> = HashMap::new();
+        for w in writes(doc, &before)? {
+            if w.key == "notebook_id" && moves.get(&w.map).is_none_or(|m| m.at < w.at) {
+                moves.insert(w.map.clone(), w);
+            }
+        }
+        let mut back = vec![];
+        for (id, w) in moves {
+            let place = |doc: &LoroDoc| {
+                let nb = doc.try_get_map(id.clone())?.get("notebook_id")?;
+                nb.into_value().ok()
+            };
+            let at = |known: &Frontiers| doc.fork_at(known).map_err(loro_err).map(|d| place(&d));
+            if place(doc).is_some_and(|nb| self.is_private_place(&nb)) {
+                continue;
+            }
+            if self.is_private_place(&w.value) {
+                back.push((id, w.key, w.value)); // what is here won, and that can't have known
+            } else if let Some(had) = at(&heads)?.filter(|nb| self.is_private_place(nb))
+                && at(&w.known)?.as_ref() != Some(&had)
+            {
+                back.push((id, w.key, had));
+            }
+        }
+        Ok(back)
+    }
+
+    fn is_private_place(&self, notebook: &LoroValue) -> bool {
+        self.is_private_book(as_str(notebook).as_deref())
+    }
+
+    /// Devices that lock a note at once share its record, and each copies the metadata into it. Such
+    /// a copy is no change, but Loro can keep it over one that was made under the other lock. The
+    /// fields as they should be: the last change that no later change or lock knew of, for the
+    /// notebook a Personal one first.
+    fn under_copies(&self, doc: &LoroDoc, record: &MetaFields) -> Result<Vec<Field>> {
+        // ponytail: reads the workspace's whole history, for each such note until it is locked anew.
+        // They are rare. If not: only since the first of the locks.
+        let mut all = writes(doc, &VersionVector::default())?;
+        all.retain(|w| w.map == record.meta.id());
+        let mut copying = None; // the change a lock is made in, from its `gen` to its `base:`
+        let (mut locks, mut changes) = (vec![], vec![]);
+        for w in all {
+            if w.key == "gen" {
+                copying = Some(w.change);
+                locks.push(w);
+            } else if w.key.starts_with("base:") && w.value != LoroValue::Null {
+                copying = None;
+            } else if copying != Some(w.change)
+                && w.key != "updated_at"
+                && META_KEYS.contains(&w.key.as_str())
+            {
+                changes.push(w);
+            }
+        }
+        let vv = |w: &Write| doc.frontiers_to_vv(&w.known).unwrap_or_default();
+        let known: Vec<_> = (locks.iter().map(|w| (None, vv(w))))
+            .chain(changes.iter().map(|w| (Some(&w.key), vv(w))))
+            .collect();
+        let mut last: HashMap<&str, (_, &Write)> = HashMap::new();
+        for w in &changes {
+            let of = |k: &Option<&String>| k.is_none_or(|k| *k == w.key);
+            if known.iter().any(|(k, vv)| of(k) && vv.includes_id(w.id)) {
+                continue;
+            }
+            let rank = (
+                w.key == "notebook_id" && self.is_private_place(&w.value),
+                w.at,
+            );
+            if last.get(w.key.as_str()).is_none_or(|(r, _)| *r < rank) {
+                last.insert(&w.key, (rank, w));
+            }
+        }
+        let field = |(_, w): (_, &Write)| (w.map.clone(), w.key.clone(), w.value.clone());
+        Ok(last.into_values().map(field).collect())
+    }
+
+    /// `import` for the note's own document. True if it changed more than the updates did.
+    fn import_note(&self, doc: &NoteDoc, updates: &[u8]) -> Result<bool> {
+        let back = self.import_fields(doc.doc(), updates)?;
+        for (meta, k, value) in &back {
+            let meta = doc.doc().get_map(meta.clone());
+            meta.insert(k, value.clone()).map_err(loro_err)?;
+        }
+        doc.doc().commit();
+        Ok(!back.is_empty())
+    }
+
+    /// Deletes here what was deleted for good, here or elsewhere.
+    fn purge_deleted(&mut self) -> Result<()> {
+        // This device may have noted something for the note before it heard of that.
+        if self.workspace.drop_put_back() {
+            self.save_workspace()?;
+        }
+        for id in self.workspace.purged() {
+            if self.store.has_note_files(&id) || self.workspace.is_locked(&id) {
+                self.purge_local(&id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Saves what a round merged into the note. If that fails, the copy in memory goes too:
+    /// the round fails, and the next one reads the same file again. It would find the text
+    /// already there, and take the file as read with nothing on disk. No typing goes with it:
+    /// a round starts with a `flush` that worked, and holds the vault until it ends.
+    fn save_received(&mut self, id: &str) -> Result<()> {
+        self.carry(id);
+        let saved = self.save(id);
+        if saved.is_err() {
+            self.notes.remove(id);
+        }
+        saved.map(drop)
+    }
+
+    /// True if some of it waits, as for the other imports of an entry.
+    fn import_plain(&mut self, k: &str, id: &str, bytes: &[u8], key: &Key) -> Result<bool> {
+        let changed = match self.doc(id) {
             Ok(doc) => {
                 let before = doc.doc().oplog_vv();
-                doc.doc()
-                    .import(bytes)
-                    .map_err(|e| Error::Loro(e.to_string()))?;
-                if doc.doc().oplog_vv() == before {
-                    return Ok(false); // already had all of it (e.g. from a snapshot): nothing to write
-                }
+                self.import_note(&self.notes[id], bytes)?;
+                // False: already had all of it (e.g. from a snapshot), so nothing to write.
+                self.notes[id].doc().oplog_vv() != before
             }
             Err(Error::NotFound(_)) => {
                 let doc = NoteDoc::from_updates(bytes)?;
-                if doc.meta().id != id {
+                let found = doc.meta().id;
+                // Another device's edit of a note whose first file isn't here yet has no id.
+                if found != id && (!found.is_empty() || landed(doc.doc(), bytes)) {
                     return Err(Error::Invalid(format!(
                         "change file entry {k} holds another note"
                     )));
                 }
-                self.notes.insert(id.to_string(), doc);
+                if found == id {
+                    self.notes.insert(id.to_string(), doc);
+                }
+                found == id
             }
             Err(e) => return Err(e),
+        };
+        if changed {
+            self.save_received(id)?; // first: read again, the file would change nothing
         }
-        self.save(id)?;
-        Ok(true)
+        let waits = !self.has(id, bytes);
+        if waits {
+            self.keep_plain(id, bytes, key)?;
+        }
+        Ok(waits)
+    }
+
+    /// Whether all of `updates` is in the note, which is open.
+    fn has(&self, id: &str, updates: &[u8]) -> bool {
+        (self.notes.get(id)).is_some_and(|doc| landed(doc.doc(), updates))
+    }
+
+    /// Keeps updates that can't go into their note yet, under the vault key.
+    fn keep_plain(&self, id: &str, updates: &[u8], key: &Key) -> Result<()> {
+        if self.pending_holds(id, updates, key)? {
+            return Ok(());
+        }
+        let sealed = seal(key, &pending_aad(id), updates);
+        self.store.add_pending(id, PendingKind::Plain, &sealed)
+    }
+
+    /// Whether a pending entry holds these updates already: sealing them again would give other
+    /// bytes, which `add_pending` can't tell are the same.
+    fn pending_holds(&self, id: &str, updates: &[u8], key: &Key) -> Result<bool> {
+        let content = |kind, bytes: &[u8]| match kind {
+            PendingKind::Plain => open(key, &pending_aad(id), bytes).ok(),
+            PendingKind::Sealed => self.open_held(id, bytes),
+        };
+        Ok((self.store.pending(id)?.iter())
+            .any(|(kind, _, bytes)| content(*kind, bytes).is_some_and(|u| u == updates)))
     }
 
     /// Imports `updates` into the locked note (key held) and saves it sealed. Its record keeps
@@ -867,41 +1346,64 @@ impl Vault {
         if matches!(self.doc(id), Err(Error::NotFound(_))) {
             self.notes.insert(id.to_string(), NoteDoc::empty()); // first seen here
         }
-        let doc = self.doc(id)?;
-        let before = doc.doc().oplog_vv();
-        doc.doc()
-            .import(updates)
-            .map_err(|e| Error::Loro(e.to_string()))?;
-        if doc.doc().oplog_vv() == before {
-            return Ok(false);
+        let before = self.doc(id)?.doc().oplog_vv();
+        if self.import_note(&self.notes[id], updates)? {
+            self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         }
-        self.save(id)?;
+        if self.notes[id].doc().oplog_vv() == before {
+            if before.is_empty() {
+                self.notes.remove(id); // it all waits: the note still isn't here
+            }
+            // Cut off after the note and before its record, the last round left this undone.
+            if !self.carry(id) {
+                return Ok(false);
+            }
+        }
+        self.save_received(id)?;
         Ok(true)
     }
 
     /// An `lnote:` entry of lock generation `lock_gen`: merged when a held key opens it, into
     /// the locked note or, once that lock is known to be removed, into the plain note (which
     /// then goes out). Otherwise kept pending as received: a sealed entry is never dropped, and
-    /// never goes plain while its lock may just not have been seen here yet.
-    fn import_sealed(&mut self, id: &str, sealed: &[u8], lock_gen: Option<&str>) -> Result<bool> {
-        let opened = self.open_held(id, sealed);
+    /// never goes plain while its lock may just not have been seen here yet. Also kept if it
+    /// builds on a change that isn't here yet.
+    fn import_sealed(
+        &mut self,
+        k: &str,
+        id: &str,
+        sealed: &[u8],
+        lock_gen: Option<&str>,
+        key: &Key,
+        state: &mut SyncState,
+    ) -> Result<bool> {
         let locked = self.workspace.is_locked(id);
-        match opened {
-            Some(u) if locked && self.locked_key(id).is_ok() => self.merge_locked(id, &u),
+        let mut waits = false;
+        match self.open_held(id, sealed) {
+            Some(u) if locked && self.locked_key(id).is_ok() => {
+                state.received(k, &u);
+                self.merge_locked(id, &u)?;
+                waits = !self.has(id, &u);
+                if !waits || self.pending_holds(id, &u, key)? {
+                    return Ok(waits);
+                }
+            }
             Some(u)
                 if !locked
                     && self.workspace.lock_removed(id, lock_gen)
                     && self.has_plain_note(id) =>
             {
-                self.merge_plain(id, &[u])?;
-                Ok(false) // not marked as received: this device sends it on as `note:`
+                self.merge_plain(id, &u)?; // not `received`: this device sends it on as `note:`
+                waits = !self.has(id, &u);
+                if !waits || self.pending_holds(id, &u, key)? {
+                    return Ok(waits);
+                }
             }
-            _ => {
-                self.store
-                    .add_pending_gen(id, PendingKind::Sealed, sealed, lock_gen)?;
-                Ok(false)
-            }
+            _ => {}
         }
+        self.store
+            .add_pending_gen(id, PendingKind::Sealed, sealed, lock_gen)?;
+        Ok(waits)
     }
 
     /// What a pending entry holds, if this device may merge it now: a plain one with the vault
@@ -929,18 +1431,12 @@ impl Vault {
         self.notes.contains_key(id) || self.store.read_note(id).is_ok()
     }
 
-    /// Imports `parts` into the plain note and saves it; it goes out next round.
-    fn merge_plain(&mut self, id: &str, parts: &[Vec<u8>]) -> Result<()> {
-        let doc = self.doc(id)?;
-        let before = doc.doc().oplog_vv();
-        for part in parts {
-            doc.doc()
-                .import(part)
-                .map_err(|e| Error::Loro(e.to_string()))?;
-        }
-        if doc.doc().oplog_vv() != before {
-            self.save(id)?;
-            self.index.mark_unsent(id)?;
+    /// Imports `updates` into the plain note and saves it; it goes out next round.
+    fn merge_plain(&mut self, id: &str, updates: &[u8]) -> Result<()> {
+        let before = self.doc(id)?.doc().oplog_vv();
+        self.import_note(&self.notes[id], updates)?;
+        if self.notes[id].doc().oplog_vv() != before {
+            self.save_received(id)?;
         }
         Ok(())
     }
@@ -948,12 +1444,15 @@ impl Vault {
     /// A plain `note:` entry for a locked note (sent before its sender knew of the lock, or a
     /// snapshot's pending plain entry): merged with the key, else kept pending under the vault key.
     fn import_plain_for_locked(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<bool> {
-        if self.locked_key(id).is_ok() {
-            return self.merge_locked(id, updates);
+        let key_held = self.locked_key(id).is_ok();
+        if key_held {
+            self.merge_locked(id, updates)?;
+            if self.has(id, updates) {
+                return Ok(false);
+            }
         }
-        let sealed = seal(key, &pending_aad(id), updates);
-        self.store.add_pending(id, PendingKind::Plain, &sealed)?;
-        Ok(false)
+        self.keep_plain(id, updates, key)?; // the fold gives it the lock key
+        Ok(key_held)
     }
 
     /// An edit against the text at `base` of a locked note whose key isn't held: kept, as a late
@@ -979,9 +1478,7 @@ impl Vault {
                 continue;
             }
             if let Some(u) = self.pending_content(id, Some(key), kind, &path, &bytes) {
-                doc.doc()
-                    .import(&u)
-                    .map_err(|e| Error::Loro(e.to_string()))?;
+                import(doc.doc(), &u)?;
                 found = true;
             }
         }
@@ -989,33 +1486,29 @@ impl Vault {
             return Ok(None);
         }
         let before = doc.doc().oplog_vv();
-        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        let version = doc
+            .by(self.author(None))
+            .apply_changes_at(changes, base, self.clock().0)?;
         if let Some(u) = updates_since(doc.doc(), &before) {
-            let sealed = seal(key, &pending_aad(id), &u);
-            self.store.add_pending(id, PendingKind::Plain, &sealed)?;
+            self.keep_plain(id, &u, key)?;
         }
         Ok(Some(version))
     }
 
     /// A plain `note:` entry for a note with no record that still has a sealed file or plain
-    /// pending entries here: Remove Lock happened elsewhere. The sealed file becomes a pending
-    /// entry of a removed lock; then the pending entries this device may merge (see
-    /// `pending_content`) go into the plain note, which is saved before they are removed. The
-    /// rest wait, still sealed: a sealed entry is never dropped unmerged.
-    fn import_unlocked_elsewhere(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<()> {
-        if let Some(sealed) = self.store.read_locked(id)? {
-            // The record is gone here, so its lock was removed: any removed generation says so.
-            let lock_gen = self.workspace.removed_gens(id).pop();
-            self.store
-                .add_pending_gen(id, PendingKind::Sealed, &sealed, lock_gen.as_deref())?;
-            self.store.delete_locked(id)?;
-        }
+    /// pending entries here: Remove Lock happened elsewhere, or the entries wait for a change
+    /// that may be this one. The sealed file becomes a pending entry of a removed lock; then the
+    /// pending entries this device may merge (see `pending_content`) go into the plain note,
+    /// which is saved before they are removed. The rest wait, still sealed: an entry is never
+    /// dropped unmerged.
+    fn import_with_pending(&mut self, id: &str, updates: &[u8], key: &Key) -> Result<bool> {
+        self.sealed_to_pending(id)?;
         // Open already (it was locked a moment ago), else the plain file, else these updates.
         let doc = match self.notes.remove(id) {
             Some(doc) => doc,
             None => match self.store.read_note(id) {
                 Ok(plain) => NoteDoc::from_snapshot(&plain)?,
-                Err(Error::NotFound(_)) => NoteDoc::from_updates(updates)?,
+                Err(Error::NotFound(_)) => NoteDoc::empty(),
                 Err(e) => return Err(e),
             },
         };
@@ -1026,24 +1519,31 @@ impl Vault {
             }
         }
         for part in merged.iter().map(|(_, u)| u.as_slice()).chain([updates]) {
-            doc.doc()
-                .import(part)
-                .map_err(|e| Error::Loro(e.to_string()))?;
+            self.import_note(&doc, part)?;
         }
-        if doc.meta().id != id {
+        let waits = !landed(doc.doc(), updates);
+        if waits {
+            self.keep_plain(id, updates, key)?;
+        }
+        let found = doc.meta().id;
+        if found.is_empty() && waits {
+            return Ok(true); // the note itself isn't here yet
+        }
+        if found != id {
             return Err(Error::Invalid(format!(
                 "change file entry note:{id} holds another note"
             )));
         }
         self.notes.insert(id.to_string(), doc);
-        self.save(id)?; // the plain file first: what it merged goes only after
+        self.save_received(id)?; // the plain file first: what it merged goes only after
         self.held_sealed.remove(id);
-        for (path, _) in merged {
-            fs::remove_file(path)?;
+        for (path, part) in merged {
+            if self.has(id, &part) {
+                fs::remove_file(path)?;
+            }
         }
         let _ = fs::remove_dir(self.store.root().join("pending").join(id));
-        self.index.mark_unsent(id)?;
-        Ok(())
+        Ok(waits)
     }
 
     /// A locked note's plain `.loro` (here from before the lock was known) leaves the device:
@@ -1063,8 +1563,18 @@ impl Vault {
                     self.save(&id)?;
                 }
             } else {
-                let sealed = seal(key, &pending_aad(&id), &plain);
-                self.store.add_pending(&id, PendingKind::Plain, &sealed)?;
+                // What this device changed before it knew of the lock is in here, and it may be the
+                // only one to have both without the lock key.
+                if let Ok(doc) = NoteDoc::from_snapshot(&plain) {
+                    self.notes.insert(id.clone(), doc);
+                    let carried = self.carry(&id);
+                    self.notes.remove(&id);
+                    if carried {
+                        self.save_workspace()?;
+                        self.index_locked(&id)?;
+                    }
+                }
+                self.keep_plain(&id, &plain, key)?;
                 self.store.delete_note(&id)?;
             }
             state.snapshot_due = true;
@@ -1072,44 +1582,125 @@ impl Vault {
         Ok(())
     }
 
+    /// A note's sealed file, once its record is gone, becomes a pending entry: it may hold edits
+    /// the plain note lacks, or be all there is of the note, and needs its key to be read.
+    pub(crate) fn sealed_to_pending(&self, id: &str) -> Result<()> {
+        if let Some(sealed) = self.store.read_locked(id)? {
+            // The record is gone, so its lock was removed: any removed generation says so.
+            let lock_gen = self.workspace.removed_gens(id).pop();
+            self.store
+                .add_pending_gen(id, PendingKind::Sealed, &sealed, lock_gen.as_deref())?;
+            self.store.delete_locked(id)?;
+        }
+        Ok(())
+    }
+
     /// Merges the pending entries this device may merge now (see `pending_content`) into their
-    /// notes, locked or plain, which then go out. Run at the start of each round with the vault
-    /// key, and at unlock without it (sealed entries only). The rest wait.
+    /// notes, locked or plain, which then go out. Run in each round with the vault key, and at
+    /// unlock without it (sealed entries only). The rest wait: for a key, or for a change that
+    /// isn't here yet. The latter aren't read again until something changed (see `Waits`).
+    /// First, sealed files whose lock was removed elsewhere join them: the removal can come after
+    /// the plain note it goes with, and then nothing else would make that note.
     pub(crate) fn fold_pending(&mut self, key: Option<&Key>) -> Result<()> {
-        for id in self.store.pending_ids()? {
+        for id in self.store.sealed_ids()? {
+            // With no lock ever removed, it is a stray copy of a lock cut short.
+            if !self.workspace.is_locked(&id) && !self.workspace.removed_gens(&id).is_empty() {
+                self.sealed_to_pending(&id)?;
+            }
+        }
+        let ids = self.store.pending_ids()?;
+        self.waits.retain(|id, _| ids.contains(id));
+        for id in ids {
+            if self.workspace.is_purged(&id) {
+                self.store.remove_pending(&id)?; // nothing brings the note back
+                continue;
+            }
             let locked = self.workspace.is_locked(&id);
             if locked && self.locked_key(&id).is_err() {
                 continue; // waits for an unlock
             }
-            let mut merge = vec![];
-            for (kind, path, bytes) in self.store.pending(&id)? {
-                if let Some(u) = self.pending_content(&id, key, kind, &path, &bytes) {
-                    merge.push((path, u));
-                }
-            }
-            if merge.is_empty() {
+            let now = self.waits_now(&id)?;
+            if key.is_some() && self.waits.get(&id) == Some(&now) {
                 continue;
             }
-            if matches!(self.doc(&id), Err(Error::NotFound(_))) {
-                if !locked {
-                    continue; // the plain note hasn't come yet: the entries wait for it
+            self.waits.remove(&id);
+            let mut parts = vec![];
+            for (kind, path, bytes) in self.store.pending(&id)? {
+                if let Some(u) = self.pending_content(&id, key, kind, &path, &bytes) {
+                    parts.push((kind, path, u));
                 }
-                self.notes.insert(id.clone(), NoteDoc::empty());
             }
-            let doc = self.doc(&id)?;
-            for (_, u) in &merge {
-                doc.doc()
-                    .import(u)
-                    .map_err(|e| Error::Loro(e.to_string()))?;
+            if parts.is_empty() {
+                if key.is_some() && !locked && !self.store.has_note(&id) {
+                    self.waits.insert(id, now); // for its key, or a snapshot with the plain note
+                }
+                continue;
             }
-            self.save(&id)?;
-            for (path, _) in merge {
-                let _ = fs::remove_file(path); // merged; a leftover merges again
+            let new = matches!(self.doc(&id), Err(Error::NotFound(_)));
+            let empty = NoteDoc::empty();
+            for (_, _, u) in &parts {
+                self.import_note(if new { &empty } else { &self.notes[&id] }, u)?;
+            }
+            // Together they can be all of a plain note. If not, they wait for the rest.
+            if new && (locked || empty.meta().id == id) {
+                self.notes.insert(id.clone(), empty);
+            }
+            let (merged, left): (Vec<_>, Vec<_>) =
+                (parts.into_iter()).partition(|(_, _, u)| self.has(&id, u));
+            if !merged.is_empty() {
+                self.index.mark_unsent(&id)?; // before the entries go: they may hold typing from here
+                self.carry(&id);
+                self.save(&id)?;
+                for (_, path, _) in merged {
+                    let _ = fs::remove_file(path); // merged; a leftover merges again
+                }
+            } else if new {
+                self.notes.remove(&id);
+            }
+            // A lock came or went since: what waits gets the key its note has now.
+            for (kind, path, u) in &left {
+                match (locked, kind, key) {
+                    (true, PendingKind::Plain, _) => {
+                        let sealed = seal(self.locked_key(&id)?, &locked_aad(&id), u);
+                        let lock_gen = self.workspace.locked_gen(&id);
+                        self.store.add_pending_gen(
+                            &id,
+                            PendingKind::Sealed,
+                            &sealed,
+                            lock_gen.as_deref(),
+                        )?;
+                    }
+                    (false, PendingKind::Sealed, Some(key)) => {
+                        let sealed = seal(key, &pending_aad(&id), u);
+                        self.store.add_pending(&id, PendingKind::Plain, &sealed)?;
+                    }
+                    _ => continue,
+                }
+                fs::remove_file(path)?;
             }
             // Gone once empty, so the note has no pending files left here.
             let _ = fs::remove_dir(self.store.root().join("pending").join(&id));
-            self.index.mark_unsent(&id)?;
+            if !left.is_empty() && key.is_some() {
+                let now = self.waits_now(&id)?;
+                self.waits.insert(id, now);
+            }
         }
         Ok(())
+    }
+
+    fn waits_now(&mut self, id: &str) -> Result<Waits> {
+        // Opening a note that isn't here would read the pending files.
+        let here = self.notes.contains_key(id) || self.store.has_note(id);
+        let note = if here { self.doc(id).ok() } else { None };
+        Ok(Waits {
+            note: note.map(|d| d.doc().oplog_vv()).unwrap_or_default(),
+            workspace: self.workspace.doc().oplog_vv(),
+            files: self.store.pending_files(id)?,
+        })
+    }
+
+    /// Whether a change from another device waits here for one that hasn't come.
+    fn awaits_changes(&self) -> Result<bool> {
+        Ok(!self.waits.is_empty() || self.workspace.waiting()?.is_some())
     }
 }

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Daily journal</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="6">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{s.countFg}};font-weight:{{s.countW}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="4">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;color:{{t.ink}};text-decoration:none">{{b}}</a>
+</sc-for>
+</nav>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<b style="font-size:14px">Journal</b>
+<span style="flex:1"></span>
+<button aria-label="Previous day (⌘[)" style="width:28px;height:28px;border-radius:6px;border:1px solid {{t.btnLine}}">‹</button>
+<button style="height:28px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}}">Today</button>
+<button aria-label="Next day (⌘])" style="width:28px;height:28px;border-radius:6px;border:1px solid {{t.btnLine}}">›</button>
+</div>
+
+<div style="flex:1;min-height:0;display:flex">
+<div style="flex:1;min-width:0;overflow:hidden;padding:26px 48px">
+
+<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:4px"><h1 style="margin:0;font-size:24px;font-weight:700">Thursday, 25 December</h1><span style="padding:1px 8px;border-radius:5px;background:{{t.chip}};color:{{t.chipFg}};font-size:12px;font-weight:600">Today</span><span style="flex:1"></span><span style="font-size:12px;color:{{t.muted}}">{{clock}}</span></div>
+
+<section aria-label="Due today" style="margin:16px 0 0;border:1px solid {{t.line}};border-radius:10px;padding:10px 12px">
+<div style="display:flex;align-items:center;padding:0 2px 6px"><b style="flex:1;font-size:12px;letter-spacing:.02em;color:{{t.muted}}">DUE TODAY</b><span style="font-size:12px;color:{{t.muted}}">{{dueLeft}}</span></div>
+<sc-for list="{{due}}" as="d" hint-placeholder-count="5">
+<sc-if value="{{d.head}}" hint-placeholder-val="{{false}}"><div style="padding:8px 4px 2px;font-size:11px;font-weight:700;color:{{d.fg}}">{{d.text}}</div></sc-if>
+<sc-if value="{{d.row}}" hint-placeholder-val="{{true}}">
+<div style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:6px;opacity:{{d.op}}">
+<span aria-hidden="true" style="width:16px;height:16px;flex-shrink:0;border-radius:{{d.radius}};border:1.5px solid {{d.box}};background:{{d.fill}};color:#fff;font-size:11px;line-height:14px;text-align:center">{{d.tick}}</span>
+<span style="flex:1;min-width:0;text-decoration:{{d.strike}}">{{d.text}}</span>
+<sc-if value="{{d.hasChip}}" hint-placeholder-val="{{false}}"><span style="padding:1px 6px;border-radius:4px;background:{{d.chipBg}};color:{{d.chipFg}};font-size:11.5px;font-weight:600">{{d.chip}}</span></sc-if>
+<span style="font-size:12px;color:{{t.muted}};white-space:nowrap">{{d.src}}</span>
+</div>
+</sc-if>
+</sc-for>
+</section>
+
+<section aria-label="Today's note" style="margin:18px 0 0;font-size:14.5px;line-height:1.65;position:relative">
+<div style="font-size:12px;font-weight:700;letter-spacing:.02em;color:{{t.muted}};margin-bottom:4px">TODAY'S NOTE</div>
+<sc-for list="{{body}}" as="l" hint-placeholder-count="5">
+<div style="color:{{l.fg}};font-weight:{{l.w}};font-size:{{l.size}}"><span style="color:{{t.mark}}">{{l.mark}}</span>{{l.text}}<span style="color:{{l.dateFg}};background:{{l.dateBg}};border-radius:4px;padding:0 3px">{{l.date}}</span><sc-if value="{{l.caret}}" hint-placeholder-val="{{false}}"><span style="display:inline-block;width:1.5px;height:17px;background:{{t.blue}};vertical-align:-3px"></span></sc-if></div>
+</sc-for>
+<sc-if value="{{showAt}}" hint-placeholder-val="{{false}}">
+<div role="listbox" aria-label="Pick a date" style="position:absolute;left:150px;top:120px;width:250px;z-index:3;padding:6px;border-radius:10px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 14px 40px rgba(0,0,0,.35)">
+<sc-for list="{{at}}" as="a" hint-placeholder-count="4">
+<div style="display:flex;padding:6px 8px;border-radius:6px;background:{{a.bg}};color:{{a.fg}}"><span style="flex:1">{{a.label}}</span><span style="color:{{a.sub}}">{{a.when}}</span></div>
+</sc-for>
+</div>
+</sc-if>
+</section>
+
+<section aria-label="Done today" style="margin:20px 0 0;border-top:1px solid {{t.line}};padding-top:12px">
+<div style="display:flex;align-items:center;padding-bottom:6px"><b style="flex:1;font-size:12px;letter-spacing:.02em;color:{{t.muted}}">DONE TODAY</b><span style="font-size:12px;color:{{t.muted}}">{{doneSum}}</span></div>
+<sc-if value="{{doneEmpty}}" hint-placeholder-val="{{false}}"><div style="color:{{t.muted}};padding:4px 0">Nothing yet. Ticked tasks, finished notes and recordings from today show up here.</div></sc-if>
+<sc-for list="{{done}}" as="x" hint-placeholder-count="4">
+<div style="display:flex;align-items:center;gap:10px;padding:5px 4px"><span aria-hidden="true" style="width:16px;text-align:center;color:{{x.ic}}">{{x.icon}}</span><span style="flex:1">{{x.text}}</span><span style="font-size:12px;color:{{t.muted}}">{{x.src}}</span></div>
+</sc-for>
+</section>
+
+</div>
+
+<aside aria-label="Calendar" style="width:232px;flex-shrink:0;border-left:1px solid {{t.line}};padding:20px 16px;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;align-items:center"><b style="flex:1">December 2026</b><span style="color:{{t.muted}}">‹ ›</span></div>
+<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center;font-size:11.5px">
+<sc-for list="{{wk}}" as="w" hint-placeholder-count="7"><span style="color:{{t.muted}};padding:2px 0">{{w}}</span></sc-for>
+<sc-for list="{{cal}}" as="c" hint-placeholder-count="35">
+<span style="height:26px;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:{{c.bg}};color:{{c.fg}};font-weight:{{c.w}}">{{c.d}}<span style="width:4px;height:4px;border-radius:50%;background:{{c.dot}};margin-top:1px"></span></span>
+</sc-for>
+</div>
+<div style="font-size:11.5px;color:{{t.muted}};line-height:1.5">A dot means that day has a note, a task or a recording. Red: something was left undone.</div>
+</aside>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Morning","Evening","Typing a date"],"default":"Morning"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70',
+      blue:'#3d8bff', red:'#ff6b60', redBg:'#ff453a26', amber:'#f2b84b', amberBg:'#f2b84b26', chip:'#3d8bff26', chipFg:'#8fb4ff', green:'#4cd471', box:'#6a6a70',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba',
+      blue:'#0a63d6', red:'#d70015', redBg:'#d7001514', amber:'#a86a00', amberBg:'#f2b84b33', chip:'#0a63d61a', chipFg:'#0a63d6', green:'#1f9d48', box:'#b5b5ba',
+    };
+    const st = this.props.state ?? 'Morning';
+    const eve = st === 'Evening', typing = st === 'Typing a date';
+    const S = (icon, name, count, sel, ic, hot) => ({ icon, name, count, bg: sel ? t.sel : 'transparent', ic: ic || t.muted, countFg: hot ? t.red : t.muted, countW: hot ? 700 : 400 });
+    const side = [S('☀', 'Journal', '', true, t.amber), S('▤', 'All Notes', '214'), S('⇣', 'Inbox', '6'), S('⏰', 'Reminders', '4', false, null, true), S('◆', 'Edited by agents', '2'), S('⌫', 'Trash', '')];
+    const H = (text, fg) => ({ head: true, row: false, text, fg });
+    const R = (text, src, kind, opts = {}) => {
+      const done = eve && opts.doneEve;
+      const chip = opts.chip || '';
+      return { head: false, row: true, text, src, radius: kind === 'note' ? '50%' : '4px',
+        box: done ? t.green : t.box, fill: done ? t.green : 'transparent', tick: done ? '✓' : '', strike: done ? 'line-through' : 'none', op: done ? .55 : 1,
+        hasChip: !!chip, chip, chipBg: opts.red ? t.redBg : opts.amber ? t.amberBg : t.chip, chipFg: opts.red ? t.red : opts.amber ? t.amber : t.chipFg };
+    };
+    const due = [
+      H('OVERDUE', t.red),
+      R('Send the quote to Minh', 'Client work › Quote v2', 'note', { chip: 'due Tue 23', red: true }),
+      R('Review PR #41', 'line in "Wed 24 Dec"', 'line', { chip: 'from yesterday', red: true, doneEve: true }),
+      H('TODAY', t.amber),
+      R('Call the client about the logo', 'line in Client work › Logo', 'line', { doneEve: true }),
+      R('Sync server: TLS renew check', 'Waymark', 'note', { chip: '⏰ 20:00', amber: true }),
+      R('Pick up the kids', 'Personal › Family', 'note', { chip: '⏰ 17:30', amber: true, doneEve: true }),
+    ];
+    const B = (mark, text, o = {}) => ({ mark, text, fg: o.fg || t.ink, w: o.w || 400, size: o.size || '14.5px', date: o.date || '', dateFg: t.chipFg, dateBg: o.date ? t.chip : 'transparent', caret: !!o.caret });
+    const body = typing ? [
+      B('## ', 'Plan', { w: 700, size: '16px' }),
+      B('- [ ] ', 'Fix the sync banner copy'),
+      B('- [ ] ', 'Draft the journal design ', { date: '' }),
+      B('- [ ] ', 'Book dentist @', { caret: true }),
+      B('', ''),
+    ] : [
+      B('## ', 'Plan', { w: 700, size: '16px' }),
+      B(eve ? '- [x] ' : '- [ ] ', 'Fix the sync banner copy', { fg: eve ? t.muted : t.ink }),
+      B('- [ ] ', 'Draft the journal design'),
+      B('- [ ] ', 'Book dentist ', { date: '@2026-12-29' }),
+      B('## ', 'Notes', { w: 700, size: '16px' }),
+      B('', eve ? 'Minh liked the second logo. Wants it darker.' : 'Standup moved to 10:30.'),
+    ];
+    const A = (label, when, on) => ({ label, when, bg: on ? t.blue : 'transparent', fg: on ? '#fff' : t.ink, sub: on ? '#ffffffcc' : t.muted });
+    const at = [A('Today', 'Thu 25'), A('Tomorrow', 'Fri 26', true), A('Next Monday', 'Mon 29'), A('Pick a date…', '')];
+    const X = (icon, text, src, ic) => ({ icon, text, src, ic: ic || t.muted });
+    const done = eve ? [
+      X('✓', 'Review PR #41', 'from Wed 24 Dec', t.green),
+      X('✓', 'Call the client about the logo', 'Client work › Logo', t.green),
+      X('✓', 'Fix the sync banner copy', "today's note", t.green),
+      X('✓', 'Pick up the kids', 'Personal › Family', t.green),
+      X('●', 'Phase 2 notes moved to Completed', 'Waymark', t.green),
+      X('✎', '5 notes edited · 2 new', 'Logo brief, Quote v2, +3'),
+      X('🎙', 'Standup, 14 min', 'with transcript'),
+    ] : [];
+    const wk = ['M','T','W','T','F','S','S'];
+    const cal = [];
+    for (let i = 0; i < 35; i++) {
+      const d = i - 0; const day = d + 1; const inMonth = day >= 1 && day <= 31;
+      const today = day === 25;
+      const has = [1,2,3,4,8,9,10,11,12,15,16,17,18,19,22,23,24,25].includes(day);
+      const miss = day === 23;
+      cal.push({ d: inMonth ? String(day) : '', bg: today ? t.blue : 'transparent', fg: today ? '#fff' : (day > 25 ? t.muted : t.ink), w: today ? 700 : 400,
+        dot: inMonth && has ? (today ? '#fff' : miss ? t.red : t.muted) : 'transparent' });
+    }
+    const left = due.filter(d => d.row && d.tick !== '✓').length;
+    return {
+      t, side, books: ['Client work', 'Waymark', 'English practice', 'Personal'], due, body, at, done, wk, cal,
+      showAt: typing, clock: eve ? '21:40' : typing ? '09:05' : '08:12',
+      dueLeft: eve ? `${left} left` : `${left} to do`,
+      doneEmpty: !eve, doneSum: eve ? '4 tasks · 1 note finished' : '',
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -16,7 +16,8 @@ beforeAll(() => {
 })
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(() => { localStorage.clear(); vault = installFakeVault() })
-afterEach(() => { cleanup(); clearMocks() })
+// The app unlistens through promises after it is removed; the mocks must outlive them.
+afterEach(async () => { cleanup(); await new Promise(r => setTimeout(r)); clearMocks() })
 
 const typeName = async (name: string) => {
   const input = await screen.findByLabelText('Notebook name')
@@ -263,4 +264,118 @@ test('after a lock, Vim cannot paste what was yanked from the locked note', asyn
   const other = await newNote()
   Vim.handleKey(getCM(other)!, 'p', 'user')
   expect(other.state.doc.toString()).toBe('')
+})
+
+test('the version history closes, with its text, when its note locks away', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Version History…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Version History' })
+  await within(dialog).findByText('secret')
+  vault.away.push(id)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull())
+  expect(document.body.textContent).not.toContain('secret')
+  expect(screen.queryByRole('button', { name: 'Version History…' })).toBeNull()
+  // Unlocking later must not bring it back.
+  vault.away.length = 0
+  await emit('waymark://synced')
+  await screen.findByPlaceholderText('Untitled')
+  expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+})
+
+test('a locked note deleted for good elsewhere leaves nothing on the screen after a lock', async () => {
+  localStorage.setItem('waymark.vim', '1')
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  await waitFor(() => expect(vault.notes.get(id)!.body).toBe('secret'))
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Version History…' }))
+  await within(await screen.findByRole('dialog', { name: 'Version History' })).findByText('secret')
+  // The deletion and the emptied Trash arrive in one round: it is never in the Trash here.
+  vault.notes.delete(id)
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  await emit('waymark://synced') // the lock, or the next look at it
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+  expect(document.body.textContent).not.toContain('secret')
+  expect(screen.queryByRole('button', { name: 'Version History…' })).toBeNull()
+  const other = await newNote()
+  Vim.handleKey(getCM(other)!, 'p', 'user')
+  expect(other.state.doc.toString()).toBe('')
+})
+
+test('a note not in the lists yet keeps its tab', async () => {
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  // The lists were read before the note was made.
+  const { meta } = vault.notes.get(id)!
+  vault.notes.get(id)!.meta = { ...meta, trashed: undefined as unknown as boolean }
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.getByRole('tab')).toBeTruthy()
+})
+
+test('typing in the open note does not ask for its mentions again', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const asked = () => vault.sync.calls.filter((c) => c.cmd === 'unlinked_mentions').length
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' }))
+  await screen.findByText('No notes link here yet')
+  view.dispatch({ changes: { from: 0, insert: 'hello' } })
+  await new Promise((r) => setTimeout(r, 900))
+  expect(asked()).toBe(1)
+  await emit('waymark://synced') // another note may have changed
+  await waitFor(() => expect(asked()).toBe(2))
+})
+
+test('restoring from the palette puts the old text in the editor as one change that can be undone', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'new text' } })
+  vault.older.set(id, 'old text')
+  await new Promise((r) => setTimeout(r, 600)) // past the time in which the editor's undo joins changes
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.click(within(await screen.findByRole('dialog', { name: 'Command palette' })).getByText('Version History…'))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Version History' }))
+  fireEvent.click((await dialog.findAllByRole('button', { name: /You/ }))[1])
+  const restore = dialog.getByRole('button', { name: 'Restore This Version' }) as HTMLButtonElement
+  await waitFor(() => expect(restore.disabled).toBe(false))
+  fireEvent.click(restore)
+  await waitFor(() => expect(view.state.doc.toString()).toBe('old text'))
+  expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+  fireEvent.keyDown(view.contentDOM, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(view.state.doc.toString()).toBe('new text')
+})
+
+test('a change to another note leaves an open history alone', async () => {
+  render(() => <App />)
+  await newNote()
+  const other = [...vault.notes.keys()][0]
+  await newNote()
+  const reads = () => vault.sync.calls.filter((c) => c.cmd === 'history').length
+  fireEvent.click(await screen.findByRole('button', { name: 'Version History…' }))
+  await within(await screen.findByRole('dialog', { name: 'Version History' })).findByText(/1 version/)
+  await new Promise((r) => setTimeout(r, 50))
+  const before = reads()
+  const n = vault.notes.get(other)!
+  n.meta = { ...n.meta, title: 'Elsewhere', updatedAt: Date.now() + 60_000 }
+  await emit('waymark://synced')
+  await library().findByText('Elsewhere')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(reads()).toBe(before)
 })

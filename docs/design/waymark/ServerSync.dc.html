@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark sync server</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+input{font:inherit}
+.mono{font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1600px;height:960px;box-sizing:border-box;display:flex;gap:44px;padding:48px;background:{{t.stage}};color:{{t.ink}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px">
+
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:28px">
+<section aria-labelledby="mac-sync" style="height:560px;flex-shrink:0;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.22)">
+<nav aria-label="Settings sections" style="width:190px;flex-shrink:0;padding:16px 10px;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px">
+<div style="display:flex;gap:8px;padding:0 6px 16px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<sc-for list="{{tabs}}" as="x" hint-placeholder-count="6"><button style="height:28px;padding:0 10px;border-radius:6px;text-align:left;background:{{x.bg}};font-weight:{{x.w}}">{{x.name}}</button></sc-for>
+</nav>
+<div style="flex:1;min-width:0;padding:22px 28px;display:flex;flex-direction:column;gap:16px">
+<h2 id="mac-sync" style="margin:0;font-size:17px;font-weight:700">Sync</h2>
+<div role="radiogroup" aria-label="Sync with" style="display:flex;gap:4px;padding:3px;border-radius:8px;background:{{t.field}};align-self:flex-start">
+<button role="radio" aria-checked="false" style="height:26px;padding:0 14px;border-radius:6px;font-size:12.5px">Folder</button>
+<button role="radio" aria-checked="true" style="height:26px;padding:0 14px;border-radius:6px;font-size:12.5px;font-weight:600;background:{{t.tab}};box-shadow:0 1px 2px rgba(0,0,0,.15)">Waymark server</button>
+</div>
+
+<sc-if value="{{signIn}}" hint-placeholder-val="{{true}}">
+<div style="display:grid;grid-template-columns:120px 340px;gap:10px 14px;align-items:center">
+<label for="s-url" style="text-align:right;color:{{t.muted}}">Server</label><input id="s-url" class="mono" value="https://notes.example.com" style="height:28px;padding:0 9px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};color:{{t.ink}};font-size:12.5px">
+<label for="s-user" style="text-align:right;color:{{t.muted}}">Username</label><input id="s-user" value="me" style="height:28px;padding:0 9px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};color:{{t.ink}}">
+<label for="s-pass" style="text-align:right;color:{{t.muted}}">Password</label><input id="s-pass" type="password" value="xxxxxxxxxxxx" style="height:28px;padding:0 9px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};color:{{t.ink}}">
+<span></span><span style="font-size:12px;line-height:1.5;color:{{t.muted}}">One password signs you in and unlocks your notes. The server never receives it and can't read your notes.</span>
+</div>
+<div style="padding:12px 14px;border-radius:10px;background:{{t.card}};display:flex;flex-direction:column;gap:6px;font-size:12.5px;line-height:1.5">
+<b style="font-weight:600">This Mac already syncs through a folder.</b>
+<span style="color:{{t.muted}}">Signing in moves this vault to the server: everything is uploaded once, then your other devices sign in too. The folder is left as it is.</span>
+</div>
+<div style="display:flex;gap:10px;margin-top:auto;justify-content:flex-end"><button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}}">Cancel</button><button style="height:28px;padding:0 14px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:500">Sign In and Move Vault</button></div>
+</sc-if>
+
+<sc-if value="{{signedIn}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;background:{{t.card}}">
+<span style="width:9px;height:9px;border-radius:50%;background:#34c759"></span>
+<span style="flex:1;display:flex;flex-direction:column;gap:1px"><b style="font-weight:600">Synced just now</b><span style="font-size:12px;color:{{t.muted}}">me on notes.example.com · changes arrive instantly</span></span>
+<button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};font-size:12px">Sync Now</button>
+</div>
+<div style="display:flex;flex-direction:column;border-radius:10px;border:1px solid {{t.line}};overflow:hidden">
+<div style="padding:8px 14px;background:{{t.card}};font-size:12px;font-weight:600">Signed-in devices</div>
+<sc-for list="{{devices}}" as="d" hint-placeholder-count="3">
+<div style="display:flex;align-items:center;gap:10px;padding:9px 14px;border-top:1px solid {{t.line}}"><span style="flex:1;display:flex;flex-direction:column"><span style="font-weight:500">{{d.name}}</span><span style="font-size:12px;color:{{t.muted}}">{{d.when}}</span></span><button style="font-size:12px;color:{{d.actInk}}">{{d.act}}</button></div>
+</sc-for>
+</div>
+<div style="display:flex;gap:16px;font-size:12.5px"><button style="color:{{t.link}}">Change Password…</button><button style="color:{{t.link}}">Show Recovery Key…</button><span style="flex:1"></span><button style="color:{{t.danger}}">Sign Out of This Mac</button></div>
+</sc-if>
+</div>
+</section>
+
+<section aria-labelledby="srv" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:10px">
+<h2 id="srv" style="margin:0;font-size:14px;font-weight:600;color:{{t.stageInk}}">On your server</h2>
+<pre class="mono" style="margin:0;flex:1;padding:16px 18px;border-radius:10px;background:#16181d;color:#d7dae0;font-size:12.5px;line-height:1.7;overflow:hidden"><span style="color:#7f8796"># one container, one data folder, automatic HTTPS</span>
+docker run -d --name waymark -p 443:443 -p 80:80 \
+  -v waymark-data:/data \
+  -e WAYMARK_DOMAIN=notes.example.com \
+  ghcr.io/waymark-notes/server
+
+<span style="color:#7f8796"># create your account (sign-up from apps is off)</span>
+docker exec -it waymark waymark-server add-user me</pre>
+</section>
+</div>
+
+<figure style="margin:0;display:flex;flex-direction:column;gap:12px">
+<div style="width:390px;height:844px;box-sizing:border-box;border-radius:48px;border:10px solid {{t.bezel}};background:{{t.phoneBg}};overflow:hidden;display:flex;flex-direction:column;padding:0 24px">
+<div style="height:96px;flex-shrink:0"></div>
+<div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:28px">
+<svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="#111418"/><path d="M18 46 L32 16 L46 46" fill="none" stroke="#F2A93B" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<h2 style="margin:0;font-size:26px;font-weight:700">Sign in to sync</h2>
+<span style="font-size:14px;color:{{t.muted}};text-align:center;line-height:1.45">Your own Waymark server. Your notes stay encrypted on it.</span>
+</div>
+<div style="border-radius:12px;background:{{t.card}};overflow:hidden;font-size:16px">
+<label style="height:48px;display:flex;align-items:center;gap:10px;padding:0 14px"><span style="width:84px;color:{{t.muted}}">Server</span><input class="mono" value="notes.example.com" style="flex:1;min-width:0;border:0;background:none;outline:0;font-size:14px;color:{{t.ink}}"></label>
+<label style="height:48px;display:flex;align-items:center;gap:10px;padding:0 14px;border-top:1px solid {{t.line}}"><span style="width:84px;color:{{t.muted}}">Username</span><input value="me" style="flex:1;min-width:0;border:0;background:none;outline:0;color:{{t.ink}}"></label>
+<label style="height:48px;display:flex;align-items:center;gap:10px;padding:0 14px;border-top:1px solid {{t.line}}"><span style="width:84px;color:{{t.muted}}">Password</span><input type="password" value="xxxxxxxxxxxx" style="flex:1;min-width:0;border:0;background:none;outline:0;color:{{t.ink}}"></label>
+</div>
+<button style="height:50px;margin-top:20px;border-radius:12px;background:{{t.blue}};color:#fff;font-size:17px;font-weight:600">Sign In</button>
+<sc-if value="{{showError}}" hint-placeholder-val="{{false}}"><p role="alert" style="margin:14px 4px 0;font-size:14px;line-height:1.45;color:{{t.danger}}">Wrong username or password. 3 tries left before a 1-minute wait.</p></sc-if>
+<span style="flex:1"></span>
+<button style="margin-bottom:40px;font-size:15px;color:{{t.blue}}">Forgot password? Use your recovery key</button>
+</div>
+<figcaption style="font-size:14px;font-weight:600;color:{{t.stageInk}}">iPhone: first launch, Join a synced vault</figcaption>
+</figure>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"mac":{"editor":"select","options":["Sign in","Signed in"],"default":"Sign in"},"phoneError":{"editor":"toggle","default":false},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Light"},"$preview":{"width":1600,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Light') === 'Dark';
+    const t = dark ? {
+      stage: '#2b3242', stageInk: '#e6e9f0', win: '#262628', side: '#2a2a2d', field: '#323236', tab: '#4a4a50', card: '#2e2e31', ink: '#ececee', muted: '#a0a0a6', line: '#38383c',
+      btnLine: '#4a4a50', blue: '#0a6fe0', link: '#8fb4ff', danger: '#ff6b60', bezel: '#0d0d0f', phoneBg: '#000000', sel: '#3a3a3e',
+    } : {
+      stage: '#c9d1de', stageInk: '#1d2533', win: '#ffffff', side: '#efeeeb', field: '#ecebe7', tab: '#ffffff', card: '#f6f5f2', ink: '#1d1d1f', muted: '#6e6e73', line: '#e2e1dd',
+      btnLine: '#cfcdc8', blue: '#0a63d6', link: '#2f63d9', danger: '#b3261e', bezel: '#1d1d1f', phoneBg: '#f2f2f7', sel: '#dedcd7',
+    };
+    t.card2 = t.card;
+    const tabs = ['General', 'Editor', 'Sync', 'Agents', 'Export', 'About'].map(name => ({ name, bg: name === 'Sync' ? t.sel : 'transparent', w: name === 'Sync' ? '600' : '400' }));
+    const signedIn = (this.props.mac ?? 'Sign in') === 'Signed in';
+    const devices = [
+      { name: 'MacBook Pro (this Mac)', when: 'Now', act: '', actInk: t.muted },
+      { name: 'iPhone', when: 'Synced 3 min ago', act: 'Sign Out', actInk: t.danger },
+      { name: 'iMac', when: 'Synced yesterday', act: 'Sign Out', actInk: t.danger },
+    ];
+    return { t, tabs, signIn: !signedIn, signedIn, devices, showError: !!this.props.phoneError };
+  }
+}
+</script>
+</body>
+</html>

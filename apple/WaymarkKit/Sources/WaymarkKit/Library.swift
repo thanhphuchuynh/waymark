@@ -13,9 +13,12 @@ public final class Library {
     public private(set) var allNotes: [NoteSummary] = []
     public private(set) var sync: SyncState?
     public private(set) var syncing = false
-    /// A new account's recovery key, until the user confirms they saved it. Kept here, not in
-    /// the Settings window, so closing the window mid-sign-in doesn't lose it.
+    /// The recovery key of a new account or sync folder, until the user confirms they saved it.
+    /// Kept here, not in the Settings window, so closing the window meanwhile doesn't lose it.
     public var pendingRecoveryKey: String?
+    private var recoveryKeyComing = false
+    /// A recovery key is on its way or not yet saved. It is shown only once: quitting would lose it.
+    public var recoveryKeyAtRisk: Bool { recoveryKeyComing || pendingRecoveryKey != nil }
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
@@ -33,6 +36,8 @@ public final class Library {
     @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
+    /// The note a new tab should show; the tab clears it.
+    public var tabRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
     public var openReminders = false
     /// The user turned Waymark's notifications off: reminders still show in the list.
@@ -204,10 +209,17 @@ public final class Library {
                  s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
             }
             let wasAway = lockedAway
+            let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
+            // The lists hold every note, trashed ones too: one that leaves them was deleted.
+            let listed = Set(allNotes.map(\.meta.id))
             (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            let gone = listed.subtracting(allNotes.map(\.meta.id)), goneLocked = gone.intersection(wasLocked)
+            for w in browsers { w.browser?.notesGone(gone, locked: goneLocked) }
+            // What a window still has of a deleted locked note is locked away with the keys, as any other.
+            if !lock.unlocked { lockedAway.formUnion(browsers.flatMap { $0.browser?.heldDeletedLocked ?? [] }) }
             // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
             // what was decrypted of them for showing and playing goes too.
-            let away = lockedAway.subtracting(wasAway), back = wasAway.subtracting(lockedAway)
+            let away = lockedAway.subtracting(wasAway).union(goneLocked), back = wasAway.subtracting(lockedAway)
             if !away.isEmpty {
                 // ponytail: every image, not just theirs; the cache refills as images show.
                 imageCache.removeAllObjects()
@@ -216,6 +228,9 @@ public final class Library {
                 if !lock.unlocked { audio.stopIfLocked() }
                 for w in browsers { w.browser?.dropLockedText() }
             }
+            // Before anything is awaited: what a lock takes away goes at once.
+            let justLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id)).subtracting(wasLocked)
+            for w in browsers { w.browser?.libraryRefreshed(justLocked: justLocked, gone: gone) }
             for w in browsers where !back.isEmpty { await w.browser?.keysBack(back) }
             keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
@@ -267,7 +282,8 @@ public final class Library {
     /// it reaches the core before the core writes to disk.
     public func saveNow() async {
         await drain()
-        if let e = try? await run({ $0.saveNow() }) { saveError = e }
+        do { saveError = try await run { $0.saveNow() } } catch { return }   // no vault open
+        keepUnsavedError()
     }
 
     /// Ends a round in flight: it holds the core's vault lock while it talks to the server,
@@ -312,7 +328,18 @@ public final class Library {
         return r
     }
 
+    /// Makes `folder` a new sync vault. The first round is the runtime's, once the key is here.
+    public func setUpSync(folder: String, passphrase: String) async throws {
+        recoveryKeyComing = true
+        defer { recoveryKeyComing = false }
+        pendingRecoveryKey = try await run { try $0.syncSetup(folder: folder, passphrase: passphrase) }
+        markStarted()
+        await refresh()
+    }
+
     public func signInToServer(url: String, user: String, password: String, setupCode: String?) async throws {
+        recoveryKeyComing = setupCode != nil
+        defer { recoveryKeyComing = false }
         if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
             pendingRecoveryKey = key
         }
@@ -337,8 +364,12 @@ public final class Library {
 
     func report(_ error: Error) { lastError = String(describing: error) }
 
-    /// Typing a lock kept from being saved is said in `saveError` until it is.
+    /// Typing a lock or a deletion elsewhere kept from being saved is said in `saveError` until
+    /// it is.
     func keepUnsavedError() {
+        if browsers.contains(where: { $0.browser?.holdsUnsavedDeletedText == true }) {
+            saveError = saveError ?? "This note was deleted on another device. Copy your text to keep it."
+        }
         guard browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
         saveError = saveError ?? "Typing in a locked note isn't saved yet. Unlock to save it."
     }
@@ -366,6 +397,7 @@ public final class Library {
     }
 
     fileprivate func changed(id: String?, source: ChangeSource) async {
+        for w in browsers { w.browser?.changedOutside(id) }
         await refresh()
         if source == .sync { mediaTextChanged() }
         for w in browsers { await w.browser?.externalChange(id) }

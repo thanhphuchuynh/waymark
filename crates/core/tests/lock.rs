@@ -331,6 +331,285 @@ fn reopen(dir: &Path, v: Vault) -> Vault {
 }
 
 #[test]
+fn locking_removes_a_notes_links() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let target = v.create_note(None).unwrap().id;
+    v.set_title(&target, "Plans").unwrap();
+    let id = v.create_note(None).unwrap().id;
+    // Enough links to spread over several pages of the table and its indexes, among another
+    // note's links that stay.
+    let many = |word: &str| -> String {
+        (0..600)
+            .map(|i| format!("[[{word} ledger {i}]] "))
+            .collect()
+    };
+    let other = v.create_note(None).unwrap().id;
+    v.apply_edit(&other, &ins(&many("zebu"))).unwrap();
+    v.apply_edit(
+        &id,
+        &ins(&format!("[[Plans]] [[quokka ledger]] {}", many("quokka"))),
+    )
+    .unwrap();
+    v.flush().unwrap();
+    let linked = |v: &mut Vault| !v.backlinks(&target).unwrap().is_empty();
+    assert!(linked(&mut v));
+
+    v.lock_note(&id).unwrap();
+    assert!(!linked(&mut v), "even while unlocked");
+    let index = Store::open(dir.path()).unwrap().index_path();
+    let gone = || {
+        for ext in ["", "-wal"] {
+            if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+                assert!(!has(&bytes, b"quokka"), "index{ext}");
+            }
+        }
+    };
+    gone();
+    v.lock_now().unwrap();
+    assert!(!linked(&mut v));
+    v.unlock(PW).unwrap();
+    v.apply_edit(&id, &ins("more ")).unwrap();
+    v.flush().unwrap();
+    assert!(!linked(&mut v));
+    gone();
+    drop(v);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", index.display()));
+    }
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(!linked(&mut v));
+    gone();
+    v.unlock(PW).unwrap();
+    v.remove_lock(&id).unwrap();
+    assert!(linked(&mut v));
+}
+
+#[test]
+fn locking_scrubs_a_search_row_with_or_without_its_number() {
+    for older in [false, true] {
+        let (dir, mut v) = vault();
+        v.set_up_lock(PW, None, None).unwrap();
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+        v.flush().unwrap();
+        let path = Store::open(dir.path()).unwrap().index_path();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        if older {
+            // As an older build leaves the row.
+            db.execute("UPDATE notes SET fts = NULL", []).unwrap();
+        }
+        drop(db);
+        v.lock_note(&id).unwrap();
+        for ext in ["", "-wal"] {
+            if let Ok(bytes) = std::fs::read(format!("{}{ext}", path.display())) {
+                assert!(!has(&bytes, b"zanzibar"), "older {older}: index{ext}");
+            }
+        }
+    }
+}
+
+/// A crash in the middle of a write leaves its temporary file, with the note's text.
+#[test]
+fn a_locked_note_leaves_no_unfinished_plain_write() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let tmp = dir.path().join(format!("notes/{id}.loro.tmp"));
+    std::fs::write(&tmp, "the zanzibar body").unwrap();
+    v.lock_note(&id).unwrap();
+    assert!(!tmp.exists(), "a lock");
+    // Remove Lock cut short while it wrote the plain note, which is still locked then.
+    drop(v);
+    std::fs::write(&tmp, "the zanzibar body").unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(!tmp.exists(), "the next open");
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
+#[test]
+fn a_new_index_version_scrubs_what_the_old_one_held() {
+    let (dir, v, id) = locked_note();
+    drop(v);
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // A version 3 index where a lock cut short left the note's text.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO notes_fts(id, title, body, image_text, transcript)
+             VALUES ('{id}', '', 'the zanzibar body', '', '');
+             PRAGMA user_version = 3;"
+        ))
+        .unwrap();
+    assert!(has(&std::fs::read(&path).unwrap(), b"zanzibar"));
+    let _v = Vault::open(dir.path()).unwrap();
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", path.display())) {
+            assert!(!has(&bytes, b"zanzibar"), "index{ext}");
+        }
+    }
+}
+
+fn assert_gone(index: &Path, word: &str) {
+    for ext in ["", "-wal"] {
+        if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
+            assert!(!has(&bytes, word.as_bytes()), "index{ext}");
+        }
+    }
+}
+
+/// The search index once had several pages and has about one now: merging its segments then
+/// kept the words of deleted rows.
+#[test]
+fn locking_in_a_small_vault_leaves_no_words_in_the_index() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let write = |v: &mut Vault, body: &str| {
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins(body)).unwrap();
+        v.flush().unwrap();
+        id
+    };
+    for i in 0..3 {
+        write(&mut v, &format!("groceries{i} milk eggs"));
+    }
+    let long: Vec<String> = (0..3)
+        .map(|n| {
+            let words: Vec<_> = (0..1200).map(|i| format!("long{n}word{i}")).collect();
+            write(&mut v, &words.join(" "))
+        })
+        .collect();
+    for id in &long {
+        v.lock_note(id).unwrap();
+    }
+    let secrets = [
+        "hunter2password",
+        "resignation",
+        "zanzibar",
+        "quokka",
+        "xylophone",
+        "umbrella",
+    ];
+    for secret in secrets {
+        let id = write(&mut v, &format!("my {secret} stays here"));
+        v.lock_note(&id).unwrap();
+    }
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for word in secrets.into_iter().chain(["long0word", "long2word"]) {
+        assert_gone(&index, word);
+    }
+    // What isn't locked is still found.
+    let v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.search("groceries1").unwrap().len(), 1);
+}
+
+#[test]
+fn locking_every_note_leaves_no_words_in_the_index() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    // Different first letters: the index stores a word without what it shares with the last.
+    let word = |i: u8| format!("{}secret{i}", char::from(b'a' + i));
+    let ids: Vec<String> = (0..25)
+        .map(|i| {
+            let id = v.create_note(None).unwrap().id;
+            let filler: Vec<_> = (0..200).map(|n| format!("{}{n}", word(i))).collect();
+            v.apply_edit(&id, &ins(&filler.join(" "))).unwrap();
+            v.flush().unwrap();
+            id
+        })
+        .collect();
+    for id in &ids {
+        v.lock_note(id).unwrap();
+    }
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for i in 0..25 {
+        assert_gone(&index, &word(i));
+    }
+}
+
+#[test]
+fn locking_after_an_update_from_v0_1_0_leaves_no_text() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    drop(v);
+    let path = Store::open(dir.path()).unwrap().index_path();
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+    }
+    // The index as v0.1.0 left it: no secure delete, and a note's earlier text in free pages.
+    let long = "zanzibar ".repeat(5_000);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA secure_delete=OFF;
+             CREATE TABLE notes(
+               id TEXT PRIMARY KEY, meta_json TEXT NOT NULL, notebook_id TEXT, status TEXT,
+               pinned INTEGER NOT NULL, trashed INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               snippet TEXT NOT NULL);
+             CREATE TABLE note_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
+             CREATE INDEX note_tags_id ON note_tags(id);
+             CREATE TABLE dirty(id TEXT PRIMARY KEY);
+             CREATE TABLE unsent(id TEXT PRIMARY KEY);
+             CREATE VIRTUAL TABLE notes_fts USING fts5(id UNINDEXED, title, body, image_text,
+               transcript, tokenize = 'unicode61 remove_diacritics 2');
+             INSERT INTO notes_fts(id, body) VALUES ('{id}', '{long}');
+             DELETE FROM notes_fts;
+             INSERT INTO unsent(id) VALUES ('kept');
+             PRAGMA user_version = 2;"
+        ))
+        .unwrap();
+    assert!(has(&std::fs::read(&path).unwrap(), b"zanzibar"));
+    let mut v = Vault::open(dir.path()).unwrap();
+    v.unlock(PW).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_gone(&path, "zanzibar");
+    let kept: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT id FROM unsent WHERE id = 'kept'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, "kept");
+}
+
+#[test]
+fn locking_drops_a_stray_search_row() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // As an older build's `remove`, cut short, leaves it: a search row and no note row.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM notes WHERE id = ?", [&id])
+        .unwrap();
+    v.lock_note(&id).unwrap();
+    assert!(v.search("zanzibar").unwrap().is_empty());
+    assert_gone(&path, "zanzibar");
+}
+
+#[test]
+fn a_locked_note_shows_its_backlinks_without_the_key() {
+    let (dir, mut v, id) = locked_note();
+    let src = v.create_note(None).unwrap().id;
+    v.apply_edit(&src, &ins("see [[plans]]")).unwrap();
+    v.flush().unwrap();
+    let mut v = reopen(dir.path(), v);
+    assert!(!v.is_unlocked());
+    let found = v.backlinks(&id).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, src);
+}
+
+#[test]
 fn lock_seals_and_deletes_plain() {
     let (dir, mut v, id) = locked_note();
     let notes = dir.path().join("notes");
@@ -352,6 +631,42 @@ fn lock_seals_and_deletes_plain() {
     assert!(matches!(v.note(&id), Err(Error::NoteLocked(_))));
     v.unlock(PW).unwrap();
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
+#[test]
+fn history_of_a_locked_note_needs_the_key() {
+    let (dir, mut v, id) = locked_note();
+    v.set_now_for_tests(Some(now_ms() + 600_000));
+    v.apply_edit(&id, &ins("new ")).unwrap();
+    let old = v.history(&id, None).unwrap()[1].version.clone();
+    v.lock_now().unwrap();
+    for e in [
+        v.history(&id, None).unwrap_err(),
+        v.version_text(&id, &old).unwrap_err(),
+        v.version_changes(&id, &old).unwrap_err(),
+        v.restore_version(&id, &old).unwrap_err(),
+    ] {
+        assert!(matches!(e, Error::NoteLocked(_)), "{e}");
+    }
+    v.unlock(PW).unwrap();
+    assert_eq!(v.history(&id, None).unwrap().len(), 2);
+    assert_eq!(v.version_text(&id, &old).unwrap(), "the zanzibar body");
+    assert_eq!(v.version_changes(&id, &old).unwrap().len(), 2);
+    let restored = now_ms() + 1_200_000;
+    v.set_now_for_tests(Some(restored));
+    let meta = v.restore_version(&id, &old).unwrap();
+    assert!(meta.locked);
+    assert_eq!(meta.updated_at, restored);
+    v.flush().unwrap();
+    let notes = dir.path().join("notes");
+    let files: Vec<_> = (std::fs::read_dir(&notes).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [format!("{id}.locked")]);
+    let mut v = reopen(dir.path(), v);
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    assert_eq!(v.history(&id, None).unwrap().len(), 3);
 }
 
 #[test]
@@ -599,6 +914,28 @@ fn a_remove_lock_cut_short_keeps_the_sealed_files_pending() {
     assert!(kept.iter().all(|(kind, _, _)| *kind == PendingKind::Sealed));
     assert!(kept.iter().any(|(_, _, b)| *b == sealed));
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
+#[test]
+fn a_remove_lock_cut_short_is_still_sent_and_listed_as_plain() {
+    let (dir, mut v, id) = locked_note();
+    let index = Store::open(dir.path()).unwrap().index_path();
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch("DELETE FROM unsent;")
+        .unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    // It stops at the sealed file, right after the record went, as a crash there would.
+    let sealed = dir.path().join(format!("notes/{id}.locked"));
+    std::fs::remove_file(&sealed).unwrap();
+    std::fs::create_dir(&sealed).unwrap();
+    assert!(v.remove_lock(&id).is_err());
+    let unsent = Index::open(&index).unwrap().changed_since(i64::MAX);
+    assert_eq!(unsent.unwrap(), std::slice::from_ref(&id));
+    std::fs::remove_dir(&sealed).unwrap();
+    let mut v = reopen(dir.path(), v);
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    assert_eq!(v.search("zanzibar").unwrap().len(), 1);
 }
 
 #[test]
@@ -1069,6 +1406,21 @@ fn a_merge_that_cannot_reseal_keeps_both_keys() {
     assert_eq!(p.a.note(&p.nb).unwrap().1, link(&p.hash_b));
 }
 
+/// Nothing of the locked note is here but its record: what came of it still waits.
+#[test]
+fn a_merge_says_that_a_locked_note_has_not_arrived() {
+    let mut p = pair();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    p.a = reopen(p._d[0].path(), p.a);
+    std::fs::remove_file(p._d[0].path().join(format!("notes/{}.locked", p.nb))).unwrap();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    let error = p.a.merge_lock_keys(&p.keep, &p.gone).unwrap_err();
+    let text = "a locked note hasn't fully arrived yet";
+    assert!(matches!(&error, Error::Invalid(m) if m == text), "{error}");
+}
+
 fn record_key(dir: &Path, id: &str) -> String {
     let w = std::fs::read(dir.join("workspace.loro")).unwrap();
     let w = WorkspaceDoc::from_snapshot(&w).unwrap();
@@ -1186,4 +1538,77 @@ fn waiting_entries_under_the_old_key_are_sealed_again() {
         open(&kept, aad.as_bytes(), &pending[0].2).unwrap(),
         b"waiting"
     );
+}
+
+/// Every note's row with its search text; `fts` numbers are not part of what a rebuild keeps.
+fn index_rows(path: &Path) -> Vec<(String, String, String, String)> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT n.id, n.meta_json, n.snippet, f.body FROM notes n
+             JOIN notes_fts f ON f.rowid = n.fts AND f.id = n.id ORDER BY n.id",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_lock_cut_short_in_the_index_leaves_no_row_naming_a_gone_search_row() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // As the app killed before the locked row is written.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER killed BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'killed'); END;",
+        )
+        .unwrap();
+    v.lock_note(&id).unwrap();
+    let gone: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM notes n WHERE n.id IS NOT
+             (SELECT id FROM notes_fts WHERE rowid = n.fts)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone, 0);
+}
+
+#[test]
+fn a_rebuild_gives_the_same_rows() {
+    let (dir, mut v, _) = locked_note();
+    for body in ["one", "two [[Plans]]"] {
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins(body)).unwrap();
+    }
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    let before = index_rows(&path);
+    assert_eq!(before.len(), 3);
+    drop(v);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+    }
+    let _v = Vault::open(dir.path()).unwrap();
+    assert_eq!(index_rows(&path), before);
+}
+
+#[test]
+fn a_locked_note_is_never_a_mention_or_edited_by_link() {
+    let (_d, mut v, id) = locked_note();
+    let target = v.create_note(None).unwrap().id;
+    v.set_title(&target, "zanzibar").unwrap();
+    assert!(v.is_unlocked());
+    assert!(v.unlinked_mentions(&target).unwrap().is_empty());
+    assert!(!v.link_mention(&id, &target).unwrap());
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
 }

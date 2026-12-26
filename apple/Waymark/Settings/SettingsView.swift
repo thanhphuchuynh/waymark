@@ -130,7 +130,6 @@ struct SyncPane: View {
     @State private var joining = false
     @State private var passphrase = ""
     @State private var confirm = ""
-    @State private var recoveryKey: String?
     @State private var error: String?
     @State private var forgetting: DeviceInfo?
     @State private var stopping = false
@@ -176,13 +175,14 @@ struct SyncPane: View {
                 Section(joining ? "Join “\(URL(filePath: folder).lastPathComponent)”" : "Set a passphrase") {
                     if joining {
                         Text("This folder already holds a synced vault.").foregroundStyle(.secondary)
-                        Button("Enter its passphrase…") { recoveryKey = nil; error = nil; unlocking = true }
+                        Button("Enter its passphrase…") { error = nil; unlocking = true }
                     } else {
                         Text("Your notes are encrypted with it before they reach the folder. Use at least 8 characters.")
                             .foregroundStyle(.secondary)
                         SecureField("Passphrase", text: $passphrase)
                         SecureField("Confirm passphrase", text: $confirm)
-                        Button("Turn on sync") { setUp(folder) }.disabled(passphrase.isEmpty || passphrase != confirm)
+                        Button("Turn on sync") { setUp(folder) }
+                            .disabled(passphrase.isEmpty || passphrase != confirm || library.recoveryKeyAtRisk)
                     }
                     Button("Cancel") { choosing = nil }
                 }
@@ -196,18 +196,16 @@ struct SyncPane: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .formStyle(.grouped)
-        .task(id: library.sync?.folder) { await loadDevices() }
+        .task(id: devicesOf) { await loadDevices() }
         .onChange(of: library.sync?.server, initial: true) { _, server in if server != nil { mode = .server } }
         .sheet(item: Binding(get: { library.pendingRecoveryKey.map(Key.init) }, set: { if $0 == nil { library.pendingRecoveryKey = nil } })) {
-            RecoveryKeySheet(key: $0.value, note: "Save this recovery key. Waymark can't show it again.")
-                .interactiveDismissDisabled()
+            keySheet($0.value).interactiveDismissDisabled()
         }
-        .sheet(item: Binding(get: { recoveryKey.map(Key.init) }, set: { if $0 == nil { recoveryKey = nil } })) { RecoveryKeySheet(key: $0.value) }
         .sheet(isPresented: $unlocking) { UnlockView(folder: choosing ?? "") { choosing = nil } }
         .sheet(isPresented: $changing) { ChangePassphraseSheet() }
         .confirmationDialog(forgetting.map { "Forget “\($0.name)”?" } ?? "", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })) {
             Button("Forget", role: .destructive) {
-                if let d = forgetting { Task { try? await library.run { try $0.syncForgetDevice(id: d.id) }; await loadDevices() } }
+                if let d = forgetting { forget(d) }
             }
         } message: { Text("Its files are removed from the sync folder; its notes stay.") }
         .confirmationDialog("Stop syncing on this Mac?", isPresented: $stopping) {
@@ -219,6 +217,17 @@ struct SyncPane: View {
 
     @State private var unlocking = false
     private struct Key: Identifiable { let value: String; var id: String { value } }
+
+    @ViewBuilder private func keySheet(_ key: String) -> some View {
+        if mode == .server {
+            RecoveryKeySheet(key: key, note: "Save this recovery key. Waymark can't show it again.")
+        } else {
+            RecoveryKeySheet(key: key)
+        }
+    }
+
+    /// Changes after the first round too: this Mac is in the folder only then.
+    private var devicesOf: String { "\(library.sync?.folder ?? "")|\(library.sync?.lastSync == nil)" }
 
     private func choose() {
         let panel = NSOpenPanel()
@@ -237,14 +246,21 @@ struct SyncPane: View {
 
     private func setUp(_ folder: String) {
         let p = passphrase
+        error = nil
         Task {
             do {
-                recoveryKey = try await library.run { try $0.syncSetup(folder: folder, passphrase: p) }
+                try await library.setUpSync(folder: folder, passphrase: p)
                 passphrase = ""; confirm = ""; choosing = nil
-                library.markStarted()
-                await library.refresh()
-                await library.syncNow()
             } catch { self.error = describe(error) }
+        }
+    }
+
+    /// A whole sync round. Its error says why the device stays, or what of it couldn't be read.
+    private func forget(_ d: DeviceInfo) {
+        error = nil
+        Task {
+            do { try await library.runNetwork { try $0.syncForgetDevice(id: d.id) } } catch { self.error = describe(error) }
+            await loadDevices()
         }
     }
 
@@ -399,6 +415,8 @@ private struct ServerSyncSections: View {
                     .disabled(server.isEmpty || user.isEmpty)
                 if signedOut { Button("Sign Out of This Mac", role: .destructive) { leaving = true } }
             }
+            // A new account's key came, but this Mac isn't signed in to it.
+            if !signedOut, let e = library.sync?.error { Text(e).foregroundStyle(.red) }
         }
     }
 

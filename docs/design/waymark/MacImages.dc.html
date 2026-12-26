@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Text in images</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<section aria-label="Notes" style="width:270px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="display:flex;gap:8px;padding:16px 16px 12px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<div style="margin:0 12px 10px;height:28px;border-radius:7px;background:{{t.field}};display:flex;align-items:center;gap:6px;padding:0 9px;font-size:12.5px;color:{{queryFg}}"><span aria-hidden="true" style="color:{{t.muted}}">⌕</span>{{queryText}}</div>
+<b style="padding:0 16px 6px;font-size:12px;color:{{t.muted}};font-weight:600">{{listTitle}}</b>
+<sc-for list="{{notes}}" as="n" hint-placeholder-count="4">
+<a href="#" style="margin:0 8px;display:flex;flex-direction:column;gap:3px;padding:9px 10px;border-radius:7px;background:{{n.bg}};color:{{t.ink}};text-decoration:none">
+<span style="display:flex;align-items:center;gap:6px"><b style="flex:1;font-weight:600">{{n.title}}</b><span style="font-size:11.5px;color:{{t.muted}}">{{n.when}}</span></span>
+<sc-if value="{{n.inImage}}" hint-placeholder-val="{{false}}"><span style="align-self:flex-start;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:4px;background:{{t.badge}};color:{{t.link}}">Found in image</span></sc-if>
+<span style="font-size:12px;line-height:1.4;color:{{t.muted}}">{{n.before}}<mark style="background:{{t.find}};color:{{t.ink}};border-radius:2px">{{n.hit}}</mark>{{n.after}}</span>
+</a>
+</sc-for>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column;position:relative">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">English practice › ETS 2026 test 1</span>
+<button aria-label="Add image" title="Add image" style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Image…</button>
+</div>
+<article style="flex:1;min-height:0;overflow:hidden;padding:24px 40px;font-size:14.5px;line-height:1.6">
+<h1 style="margin:0 0 12px;font-size:24px;font-weight:700"><span style="color:{{t.mark}};font-weight:500"># </span>ETS 2026 test 1</h1>
+<p style="margin:0 0 14px">Page 41, the table for questions 98–100. Photo from the book.</p>
+
+<figure style="margin:0 0 6px;position:relative;width:{{imgW}}px;border-radius:10px;overflow:visible">
+<div role="img" aria-label="Photo of a test book page with a table" style="position:relative;padding:20px 24px;border-radius:10px;background:#f4efe4;color:#2a2620;font-family:Georgia,'Times New Roman',serif;font-size:13px;line-height:1.55;border:{{imgBorder}};box-shadow:0 6px 18px rgba(0,0,0,.25);transform:rotate(-0.6deg)">
+<div style="font-weight:700;margin-bottom:6px">Questions 98–100 refer to the following excerpt and table.</div>
+<table style="border-collapse:collapse;width:100%;font-size:12.5px">
+<tr><th style="text-align:left;border-bottom:1px solid #8a8070;padding:3px 6px">Site</th><th style="text-align:right;border-bottom:1px solid #8a8070;padding:3px 6px">Silver (g/ton)</th><th style="text-align:right;border-bottom:1px solid #8a8070;padding:3px 6px">Deposit size</th></tr>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="4">
+<tr style="background:{{r.bg}}"><td style="padding:3px 6px"><span style="background:{{r.hit}};border-radius:2px">{{r.site}}</span></td><td style="text-align:right;padding:3px 6px"><span style="background:{{r.hit}};border-radius:2px">{{r.g}}</span></td><td style="text-align:right;padding:3px 6px"><span style="background:{{r.hit}};border-radius:2px">{{r.size}}</span></td></tr>
+</sc-for>
+</table>
+<div style="margin-top:8px">98. What does the speaker say about the site with <span style="background:{{findSpan}};border-radius:2px">390 grams per ton</span>?</div>
+<div>(A) It is the closest. (B) It has a larger deposit. (C) It was tested twice.</div>
+</div>
+<sc-if value="{{showMenu}}" hint-placeholder-val="{{false}}">
+<div role="menu" style="position:absolute;left:{{menuX}}px;top:{{menuY}}px;width:210px;padding:5px;border-radius:8px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 10px 30px rgba(0,0,0,.35);font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px;color:{{t.ink}}">
+<sc-for list="{{menu}}" as="m" hint-placeholder-count="6">
+<div role="menuitem" style="padding:4px 10px;border-radius:5px;background:{{m.bg}};color:{{m.fg}};display:flex"><span style="flex:1">{{m.label}}</span><span style="color:{{m.keyFg}}">{{m.key}}</span></div>
+</sc-for>
+</div>
+</sc-if>
+</figure>
+<div style="display:flex;gap:12px;font-size:11.5px;color:{{t.muted}};margin:0 0 14px">{{caption}}</div>
+<p style="margin:0">B: 390 g/ton site has the larger deposit → new mine there.</p>
+</article>
+</main>
+
+<sc-if value="{{viewer}}" hint-placeholder-val="{{true}}">
+<aside aria-label="Image" style="width:340px;flex-shrink:0;border-left:1px solid {{t.line}};background:{{t.panel}};display:flex;flex-direction:column">
+<div style="padding:16px 18px 10px;display:flex;align-items:flex-start;gap:8px"><span style="flex:1;display:flex;flex-direction:column;gap:2px"><b style="font-size:14px">IMG_2041.heic</b><span style="font-size:11.5px;color:{{t.muted}}">21 Dec 2026 · 3024 × 4032 · Text found</span></span><button aria-label="Close" style="color:{{t.muted}};font-size:16px">×</button></div>
+<div style="margin:0 18px;height:190px;border-radius:8px;overflow:hidden;background:#f4efe4;position:relative">
+<div aria-hidden="true" style="position:absolute;left:-30px;top:-26px;width:420px;padding:20px 24px;color:#2a2620;font-family:Georgia,serif;font-size:19px;line-height:1.5;transform:rotate(-0.6deg)">
+<div style="border-bottom:1px solid #8a8070;display:flex;justify-content:space-between"><b>Site</b><b>Silver (g/ton)</b></div>
+<div style="display:flex;justify-content:space-between">Ridge Hill<span>410</span></div>
+<div style="display:flex;justify-content:space-between;background:#3d8bff40">Lowry Creek<span>390</span></div>
+<div style="display:flex;justify-content:space-between">Pine Flats<span>355</span></div>
+</div>
+<div style="position:absolute;right:8px;bottom:8px;display:flex;gap:4px"><span style="padding:2px 8px;border-radius:5px;background:rgba(0,0,0,.6);color:#fff;font-size:11px">− 200% +</span></div>
+</div>
+<b style="padding:14px 18px 6px;font-size:12px;color:{{t.muted}};font-weight:600">Text in this image</b>
+<div style="flex:1;min-height:0;overflow:hidden;padding:0 18px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;line-height:1.5">
+<sc-for list="{{ocr}}" as="o" hint-placeholder-count="7">
+<p style="margin:0;padding:2px 6px;border-radius:4px;background:{{o.bg}};color:{{o.fg}}">{{o.text}}</p>
+</sc-for>
+</div>
+<div style="padding:12px 18px 16px;display:flex;gap:16px;font-size:12px;border-top:1px solid {{t.line}}"><button style="color:{{t.link}}">Copy Text</button><button style="color:{{t.link}}">Insert into Note</button><button style="color:{{t.link}}">Open in Preview</button></div>
+</aside>
+</sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Viewer","Select text","Search"],"default":"Viewer"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', panel:'#232325', field:'#323235', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', muted:'#9a9aa0',
+      blue:'#3d8bff', link:'#8fb4ff', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', badge:'#3d8bff26', find:'#d9a40066',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', panel:'#fafaf9', field:'#e6e5e1', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73',
+      blue:'#0a63d6', link:'#2f63d9', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba', badge:'#0a63d61a', find:'#ffd60a99',
+    };
+    const st = this.props.state ?? 'Viewer';
+    const search = st === 'Search', select = st === 'Select text', viewer = st === 'Viewer';
+    const yellow = '#ffd60aa6', selBlue = '#3d8bff55';
+    const n = (title, when, snip, sel, inImage, hit) => {
+      const i = hit ? snip.indexOf(hit) : -1;
+      return { title, when, inImage: !!inImage, bg: sel ? t.sel : 'transparent',
+        before: i < 0 ? snip : snip.slice(0, i), hit: i < 0 ? '' : hit, after: i < 0 ? '' : snip.slice(i + hit.length) };
+    };
+    const notes = search ? [
+      n('ETS 2026 test 1', '16:02', '…the site with 390 grams per ton has a larger deposit', true, true, '390 grams per ton'),
+      n('Mining vocab', '18 Dec', 'ore, deposit, yield: 390 grams per ton is a high grade', false, false, '390 grams per ton'),
+    ] : [
+      n('ETS 2026 test 1', '16:02', '1 image · 2 recordings', true),
+      n('Phrasal verbs', 'Mon', 'carry out, look into'),
+      n('ETS 2026 test 0', '15 Dec', '3 images'),
+      n('Pronunciation', '12 Dec', 'th in "throughout"'),
+    ];
+    const R = (site, g, size, k) => ({ site, g, size,
+      bg: 'transparent',
+      hit: (select && k) ? selBlue : 'transparent' });
+    const rows = [R('Ridge Hill', '410', 'Small'), R('Lowry Creek', '390', 'Large', 1), R('Pine Flats', '355', 'Medium', 1), R('Tamsin Bay', '320', 'Large')];
+    const M = (label, key, active) => ({ label, key, bg: active ? t.blue : 'transparent', fg: active ? '#fff' : t.ink, keyFg: active ? '#ffffffcc' : t.muted });
+    const menu = [M('Copy', '⌘C', true), M('Look Up “Lowry Creek”', ''), M('Translate', ''), M('Search Waymark', ''), M('Copy All Text in Image', ''), M('Open Image', '␣')];
+    const O = (text, on) => ({ text, bg: on ? t.badge : 'transparent', fg: on ? t.ink : t.muted });
+    const ocr = [
+      O('Questions 98–100 refer to the following excerpt and table.'),
+      O('Site · Silver (g/ton) · Deposit size'),
+      O('Ridge Hill · 410 · Small'),
+      O('Lowry Creek · 390 · Large', true),
+      O('Pine Flats · 355 · Medium'),
+      O('Tamsin Bay · 320 · Large'),
+      O('98. What does the speaker say about the site with 390 grams per ton?'),
+    ];
+    return {
+      t, notes, rows, menu, ocr, viewer,
+      queryFg: search ? t.ink : t.muted, queryText: search ? '390 grams per ton' : 'Search',
+      listTitle: search ? '2 notes' : 'English practice',
+      imgW: viewer ? 470 : 560,
+      imgBorder: viewer ? `2px solid ${t.blue}` : '0',
+      findSpan: search ? yellow : 'transparent',
+      showMenu: select, menuX: 300, menuY: 118,
+      caption: search ? 'Matched text inside this image' : select ? 'Drag across text in an image to select it, as in Preview' : 'Click to open · Space for Quick Look',
+    };
+  }
+}
+</script>
+</body>
+</html>

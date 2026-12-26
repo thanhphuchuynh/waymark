@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Properties, table and board</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="5">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{t.muted}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{t.muted}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="4">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;color:{{t.ink}};text-decoration:none">{{b}}</a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Tags</span>
+<sc-for list="{{tags}}" as="g" hint-placeholder-count="5">
+<a href="#" aria-expanded="{{g.expanded}}" style="display:flex;align-items:center;gap:6px;padding:5px 8px 5px {{g.pad}};border-radius:6px;background:{{g.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:10px;font-size:9px;color:{{t.muted}}">{{g.arrow}}</span><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;background:{{g.dot}};margin-right:2px"></span><span style="flex:1">{{g.name}}</span><span aria-label="{{g.dbLabel}}" style="font-size:11px;color:{{t.muted}}">{{g.db}}</span><span style="font-size:11.5px;color:{{t.muted}}">{{g.count}}</span></a>
+</sc-for>
+</nav>
+
+<sc-if value="{{isView}}" hint-placeholder-val="{{true}}">
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span aria-hidden="true" style="width:10px;height:10px;border-radius:50%;background:{{t.teal}}"></span>
+<b style="font-size:14px">book</b>
+<span style="color:{{t.muted}}">{{countText}}</span>
+<div role="tablist" aria-label="View" style="display:flex;margin-left:14px;padding:2px;border-radius:7px;background:{{t.seg}}">
+<sc-for list="{{views}}" as="v" hint-placeholder-count="3">
+<button role="tab" aria-selected="{{v.on}}" title="{{v.key}}" style="height:24px;padding:0 12px;border-radius:5px;background:{{v.bg}};font-weight:{{v.w}};box-shadow:{{v.sh}}">{{v.name}}</button>
+</sc-for>
+</div>
+<span style="flex:1"></span>
+<sc-if value="{{isBoard}}" hint-placeholder-val="{{false}}"><button style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}}">Group by: <b>State</b> ▾</button></sc-if>
+<button style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}}">Fields (7)</button>
+<button style="height:28px;padding:0 12px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">＋ New book</button>
+</div>
+
+<sc-if value="{{isTable}}" hint-placeholder-val="{{true}}">
+<div style="flex:1;min-height:0;display:flex;flex-direction:column;position:relative">
+<div aria-label="Filters" style="display:flex;align-items:center;gap:8px;padding:10px 20px;border-bottom:1px solid {{t.line}}">
+<sc-for list="{{filters}}" as="f" hint-placeholder-count="2">
+<span style="display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;background:{{t.chip}};color:{{t.chipFg}};font-size:12px"><span>{{f.field}}</span><b>{{f.op}}</b><span>{{f.val}}</span><span aria-label="Remove filter" style="opacity:.7">✕</span></span>
+</sc-for>
+<button style="height:24px;padding:0 8px;border-radius:6px;color:{{t.muted}};font-size:12px">＋ Filter</button>
+<span style="flex:1"></span>
+<span style="font-size:12px;color:{{t.muted}}">Sorted by Rating, highest first · <span style="font-family:ui-monospace,Menlo,monospace">tag:book book.state:"To read","Reading"</span></span>
+</div>
+<div role="grid" aria-label="Notes tagged book" style="flex:1;overflow:hidden">
+<div role="row" style="display:flex;height:32px;align-items:center;border-bottom:1px solid {{t.line}};background:{{t.head}};font-size:12px;color:{{t.muted}};font-weight:600">
+<sc-for list="{{cols}}" as="c" hint-placeholder-count="7">
+<div role="columnheader" aria-sort="{{c.aria}}" style="width:{{c.w}};flex-shrink:0;box-sizing:border-box;padding:0 10px;display:flex;align-items:center;gap:6px;height:100%;border-right:1px solid {{c.rule}};position:relative"><span style="color:{{t.mark}}">{{c.icon}}</span><span style="flex:1;color:{{c.fg}}">{{c.name}}</span><span style="color:{{t.blue}}">{{c.sort}}</span><span aria-hidden="true" style="position:absolute;right:-2px;top:6px;bottom:6px;width:3px;border-radius:2px;background:{{c.grip}}"></span></div>
+</sc-for>
+<div style="padding:0 12px;color:{{t.muted}}" aria-label="Add field">＋</div>
+</div>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+<div role="row" style="display:flex;height:36px;align-items:center;border-bottom:1px solid {{t.line}};background:{{r.bg}}">
+<sc-for list="{{r.cells}}" as="x" hint-placeholder-count="7">
+<div role="gridcell" style="width:{{x.w}};flex-shrink:0;box-sizing:border-box;padding:0 10px;height:100%;display:flex;align-items:center;gap:4px;overflow:hidden;white-space:nowrap;border-right:1px solid {{t.line}};outline:{{x.ring}};outline-offset:-2px;font-weight:{{x.fw}};color:{{x.fg}}">
+<span style="overflow:hidden;text-overflow:ellipsis">{{x.text}}</span>
+<sc-for list="{{x.pills}}" as="p" hint-placeholder-count="1"><span style="padding:1px 7px;border-radius:9px;background:{{p.bg}};color:{{p.fg}};font-size:11.5px;font-weight:600">{{p.name}}</span></sc-for>
+</div>
+</sc-for>
+</div>
+</sc-for>
+<div style="padding:9px 20px;color:{{t.muted}}">＋ New book</div>
+</div>
+<div role="listbox" aria-label="State" style="position:absolute;left:{{popX}};top:152px;width:190px;padding:6px;border-radius:10px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 14px 40px rgba(0,0,0,.35)">
+<div style="padding:4px 8px 6px;font-size:11px;color:{{t.muted}}">Pick an option or type to create one</div>
+<sc-for list="{{opts}}" as="o" hint-placeholder-count="3">
+<div role="option" aria-selected="{{o.on}}" style="display:flex;align-items:center;padding:5px 8px;border-radius:6px;background:{{o.bg}}"><span style="padding:1px 7px;border-radius:9px;background:{{o.pbg}};color:{{o.pfg}};font-size:11.5px;font-weight:600">{{o.name}}</span><span style="flex:1"></span><span style="color:{{t.blue}}">{{o.tick}}</span></div>
+</sc-for>
+<div style="border-top:1px solid {{t.line}};margin-top:6px;padding:6px 8px 2px;color:{{t.muted}};font-size:12px">Edit options…</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isBoard}}" hint-placeholder-val="{{false}}">
+<div aria-label="Board grouped by State" style="flex:1;min-height:0;display:flex;gap:14px;padding:16px 20px;overflow:hidden;position:relative">
+<sc-for list="{{lanes}}" as="l" hint-placeholder-count="4">
+<section aria-label="{{l.name}}" style="width:268px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;padding:8px;border-radius:10px;background:{{l.bg}};outline:{{l.ring}};outline-offset:-1px">
+<div style="display:flex;align-items:center;gap:8px;padding:2px 4px 4px"><span style="padding:1px 8px;border-radius:9px;background:{{l.pbg}};color:{{l.pfg}};font-size:12px;font-weight:700">{{l.name}}</span><span style="color:{{t.muted}}">{{l.count}}</span><span style="flex:1"></span><span style="color:{{t.muted}}">＋</span></div>
+<sc-for list="{{l.cards}}" as="c" hint-placeholder-count="3">
+<sc-if value="{{c.drop}}" hint-placeholder-val="{{false}}"><div aria-hidden="true" style="height:74px;border-radius:8px;border:1.5px dashed {{t.blue}};background:{{t.chip}}"></div></sc-if>
+<sc-if value="{{c.card}}" hint-placeholder-val="{{true}}">
+<article style="padding:10px 12px;border-radius:8px;background:{{t.card}};border:1px solid {{t.line}};opacity:{{c.op}}">
+<div style="font-weight:600;margin-bottom:3px">{{c.title}}</div>
+<div style="color:{{t.muted}};font-size:12px;margin-bottom:6px">{{c.author}}</div>
+<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><span style="color:{{t.amber}};font-size:12px;letter-spacing:1px">{{c.stars}}</span><sc-for list="{{c.pills}}" as="p" hint-placeholder-count="1"><span style="padding:1px 7px;border-radius:9px;background:{{p.bg}};color:{{p.fg}};font-size:11px;font-weight:600">{{p.name}}</span></sc-for><span style="flex:1"></span><span style="font-size:11.5px;color:{{t.muted}}">{{c.date}}</span></div>
+</article>
+</sc-if>
+</sc-for>
+</section>
+</sc-for>
+<article aria-label="Dragging: Designing Data-Intensive Applications" style="position:absolute;left:596px;top:78px;width:244px;padding:10px 12px;border-radius:8px;background:{{t.card}};border:1px solid {{t.blue}};box-shadow:0 18px 40px rgba(0,0,0,.4);transform:rotate(2.5deg)">
+<div style="font-weight:600;margin-bottom:3px">Designing Data-Intensive Applications</div>
+<div style="color:{{t.muted}};font-size:12px;margin-bottom:6px">Martin Kleppmann</div>
+<div style="display:flex;gap:5px;align-items:center"><span style="color:{{t.amber}};font-size:12px;letter-spacing:1px">★★★★★</span><span style="padding:1px 7px;border-radius:9px;background:{{t.p2}};color:{{t.p2f}};font-size:11px;font-weight:600">dev</span></div>
+</article>
+<div style="position:absolute;left:606px;top:172px;padding:4px 10px;border-radius:6px;background:{{t.blue}};color:#fff;font-size:12px;font-weight:600">State → Done</div>
+</div>
+</sc-if>
+</main>
+</sc-if>
+
+<sc-if value="{{isNote}}" hint-placeholder-val="{{false}}">
+<div style="width:280px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="height:52px;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid {{t.line}}"><span aria-hidden="true" style="width:10px;height:10px;border-radius:50%;background:{{t.teal}}"></span><b style="font-size:14px;flex:1">book</b><span style="font-size:12px;color:{{t.muted}}">List · Table · Board</span></div>
+<sc-for list="{{list}}" as="n" hint-placeholder-count="6">
+<div style="padding:10px 14px;border-bottom:1px solid {{t.line}};background:{{n.bg}}">
+<div style="font-weight:600;margin-bottom:4px">{{n.title}}</div>
+<div style="display:flex;gap:5px;align-items:center"><span style="color:{{t.amber}};font-size:11.5px">{{n.stars}}</span><sc-for list="{{n.pills}}" as="p" hint-placeholder-count="1"><span style="padding:0 6px;border-radius:9px;background:{{p.bg}};color:{{p.fg}};font-size:11px;font-weight:600">{{p.name}}</span></sc-for></div>
+</div>
+</sc-for>
+</div>
+<main style="flex:1;min-width:0;overflow:hidden;padding:30px 56px;position:relative">
+<h1 style="margin:0 0 8px;font-size:24px;font-weight:700">Barron's TOEIC Listening</h1>
+<div style="display:flex;gap:6px;margin-bottom:14px"><span style="padding:1px 8px;border-radius:5px;background:{{t.tealBg}};color:{{t.teal}};font-size:12px;font-weight:600"># book</span><span style="padding:1px 8px;border-radius:5px;background:{{t.violetBg}};color:{{t.violet}};font-size:12px;font-weight:600"># ets</span><span style="font-size:12px;color:{{t.muted}};padding-left:4px">English practice</span></div>
+<section aria-label="Properties" style="border:1px solid {{t.line}};border-radius:10px;padding:8px 12px;max-width:620px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+<div style="padding:6px 0 4px;display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.02em;color:{{g.fg}}"><span aria-hidden="true" style="width:7px;height:7px;border-radius:50%;background:{{g.fg}}"></span>{{g.name}}</div>
+<sc-for list="{{g.props}}" as="p" hint-placeholder-count="4">
+<div style="display:flex;align-items:center;min-height:28px;border-radius:6px;background:{{p.bg}}">
+<span style="width:150px;flex-shrink:0;display:flex;gap:8px;padding:0 6px;color:{{t.muted}}"><span aria-hidden="true" style="width:14px;text-align:center;color:{{t.mark}}">{{p.icon}}</span>{{p.name}}</span>
+<span style="flex:1;display:flex;align-items:center;gap:5px;color:{{p.fg}}">{{p.text}}<sc-for list="{{p.pills}}" as="q" hint-placeholder-count="1"><span style="padding:1px 7px;border-radius:9px;background:{{q.bg}};color:{{q.fg}};font-size:11.5px;font-weight:600">{{q.name}}</span></sc-for></span>
+</div>
+</sc-for>
+<sc-if value="{{g.last}}" hint-placeholder-val="{{false}}"><div style="padding:4px 6px 2px;color:{{t.blue}}">＋ Add property to #ets</div></sc-if>
+</sc-for>
+</section>
+<div style="margin-top:18px;font-size:14.5px;line-height:1.65;max-width:620px">
+<div style="font-weight:700;font-size:16px"><span style="color:{{t.mark}}">## </span>Part 2 tips</div>
+<div><span style="color:{{t.mark}}">- </span>Questions starting with "Where" rarely get a place name answer. Listen for "Try the…".</div>
+<div><span style="color:{{t.mark}}">- </span>Nghe kỹ từ đầu tiên: When / Who / Why quyết định đáp án.</div>
+<div><span style="color:{{t.mark}}">- [ ] </span>Redo Test 4 Part 3, missed 6 of 39</div>
+</div>
+<div role="dialog" aria-label="Add property to ets" style="position:absolute;left:250px;top:388px;width:300px;padding:12px;border-radius:12px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.4)">
+<div style="font-size:12px;font-weight:700;color:{{t.muted}};margin-bottom:8px">NEW PROPERTY ON #ETS</div>
+<div style="height:28px;display:flex;align-items:center;padding:0 8px;border-radius:6px;border:1.5px solid {{t.blue}};margin-bottom:10px">Best score<span style="display:inline-block;width:1.5px;height:15px;background:{{t.blue}};margin-left:1px"></span></div>
+<div style="font-size:11px;color:{{t.muted}};margin-bottom:4px">Type</div>
+<div role="listbox" aria-label="Type" style="display:grid;grid-template-columns:1fr 1fr;gap:2px">
+<sc-for list="{{types}}" as="y" hint-placeholder-count="7">
+<div role="option" aria-selected="{{y.on}}" style="display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:6px;background:{{y.bg}};color:{{y.fg}}"><span aria-hidden="true" style="width:14px;text-align:center">{{y.icon}}</span>{{y.name}}</div>
+</sc-for>
+</div>
+<div style="display:flex;gap:8px;margin-top:8px;align-items:center;font-size:12px;color:{{t.muted}}">Range <span style="padding:1px 8px;border-radius:5px;border:1px solid {{t.btnLine}};color:{{t.ink}}">10</span>to<span style="padding:1px 8px;border-radius:5px;border:1px solid {{t.btnLine}};color:{{t.ink}}">990</span></div>
+<div style="font-size:12px;color:{{t.muted}};margin:10px 0 10px;line-height:1.45">Every note tagged #ets (14) gets this field, empty until you fill it in.</div>
+<div style="display:flex;gap:8px;justify-content:flex-end"><button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}}">Cancel</button><button style="height:26px;padding:0 14px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Add</button></div>
+</div>
+</main>
+</sc-if>
+
+<sc-if value="{{isNested}}" hint-placeholder-val="{{false}}">
+<main style="flex:1;min-width:0;display:flex;flex-direction:column;position:relative">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span aria-hidden="true" style="width:10px;height:10px;border-radius:50%;background:{{t.green}}"></span>
+<nav aria-label="Tag path" style="display:flex;align-items:center;gap:6px;font-size:14px"><span style="color:{{t.muted}}">study</span><span aria-hidden="true" style="color:{{t.mark}}">›</span><b>english</b></nav>
+<span style="color:{{t.muted}}">22 notes · 19 in sub-tags</span>
+<div role="tablist" aria-label="View" style="display:flex;margin-left:14px;padding:2px;border-radius:7px;background:{{t.seg}}">
+<sc-for list="{{nViews}}" as="v" hint-placeholder-count="3">
+<button role="tab" aria-selected="{{v.on}}" title="{{v.key}}" style="height:24px;padding:0 12px;border-radius:5px;background:{{v.bg}};font-weight:{{v.w}};box-shadow:{{v.sh}}">{{v.name}}</button>
+</sc-for>
+</div>
+<span style="flex:1"></span>
+<button role="switch" aria-checked="true" style="display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}}"><span aria-hidden="true" style="width:26px;height:15px;border-radius:8px;background:{{t.blue}};position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff"></span></span>Include sub-tags</button>
+<button style="height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}}">Fields (4 · 3 inherited)</button>
+<button style="height:28px;padding:0 12px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">＋ New note</button>
+</div>
+<div style="display:flex;align-items:center;gap:8px;padding:10px 20px;border-bottom:1px solid {{t.line}}">
+<button style="height:24px;padding:0 8px;border-radius:6px;color:{{t.muted}};font-size:12px">＋ Filter</button>
+<span style="flex:1"></span>
+<span style="font-size:12px;color:{{t.muted}}">Sorted by Last studied, newest first · <span style="font-family:ui-monospace,Menlo,monospace">tag:study/english</span></span>
+</div>
+<div role="grid" aria-label="Notes tagged study/english and its sub-tags" style="flex:1;overflow:hidden">
+<div role="row" style="display:flex;height:40px;align-items:center;border-bottom:1px solid {{t.line}};background:{{t.head}};font-size:12px;color:{{t.muted}};font-weight:600">
+<sc-for list="{{nCols}}" as="c" hint-placeholder-count="6">
+<div role="columnheader" aria-sort="{{c.aria}}" style="width:{{c.w}};flex-shrink:0;box-sizing:border-box;padding:0 10px;display:flex;align-items:center;gap:6px;height:100%;border-right:1px solid {{t.line}}"><span style="color:{{t.mark}}">{{c.icon}}</span><span style="flex:1;display:flex;flex-direction:column;line-height:1.2"><span style="color:{{c.fg}}">{{c.name}}</span><span style="font-size:10.5px;font-weight:500;color:{{t.mark}}">{{c.from}}</span></span><span style="color:{{t.blue}}">{{c.sort}}</span></div>
+</sc-for>
+</div>
+<sc-for list="{{nRows}}" as="r" hint-placeholder-count="10">
+<div role="row" style="display:flex;height:36px;align-items:center;border-bottom:1px solid {{t.line}};background:{{r.bg}}">
+<sc-for list="{{r.cells}}" as="x" hint-placeholder-count="6">
+<div role="gridcell" style="width:{{x.w}};flex-shrink:0;box-sizing:border-box;padding:0 10px;height:100%;display:flex;align-items:center;gap:4px;overflow:hidden;white-space:nowrap;border-right:1px solid {{t.line}};font-weight:{{x.fw}};color:{{x.fg}}">
+<span style="overflow:hidden;text-overflow:ellipsis">{{x.text}}</span>
+<sc-for list="{{x.pills}}" as="p" hint-placeholder-count="1"><span style="padding:1px 7px;border-radius:5px;background:{{p.bg}};color:{{p.fg}};font-size:11.5px;font-weight:600">{{p.name}}</span></sc-for>
+</div>
+</sc-for>
+</div>
+</sc-for>
+<div style="padding:9px 20px;color:{{t.muted}}">＋ New note in #study/english</div>
+</div>
+<div role="status" style="position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;padding:9px 14px;border-radius:9px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 14px 40px rgba(0,0,0,.35);white-space:nowrap">
+<span>Moved <b>#grammar</b> into <b>#study/english</b> · 3 notes updated</span><button style="color:{{t.blue}};font-weight:600">Undo ⌘Z</button>
+</div>
+</main>
+</sc-if>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Table","Board","Note with properties","Nested tags"],"default":"Table"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70',
+      blue:'#3d8bff', amber:'#f2b84b', chip:'#3d8bff26', chipFg:'#8fb4ff', green:'#4cd471', head:'#232325', seg:'#2c2c2f', segOn:'#4a4a50', card:'#28282b', lane:'#232325', rowSel:'#3d8bff1f',
+      teal:'#40c8c0', tealBg:'#40c8c026', violet:'#b48cff', violetBg:'#b48cff26',
+      p1:'#f2b84b2e', p1f:'#f5c96f', p2:'#3d8bff2e', p2f:'#8fb4ff', p3:'#4cd4712e', p3f:'#6fe08f', p4:'#ff6b602e', p4f:'#ff8a80', p5:'#b48cff2e', p5f:'#c7a8ff', p0:'#ffffff14', p0f:'#b0b0b6',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba',
+      blue:'#0a63d6', amber:'#a86a00', chip:'#0a63d61a', chipFg:'#0a63d6', green:'#1f9d48', head:'#f8f7f5', seg:'#ecebe7', segOn:'#ffffff', card:'#ffffff', lane:'#f5f4f1', rowSel:'#0a63d612',
+      teal:'#0e8f88', tealBg:'#0e8f881a', violet:'#7a4fd6', violetBg:'#7a4fd61a',
+      p1:'#f2b84b38', p1f:'#8a5700', p2:'#0a63d61f', p2f:'#0a55b8', p3:'#1f9d4822', p3f:'#16733a', p4:'#d7001518', p4f:'#b00012', p5:'#7a4fd61f', p5f:'#5d37b0', p0:'#0000000d', p0f:'#55555a',
+    };
+    const st = this.props.state ?? 'Table';
+    const isTable = st === 'Table', isBoard = st === 'Board', isNote = st === 'Note with properties', isNested = st === 'Nested tags';
+    const P = (name, k) => ({ name, bg: t['p' + k], fg: t['p' + k + 'f'] });
+    const STATE = { 'To read': 0, 'Reading': 2, 'Done': 3 };
+    const TOPIC = { dev: 2, english: 5, ets: 5, novel: 1, self: 1, work: 4, rust: 4 };
+    const sp = n => P(n, STATE[n]);
+    const tp = n => P(n, TOPIC[n]);
+    const star = n => n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '';
+
+    const side = [{ icon: '☀', name: 'Journal', count: '' }, { icon: '▤', name: 'All Notes', count: '214' }, { icon: '⇣', name: 'Inbox', count: '6' }, { icon: '⏰', name: 'Reminders', count: '4' }, { icon: '⌫', name: 'Trash', count: '' }];
+    // depth: indent level; open: true ▾, false ▸, undefined no children
+    const TG = (name, dot, count, db, sel, depth = 0, open) => ({ name, dot, count, db: db ? '⊞' : '', dbLabel: db ? 'Has properties' : '', bg: sel ? t.sel : 'transparent',
+      pad: (8 + depth * 14) + 'px', arrow: open === undefined ? '' : (open ? '▼' : '▶'), expanded: open === undefined ? 'undefined' : String(open) });
+    const tags = isNested ? [
+      TG('study', t.green, '34', true, false, 0, true),
+      TG('english', t.green, '22', true, true, 1, true),
+      TG('ets', t.violet, '14', true, false, 2),
+      TG('grammar', t.green, '3', false, false, 2),
+      TG('vocab', t.green, '2', false, false, 2),
+      TG('client', t.amber, '23', true, false, 0, false),
+      TG('book', t.teal, '12', true),
+      TG('rust', '#ff6b60', '31'),
+    ] : [TG('book', t.teal, '12', true, true), TG('client', t.amber, '23', true), TG('ets', t.violet, '14', true), TG('rust', '#ff6b60', '31'), TG('idea', t.muted, '9')];
+
+    const views = ['List', 'Table', 'Board'].map((name, i) => { const on = name === st; return { name, on: on ? 'true' : 'false', key: `⌃⌘${i + 1}`, bg: on ? t.segOn : 'transparent', w: on ? 600 : 400, sh: on ? '0 1px 2px rgba(0,0,0,.25)' : 'none' }; });
+
+    // Books: title, author, rating, started, state, topics, owned
+    const B = (title, author, rating, started, state, topics, owned) => ({ title, author, rating, started, state, topics, owned });
+    const all = [
+      B('Designing Data-Intensive Applications', 'Martin Kleppmann', 5, '20 Oct', 'Reading', ['dev'], true),
+      B("Barron's TOEIC Listening", 'Lin Lougheed', 4, '1 Dec', 'Reading', ['english', 'ets'], true),
+      B('The Pragmatic Programmer', 'Hunt & Thomas', 4, '12 Nov', 'Reading', ['dev'], true),
+      B('English Grammar in Use', 'Raymond Murphy', 4, '15 Aug', 'Reading', ['english'], true),
+      B('Đắc nhân tâm', 'Dale Carnegie', 3, '3 Sep', 'Reading', ['self'], false),
+      B('Nhà giả kim', 'Paulo Coelho', 0, '', 'To read', ['novel'], false),
+      B('Crafting Interpreters', 'Robert Nystrom', 0, '', 'To read', ['dev', 'rust'], false),
+      B('Shape Up', 'Ryan Singer', 0, '', 'To read', ['work'], false),
+    ];
+    const done = [
+      B('Atomic Habits', 'James Clear', 5, '2 Jun', 'Done', ['self'], true),
+      B('Programming Rust', 'Blandy & Orendorff', 4, '10 Mar', 'Done', ['dev', 'rust'], true),
+      B('Hackers & Painters', 'Paul Graham', 4, '22 Jul', 'Done', ['dev'], false),
+      B('Tôi thấy hoa vàng trên cỏ xanh', 'Nguyễn Nhật Ánh', 5, '1 Oct', 'Done', ['novel'], true),
+    ];
+
+    const W = ['300px', '170px', '112px', '96px', '120px', '150px', '76px'];
+    const colDefs = [['Aa', 'Title'], ['≡', 'Author'], ['#', 'Rating'], ['▦', 'Started'], ['◉', 'State'], ['☷', 'Topics'], ['☑', 'Owned']];
+    const cols = colDefs.map(([icon, name], i) => ({ icon, name, w: W[i], fg: i === 2 ? t.ink : t.muted, sort: i === 2 ? '↓' : '', aria: i === 2 ? 'descending' : 'none',
+      rule: t.line, grip: i === 1 ? t.blue : 'transparent' }));
+    const editRow = 1, editCol = 4;
+    const rows = all.map((b, ri) => {
+      const vals = [
+        { text: b.title, pills: [], fw: 600 },
+        { text: b.author, pills: [] },
+        { text: star(b.rating), pills: [], fg: t.amber },
+        { text: b.started, pills: [] },
+        { text: '', pills: [sp(b.state)] },
+        { text: '', pills: b.topics.map(tp) },
+        { text: b.owned ? '☑' : '☐', pills: [], fg: b.owned ? t.blue : t.mark },
+      ];
+      return { bg: ri === editRow ? t.rowSel : 'transparent', cells: vals.map((v, ci) => ({ w: W[ci], text: v.text, pills: v.pills, fw: v.fw || 400, fg: v.fg || t.ink,
+        ring: ri === editRow && ci === editCol ? `2px solid ${t.blue}` : 'none' })) };
+    });
+    const opts = ['To read', 'Reading', 'Done'].map(n => { const on = n === 'Reading'; const p = sp(n); return { name: n, on: on ? 'true' : 'false', bg: on ? t.sel : 'transparent', pbg: p.bg, pfg: p.fg, tick: on ? '✓' : '' }; });
+    const popX = (20 + [0, 1, 2, 3].reduce((s, i) => s + parseInt(W[i]), 0)) + 'px';
+    const filters = [{ field: 'State', op: 'is any of', val: 'To read, Reading' }];
+
+    const card = (b, op) => ({ card: true, drop: false, title: b.title, author: b.author, stars: star(b.rating), pills: b.topics.map(tp), date: b.started, op: op || 1 });
+    const drop = { card: false, drop: true };
+    const reading = all.filter(b => b.state === 'Reading');
+    const L = (name, k, cards, extra = {}) => ({ name, pbg: t['p' + k], pfg: t['p' + k + 'f'], count: String(extra.count ?? cards.filter(c => c.card).length), cards, bg: extra.hot ? t.chip : t.lane, ring: extra.hot ? `1.5px solid ${t.blue}` : 'none' });
+    const lanes = [
+      L('To read', 0, all.filter(b => b.state === 'To read').map(b => card(b))),
+      L('Reading', 2, reading.map((b, i) => card(b, i === 0 ? .35 : 1))),
+      L('Done', 3, [drop, ...done.slice(0, 3).map(b => card(b))], { hot: true, count: 4 }),
+      L('No State', 0, [card(B('Refactoring UI', 'Wathan & Schoger', 0, '', '', ['work'], false))]),
+    ];
+
+    const list = all.slice(0, 7).map((b, i) => ({ title: b.title, stars: star(b.rating), pills: [sp(b.state)], bg: i === 1 ? t.sel : 'transparent' }));
+    const PR = (icon, name, text, pills, o = {}) => ({ icon, name, text, pills: pills || [], fg: o.fg || t.ink, bg: o.hl ? t.sel : 'transparent' });
+    const groups = [
+      { name: 'BOOK', fg: t.teal, last: false, props: [
+        PR('≡', 'Author', 'Lin Lougheed'),
+        PR('#', 'Rating', '★★★★☆', [], { fg: t.amber }),
+        PR('▦', 'Started', 'Tue 1 Dec 2026'),
+        PR('◉', 'State', '', [sp('Reading')]),
+        PR('☷', 'Topics', '', [tp('english'), tp('ets')]),
+        PR('☑', 'Owned', '☑', [], { fg: t.blue }),
+        PR('↗', 'Link', 'barronseduc.com/toeic', [], { fg: t.chipFg }),
+      ] },
+      { name: 'ETS', fg: t.violet, last: true, props: [
+        PR('◉', 'Test', '', [P('TOEIC', 5)]),
+        PR('#', 'Target score', '850'),
+        PR('▦', 'Last practice', 'Tue 22 Dec 2026', [], { hl: true }),
+      ] },
+    ];
+    const types = [['≡', 'Text'], ['#', 'Number'], ['▦', 'Date'], ['◉', 'Select'], ['☷', 'Multi-select'], ['☑', 'Checkbox'], ['↗', 'URL']]
+      .map(([icon, name]) => { const on = name === 'Number'; return { icon, name, on: on ? 'true' : 'false', bg: on ? t.blue : 'transparent', fg: on ? '#fff' : t.ink }; });
+
+    // Nested tags: #study/english with sub-tags ets, grammar, vocab
+    const nViews = ['List', 'Table', 'Board'].map((name, i) => { const on = name === 'Table'; return { name, on: on ? 'true' : 'false', key: `⌃⌘${i + 1}`, bg: on ? t.segOn : 'transparent', w: on ? 600 : 400, sh: on ? '0 1px 2px rgba(0,0,0,.25)' : 'none' }; });
+    const NW = ['330px', '120px', '180px', '130px', '130px', '250px'];
+    const nCols = [['Aa', 'Title', ''], ['#', 'Tag', 'sub-tag'], ['☷', 'Skill', 'from #english'], ['◉', 'Progress', 'from #study'], ['▦', 'Last studied', 'from #study'], ['↗', 'Source', 'from #study']]
+      .map(([icon, name, from], i) => ({ icon, name, from, w: NW[i], fg: i === 4 ? t.ink : t.muted, sort: i === 4 ? '↓' : '', aria: i === 4 ? 'descending' : 'none' }));
+    const PROG = { 'Not started': 0, 'In progress': 2, 'Done': 3 };
+    const SUB = { ets: [t.violetBg, t.violet], grammar: [t.p3, t.p3f], vocab: [t.p3, t.p3f] };
+    const N = (title, sub, skills, prog, last, src) => ({ title, sub, skills, prog, last, src });
+    const nested = [
+      N('ETS 2024 Test 4: review', 'ets', ['listening', 'reading'], 'In progress', 'Thu 24 Dec', 'ETS TOEIC 2024, Test 4'),
+      N('Part 5 traps: word forms', 'ets', ['grammar', 'reading'], 'In progress', 'Wed 23 Dec', ''),
+      N("Barron's TOEIC Listening", 'ets', ['listening'], 'In progress', 'Tue 22 Dec', 'barronseduc.com/toeic'),
+      N('Từ vựng TOEIC: Office & Meetings', 'vocab', ['vocab'], 'In progress', 'Tue 22 Dec', 'Hackers TOEIC Vocabulary'),
+      N('Câu điều kiện loại 2 và 3', 'grammar', ['grammar'], 'Done', 'Mon 21 Dec', 'English Grammar in Use, u.36–38'),
+      N('Phrasal verbs for client calls', '', ['vocab', 'speaking'], 'In progress', 'Sat 19 Dec', ''),
+      N('Plan: 850 by March', 'ets', [], 'In progress', 'Fri 18 Dec', ''),
+      N('Shadowing routine, 20 min/day', '', ['listening', 'speaking'], 'Not started', 'Wed 16 Dec', 'youtube.com/@bbclearningenglish'),
+      N('Present perfect vs past simple', 'grammar', ['grammar'], 'Done', 'Mon 14 Dec', 'English Grammar in Use, u.7–14'),
+      N('ETS 2024 Test 3: review', 'ets', ['listening', 'reading'], 'Done', 'Sat 12 Dec', 'ETS TOEIC 2024, Test 3'),
+    ];
+    const nRows = nested.map((n, ri) => {
+      const subPill = n.sub ? [{ name: n.sub, bg: SUB[n.sub][0], fg: SUB[n.sub][1] }] : [];
+      const vals = [
+        { text: n.title, pills: [], fw: 600 },
+        { text: n.sub ? '' : 'english', pills: subPill, fg: t.muted },
+        { text: '', pills: n.skills.map(k => P(k, k === 'grammar' ? 3 : k === 'vocab' ? 1 : k === 'speaking' ? 4 : 2)) },
+        { text: '', pills: [P(n.prog, PROG[n.prog])] },
+        { text: n.last, pills: [] },
+        { text: n.src, pills: [], fg: n.src.includes('.com') ? t.chipFg : t.ink },
+      ];
+      return { bg: ri === 0 ? t.rowSel : 'transparent', cells: vals.map((v, ci) => ({ w: NW[ci], text: v.text, pills: v.pills, fw: v.fw || 400, fg: v.fg || t.ink })) };
+    });
+
+    return {
+      t, side, books: ['Client work', 'Waymark', 'English practice', 'Personal'], tags, views,
+      isView: isTable || isBoard, isTable, isBoard, isNote, isNested, nViews, nCols, nRows,
+      countText: isTable ? '8 of 13 notes' : '13 notes',
+      cols, rows, opts, popX, filters, lanes, list, groups, types,
+    };
+  }
+}
+</script>
+</body>
+</html>

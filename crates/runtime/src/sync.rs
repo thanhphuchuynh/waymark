@@ -1,12 +1,14 @@
 //! Sync settings and scheduling. The engine lives in `waymark_core::sync`.
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
-use waymark_core::{DeviceInfo, FolderStore, SyncReport, SyncStore, now_ms};
+use waymark_core::{DeviceInfo, FolderStore, StoreError, SyncReport, SyncStore, now_ms};
 
 use crate::{Net, NewPassword, Runtime, ServerClient, ServerStore, SetupRequest, events};
 
@@ -36,10 +38,22 @@ impl Active {
             Target::Server { store, .. } => store,
         }
     }
+
+    /// Before anything is written there: a folder that is unplugged or gone would be made
+    /// again, without the vault.json that opens it.
+    fn check_there(&self) -> Res<()> {
+        let Target::Folder(f) = &self.target else {
+            return Ok(());
+        };
+        // The second name: it is there, but not downloaded just now.
+        match ["vault.json", ".vault.json.icloud"].map(|n| f.root().join(n).exists()) {
+            [false, false] => Err("Sync folder not found, or its vault.json is missing".into()),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// An account vault made on this device for /setup.
-#[derive(Clone)]
 struct NewAccount {
     vf: VaultFile,
     master: [u8; 32],
@@ -61,6 +75,14 @@ struct Auth {
     master: Key,
     token: String,
     auth_key: [u8; 32],
+}
+
+/// An account that a /setup from here may have made, until its recovery key has been returned.
+struct Pending {
+    /// `url|user`
+    account: String,
+    verifier: Vec<u8>,
+    recovery: String,
 }
 
 /// What a signed-in server target needs outside the lock.
@@ -137,9 +159,8 @@ pub(crate) struct SyncCtl {
     events: Mutex<Option<Events>>,
     events_started: AtomicUsize,
     device_name: String,
-    /// `url|user` and the new account vault last sent to its /setup, until its recovery key
-    /// has been returned: a /setup that landed unseen is retried with the same master key.
-    pending: Mutex<Option<(String, NewAccount)>>,
+    /// Every /setup sent: one can land unseen, and a later sign-in then brings its key.
+    pending: Mutex<Vec<Pending>>,
     /// Given to every server client this runtime makes.
     net: Mutex<Net>,
 }
@@ -152,11 +173,36 @@ fn vault_json(folder: &str) -> PathBuf {
     Path::new(folder).join("vault.json")
 }
 
-/// Temp file + rename: a cloud client never uploads a half-written vault.json.
 fn write_vault_json(folder: &str, vf: &VaultFile) -> Res<()> {
-    let tmp = Path::new(folder).join(".vault.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(vf).expect("json")).map_err(err)?;
-    std::fs::rename(&tmp, vault_json(folder)).map_err(err)
+    let json = serde_json::to_vec_pretty(vf).expect("json");
+    write_whole(&vault_json(folder), &json)
+}
+
+/// Whole or not at all: a cloud client never uploads a half-written vault.json, a full disk
+/// leaves the old file, and a power cut doesn't empty the one whose key was just shown.
+fn write_whole(path: &Path, bytes: &[u8]) -> Res<()> {
+    let name = path.file_name().expect("a file").to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    let write = || {
+        let mut f = File::create(&tmp)?;
+        f.write_all(bytes)?;
+        // Not every network drive can do this, and most still say here that they are full.
+        if let Err(e) = f.sync_all()
+            && matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+        {
+            return Err(e);
+        }
+        drop(f);
+        std::fs::rename(&tmp, path)
+    };
+    write().or_else(|e: std::io::Error| {
+        let _ = std::fs::remove_file(&tmp);
+        // A network drive can do the rename and lose the answer.
+        match std::fs::read(path) {
+            Ok(there) if there == bytes => Ok(()),
+            _ => Err(err(e)),
+        }
+    })
 }
 
 /// This computer's name as the OS reports it (e.g. "Alices-MacBook"), for the devices list.
@@ -183,7 +229,7 @@ impl SyncCtl {
             events: Mutex::new(None),
             events_started: AtomicUsize::new(0),
             device_name,
-            pending: Mutex::new(None),
+            pending: Mutex::default(),
             net: Mutex::default(),
         };
         let Some(cfg) = std::fs::read(&ctl.config_path)
@@ -270,7 +316,7 @@ impl SyncCtl {
         events::listen(url, token, self.wake.clone())
     }
 
-    fn activate_folder(&self, folder: &str, key: Key) -> Res<()> {
+    fn activate_folder(&self, folder: &str, key: Key, last: impl FnOnce() -> Res<()>) -> Res<()> {
         let cfg = Config {
             folder: Some(folder.into()),
             ..Default::default()
@@ -281,6 +327,7 @@ impl SyncCtl {
             key.0.to_vec(),
             |_| Target::Folder(FolderStore::new(Path::new(folder))),
             key,
+            last,
         )
     }
 
@@ -297,9 +344,11 @@ impl SyncCtl {
             secret,
             |ctl| ctl.server_target(url, user, token),
             master,
+            || Ok(()),
         )
     }
 
+    /// `last` runs after everything else that can fail. If it does, all is as before.
     fn activate(
         &self,
         cfg: Config,
@@ -307,8 +356,11 @@ impl SyncCtl {
         secret: Vec<u8>,
         target: impl FnOnce(&SyncCtl) -> Target,
         key: Key,
+        last: impl FnOnce() -> Res<()>,
     ) -> Res<()> {
-        std::fs::write(&self.config_path, serde_json::to_vec(&cfg).expect("json")).map_err(err)?;
+        let old = std::fs::read(&self.config_path).ok();
+        let old_account = keychain_account_of(&self.status.lock().unwrap());
+        write_whole(&self.config_path, &serde_json::to_vec(&cfg).expect("json"))?;
         if let Some(svc) = &self.keychain
             && let Err(e) =
                 keyring::Entry::new(svc, keychain_account).and_then(|en| en.set_secret(&secret))
@@ -316,15 +368,29 @@ impl SyncCtl {
             // Still works this session; the secret will be asked for again next launch.
             eprintln!("waymark: keychain unavailable: {e}");
         }
-        let before = std::mem::take(&mut *self.status.lock().unwrap());
+        // No round on the old target from here on: it would take what `last` readies for the new.
+        let mut active = self.active.lock().unwrap();
+        if let Err(e) = last() {
+            let _ = match old {
+                Some(cfg) => write_whole(&self.config_path, &cfg),
+                None => std::fs::remove_file(&self.config_path).map_err(err),
+            };
+            if let Some(svc) = &self.keychain
+                && old_account.as_deref() != Some(keychain_account)
+            {
+                let _ =
+                    keyring::Entry::new(svc, keychain_account).and_then(|e| e.delete_credential());
+            }
+            return Err(e);
+        }
         if let Some(svc) = &self.keychain
-            && let Some(old) = keychain_account_of(&before).filter(|a| a != keychain_account)
+            && let Some(old) = old_account.filter(|a| a != keychain_account)
         {
             let _ = keyring::Entry::new(svc, &old).and_then(|e| e.delete_credential());
         }
         *self.events.lock().unwrap() = None;
         let target = target(self);
-        *self.active.lock().unwrap() = Some(Active { target, key });
+        *active = Some(Active { target, key });
         *self.status.lock().unwrap() = self.status_for(&cfg);
         Ok(())
     }
@@ -364,9 +430,7 @@ impl SyncCtl {
         let mut all = self.seen();
         let s = all.entry(acct.into()).or_default();
         s.generation = s.generation.max(vf.generation);
-        let tmp = self.seen_path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&all).expect("json")).map_err(err)?;
-        std::fs::rename(&tmp, &self.seen_path).map_err(err)
+        write_whole(&self.seen_path, &serde_json::to_vec(&all).expect("json"))
     }
 }
 
@@ -380,7 +444,9 @@ impl Runtime {
             };
             let started = now_ms();
             *self.sync.attempted.lock().unwrap() = started;
-            let result = self.round(a.store(), &a.key);
+            let result = a
+                .check_there()
+                .and_then(|()| self.round(a.store(), &a.key).map_err(err));
             let mut st = self.sync.status.lock().unwrap();
             match &result {
                 Ok(r) => {
@@ -388,7 +454,7 @@ impl Runtime {
                     st.error = (r.skipped > 0)
                         .then(|| format!("{} synced file(s) could not be read yet", r.skipped));
                 }
-                Err(e) => st.error = Some(e.to_string()),
+                Err(e) => st.error = Some(e.clone()),
             }
             result
         };
@@ -396,7 +462,13 @@ impl Runtime {
             self.listener.notes_changed();
         }
         self.listener.sync_status_changed(&self.sync_status());
-        result.map_err(err)
+        result
+    }
+
+    /// A round at the next tick, not waited for: a new recovery key is about to be shown, and
+    /// nothing that fails or takes long may come between. An error goes to the status.
+    fn sync_soon(&self) {
+        self.sync.wake.store(true, Ordering::SeqCst);
     }
 
     /// One round on `store`: notes under the vault lock, then images without it (taken per
@@ -475,26 +547,33 @@ impl Runtime {
         vault_json(folder).exists()
     }
 
-    /// New sync vault in an empty folder. Returns the recovery key, to show once.
+    /// New sync vault in an empty folder. Returns the recovery key, to show once: vault.json is
+    /// the last thing written, so one that is there has had its key returned.
     pub fn sync_setup(&self, folder: &str, passphrase: &str) -> Res<String> {
         if passphrase.chars().count() < 8 {
             return Err("use a passphrase of at least 8 characters".into());
         }
-        if self.sync_inspect(folder) {
-            return Err("this folder already holds a Waymark vault: unlock it instead".into());
-        }
-        // vault.json may be a cloud placeholder (iCloud "Optimize storage") or still downloading.
-        let f = Path::new(folder);
-        if ["devices", "snapshots", "blobs", ".vault.json.icloud"]
-            .iter()
-            .any(|n| f.join(n).exists())
-        {
-            return Err("this folder already holds Waymark data, but its vault.json isn't downloaded yet: wait for your cloud app to finish, then unlock it".into());
-        }
+        let check_free = || {
+            if self.sync_inspect(folder) {
+                return Err("this folder already holds a Waymark vault: unlock it instead".into());
+            }
+            // vault.json may be a cloud placeholder (iCloud "Optimize storage") or still downloading.
+            let f = Path::new(folder);
+            if ["devices", "snapshots", "blobs", ".vault.json.icloud"]
+                .iter()
+                .any(|n| f.join(n).exists())
+            {
+                return Err("this folder already holds Waymark data, but its vault.json isn't downloaded yet: wait for your cloud app to finish, then unlock it".to_string());
+            }
+            Ok(())
+        };
+        check_free()?;
         let (vf, key, recovery) = VaultFile::create(passphrase, KdfParams::default());
-        write_vault_json(folder, &vf)?;
-        self.sync.activate_folder(folder, key)?;
-        self.sync_now()?;
+        self.start_in_folder(folder, key, || {
+            check_free()?; // another's may have come since, and its key opens only that one
+            write_vault_json(folder, &vf)
+        })?;
+        self.sync_soon();
         Ok(recovery)
     }
 
@@ -507,31 +586,45 @@ impl Runtime {
             .unlock(secret)
             .or_else(|_| vf.unlock_recovery(secret))
             .map_err(|_| "wrong passphrase or recovery key".to_string())?;
-        self.sync.activate_folder(folder, key)?;
+        self.start_in_folder(folder, key, || Ok(()))?;
         self.sync_now().map(|_| ())
+    }
+
+    /// Syncs through `folder` from now on, once `last` worked. What went to an earlier folder
+    /// isn't sent again, so this one gets a snapshot, and those there are read: with the first
+    /// round that works.
+    fn start_in_folder(&self, folder: &str, key: Key, last: impl FnOnce() -> Res<()>) -> Res<()> {
+        self.sync.activate_folder(folder, key, || {
+            self.lock_vault().enter_sync_folder().map_err(err)?;
+            last()
+        })
     }
 
     /// Stops syncing on this device: a server target signs this device out (its files stay).
     /// Local notes and the folder are left as they are.
     pub fn sync_disconnect(&self) -> Res<()> {
+        if let Some(server) = self.stop_syncing() {
+            // Offline: the token stays valid on the server; revoke it from another device.
+            let _ = server.sign_out();
+        }
+        Ok(())
+    }
+
+    /// This device's side of `sync_disconnect`. Returns the server to sign out of.
+    fn stop_syncing(&self) -> Option<ServerStore> {
         let ctl = &self.sync;
         let active = ctl.active.lock().unwrap().take();
         *ctl.events.lock().unwrap() = None;
         let st = std::mem::take(&mut *ctl.status.lock().unwrap());
         let _ = std::fs::remove_file(&ctl.config_path);
-        if let Some(Active {
-            target: Target::Server { store, .. },
-            ..
-        }) = &active
-        {
-            // Offline: the token stays valid on the server; revoke it from another device.
-            let _ = store.sign_out();
-        }
         if let (Some(svc), Some(acct)) = (&ctl.keychain, keychain_account_of(&st)) {
             let _ = keyring::Entry::new(svc, &acct).and_then(|e| e.delete_credential());
         }
         self.listener.sync_status_changed(&self.sync_status());
-        Ok(())
+        match active?.target {
+            Target::Server { store, .. } => Some(store),
+            Target::Folder(_) => None,
+        }
     }
 
     /// Re-wraps the master key: nothing is re-encrypted, other devices keep working.
@@ -598,11 +691,35 @@ impl Runtime {
             .collect())
     }
 
-    /// Removes another device's files from the sync folder.
+    /// Removes another device's files from the sync folder, once what is in them is safe here
+    /// and in a snapshot there. If that fails, they stay. The error can also say that the device
+    /// is gone, with files that couldn't be read.
     pub fn sync_forget_device(&self, id: &str) -> Res<()> {
+        gone_unread(self.forget_device(id)?)
+    }
+
+    /// Returns how many of its files were not read.
+    fn forget_device(&self, id: &str) -> Res<usize> {
         let active = self.sync.active.lock().unwrap();
         let a = active.as_ref().ok_or("sync is not set up")?;
-        self.lock_vault().forget_device(a.store(), id).map_err(err)
+        a.check_there()?;
+        let done = self
+            .lock_vault()
+            .forget_device(a.store(), &a.key, &self.sync.device_name, id)
+            .map_err(err);
+        drop(active);
+        self.listener.notes_changed(); // even if it failed: it may have read something new
+        done
+    }
+}
+
+/// What the person has to hear after a device was removed, if anything.
+fn gone_unread(files: usize) -> Res<()> {
+    match files {
+        0 => Ok(()),
+        n => Err(format!(
+            "The device is removed. {n} of its file(s) could not be read, so changes only in them are lost."
+        )),
     }
 }
 
@@ -669,53 +786,37 @@ impl Runtime {
         let user = user.trim().to_lowercase();
         let user = user.as_str();
         let folder = self.folder_target();
-        if let Some(code) = setup_code.map(str::trim).filter(|c| !c.is_empty()) {
-            check_new_password(password)?;
-            let acct = account(url, user);
-            let new = match self.pending_account(&acct, password) {
-                Some(new) => new,
-                None => self.new_account(password, folder.as_ref())?,
-            };
-            if new.recovery.is_some() {
-                *self.sync.pending.lock().unwrap() = Some((acct, new.clone()));
-            }
-            let out = match self.server_setup(url, user, code, &new, folder.as_ref()) {
-                Ok(recovery) => Ok(recovery),
-                // /setup may have landed with its reply lost, or a move broke off after it:
-                // sign in and resume. The same verifier means the vault made here, so its
-                // recovery key is the account's.
-                Err(e) => {
-                    let Ok(auth) = self.server_auth(url, user, password) else {
-                        return Err(e);
-                    };
-                    match &new.recovery {
-                        // From here the key must reach the user whatever fails next.
-                        Some(r) if auth.vf.verifier == new.vf.verifier => {
-                            if let Err(e) = self.server_join(url, user, auth, folder.as_ref()) {
-                                self.sync.status.lock().unwrap().error = Some(e);
-                            }
-                            Ok(Some(r.clone()))
-                        }
-                        _ => self
-                            .server_join(url, user, auth, folder.as_ref())
-                            .map(|_| None),
-                    }
+        let out = match setup_code.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(code) => {
+                check_new_password(password)?;
+                let new = self.new_account(password, folder.as_ref())?;
+                if let Some(recovery) = &new.recovery {
+                    self.sync.pending.lock().unwrap().push(Pending {
+                        account: account(url, user),
+                        verifier: new.vf.verifier.clone(),
+                        recovery: recovery.clone(),
+                    });
                 }
-            };
-            if out.is_ok() {
-                *self.sync.pending.lock().unwrap() = None;
+                match self.server_setup(url, user, code, &new, folder.as_ref()) {
+                    // /setup may have landed with its reply lost, or a move broke off after it:
+                    // sign in and resume.
+                    Err(e) => match self.server_auth(url, user, password) {
+                        Ok(auth) => self.server_join(url, user, auth, folder.as_ref()),
+                        Err(_) => Err(e),
+                    },
+                    done => done,
+                }
             }
-            return out;
+            None => {
+                let auth = self.server_auth(url, user, password)?;
+                self.server_join(url, user, auth, folder.as_ref())
+            }
+        };
+        if out.is_ok() {
+            let mut pending = self.sync.pending.lock().unwrap();
+            pending.retain(|p| p.account != account(url, user));
         }
-        let auth = self.server_auth(url, user, password)?;
-        self.server_join(url, user, auth, folder.as_ref())
-    }
-
-    /// The new account vault an earlier /setup for `acct` sent, if made with this password.
-    fn pending_account(&self, acct: &str, password: &str) -> Option<NewAccount> {
-        let (a, new) = self.sync.pending.lock().unwrap().clone()?;
-        let keys = AccountKeys::derive(password, &new.vf.salt, new.vf.kdf).ok()?;
-        (a == acct && keys.auth_key == new.auth_key).then_some(new)
+        out
     }
 
     /// The account vault a setup uploads: the folder's master key rewrapped, or a new one.
@@ -748,12 +849,15 @@ impl Runtime {
 
     /// Leaves the current target (signing out of a server) before the sync identity changes,
     /// so no round runs on the old target under the new device id.
-    fn leave_current_target(&self) -> Res<()> {
+    fn leave_current_target(&self) {
+        self.cancel_sync_round(); // it may be stuck on a server that is gone
         let st = self.sync_status();
-        if st.folder.is_some() || st.server.is_some() {
-            self.sync_disconnect()?;
+        if (st.folder.is_some() || st.server.is_some())
+            && let Some(server) = self.stop_syncing()
+        {
+            // Not waited for: it may be gone for good, and a new recovery key is still to show.
+            std::thread::spawn(move || server.sign_out());
         }
-        Ok(())
     }
 
     fn server_setup(
@@ -785,7 +889,7 @@ impl Runtime {
         })?;
         let finish = || -> Res<()> {
             if fresh {
-                self.leave_current_target()?;
+                self.leave_current_target();
                 self.lock_vault().reset_sync_identity(&id).map_err(err)?;
             }
             if let Some((path, _)) = folder {
@@ -797,19 +901,22 @@ impl Runtime {
         };
         match &new.recovery {
             // The account exists now: never lose its recovery key over a later failure.
-            Some(r) => {
-                match finish() {
-                    Ok(()) => drop(self.sync_now()),
-                    Err(e) => self.sync.status.lock().unwrap().error = Some(e),
-                }
-                Ok(Some(r.clone()))
-            }
+            Some(r) => Ok(Some(self.with_key(r, finish()))),
             None => {
                 finish()?;
                 self.sync_now()?;
                 Ok(None)
             }
         }
+    }
+
+    /// `recovery`, of an account just made: whatever failed since goes to the status.
+    fn with_key(&self, recovery: &str, done: Res<()>) -> String {
+        match done {
+            Ok(()) => self.sync_soon(),
+            Err(e) => self.sync.status.lock().unwrap().error = Some(e),
+        }
+        recovery.into()
     }
 
     /// Copies this device's folder files to the server, then one round there so images upload.
@@ -852,7 +959,8 @@ impl Runtime {
         })
     }
 
-    /// After `server_auth`: moves this device's folder vault or joins as a device, then switches.
+    /// After `server_auth`: goes over to that account and does the first round there. Returns
+    /// the recovery key if an earlier /setup from here made the account and nobody saw its key.
     fn server_join(
         &self,
         url: &str,
@@ -860,6 +968,38 @@ impl Runtime {
         auth: Auth,
         folder: Option<&(String, [u8; 32])>,
     ) -> Res<Option<String>> {
+        let acct = account(url, user);
+        // The same verifier is the same master key, so the vault made here.
+        let made_here = (self.sync.pending.lock().unwrap().iter())
+            .find(|p| p.account == acct && p.verifier == auth.vf.verifier)
+            .map(|p| p.recovery.clone());
+        let switched = self.server_switch(url, user, auth, folder);
+        if let Some(r) = made_here {
+            return Ok(Some(self.with_key(&r, switched.map(drop))));
+        }
+        let moved = switched?;
+        if !moved {
+            self.sync_now()?;
+            // Its files may have been deleted while it was signed out (revoked): publish
+            // everything again so devices behind on them, and new ones, still get it all.
+            self.snapshot_now()?;
+            // ponytail: merged once, after the first round; if that round fails the merge is skipped.
+            if self.lock_vault().merge_same_name_notebooks().map_err(err)? > 0 {
+                self.sync_now()?;
+                self.listener.notes_changed();
+            }
+        }
+        Ok(None)
+    }
+
+    /// Moves this device's folder vault (`true`) or joins as a device, then switches.
+    fn server_switch(
+        &self,
+        url: &str,
+        user: &str,
+        auth: Auth,
+        folder: Option<&(String, [u8; 32])>,
+    ) -> Res<bool> {
         let Auth {
             vf,
             master,
@@ -887,24 +1027,13 @@ impl Runtime {
             let id = waymark_core::new_id();
             let again = login(&id)?; // before leaving: a failure here changes nothing
             let _ = store.sign_out();
-            self.leave_current_target()?;
+            self.leave_current_target();
             self.lock_vault().reset_sync_identity(&id).map_err(err)?;
             token = again;
         }
         self.sync.remember(&acct, &vf)?;
         self.sync.activate_server(url, user, &token, master)?;
-        if !moving {
-            self.sync_now()?;
-            // Its files may have been deleted while it was signed out (revoked): publish
-            // everything again so devices behind on them, and new ones, still get it all.
-            self.snapshot_now()?;
-            // ponytail: merged once, after the first round; if that round fails the merge is skipped.
-            if self.lock_vault().merge_same_name_notebooks().map_err(err)? > 0 {
-                self.sync_now()?;
-                self.listener.notes_changed();
-            }
-        }
-        Ok(None)
+        Ok(moving)
     }
 
     /// Signed-in devices, merged with the names devices write into their sync state.
@@ -943,13 +1072,18 @@ impl Runtime {
         Ok(out)
     }
 
-    /// Signs another device out and deletes its files on the server. Reads them first and
-    /// writes a snapshot: its notes stay for devices that haven't read them, and new ones.
+    /// Signs another device out and deletes its files on the server (see `sync_forget_device`).
+    /// It is signed out first, whatever comes after: it may be stolen.
     pub fn server_revoke_device(&self, id: &str) -> Res<()> {
-        self.signed_in()?;
-        self.sync_now()?;
-        self.snapshot_now()?;
-        self.sync_forget_device(id)
+        let s = self.signed_in()?;
+        match self.sync.store(&s.url, &s.token).sign_out_device(id) {
+            Ok(()) => gone_unread(self.forget_device(id).map_err(|e| {
+                format!("The device is signed out. Its files stay on the server for now: {e}")
+            })?),
+            // An older server signs a device out only together with deleting its files.
+            Err(StoreError::NotFound) => self.sync_forget_device(id),
+            Err(e) => Err(err(e)),
+        }
     }
 
     /// A snapshot of everything on the current target now.

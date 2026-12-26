@@ -1,16 +1,20 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
+use loro::VersionVector;
+
 use crate::{
-    AgentEdit, Error, Index, MediaText, MetaPatch, MissingMedia, NewNote, NoteDoc, NoteFilter,
-    NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result, Snooze, Store,
-    TagDef, TextChange, WorkspaceDoc, check_local,
+    AgentEdit, Backlink, Error, Index, MENTIONS_MAX, MediaText, MetaPatch, MissingMedia, NewNote,
+    NoteDoc, NoteFilter, NoteMeta, NoteSummary, Notebook, Reminder, ReminderState, Repeat, Result,
+    Snooze, Store, TagDef, TextChange, WorkspaceDoc, check_local,
     crypto::{Key, keyed_hash, open, seal},
     due_bucket,
     images::{MediaKind, references, typed_references},
-    new_id,
-    note::MetaFields,
+    links, new_id,
+    note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
+    sync::landed,
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -30,6 +34,8 @@ pub struct Vault {
     unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
     zone: String,
+    /// This computer's name, written beside its text changes. Empty until it is set.
+    device: String,
     /// Tests fix the clock here.
     now: Option<i64>,
     /// Lock keys opened this session, by `key_id`: in memory only, zeroed when dropped.
@@ -38,6 +44,20 @@ pub struct Vault {
     pub(crate) last_locked_use: i64,
     /// The sync vault key, from the last round: seals typing that reaches a note locked elsewhere.
     pub(crate) late_key: Option<Key>,
+    /// Notes with a pending change that builds on one not here yet, as they were when that was
+    /// last looked at (see `fold_pending`).
+    pub(crate) waits: HashMap<String, Waits>,
+    /// Snapshots read since the vault was opened: none has to be read twice.
+    pub(crate) snapshots_read: HashSet<String>,
+}
+
+/// While none of these change, the pending files needn't be read again.
+#[derive(PartialEq)]
+pub(crate) struct Waits {
+    /// It says which locks were removed.
+    pub(crate) workspace: VersionVector,
+    pub(crate) note: VersionVector,
+    pub(crate) files: Vec<(crate::PendingKind, std::path::PathBuf)>,
 }
 
 fn open_index(store: &Store) -> Result<Index> {
@@ -50,6 +70,18 @@ fn open_index(store: &Store) -> Result<Index> {
             Index::open(&path)
         }
     }
+}
+
+/// The workspace as it was last saved.
+pub(crate) fn read_workspace(store: &Store) -> Result<WorkspaceDoc> {
+    let workspace = match store.read_workspace()? {
+        Some(b) => WorkspaceDoc::from_snapshot(&b)?,
+        None => WorkspaceDoc::new(),
+    };
+    if let Some(waiting) = store.read_workspace_waiting()? {
+        let _ = workspace.doc().import(&waiting); // damaged: no reason not to open
+    }
+    Ok(workspace)
 }
 
 /// Writes the note's index row, with the text of the images and recordings its body still references.
@@ -78,6 +110,20 @@ pub(crate) fn index_note(index: &Index, doc: &NoteDoc) -> Result<()> {
     )
 }
 
+/// `source`'s line around `hit`.
+fn backlink(source: NoteMeta, body: &str, hit: Range<usize>) -> Backlink {
+    let (before, hit, after) = links::excerpt(body, hit);
+    Backlink {
+        id: source.id,
+        title: source.title,
+        notebook_id: source.notebook_id,
+        updated_at: source.updated_at,
+        before,
+        hit,
+        after,
+    }
+}
+
 /// What seals a locked note's snapshot and its pending entries.
 pub(crate) fn locked_aad(id: &str) -> Vec<u8> {
     format!("waymark locked note {id}").into_bytes()
@@ -98,10 +144,7 @@ fn flatten<'a>(books: &'a [Notebook], out: &mut Vec<&'a Notebook>) {
 impl Vault {
     pub fn open(root: &Path) -> Result<Vault> {
         let store = Store::open(root)?;
-        let workspace = match store.read_workspace()? {
-            Some(b) => WorkspaceDoc::from_snapshot(&b)?,
-            None => WorkspaceDoc::new(),
-        };
+        let workspace = read_workspace(&store)?;
         let index = open_index(&store)?;
         let mut v = Vault {
             store,
@@ -114,36 +157,27 @@ impl Vault {
                 .iana_name()
                 .unwrap_or("UTC")
                 .to_string(),
+            device: String::new(),
             now: None,
             unlocked: HashMap::new(),
             last_locked_use: 0,
             late_key: None,
+            waits: HashMap::new(),
+            snapshots_read: HashSet::new(),
             held_sealed: HashMap::new(),
         };
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
         let mut ids = v.store.note_ids()?;
-        for id in ids.iter().filter(|id| locked.contains(*id)) {
+        for id in &locked {
             // Finishes a lock cut short after the sealed copy and the record were saved.
-            if v.store.read_locked(id)?.is_some() {
+            if v.store.has_plain(id) && v.store.read_locked(id)?.is_some() {
                 v.store.delete_note(id)?;
             }
         }
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
             // Finishes a Remove Lock cut short after the record was removed (here or elsewhere).
-            // The sealed file may hold edits the plain one lacks: it waits as a pending entry
-            // until a key merges it, as do the pending entries (vault or lock key).
-            if let Some(sealed) = v.store.read_locked(id)? {
-                // Its lock was removed (the record is gone): any removed generation tells so.
-                let lock_gen = v.workspace.removed_gens(id).pop();
-                v.store.add_pending_gen(
-                    id,
-                    crate::PendingKind::Sealed,
-                    &sealed,
-                    lock_gen.as_deref(),
-                )?;
-                v.store.delete_locked(id)?;
-            }
+            v.sealed_to_pending(id)?;
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
@@ -157,6 +191,22 @@ impl Vault {
 
     fn rebuild_index(&mut self, ids: &[String]) -> Result<()> {
         self.index.clear()?;
+        // First: each one scans the search table, which is still nearly empty.
+        self.index_locked_notes()?;
+        self.index_files(ids.iter())
+    }
+
+    /// Writes the rows of plain notes from their files. Marks unsent what sync neither sent nor
+    /// received, as the mark is gone with the row: `open_index` replaces an unreadable file, and
+    /// a power cut can take its last writes.
+    fn index_files<'a>(&mut self, ids: impl Iterator<Item = &'a String>) -> Result<()> {
+        let mut ids = ids.peekable();
+        if ids.peek().is_none() {
+            return Ok(()); // the usual open: no need to read the sync state
+        }
+        // An unreadable one fails the sync round, not the open.
+        let state = self.store.read_sync_state().ok().flatten();
+        let state = state.unwrap_or_default();
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
             match self
@@ -164,11 +214,16 @@ impl Vault {
                 .read_note(id)
                 .and_then(|b| NoteDoc::from_snapshot(&b))
             {
-                Ok(doc) => index_note(&self.index, &doc)?,
+                Ok(doc) => {
+                    if state.lacks(id, &doc) {
+                        self.index.mark_unsent(id)?;
+                    }
+                    index_note(&self.index, &doc)?;
+                }
                 Err(_) => self.unreadable.push(id.clone()),
             }
         }
-        self.index_locked_notes()
+        Ok(())
     }
 
     /// Rewrites every locked note's row from its record. A row that still held a note's text
@@ -187,8 +242,13 @@ impl Vault {
         let Some(f) = self.workspace.locked_fields(id) else {
             return Ok(());
         };
-        if self.index.row_locked(id)? == Some(false) {
-            self.index.mark_scrub()?; // the row being replaced held the note's text
+        if self.index.row_locked(id)? != Some(true) {
+            // What is replaced held the note's text, a search row without a note row included.
+            self.index.mark_scrub()?;
+            // The note row goes with its search row: left behind by a kill here, it would name
+            // a number another note can take.
+            self.index.remove(id)?;
+            self.index.remove_search_rows(id)?;
         }
         let meta = NoteMeta {
             locked: true,
@@ -250,19 +310,10 @@ impl Vault {
             self.index.remove(id)?;
         }
         let indexed: std::collections::HashSet<String> = indexed.into_iter().collect();
-        for id in ids
-            .iter()
-            .filter(|id| !indexed.contains(*id) || dirty.contains(id))
-        {
-            match self
-                .store
-                .read_note(id)
-                .and_then(|b| NoteDoc::from_snapshot(&b))
-            {
-                Ok(doc) => index_note(&self.index, &doc)?,
-                Err(_) => self.unreadable.push(id.clone()),
-            }
-        }
+        self.index_files(
+            ids.iter()
+                .filter(|id| !indexed.contains(*id) || dirty.contains(id)),
+        )?;
         // Always: cheap, and a row left from before the note was locked may hold its text.
         self.index_locked_notes()
     }
@@ -278,7 +329,8 @@ impl Vault {
             .ok_or_else(|| Error::Invalid("the locked note can't be opened".into()))
     }
 
-    /// Merges the note's sealed pending entries into `doc`; returns the files merged.
+    /// Merges the note's sealed pending entries into `doc`; returns the files merged. Not among
+    /// them: one that builds on a change that isn't here yet, which no snapshot of `doc` holds.
     fn merge_sealed_pending(&self, id: &str, doc: &NoteDoc) -> Result<Vec<std::path::PathBuf>> {
         let mut merged = vec![];
         for (kind, path, bytes) in self.store.pending(id)? {
@@ -287,10 +339,11 @@ impl Vault {
                 && let Some(plain) = self.open_held(id, &bytes)
                 && doc.doc().import(&plain).is_ok()
             {
-                merged.push(path);
+                merged.push((path, plain));
             }
         }
-        Ok(merged)
+        merged.retain(|(_, plain)| landed(doc.doc(), plain));
+        Ok(merged.into_iter().map(|(path, _)| path).collect())
     }
 
     /// A locked note's document with its sealed pending entries merged. Needs its key.
@@ -306,6 +359,9 @@ impl Vault {
                 Err(Error::NotFound(_)) if !self.store.pending(id)?.is_empty() => {
                     let doc = NoteDoc::empty();
                     self.merge_sealed_pending(id, &doc)?;
+                    if doc.doc().oplog_vv().is_empty() {
+                        return Err(Error::NotFound(format!("note {id}"))); // they all wait
+                    }
                     return Ok(doc);
                 }
                 Err(e) => return Err(e),
@@ -324,7 +380,26 @@ impl Vault {
             .ok_or_else(|| Error::NoteLocked("the note is locked".into()))
     }
 
+    pub fn set_device_name(&mut self, name: &str) {
+        self.device = name.to_string();
+    }
+
+    pub(crate) fn author(&self, agent: Option<&str>) -> Author {
+        Author {
+            device: self.device.clone(),
+            agent: agent.map(str::to_string),
+        }
+    }
+
+    /// The note, for the user: see `doc_as`.
     pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
+        self.doc_as(id, None)
+    }
+
+    /// The note, its next text changes made by `agent` (None: the user). Set on every call, so
+    /// an agent's name never stays on a cached note.
+    pub(crate) fn doc_as(&mut self, id: &str, agent: Option<&str>) -> Result<&mut NoteDoc> {
+        let author = self.author(agent);
         if self.workspace.is_locked(id) {
             if !self.notes.contains_key(id) {
                 let doc = self.read_locked_doc(id)?;
@@ -341,20 +416,29 @@ impl Vault {
                 self.locked_key(id)?;
             }
             self.touch_unlocked();
-            return Ok(self.notes.get_mut(id).expect("just inserted"));
+            return Ok(self.notes.get_mut(id).expect("just inserted").by(author));
         }
         if !self.notes.contains_key(id) {
             let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
             self.notes.insert(id.to_string(), doc);
         }
-        Ok(self.notes.get_mut(id).expect("just inserted"))
+        Ok(self.notes.get_mut(id).expect("just inserted").by(author))
     }
 
     /// Writes the note's snapshot and refreshes its index row.
     // ponytail: full snapshot per edit; switch to append-only updates + periodic compaction if large notes make saves slow.
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
-        self.dirty.remove(id);
-        if self.workspace.is_locked(id) {
+        let typed = self.dirty.remove(id);
+        let locked = self.workspace.is_locked(id);
+        // Before the file, so the app dying in between can't lose it. (A power cut can: the index
+        // isn't synced to disk at every write.) `updated_at` doesn't tell sync what to send: an
+        // import keeps a note's own date, and a clock can be set back.
+        // A locked note is also saved for a new key or another device's text, with nothing to
+        // send: what changes one here without `touch` marks it itself.
+        if typed || !locked {
+            self.index.mark_unsent(id)?;
+        }
+        if locked {
             return self.save_locked(id);
         }
         let doc = self
@@ -474,8 +558,82 @@ impl Vault {
         !self.dirty.is_empty() || !self.held_sealed.is_empty()
     }
 
+    /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
+    /// a locked note's own links aren't indexed, and its title is in its record.
+    pub fn backlinks(&mut self, id: &str) -> Result<Vec<Backlink>> {
+        let meta = self.meta_of(id)?;
+        let target = links::key(&meta.title);
+        if meta.trashed || target.is_empty() {
+            return Ok(vec![]);
+        }
+        let found = self.index.linking_to(&target, id)?;
+        Ok(found
+            .into_iter()
+            .filter_map(|(source, body)| {
+                let link = links::link_to(&body, &target)?;
+                let mut found = backlink(source, &body, link);
+                found.hit = found.hit[2..found.hit.len() - 2].to_string();
+                Some(found)
+            })
+            .collect())
+    }
+
+    /// The title other notes can mention this one by; `None` when trashed or unmentionable.
+    fn mention_title(&mut self, id: &str) -> Result<Option<String>> {
+        let meta = self.meta_of(id)?;
+        let title = meta.title.trim();
+        Ok((!meta.trashed && links::mentionable(title)).then(|| title.to_string()))
+    }
+
+    /// The notes that say this one's title without linking to it, newest first. A locked
+    /// note's text isn't indexed, so it is never one.
+    pub fn unlinked_mentions(&mut self, id: &str) -> Result<Vec<Backlink>> {
+        let Some(title) = self.mention_title(id)? else {
+            return Ok(vec![]);
+        };
+        let target = links::key(&title);
+        let mut out = vec![];
+        self.index.mentioning(&title, |source, body| {
+            // An older build's row may still hold the text of a note locked since.
+            if source.id != id
+                && !self.workspace.is_locked(&source.id)
+                && links::link_to(&body, &target).is_none()
+                && let Some(hit) = links::mention(&body, &title)
+            {
+                out.push(backlink(source, &body, hit));
+            }
+            out.len() < MENTIONS_MAX
+        })?;
+        Ok(out)
+    }
+
+    /// Makes `src`'s first mention of `target`'s title a link, keeping its spelling. `false`
+    /// when there is no plain mention, or `src` is locked, trashed or the target itself.
+    pub fn link_mention(&mut self, src: &str, target: &str) -> Result<bool> {
+        let Some(title) = self.mention_title(target)? else {
+            return Ok(false);
+        };
+        // Locked is refused even while unlocked: links in a locked note aren't indexed.
+        if src == target || self.workspace.is_locked(src) {
+            return Ok(false);
+        }
+        let (meta, body) = self.note(src)?;
+        let Some(hit) = links::mention(&body, &title).filter(|_| !meta.trashed) else {
+            return Ok(false);
+        };
+        let from = body[..hit.start].encode_utf16().count();
+        let to = from + body[hit].encode_utf16().count();
+        let insert = |at, text: &str| TextChange {
+            from: at,
+            to: at,
+            insert: text.into(),
+        };
+        self.apply_edit(src, &[insert(from, "[["), insert(to, "]]")])?;
+        Ok(true)
+    }
+
     /// Records an in-memory edit: the index is updated now (marked dirty), the file at the next flush.
-    fn touch(&mut self, id: &str) -> Result<NoteMeta> {
+    pub(crate) fn touch(&mut self, id: &str) -> Result<NoteMeta> {
         self.dirty.insert(id.to_string());
         self.doc(id)?;
         if let Some(f) = self.workspace.locked_fields(id) {
@@ -507,7 +665,7 @@ impl Vault {
         self.check_notebook(notebook_id)?;
         let id = new_id();
         self.notes
-            .insert(id.clone(), NoteDoc::new(&id, notebook_id, now_ms()));
+            .insert(id.clone(), NoteDoc::new(&id, notebook_id, self.clock().0));
         self.save(&id)
     }
 
@@ -517,8 +675,8 @@ impl Vault {
         let (tags, new_tag) = self.clean_tags(&n.tags);
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
-        self.notes
-            .insert(id.clone(), NoteDoc::complete(&id, &n, now_ms()));
+        let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(None));
+        self.notes.insert(id.clone(), doc);
         let meta = self.save(&id)?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
@@ -544,7 +702,18 @@ impl Vault {
     }
 
     pub fn apply_edit(&mut self, id: &str, changes: &[TextChange]) -> Result<NoteMeta> {
-        self.doc(id)?.apply_changes(changes, now_ms())?;
+        self.apply_edit_as(id, changes, None)
+    }
+
+    /// `apply_edit` by `agent` (None: the user).
+    pub(crate) fn apply_edit_as(
+        &mut self,
+        id: &str,
+        changes: &[TextChange],
+        agent: Option<&str>,
+    ) -> Result<NoteMeta> {
+        let now = self.clock().0;
+        self.doc_as(id, agent)?.apply_changes(changes, now)?;
         self.touch(id)
     }
 
@@ -563,8 +732,9 @@ impl Vault {
         {
             return Ok((self.locked_meta(id).expect("locked"), version));
         }
+        let now = self.clock().0;
         let doc = self.doc(id)?;
-        let version = doc.apply_changes_at(changes, base, now_ms())?;
+        let version = doc.apply_changes_at(changes, base, now)?;
         Ok((self.touch(id)?, version))
     }
 
@@ -575,8 +745,7 @@ impl Vault {
             return Ok(());
         }
         doc.set_media_text(hash, t);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)?;
         Ok(())
     }
@@ -646,6 +815,7 @@ impl Vault {
     /// Keep: accepts every unreviewed agent change to the note.
     pub fn keep_agent_edits(&mut self, id: &str) -> Result<NoteMeta> {
         self.doc(id)?.review_agent_edits();
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)
     }
 
@@ -794,8 +964,6 @@ impl Vault {
             return self.meta_of(id);
         }
         f.add_reminder_done(key);
-        // `updated_at` stays, so sync has to be told separately that there's something to send.
-        self.index.mark_unsent(id)?;
         self.save_fields(id)
     }
 
@@ -811,7 +979,6 @@ impl Vault {
             return self.meta_of(id);
         };
         f.set_reminder_snooze(Some(&Snooze { r#gen, until, key }));
-        self.index.mark_unsent(id)?;
         self.save_fields(id)
     }
 
@@ -920,8 +1087,9 @@ impl Vault {
         )?;
         for s in &trash {
             self.workspace.purge(&s.meta.id);
-            self.workspace.remove_locked(&s.meta.id);
+            self.workspace.remove_locked(&s.meta.id, None);
         }
+        self.workspace.drop_put_back();
         self.save_workspace()?;
         for s in &trash {
             self.purge_local(&s.meta.id)?;
@@ -932,7 +1100,7 @@ impl Vault {
     /// Deletes the note's files, row and record here.
     pub(crate) fn purge_local(&mut self, id: &str) -> Result<()> {
         if self.workspace.is_locked(id) {
-            self.workspace.remove_locked(id);
+            self.workspace.remove_locked(id, None);
             self.save_workspace()?;
         }
         self.store.delete_note(id)?;
@@ -940,6 +1108,7 @@ impl Vault {
         self.store.remove_pending(id)?;
         self.held_sealed.remove(id);
         self.index.remove(id)?;
+        self.index.sent(id)?; // not in `Index::remove`: locking uses that, and still has to send
         self.notes.remove(id);
         self.dirty.remove(id);
         Ok(())
@@ -1019,11 +1188,12 @@ impl Vault {
     /// Trashed while Personal, in a Personal notebook, or one that isn't there (deleted, not synced yet): unknown
     /// counts as Personal. Unfiled notes aren't.
     pub(crate) fn is_private(&self, meta: &NoteMeta) -> bool {
-        (meta.trashed && meta.personal_trash)
-            || meta
-                .notebook_id
-                .as_deref()
-                .is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
+        (meta.trashed && meta.personal_trash) || self.is_private_book(meta.notebook_id.as_deref())
+    }
+
+    /// See `is_private`.
+    pub(crate) fn is_private_book(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|nb| !self.workspace.exists(nb) || self.workspace.is_personal(nb))
     }
 
     /// Tags that are on notes hidden from agents and on no other, trashed ones included.

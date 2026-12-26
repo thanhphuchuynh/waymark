@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Export to PDF and HTML</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}};display:flex;align-items:center;justify-content:center">
+<div role="dialog" aria-label="Export" style="width:1120px;height:760px;display:flex;border-radius:14px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 24px 60px rgba(0,0,0,.35)">
+
+<div style="flex:1;min-width:0;background:{{t.well}};display:flex;flex-direction:column;align-items:center;padding:28px 0 16px;gap:12px">
+<span style="font-size:11.5px;color:{{t.muted}}">{{previewLabel}}</span>
+<div style="width:{{pageW}}px;height:{{pageH}}px;background:#ffffff;color:#1d1d1f;box-shadow:0 8px 24px rgba(0,0,0,.3);border-radius:{{pageR}};overflow:hidden;display:flex;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,sans-serif">
+<sc-if value="{{isHtml}}" hint-placeholder-val="{{false}}">
+<div style="height:30px;flex-shrink:0;background:#eceae6;display:flex;align-items:center;gap:6px;padding:0 10px;font-size:10.5px;color:#6e6e73"><span style="width:8px;height:8px;border-radius:50%;background:#ff5f57"></span><span style="width:8px;height:8px;border-radius:50%;background:#febc2e"></span><span style="width:8px;height:8px;border-radius:50%;background:#28c840"></span><span style="margin-left:10px;padding:2px 10px;border-radius:5px;background:#fff">ets-2026-test-1.html</span></div>
+</sc-if>
+<div style="flex:1;padding:{{pad}};font-size:10.5px;line-height:1.55;overflow:hidden">
+<div style="font-size:20px;font-weight:700;margin-bottom:2px">ETS 2026 test 1</div>
+<sc-if value="{{showMeta}}" hint-placeholder-val="{{true}}"><div style="font-size:9.5px;color:#6e6e73;margin-bottom:10px">English practice · #ets #listening · 21 Dec 2026</div></sc-if>
+<p style="margin:0 0 8px">Part 4 talks. Listen once, take notes, then check against the transcript.</p>
+<div style="border:1px solid #e2e1dd;border-radius:8px;padding:8px 10px;margin:0 0 8px">
+<div style="display:flex;align-items:center;gap:6px"><b style="flex:1">🎧 Questions 98–100</b><span style="font-size:9px;color:#6e6e73">1:35</span><sc-if value="{{isHtml}}" hint-placeholder-val="{{false}}"><span style="font-size:9px;padding:1px 6px;border-radius:8px;background:#1d1d1f;color:#fff">▶ Play</span></sc-if></div>
+<sc-if value="{{showTranscript}}" hint-placeholder-val="{{true}}"><div style="font-size:9.5px;color:#3a3a3c;margin-top:4px">Good morning, and thank you for attending this meeting for prospective investors. ZZ Mining has been planning to expand our operations by opening an additional silver mine. Let me show you the laboratory analysis of our exploratory drilling…</div></sc-if>
+</div>
+<table style="border-collapse:collapse;width:100%;font-size:9.5px;margin:0 0 8px">
+<tr><th style="text-align:left;border-bottom:1px solid #8a8a8e;padding:2px 4px">Site</th><th style="text-align:right;border-bottom:1px solid #8a8a8e;padding:2px 4px">g/ton</th><th style="text-align:right;border-bottom:1px solid #8a8a8e;padding:2px 4px">Deposit</th></tr>
+<tr><td style="padding:2px 4px">Ridge Hill</td><td style="text-align:right;padding:2px 4px">410</td><td style="text-align:right;padding:2px 4px">Small</td></tr>
+<tr><td style="padding:2px 4px">Lowry Creek</td><td style="text-align:right;padding:2px 4px">390</td><td style="text-align:right;padding:2px 4px">Large</td></tr>
+</table>
+<div style="font-size:9.5px;margin:0 0 6px"><span style="font-style:italic">d</span> = <span style="font-size:12px">∑</span> <span style="font-style:italic">gᵢ · wᵢ</span> / <span style="font-style:italic">W</span></div>
+<div style="display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:9px"><span style="border:1px solid #1d1d1f;border-radius:4px;padding:2px 6px">Listen</span>→<span style="border:1px solid #1d1d1f;border-radius:4px;padding:2px 6px">Take notes</span>→<span style="border:1px solid #1d1d1f;border-radius:4px;padding:2px 6px">Check transcript</span></div>
+<p style="margin:0">B: 390 g/ton site has the larger deposit → new mine there. See <span style="color:#0a63d6;text-decoration:{{linkDeco}}">Mining vocab</span>.</p>
+</div>
+<sc-if value="{{isPdf}}" hint-placeholder-val="{{true}}"><div style="height:24px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:9px;color:#8a8a8e">1 of 2</div></sc-if>
+</div>
+<span style="font-size:11.5px;color:{{t.muted}}">{{pagesLabel}}</span>
+</div>
+
+<div style="width:360px;flex-shrink:0;border-left:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="padding:18px 20px 12px"><b style="font-size:15px">Export “ETS 2026 test 1”</b></div>
+<div style="padding:0 20px 14px"><div style="display:flex;padding:2px;border-radius:7px;background:{{t.field}}">
+<sc-for list="{{tabs}}" as="f" hint-placeholder-count="3"><span style="flex:1;text-align:center;padding:4px 0;border-radius:5px;background:{{f.bg}};font-weight:{{f.w}};font-size:12px">{{f.label}}</span></sc-for>
+</div></div>
+<div style="flex:1;padding:0 20px;display:flex;flex-direction:column;gap:12px;overflow:hidden">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+<div style="display:flex;align-items:center;gap:10px"><span style="width:110px;color:{{t.muted}}">{{r.label}}</span><span style="flex:1;height:26px;border-radius:6px;border:1px solid {{t.btnLine}};display:flex;align-items:center;padding:0 8px">{{r.value}}</span></div>
+</sc-for>
+<div style="height:1px;background:{{t.line}}"></div>
+<span style="color:{{t.muted}};font-size:12px">Include</span>
+<sc-for list="{{checks}}" as="c" hint-placeholder-count="5">
+<div style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="width:14px;height:14px;border-radius:4px;background:{{c.box}};border:1px solid {{c.line}};color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center">{{c.mark}}</span><span>{{c.label}}</span></div>
+</sc-for>
+<div style="margin-top:auto;padding:10px 12px;border-radius:8px;background:{{t.note}};font-size:12px;line-height:1.45;color:{{t.muted}}">{{noteText}}</div>
+</div>
+<div style="padding:16px 20px;display:flex;justify-content:flex-end;gap:8px"><button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}}">Cancel</button><button style="height:28px;padding:0 14px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">{{exportLabel}}</button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"format":{"editor":"select","options":["PDF","HTML"],"default":"PDF"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', well:'#151517', field:'#323235', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', blue:'#3d8bff', btnLine:'#4a4a50', note:'#26262a', seg:'#4a4a50',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', well:'#e9e8e4', field:'#e6e5e1', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', blue:'#0a63d6', btnLine:'#cfcdc8', note:'#f3f2ef', seg:'#ffffff',
+    };
+    const pdf = (this.props.format ?? 'PDF') === 'PDF';
+    const F = (label, on) => ({ label, bg: on ? t.seg : 'transparent', w: on ? 600 : 400 });
+    const tabs = [F('PDF', pdf), F('HTML', !pdf), F('Markdown', false)];
+    const R = (label, value) => ({ label, value });
+    const rows = pdf
+      ? [R('Notes', 'This note ▾'), R('Paper', 'A4 ▾'), R('Margins', 'Normal ▾'), R('Font size', '11 pt ▾'), R('Page breaks', 'Between notes ▾')]
+      : [R('Notes', 'This note ▾'), R('Files', 'One file, images inside ▾'), R('Style', 'Light ▾'), R('Links', 'Between exported notes ▾')];
+    const C = (label, on) => ({ label, box: on ? t.blue : 'transparent', line: on ? t.blue : t.btnLine, mark: on ? '✓' : '' });
+    const checks = pdf
+      ? [C('Title, notebook, tags and date', true), C('Recording transcripts', true), C('Text found in images', false), C('Table of contents (several notes)', true), C('Page numbers', true)]
+      : [C('Title, notebook, tags and date', true), C('Recordings (playable, makes the file larger)', true), C('Recording transcripts', true), C('Text found in images', false), C('Table of contents (several notes)', true)];
+    return {
+      t, tabs, rows, checks,
+      isPdf: pdf, isHtml: !pdf, showMeta: true, showTranscript: true,
+      pageW: pdf ? 420 : 560, pageH: pdf ? 594 : 560, pageR: pdf ? '2px' : '8px', pad: pdf ? '34px 38px 10px' : '20px 28px',
+      linkDeco: pdf ? 'none' : 'underline',
+      previewLabel: pdf ? 'Preview · A4' : 'Preview · opens in any browser, works offline',
+      pagesLabel: pdf ? '2 pages' : '1 file · 3.4 MB (recording included)',
+      exportLabel: pdf ? 'Export PDF…' : 'Export HTML…',
+      noteText: pdf ? 'Links to notes that aren’t exported become plain text. Locked notes can’t be exported until you unlock them.'
+                    : 'Diagrams and math are saved as pictures, so the page runs no scripts. Links to notes that aren’t exported become plain text.',
+    };
+  }
+}
+</script>
+</body>
+</html>

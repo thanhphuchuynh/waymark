@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Readwise and Zotero sync</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+select,input{font:inherit}
+.mono{font-family:'SF Mono','JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}};display:flex;justify-content:center;align-items:flex-start">
+
+<sc-if value="{{isSettings}}" hint-placeholder-val="{{true}}">
+<section aria-labelledby="rd-title" style="width:780px;margin-top:20px;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.28)">
+<div style="background:{{t.side}};border-bottom:1px solid {{t.line}};padding:12px 14px 8px">
+<div style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span><span style="flex:1;text-align:center;font-weight:600;margin-right:52px">Reading</span></div>
+<div role="tablist" aria-label="Settings" style="display:flex;justify-content:center;gap:2px;margin-top:10px">
+<sc-for list="{{tabs}}" as="x" hint-placeholder-count="10">
+<button role="tab" aria-selected="{{x.on}}" style="width:66px;padding:5px 0;border-radius:7px;display:flex;flex-direction:column;align-items:center;gap:2px;background:{{x.bg}};color:{{x.fg}}"><span aria-hidden="true" style="font-size:16px;line-height:20px">{{x.icon}}</span><span style="font-size:11px">{{x.name}}</span></button>
+</sc-for>
+</div>
+</div>
+
+<div style="padding:22px 28px 24px;display:flex;flex-direction:column;gap:14px">
+<div><h2 id="rd-title" style="margin:0;font-size:17px;font-weight:700">Reading highlights</h2><div style="margin-top:4px;color:{{t.muted}};line-height:1.5">Highlights come into Waymark, one note per book or article. Waymark never changes anything in Readwise or Zotero, and never rewrites text you've edited.</div></div>
+
+<sc-for list="{{accounts}}" as="a" hint-placeholder-count="2">
+<div style="border:1px solid {{t.line}};border-radius:10px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:12px;padding:12px 14px;background:{{t.card}}">
+<span aria-hidden="true" style="width:32px;height:32px;border-radius:8px;background:{{a.logoBg}};color:#fff;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center">{{a.logo}}</span>
+<span style="flex:1;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;font-size:13.5px">{{a.name}}</b><span style="font-size:12px;color:{{t.muted}}"><span aria-hidden="true" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:{{a.dot}};margin-right:5px"></span>{{a.status}}</span></span>
+<button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.win}};font-size:12px">Sync Now</button>
+<button style="height:26px;padding:0 10px;font-size:12px;color:{{t.red}}">Disconnect</button>
+</div>
+<sc-for list="{{a.rows}}" as="r" hint-placeholder-count="3">
+<div style="display:flex;align-items:center;gap:12px;padding:8px 14px;border-top:1px solid {{t.line}}"><span style="width:110px;color:{{t.muted}}">{{r.k}}</span><span style="flex:1;color:{{r.fg}}">{{r.v}}</span><sc-if value="{{r.hasAct}}" hint-placeholder-val="{{false}}"><button style="font-size:12px;color:{{t.link}}">{{r.act}}</button></sc-if></div>
+</sc-for>
+<sc-if value="{{a.hasNote}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;gap:10px;align-items:flex-start;padding:9px 14px;border-top:1px solid {{t.line}};background:{{a.noteBg}};font-size:12.5px;line-height:1.5"><span aria-hidden="true" style="color:{{a.noteFg}}">{{a.noteIcon}}</span><span style="flex:1">{{a.note}}</span><button style="font-size:12px;color:{{t.link}};white-space:nowrap">{{a.noteAct}}</button></div>
+</sc-if>
+</div>
+</sc-for>
+
+<div style="display:flex;align-items:center;gap:10px;font-size:12px;color:{{t.muted}};line-height:1.5"><span style="flex:1">Syncs when you press Sync Now, then every hour while Waymark is open. Tokens stay in this Mac's Keychain. Also connected on: iPhone (Readwise).</span><button style="color:{{t.link}}">Last Sync Log…</button></div>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{isNote}}" hint-placeholder-val="{{false}}">
+<div style="width:100%;height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25)">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="6">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{s.countFg}};font-weight:{{s.countW}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="6">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px 5px 32px;border-radius:6px;background:{{b.bg}};color:{{t.ink}};text-decoration:none"><span style="flex:1">{{b.name}}</span><span style="font-size:11.5px;color:{{t.muted}}">{{b.count}}</span></a>
+</sc-for>
+</nav>
+
+<section aria-label="{{listTitle}}" style="width:290px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column;background:{{t.list}}">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;padding:0 14px 0 18px"><div style="flex:1;display:flex;flex-direction:column;line-height:1.25"><span style="font-weight:600;font-size:14px">{{listTitle}}</span><span style="font-size:11px;color:{{t.muted}}">{{listSub}}</span></div><button aria-label="Sync now" title="Sync now" style="width:28px;height:28px;border-radius:6px;color:{{t.muted}};font-size:15px">⟳</button></div>
+<div style="display:flex;flex-direction:column;padding:0 8px;gap:2px">
+<sc-for list="{{notes}}" as="n" hint-placeholder-count="5">
+<button style="display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:8px;text-align:left;background:{{n.bg}}">
+<span style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{n.title}}</span>
+<span style="font-size:12px;color:{{t.muted}};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{n.sub}}</span>
+</button>
+</sc-for>
+</div>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}};color:{{t.muted}};font-size:12px"><span>{{crumb}}</span><span style="flex:1"></span><span>{{edited}}</span></div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:24px 56px">
+<h1 style="margin:0 0 12px;font-size:24px;font-weight:700">{{title}}</h1>
+
+<div aria-label="{{cardLabel}}" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:10px 12px;border-radius:9px;background:{{t.card}};border:1px solid {{t.line}};font-size:12px;margin-bottom:16px">
+<span style="display:flex;align-items:center;gap:6px;font-weight:600"><span aria-hidden="true" style="width:18px;height:18px;border-radius:5px;background:{{logoBg}};color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center">{{logo}}</span>{{svc}}</span>
+<sc-for list="{{meta}}" as="m" hint-placeholder-count="4"><span><span style="color:{{t.muted}}">{{m.k}} </span><span class="{{m.cls}}">{{m.v}}</span></span></sc-for>
+<span style="flex:1"></span>
+<a href="#" title="{{link}}" style="color:{{t.link}};text-decoration:none">{{linkLabel}} ↗</a>
+</div>
+
+<div style="font-size:14.5px;line-height:1.6">
+<sc-for list="{{body}}" as="l" hint-placeholder-count="10">
+<div style="color:{{l.fg}};font-weight:{{l.w}};font-size:{{l.size}};margin-top:{{l.mt}};background:{{l.bg}};border-radius:4px"><span style="color:{{t.mark}}">{{l.mark}}</span><span aria-hidden="true" style="display:inline-block;width:{{l.swW}};height:10px;border-radius:2px;background:{{l.sw}};margin-right:{{l.swM}}"></span>{{l.text}}<span style="color:{{l.tagFg}};font-size:12px;font-weight:600;margin-left:6px">{{l.tag}}</span></div>
+</sc-for>
+</div>
+</div>
+</main>
+</div>
+</sc-if>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Settings","Imported note","Zotero note"],"default":"Settings"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', list:'#212123', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70', card:'#26262a',
+      blue:'#3d8bff', link:'#5b9dff', red:'#ff6b60', redBg:'#ff453a1f', amber:'#f2b84b', amberBg:'#f2b84b1f', chip:'#3d8bff26', chipFg:'#8fb4ff', green:'#4cd471', newBg:'#3d8bff14', quote:'#d8d8dc',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', list:'#fbfaf8', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba', card:'#f6f5f2',
+      blue:'#0a63d6', link:'#0a63d6', red:'#d70015', redBg:'#d7001510', amber:'#a86a00', amberBg:'#f2b84b2b', chip:'#0a63d61a', chipFg:'#0a63d6', green:'#1f9d48', newBg:'#0a63d60d', quote:'#3a3a3c',
+    };
+    const st = this.props.state ?? 'Settings';
+    const isSettings = st === 'Settings', zot = st === 'Zotero note';
+
+    // Settings
+    const T = (icon, name, on) => ({ icon, name, on: on ? 'true' : 'false', bg: on ? t.sel : 'transparent', fg: on ? t.ink : t.muted });
+    const tabs = [T('⚙', 'General'), T('Aa', 'Editor'), T('⟳', 'Sync'), T('✦', 'Agents'), T('◎', 'Assistant'), T('🎙', 'Recording'), T('❏', 'Study'), T('⌕', 'Spotlight'), T('⇪', 'Export'), T('❝', 'Reading', true)];
+    const Rw = (k, v, act, fg) => ({ k, v, act: act || '', hasAct: !!act, fg: fg || t.ink });
+    const accounts = [
+      { name: 'Readwise', logo: 'R', logoBg: '#2c2c34', dot: t.green,
+        status: 'Synced 12 min ago · 214 books, 3,812 highlights',
+        rows: [
+          Rw('Notebook', 'Readwise', 'Change…'),
+          Rw('Last sync', '9 new highlights in 2 notes: Make It Stick, How to Take Smart Notes', 'Show'),
+          Rw('Access token', '•••• •••• 7f3c · in Keychain', 'Replace…'),
+        ],
+        hasNote: false, note: '', noteIcon: '', noteBg: 'transparent', noteFg: t.ink, noteAct: '' },
+      { name: 'Zotero', logo: 'Z', logoBg: '#cc2936', dot: t.amber,
+        status: "Synced 14:02 through the Web API · Zotero isn't open on this Mac",
+        rows: [
+          Rw('Notebook', 'Zotero', 'Change…'),
+          Rw('Read from', "Zotero on this Mac when it's open, else the Web API", 'Change…'),
+          Rw('Web API', 'user 8123456 · key •••• 3f2a · in Keychain', 'Replace…'),
+        ],
+        hasNote: true, noteIcon: '🔒', noteBg: t.amberBg, noteFg: t.amber, noteAct: 'Open Note',
+        note: '"Thesis reading" is locked. Its 3 new highlights are added after you unlock it.' },
+    ];
+
+    // Notes
+    const S = (icon, name, count, ic, hot) => ({ icon, name, count, ic: ic || t.muted, countFg: hot ? t.red : t.muted, countW: hot ? 700 : 400 });
+    const side = [S('☀', 'Journal', '', t.amber), S('▤', 'All Notes', '262'), S('⇣', 'Inbox', '6'), S('⏰', 'Reminders', '4', null, true), S('◆', 'Edited by agents', '2'), S('⌫', 'Trash', '')];
+    const B = (name, count, on) => ({ name, count, bg: on ? t.sel : 'transparent' });
+    const books = [B('Client work', '31'), B('Waymark', '58'), B('English practice', '44'), B('Readwise', '214', !zot), B('Zotero', '19', zot), B('Personal', '')];
+    const N = (title, sub, on) => ({ title, sub, bg: on ? t.sel : 'transparent' });
+    const notes = zot ? [
+      N('Local-first software', 'Kleppmann et al. · 2019 · 14 annotations', true),
+      N('A conflict-free replicated JSON datatype', 'Kleppmann, Beresford · 2017 · 9 annotations'),
+      N('Peritext: a CRDT for rich-text collaboration', 'Litt et al. · 2022 · 11 annotations'),
+      N('Spaced repetition and second-language vocabulary', 'Nakata · 2015 · 6 annotations'),
+      N('Interpreting TOEIC Listening and Reading scores', 'ETS · 2021 · 4 annotations'),
+    ] : [
+      N('Make It Stick', 'Peter C. Brown et al. · 3 new today', true),
+      N('How to Take Smart Notes', 'Sönke Ahrens · 6 new today'),
+      N('Designing Data-Intensive Applications', 'Martin Kleppmann · 87 highlights'),
+      N('The Mom Test', 'Rob Fitzpatrick · 23 highlights'),
+      N('Why local-first software matters', 'inkandswitch.com · article · 12 highlights'),
+    ];
+
+    const L = (mark, text, o = {}) => ({ mark, text, fg: o.fg || t.ink, w: o.w || 400, size: o.size || '14.5px', mt: o.mt || '0', bg: o.bg || 'transparent',
+      sw: o.sw || 'transparent', swW: o.sw ? '10px' : '0', swM: o.sw ? '6px' : '0', tag: o.tag || '', tagFg: o.tagFg || t.amber });
+    const q = (text, o = {}) => L('> ', text, { fg: t.quote, ...o });
+    const loc = (text, o = {}) => L('> ', text, { fg: t.muted, size: '12.5px', ...o });
+    const blank = (o = {}) => L('', '\u00a0', { size: '8px', ...o });
+    const nb = t.newBg;
+    const readwiseBody = [
+      L('## ', 'Highlights', { w: 700, size: '16px' }),
+      q('Trying to solve a problem before being taught the solution leads to better learning, even when errors are made in the attempt.'),
+      loc('— Location 1,204'),
+      L('', 'Note: this is why I do the ETS practice test before reading the explanations.', { fg: t.muted, size: '13.5px' }),
+      blank(),
+      q('Rereading has three strikes against it. It is time consuming. It doesn’t result in durable memory. And it often involves a kind of unwitting self-deception.'),
+      loc('— Location 312'),
+      L('', 'Áp dụng cho ôn ETS: tự kiểm tra trước, đừng đọc lại đáp án nhiều lần.', { size: '14px' }),
+      blank(),
+      L('## ', 'New highlights · 24 Dec 2026', { w: 700, size: '16px', mt: '6px', bg: nb }),
+      q('Interleaving the practice of two or more subjects or skills is also a more potent alternative to massed practice.', { bg: nb }),
+      loc('— Location 1,690', { bg: nb }),
+      blank({ bg: nb }),
+      q('The more effort required to retrieve a learning, the better it is learned, provided the retrieval succeeds.', { bg: nb }),
+      loc('— Location 1,733 · Note: use this for Waymark study mode intervals', { bg: nb }),
+      blank({ bg: nb }),
+      q('Spaced practice is more effective than massed practice, and the forgetting between sessions is part of what makes it work.', { bg: nb, tag: '(updated)' }),
+      loc('— Location 845 · edited in Readwise', { bg: nb }),
+    ];
+    const Y = '#ffd400', R = '#ff6666', G = '#5fb236', Bl = '#2ea8e5', P = '#a28ae5';
+    const zoteroBody = [
+      L('## ', 'Annotations', { w: 700, size: '16px' }),
+      q('We use the term "local-first software" to describe software that prioritizes the use of local storage and local networks over servers in remote datacenters.', { sw: Y }),
+      loc('— p. 1 · yellow'),
+      blank(),
+      q('Conflict-free Replicated Data Types are a promising foundation for collaboration software.', { sw: G }),
+      loc('— p. 7 · green'),
+      L('', 'Note: Waymark already does this with Loro per note.', { fg: t.muted, size: '13.5px' }),
+      blank(),
+      q('The cloud gives us collaboration, but old-fashioned apps give us ownership.', { sw: R }),
+      loc('— p. 2 · red · Comment: quote for the README'),
+      blank(),
+      L('', 'Ý chính: dữ liệu ở máy mình trước, server chỉ để đồng bộ. Đúng hướng của Waymark.', { size: '14px' }),
+      blank(),
+      L('## ', 'New highlights · 24 Dec 2026', { w: 700, size: '16px', mt: '6px', bg: nb }),
+      q('The seven ideals: no spinners, your work is not trapped on one device, the network is optional, seamless collaboration, the long now, security and privacy by default, and you retain ultimate ownership.', { sw: Bl, bg: nb }),
+      loc('— p. 3 · blue', { bg: nb }),
+      blank({ bg: nb }),
+      L('', '[Image annotation on p. 11: open in Zotero]', { fg: t.link, size: '13.5px', bg: nb, sw: P }),
+    ];
+    const meta = zot ? [
+      { k: 'Authors', v: 'Kleppmann, Wiggins, van Hardenberg, McGranaghan', cls: '' },
+      { k: 'Year', v: '2019', cls: '' },
+      { k: 'Cite', v: '@kleppmann2019localfirst', cls: 'mono' },
+      { k: 'Synced', v: '1 h ago · 14 annotations', cls: '' },
+    ] : [
+      { k: 'Author', v: 'Peter C. Brown, Henry L. Roediger III, Mark A. McDaniel', cls: '' },
+      { k: 'Category', v: 'Book', cls: '' },
+      { k: 'Readwise id', v: '28411093', cls: 'mono' },
+      { k: 'Synced', v: '12 min ago · 41 highlights', cls: '' },
+    ];
+    return {
+      t, isSettings, isNote: !isSettings, tabs, accounts, side, books, notes,
+      listTitle: zot ? 'Zotero' : 'Readwise', listSub: zot ? '19 notes · synced 1 h ago' : '214 notes · synced 12 min ago',
+      crumb: zot ? 'Zotero › Local-first software' : 'Readwise › Make It Stick',
+      edited: zot ? 'Edited 23 Dec · imported from Zotero' : 'Edited 20 Dec · imported from Readwise',
+      title: zot ? 'Local-first software: you own your data, in spite of the cloud' : 'Make It Stick: The Science of Successful Learning',
+      cardLabel: zot ? 'Imported from Zotero' : 'Imported from Readwise', svc: zot ? 'Zotero' : 'Readwise', logo: zot ? 'Z' : 'R', logoBg: zot ? '#cc2936' : '#2c2c34',
+      meta, body: zot ? zoteroBody : readwiseBody,
+      link: zot ? 'zotero://select/library/items/7XK2QHAB' : 'https://readwise.io/bookreview/28411093',
+      linkLabel: zot ? 'Open in Zotero' : 'Open in Readwise',
+    };
+  }
+}
+</script>
+</body>
+</html>

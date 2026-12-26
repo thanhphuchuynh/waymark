@@ -52,6 +52,32 @@ export interface NoteSummary {
   reminder?: ReminderView | null
   dueBucket?: DueBucket | null
 }
+/** A note that links to, or mentions, another one: the line, cut around `hit`. */
+export interface Backlink {
+  id: string
+  title: string
+  notebookId: string | null
+  updatedAt: number
+  before: string
+  /** The link's or mention's text, without brackets. */
+  hit: string
+  after: string
+}
+export interface NoteVersion {
+  /** For `versionText`, `versionChanges`, `restoreVersion` and `history`'s `before`. */
+  version: string
+  /** When its last edit was made (ms), as recorded: it can be missing, in the future or outside the calendar. */
+  at: number | null
+  /** The computer it was made on, if that is known. */
+  device: string | null
+  agent: string | null
+  /** Where it was imported from (`applenotes`, `folder`). */
+  import: string | null
+  /** Lines against the next older version. */
+  added: number
+  removed: number
+}
+export interface DiffLine { kind: 'same' | 'added' | 'removed'; text: string }
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
 export interface TextChange { from: number; to: number; insert: string }
@@ -96,6 +122,17 @@ export const api = {
   emptyTrash: () => invoke<number>('empty_trash'),
   listNotes: (filter: NoteFilter) => invoke<NoteSummary[]>('list_notes', { filter }),
   search: (query: string) => invoke<NoteSummary[]>('search', { query }),
+  backlinks: (id: string) => invoke<Backlink[]>('backlinks', { id }),
+  unlinkedMentions: (id: string) => invoke<Backlink[]>('unlinked_mentions', { id }),
+  /** Makes `src`'s first mention of `target` a link; false when there is none to make. */
+  linkMention: (src: string, target: string) => invoke<boolean>('link_mention', { src, target }),
+  /** Newest first, a page at a time; `before` is the oldest version already shown. */
+  history: (id: string, before: string | null = null) => invoke<NoteVersion[]>('history', { id, before }),
+  versionText: (id: string, version: string) => invoke<string>('version_text', { id, version }),
+  /** What changed in the note's text from `version` to now. */
+  versionChanges: (id: string, version: string) => invoke<DiffLine[]>('version_changes', { id, version }),
+  /** Writes the text at `version` back as a new edit. */
+  restoreVersion: (id: string, version: string) => invoke<NoteMeta>('restore_version', { id, version }),
   notebooks: () => invoke<Notebook[]>('notebooks'),
   createNotebook: (name: string, parent?: string | null) => invoke<string>('create_notebook', { name, parent: parent ?? null }),
   renameNotebook: (id: string, name: string) => invoke<void>('rename_notebook', { id, name }),

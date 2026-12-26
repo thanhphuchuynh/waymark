@@ -3,8 +3,8 @@ use std::sync::Mutex;
 
 use tauri::State;
 use waymark_core::{
-    Error, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary, Notebook, Repeat, TagDef,
-    TextChange, Vault,
+    Backlink, DiffLine, Error, LockStatus, MetaPatch, NoteFilter, NoteMeta, NoteSummary,
+    NoteVersion, Notebook, Repeat, TagDef, TextChange, Vault,
 };
 
 use crate::Rt;
@@ -206,6 +206,52 @@ pub fn search(v: State<VaultState>, query: String) -> Res<Vec<NoteSummary>> {
 }
 
 #[tauri::command(async)]
+pub fn backlinks(v: State<VaultState>, id: String) -> Res<Vec<Backlink>> {
+    with(&v, |v| v.backlinks(&id))
+}
+
+#[tauri::command(async)]
+pub fn unlinked_mentions(v: State<VaultState>, id: String) -> Res<Vec<Backlink>> {
+    with(&v, |v| v.unlinked_mentions(&id))
+}
+
+#[tauri::command(async)]
+pub fn link_mention(v: State<VaultState>, src: String, target: String) -> Res<bool> {
+    with(&v, |v| {
+        let linked = v.link_mention(&src, &target)?;
+        if linked {
+            let meta = v.note(&src)?.0;
+            accept(v, &src, meta)?;
+        }
+        Ok(linked)
+    })
+}
+
+/// `before` is the oldest version already shown.
+#[tauri::command(async)]
+pub fn history(v: State<VaultState>, id: String, before: Option<String>) -> Res<Vec<NoteVersion>> {
+    with(&v, |v| v.history(&id, before.as_deref()))
+}
+
+#[tauri::command(async)]
+pub fn version_text(v: State<VaultState>, id: String, version: String) -> Res<String> {
+    with(&v, |v| v.version_text(&id, &version))
+}
+
+#[tauri::command(async)]
+pub fn version_changes(v: State<VaultState>, id: String, version: String) -> Res<Vec<DiffLine>> {
+    with(&v, |v| v.version_changes(&id, &version))
+}
+
+#[tauri::command(async)]
+pub fn restore_version(v: State<VaultState>, id: String, version: String) -> Res<NoteMeta> {
+    with(&v, |v| {
+        v.restore_version(&id, &version)
+            .and_then(|m| accept(v, &id, m))
+    })
+}
+
+#[tauri::command(async)]
 pub fn notebooks(v: State<VaultState>) -> Res<Vec<Notebook>> {
     with(&v, |v| Ok(v.notebooks()))
 }
@@ -389,6 +435,67 @@ mod tests {
         assert!(!remove_lock(v(), id.clone()).unwrap().locked);
         lock_now(rt()).unwrap();
         assert!(note(v(), id).is_ok());
+    }
+
+    #[test]
+    fn history_and_link_commands_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::builder(tauri::test::mock_builder(), Some(dir.path().into()))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let v = || app.state::<VaultState>();
+        let rt = || app.state::<Rt>();
+        let at = |ms| v().lock().unwrap().set_now_for_tests(Some(ms));
+        let write = |id: &str, from, to, text: &str| {
+            let change = TextChange {
+                from,
+                to,
+                insert: text.into(),
+            };
+            apply_edit(app.state(), id.into(), vec![change], None).unwrap();
+        };
+
+        at(1_700_000_000_000);
+        let id = create_note(v(), None).unwrap().id;
+        set_title(v(), id.clone(), "Target".into()).unwrap();
+        write(&id, 0, 0, "one");
+        at(1_700_000_600_000); // past the 5 minutes that make one version
+        write(&id, 0, 3, "two");
+
+        let all = history(v(), id.clone(), None).unwrap();
+        assert_eq!(all.len(), 2);
+        let oldest = all[1].version.clone();
+        assert!(
+            history(v(), id.clone(), Some(oldest.clone()))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            version_text(v(), id.clone(), oldest.clone()).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            version_changes(v(), id.clone(), oldest.clone())
+                .unwrap()
+                .len(),
+            2
+        );
+        restore_version(v(), id.clone(), oldest).unwrap();
+        assert_eq!(note(v(), id.clone()).unwrap().body, "one");
+
+        let src = create_note(v(), None).unwrap().id;
+        write(&src, 0, 0, "see Target");
+        assert_eq!(unlinked_mentions(v(), id.clone()).unwrap()[0].id, src);
+        assert!(link_mention(v(), src.clone(), id.clone()).unwrap());
+        assert!(!link_mention(v(), src.clone(), id.clone()).unwrap());
+        assert_eq!(backlinks(v(), id.clone()).unwrap()[0].id, src);
+        assert!(unlinked_mentions(v(), id.clone()).unwrap().is_empty());
+
+        set_up_lock(rt(), "password1".into(), None, None).unwrap();
+        lock_note(rt(), id.clone()).unwrap();
+        lock_now(rt()).unwrap();
+        let locked = history(v(), id, None);
+        assert_eq!(locked.unwrap_err(), "the note is locked");
     }
 
     #[test]

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Web clipper</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;padding:40px;background:{{t.stage}};font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,system-ui,sans-serif;font-size:13px;color:{{t.ink}}">
+
+<sc-if value="{{showApp}}" hint-placeholder-val="{{true}}">
+<div style="height:100%;display:flex;border-radius:12px;overflow:hidden;background:{{t.win}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25);position:relative">
+
+<nav aria-label="Library" style="width:200px;flex-shrink:0;background:{{t.side}};border-right:1px solid {{t.line}};display:flex;flex-direction:column;gap:2px;padding:0 8px">
+<div style="display:flex;gap:8px;padding:16px 8px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<span style="padding:4px 8px;font-size:11px;font-weight:600;color:{{t.muted}}">Library</span>
+<sc-for list="{{side}}" as="s" hint-placeholder-count="6">
+<a href="#" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:{{s.bg}};color:{{t.ink}};text-decoration:none"><span aria-hidden="true" style="width:16px;text-align:center;color:{{s.ic}}">{{s.icon}}</span><span style="flex:1">{{s.name}}</span><span style="font-size:11.5px;color:{{t.muted}}">{{s.count}}</span></a>
+</sc-for>
+<span style="padding:12px 8px 4px;font-size:11px;font-weight:600;color:{{t.muted}}">Notebooks</span>
+<sc-for list="{{books}}" as="b" hint-placeholder-count="4">
+<a href="#" style="display:flex;padding:5px 8px 5px 32px;border-radius:6px;color:{{t.ink}};text-decoration:none">{{b}}</a>
+</sc-for>
+</nav>
+
+<section aria-label="Notes" style="width:270px;flex-shrink:0;border-right:1px solid {{t.line}};display:flex;flex-direction:column">
+<div style="height:52px;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid {{t.line}}"><b style="font-size:14px;flex:1">Inbox</b><span style="color:{{t.muted}}">{{listCount}}</span></div>
+<sc-for list="{{notes}}" as="n" hint-placeholder-count="5">
+<div style="padding:10px 16px;border-bottom:1px solid {{t.line}};background:{{n.bg}}">
+<div style="display:flex;align-items:center;gap:6px"><sc-if value="{{n.clip}}" hint-placeholder-val="{{false}}"><span aria-label="Clipped from the web" style="color:{{t.muted}};font-size:12px">🌐</span></sc-if><sc-if value="{{n.vid}}" hint-placeholder-val="{{false}}"><span aria-label="YouTube video" style="color:{{t.red}};font-size:11px">▶</span></sc-if><sc-if value="{{n.pod}}" hint-placeholder-val="{{false}}"><span aria-label="Podcast episode" style="color:{{t.muted}};font-size:12px">🎧</span></sc-if><b style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{n.title}}</b></div>
+<div style="font-size:12px;color:{{t.muted}};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{n.sub}}</div>
+</div>
+</sc-for>
+</section>
+
+<main style="flex:1;min-width:0;display:flex;flex-direction:column;opacity:{{mainOp}}">
+<div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid {{t.line}}">
+<span style="color:{{t.muted}}">Inbox</span><span style="flex:1"></span>
+<sc-if value="{{showEdited}}" hint-placeholder-val="{{true}}"><span style="font-size:12px;color:{{t.muted}}">Edited just now</span></sc-if>
+</div>
+<sc-if value="{{notYt}}" hint-placeholder-val="{{true}}">
+<div style="flex:1;min-height:0;overflow:hidden;padding:28px 56px;max-width:760px">
+<h1 style="margin:0 0 10px;font-size:26px;font-weight:700;line-height:1.25">{{note.title}}</h1>
+<sc-if value="{{hasChip}}" hint-placeholder-val="{{true}}"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+<a href="#" title="Open the page in your browser" style="display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 6px;border-radius:7px;background:{{t.chip}};color:{{t.chipFg}};text-decoration:none;font-size:12.5px">
+<span aria-hidden="true" style="width:18px;height:18px;border-radius:4px;background:{{t.fav}};color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center">I</span>
+<b>{{note.site}}</b><span style="opacity:.8">{{note.host}}</span><span aria-hidden="true">↗</span></a>
+<span style="font-size:12px;color:{{t.muted}}">{{note.clipped}}</span>
+<sc-for list="{{note.tags}}" as="g" hint-placeholder-count="2"><span style="padding:1px 7px;border-radius:10px;border:1px solid {{t.btnLine}};font-size:11.5px;color:{{t.muted}}">#{{g}}</span></sc-for>
+</div></sc-if>
+<div style="font-size:14.5px;line-height:1.7;margin-top:14px">
+<sc-for list="{{note.body}}" as="l" hint-placeholder-count="6">
+<sc-if value="{{l.img}}" hint-placeholder-val="{{false}}"><div role="img" aria-label="{{l.text}}" style="height:150px;margin:10px 0;border-radius:8px;background:{{t.imgBg}};display:flex;align-items:flex-end;padding:8px 10px;box-sizing:border-box;font-size:11.5px;color:{{t.muted}}">{{l.text}}</div></sc-if>
+<sc-if value="{{l.txt}}" hint-placeholder-val="{{true}}"><div style="font-weight:{{l.w}};font-size:{{l.size}};margin:{{l.m}};color:{{l.fg}};border-left:{{l.bl}};padding-left:{{l.pl}}">{{l.text}}</div></sc-if>
+</sc-for>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{showYt}}" hint-placeholder-val="{{false}}">
+<div style="flex:1;min-height:0;overflow:hidden;padding:24px 56px;max-width:780px;position:relative">
+<h1 style="margin:0 0 8px;font-size:24px;font-weight:700;line-height:1.25">{{yt.title}}</h1>
+<div style="display:flex;align-items:center;gap:8px;margin-bottom:14px">
+<a href="#" title="Open on YouTube" style="display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 6px;border-radius:7px;background:{{t.chip}};color:{{t.chipFg}};text-decoration:none;font-size:12.5px"><span aria-hidden="true" style="width:18px;height:18px;border-radius:4px;background:#ff0033;color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center">▶</span><b>YouTube</b><span style="opacity:.8">{{yt.channel}}</span><span aria-hidden="true">↗</span></a>
+<span style="font-size:12px;color:{{t.muted}}">Clipped today, 10:02</span>
+<sc-for list="{{yt.tags}}" as="g" hint-placeholder-count="2"><span style="padding:1px 7px;border-radius:10px;border:1px solid {{t.btnLine}};font-size:11.5px;color:{{t.muted}}">#{{g}}</span></sc-for>
+</div>
+<div role="group" aria-label="Video card" style="display:flex;gap:14px;padding:10px;border-radius:10px;border:1px solid {{t.line}};background:{{t.side}}">
+<a href="#" aria-label="Open the video on YouTube" title="Opens youtube.com in your browser" style="position:relative;width:224px;height:126px;flex-shrink:0;border-radius:7px;background:{{t.thumb}};display:block">
+<span aria-hidden="true" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:46px;height:32px;border-radius:9px;background:#ff0033;color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px">▶</span>
+<span style="position:absolute;right:6px;bottom:6px;padding:1px 5px;border-radius:4px;background:#000000cc;color:#fff;font-size:11px;font-weight:600">{{yt.duration}}</span>
+<span style="position:absolute;left:8px;top:8px;color:#fff;font-weight:800;font-size:15px;line-height:1.1;text-shadow:0 1px 3px #0009;width:150px">PART 3 · 5 MẸO</span>
+</a>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;padding-top:2px">
+<b style="font-size:14px;line-height:1.35">{{yt.title}}</b>
+<span style="font-size:12px;color:{{t.muted}}">{{yt.channel}} · {{yt.duration}} · {{yt.published}}</span>
+<span style="font-size:12px;color:{{t.muted}}">Transcript: {{yt.trackNote}}</span>
+<span style="flex:1"></span>
+<div style="display:flex;gap:8px"><button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Open on YouTube ↗</button><button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Copy Transcript</button><button style="height:26px;padding:0 12px;border-radius:6px;border:1px solid {{t.btnLine}};font-size:12px">Insert into Note</button></div>
+</div>
+</div>
+<div style="display:flex;align-items:center;gap:10px;margin:16px 0 8px">
+<b style="font-size:12px;color:{{t.muted}};letter-spacing:.04em">TRANSCRIPT</b>
+<div role="radiogroup" aria-label="Caption track" style="display:inline-flex;border:1px solid {{t.btnLine}};border-radius:7px;overflow:hidden;font-size:12px"><sc-for list="{{yt.tracks}}" as="k" hint-placeholder-count="2"><span role="radio" aria-checked="{{k.on}}" style="padding:3px 11px;background:{{k.bg}};color:{{k.fg}}">{{k.label}}</span></sc-for></div>
+<span style="flex:1"></span>
+<span style="font-size:11.5px;color:{{t.muted}}">Machine-made · timestamps open YouTube at that second</span>
+</div>
+<div style="font-size:14px;line-height:1.65">
+<sc-for list="{{yt.lines}}" as="l" hint-placeholder-count="6">
+<div style="display:flex;gap:12px;padding:5px 8px;margin:0 -8px;border-radius:6px;background:{{l.bg}}">
+<a href="#" title="Open on YouTube at {{l.ts}}" style="width:40px;flex-shrink:0;color:{{t.chipFg}};text-decoration:none;font-variant-numeric:tabular-nums;font-size:12.5px;padding-top:1px">{{l.ts}}</a>
+<span style="color:{{l.fg}}">{{l.text}}</span>
+</div>
+</sc-for>
+</div>
+<div role="toolbar" aria-label="Selected transcript" style="position:absolute;left:300px;top:{{yt.barTop}};z-index:3;display:flex;align-items:center;gap:2px;padding:3px;border-radius:8px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:12px">
+<button style="padding:4px 9px;border-radius:5px;background:{{t.sel}}">Copy Quote with Link <span style="color:{{t.muted}}">⇧⌘C</span></button>
+<button style="padding:4px 9px">Open at 2:47 ↗</button>
+<button style="padding:4px 9px">Ask Assistant</button>
+</div>
+<div style="margin-top:14px;padding-top:10px;border-top:1px solid {{t.line}};font-size:14px;color:{{t.ink2}}">My notes: trap = paraphrase. Nghe từ đồng nghĩa, không phải từ y hệt. Try with ETS 2026 Test 3, Part 3.</div>
+</div>
+</sc-if>
+</main>
+
+<sc-if value="{{showDialog}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;inset:0;background:{{t.scrim}};z-index:4"></div>
+<div role="dialog" aria-label="Clip from URL" style="position:absolute;left:50%;top:56px;transform:translateX(-50%);width:600px;z-index:5;border-radius:12px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column">
+<div style="padding:16px 18px 10px"><b style="font-size:15px">Clip from URL</b><span style="float:right;font-size:12px;color:{{t.muted}}">⇧⌘K</span></div>
+<div style="padding:0 18px"><div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-radius:7px;border:2px solid {{t.blue}};background:{{t.field}}"><span aria-hidden="true" style="color:{{t.muted}}">🔗</span><span style="flex:1">{{dlg.url}}</span><span style="font-size:11.5px;color:{{t.muted}}">From the clipboard</span></div></div>
+<div style="margin:12px 18px 0;border:1px solid {{t.line}};border-radius:10px;overflow:hidden">
+<div style="padding:12px 14px;border-bottom:1px solid {{t.line}}">
+<div style="font-size:11.5px;color:{{t.muted}};margin-bottom:3px">{{dlg.siteLine}}</div>
+<div style="font-size:16px;font-weight:700;line-height:1.3">{{dlg.title}}</div>
+<div style="font-size:12px;color:{{t.muted}};margin-top:4px">{{dlg.stats}}</div>
+</div>
+<div style="display:flex;gap:12px;padding:12px 14px;max-height:170px;overflow:hidden">
+<div role="img" aria-label="First image of the article" style="width:120px;height:80px;flex-shrink:0;border-radius:6px;background:{{t.imgBg}}"></div>
+<div style="font-size:12.5px;line-height:1.55;color:{{t.ink2}}"><sc-for list="{{dlg.preview}}" as="p" hint-placeholder-count="3"><p style="margin:0 0 6px;font-weight:{{p.w}}">{{p.text}}</p></sc-for></div>
+</div>
+</div>
+<div style="display:grid;grid-template-columns:90px 1fr;gap:10px 12px;align-items:center;padding:14px 18px 4px">
+<span style="color:{{t.muted}}">Save as</span>
+<div role="radiogroup" style="display:inline-flex;width:max-content;border:1px solid {{t.btnLine}};border-radius:7px;overflow:hidden"><span role="radio" aria-checked="true" style="padding:4px 14px;background:{{t.blue}};color:#fff">Article</span><span role="radio" aria-checked="false" style="padding:4px 14px">Bookmark</span></div>
+<span style="color:{{t.muted}}">Notebook</span>
+<div style="display:flex;align-items:center;width:240px;height:28px;padding:0 10px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.field}}"><span style="flex:1">English practice</span><span style="color:{{t.muted}}">⌄</span></div>
+<span style="color:{{t.muted}}">Tags</span>
+<div style="display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.field}}"><sc-for list="{{dlg.tags}}" as="g" hint-placeholder-count="2"><span style="padding:1px 7px;border-radius:10px;background:{{t.chip}};color:{{t.chipFg}};font-size:12px">#{{g}} ×</span></sc-for><span style="color:{{t.muted}}">Add a tag</span></div>
+</div>
+<div style="display:flex;align-items:center;gap:8px;padding:14px 18px 16px">
+<span style="flex:1;font-size:12px;color:{{t.muted}}">Fetched on this Mac. Images are saved into the note.</span>
+<button style="height:28px;padding:0 14px;border-radius:6px;border:1px solid {{t.btnLine}}">Cancel</button>
+<button style="height:28px;padding:0 16px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Clip ↩</button>
+</div>
+</div>
+</sc-if>
+
+</div>
+</sc-if>
+
+<sc-if value="{{showBrowser}}" hint-placeholder-val="{{false}}">
+<div style="height:100%;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;background:{{b.page}};border:1px solid {{t.line}};box-shadow:0 18px 50px rgba(0,0,0,.25);position:relative">
+<div style="height:40px;flex-shrink:0;display:flex;align-items:flex-end;gap:8px;padding:0 12px;background:{{b.chrome}}">
+<div style="display:flex;gap:8px;padding:0 6px 14px"><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span><span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#28c840"></span></div>
+<div style="height:32px;width:240px;padding:0 12px;border-radius:9px 9px 0 0;background:{{b.bar}};display:flex;align-items:center;gap:8px;font-size:12px"><span aria-hidden="true" style="width:14px;height:14px;border-radius:3px;background:#5468ff"></span>Local-first software: you own…</div>
+<div style="height:32px;width:180px;padding:0 12px;display:flex;align-items:center;font-size:12px;color:{{t.muted}}">ETS Reading Practice 4</div>
+</div>
+<div style="height:44px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 12px;background:{{b.bar}};border-bottom:1px solid {{b.line}}">
+<span style="color:{{t.muted}};letter-spacing:6px">‹ › ⟳</span>
+<div style="flex:1;height:30px;border-radius:15px;background:{{b.omni}};display:flex;align-items:center;padding:0 14px;font-size:13px">🔒 inkandswitch.com/local-first/</div>
+<span aria-label="Waymark (open)" style="width:28px;height:28px;border-radius:6px;background:{{t.chip}};display:flex;align-items:center;justify-content:center;color:{{t.chipFg}};font-weight:800">W</span>
+<span style="color:{{t.muted}}">⋮</span>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:44px 0 0 140px;color:{{b.ink}};font-family:Georgia,'Times New Roman',serif">
+<div style="max-width:620px">
+<div style="font-family:-apple-system,system-ui,sans-serif;font-size:12px;color:{{b.mut}};letter-spacing:.06em">INK &amp; SWITCH · ESSAY</div>
+<h1 style="font-size:36px;line-height:1.15;margin:10px 0 14px">Local-first software: you own your data, in spite of the cloud</h1>
+<div style="font-family:-apple-system,system-ui,sans-serif;font-size:13px;color:{{b.mut}};margin-bottom:22px">Martin Kleppmann, Adam Wiggins, Peter van Hardenberg, Mark McGranaghan</div>
+<p style="font-size:17px;line-height:1.65;margin:0 0 16px">Cloud apps like Google Docs and Trello are popular because they enable real-time collaboration with colleagues, and they make it easy for us to access our work from all of our devices.</p>
+<p style="font-size:17px;line-height:1.65;margin:0 0 16px"><span style="background:{{b.sel}}">In this article we propose “local-first software”: a set of principles for software that enables both collaboration and ownership for users.</span> Local-first ideals include the ability to work offline…</p>
+<div style="height:170px;border-radius:6px;background:{{b.img}}"></div>
+</div>
+</div>
+
+<div role="dialog" aria-label="Clip to Waymark" style="position:absolute;right:52px;top:86px;width:360px;z-index:5;border-radius:12px;background:{{t.menu}};border:1px solid {{t.line}};box-shadow:0 18px 48px rgba(0,0,0,.4);color:{{t.ink}};display:flex;flex-direction:column">
+<div style="display:flex;align-items:center;gap:8px;padding:12px 14px 8px"><span aria-hidden="true" style="width:20px;height:20px;border-radius:5px;background:{{t.blue}};color:#fff;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center">W</span><b style="flex:1">Clip to Waymark</b><span style="font-size:11.5px;color:{{t.green}}">● Connected</span></div>
+<div role="status" style="margin:0 14px 8px;padding:8px 10px;border-radius:8px;background:{{t.amberBg}};display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="flex:1">Already clipped on 22 Dec · Waymark</span><a href="#" style="color:{{t.chipFg}};text-decoration:none;font-weight:600">Open</a></div>
+<div style="padding:0 14px"><div style="padding:7px 10px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.field}};font-weight:600;line-height:1.35">Local-first software: you own your data, in spite of the cloud</div></div>
+<div role="radiogroup" style="display:flex;margin:10px 14px 0;border:1px solid {{t.btnLine}};border-radius:7px;overflow:hidden;text-align:center"><sc-for list="{{modes}}" as="m" hint-placeholder-count="3"><span role="radio" aria-checked="{{m.on}}" style="flex:1;padding:5px 0;background:{{m.bg}};color:{{m.fg}}">{{m.label}}</span></sc-for></div>
+<div style="margin:10px 14px 0;padding:8px 10px;border-radius:8px;border:1px solid {{t.line}};font-size:12px;line-height:1.5;color:{{t.ink2}}">“In this article we propose ‘local-first software’: a set of principles for software that enables both collaboration and ownership for users.”<div style="color:{{t.muted}};margin-top:4px">Selection · 27 words · no images</div></div>
+<div style="display:grid;grid-template-columns:70px 1fr;gap:8px 10px;align-items:center;padding:10px 14px 0">
+<span style="color:{{t.muted}}">Notebook</span><div style="display:flex;height:26px;align-items:center;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.field}}"><span style="flex:1">Waymark</span><span style="color:{{t.muted}}">⌄</span></div>
+<span style="color:{{t.muted}}">Tags</span><div style="display:flex;gap:6px;height:26px;align-items:center;padding:0 8px;border-radius:6px;border:1px solid {{t.btnLine}};background:{{t.field}}"><span style="padding:0 7px;border-radius:10px;background:{{t.chip}};color:{{t.chipFg}};font-size:12px">#crdt ×</span><span style="color:{{t.muted}}">Add…</span></div>
+</div>
+<div style="display:flex;align-items:center;gap:8px;padding:12px 14px 14px"><span style="flex:1;font-size:11.5px;color:{{t.muted}}">⌘↩ to clip</span><button style="height:28px;padding:0 16px;border-radius:6px;background:{{t.blue}};color:#fff;font-weight:600">Clip Again</button></div>
+</div>
+</div>
+</sc-if>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"select","options":["Clip from URL","Extension popup","Clipped note","YouTube clip"],"default":"Clip from URL"},"appearance":{"editor":"select","options":["Light","Dark"],"default":"Dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.appearance ?? 'Dark') === 'Dark';
+    const t = dark ? {
+      stage:'#2b3242', win:'#1e1e20', side:'#252527', menu:'#2c2c2f', line:'#38383c', ink:'#ececee', ink2:'#c9c9ce', muted:'#9a9aa0', btnLine:'#4a4a50', sel:'#3a3a3e', mark:'#6a6a70',
+      blue:'#3d8bff', red:'#ff6b60', amber:'#f2b84b', amberBg:'#f2b84b26', chip:'#3d8bff26', chipFg:'#8fb4ff', green:'#4cd471',
+      field:'#232325', scrim:'#00000066', imgBg:'linear-gradient(135deg,#3a4256,#2a2f3b)', fav:'#e5484d', thumb:'linear-gradient(135deg,#1f3b73,#7a2a4a)', hit:'#3d8bff2e',
+    } : {
+      stage:'#c9d1de', win:'#ffffff', side:'#f3f2ef', menu:'#ffffff', line:'#e2e1dd', ink:'#1d1d1f', ink2:'#3a3a3e', muted:'#6e6e73', btnLine:'#cfcdc8', sel:'#e2e0db', mark:'#b5b5ba',
+      blue:'#0a63d6', red:'#d70015', amber:'#a86a00', amberBg:'#f2b84b33', chip:'#0a63d61a', chipFg:'#0a63d6', green:'#1f9d48',
+      field:'#ffffff', scrim:'#00000033', imgBg:'linear-gradient(135deg,#dfe5ef,#c8d0de)', fav:'#e5484d', thumb:'linear-gradient(135deg,#2e5bb8,#c2456f)', hit:'#0a63d61f',
+    };
+    const b = dark ? { chrome:'#18181a', bar:'#2a2a2d', omni:'#1e1e20', page:'#1b1b1d', ink:'#e6e6e8', mut:'#9a9aa0', line:'#38383c', sel:'#3d8bff55', img:'linear-gradient(135deg,#2f3a52,#1f2533)' }
+                   : { chrome:'#dfe1e5', bar:'#ffffff', omni:'#f1f3f4', page:'#ffffff', ink:'#202124', mut:'#5f6368', line:'#dadce0', sel:'#0a63d633', img:'linear-gradient(135deg,#e8edf5,#cfd8e6)' };
+    const st = this.props.state ?? 'Clip from URL';
+    const dialog = st === 'Clip from URL', browser = st === 'Extension popup', clipped = st === 'Clipped note', video = st === 'YouTube clip';
+
+    const S = (icon, name, count, sel, ic) => ({ icon, name, count, bg: sel ? t.sel : 'transparent', ic: ic || t.muted });
+    const side = [S('☀', 'Journal', ''), S('▤', 'All Notes', '216'), S('⇣', 'Inbox', clipped || video ? '7' : '6', true, t.blue), S('⏰', 'Reminders', '4'), S('◆', 'Edited by agents', '2'), S('⌫', 'Trash', '')];
+
+    const N = (title, sub, clip, on, kind) => ({ title, sub, clip: clip && !kind, vid: kind === 'v', pod: kind === 'p', bg: on ? t.sel : 'transparent' });
+    const notes = [
+      ...(clipped ? [N('The 9 TOEIC Reading question types', 'ielts-toeic.vn · Clipped just now', true, true)] : []),
+      ...(video ? [N('TOEIC Listening Part 3: 5 mẹo nghe hội thoại', 'YouTube · TOEIC Lab cùng Linh · 18:42', true, true, 'v')] : []),
+      N('Local-first software: you own your data…', 'inkandswitch.com · Clipped 22 Dec', true, false),
+      N('Gọi anh Minh về logo', 'Hỏi lại màu chủ đạo, gửi bản 2…', false, !clipped && !video),
+      N('Ep. 212: Phrasal verbs at work', 'All Ears English · 24:10 · transcribed', true, false, 'p'),
+      N('Loro: moving a list item', 'loro.dev · Clipped 19 Dec', true, false),
+      N('Grocery', '- [ ] trứng - [ ] sữa - [ ] rau…', false, false),
+      N('Sync server TLS notes', 'Renew before 2 Jan. certbot…', false, false),
+    ];
+
+    const L = (text, o = {}) => ({ text, img: !!o.img, txt: !o.img, w: o.w || 400, size: o.size || '14.5px', m: o.m || '0 0 10px', fg: o.fg || t.ink, bl: o.q ? `3px solid ${t.btnLine}` : 'none', pl: o.q ? '12px' : '0' });
+    const clipNote = {
+      title: 'The 9 TOEIC Reading question types (and how to beat each one)',
+      site: 'IELTS·TOEIC Việt', host: 'ielts-toeic.vn', clipped: 'Clipped today, 09:14', tags: ['toeic', 'reading'],
+      body: [
+        L('Part 7 of the TOEIC Reading test has 54 questions, and almost all of them fall into nine types. Learn to spot the type in the first five words of the question and you save 10–15 seconds every time.'),
+        L('Sample double passage: an email and an order form', { img: true }),
+        L('1. Main idea / purpose', { w: 700, size: '17px', m: '14px 0 6px' }),
+        L('“What is the purpose of the email?” The answer is almost always in the first two sentences. Read those, then the last line, and only then the options.'),
+        L('Tip: “NOT true” questions take the longest. Leave them for last in a set.', { q: true, fg: t.ink2 }),
+        L('2. Detail', { w: 700, size: '17px', m: '14px 0 6px' }),
+      ],
+    };
+    const editNote = {
+      title: 'Gọi anh Minh về logo', site: '', host: '', clipped: '', tags: [],
+      body: [L('Hỏi lại màu chủ đạo, gửi bản 2 trước thứ Sáu.'), L('- [ ] Gửi file SVG'), L('- [ ] Báo giá in name card')],
+    };
+
+    const dlg = {
+      url: 'https://ielts-toeic.vn/toeic/reading-part-7-question-types',
+      siteLine: 'IELTS·TOEIC Việt · ielts-toeic.vn',
+      title: 'The 9 TOEIC Reading question types (and how to beat each one)',
+      stats: '1,840 words · 6 images · by Trần Hà My',
+      preview: [
+        { text: 'Part 7 of the TOEIC Reading test has 54 questions, and almost all of them fall into nine types. Learn to spot the type in the first five words of the question…', w: 400 },
+        { text: '1. Main idea / purpose', w: 700 },
+        { text: '“What is the purpose of the email?” The answer is almost always in the first two sentences…', w: 400 },
+      ],
+      tags: ['toeic', 'reading'],
+    };
+    const Y = (ts, text, sel, hit) => ({ ts, text, bg: sel ? t.sel : hit ? t.hit : 'transparent', fg: sel ? t.ink : t.ink2 });
+    const yt = {
+      title: 'TOEIC Listening Part 3: 5 mẹo nghe hội thoại (giải đề ETS 2026)', channel: 'TOEIC Lab cùng Linh', duration: '18:42', published: '12 Dec 2026',
+      trackNote: 'creator’s captions, plus an English track', tags: ['toeic', 'listening'], barTop: '424px',
+      tracks: [{ label: 'Tiếng Việt', on: 'true', bg: t.blue, fg: '#fff' }, { label: 'English', on: 'false', bg: 'transparent', fg: t.ink }],
+      lines: [
+        Y('0:00', 'Chào các bạn, hôm nay mình cùng giải Part 3 của đề ETS 2026, Test 3.'),
+        Y('0:41', 'Mẹo số một: đọc câu hỏi trước khi nghe, và gạch chân từ hỏi: who, where, what will the man do next.'),
+        Y('1:52', 'Mẹo số hai: người nói thường nhắc đáp án ở câu thứ hai hoặc thứ ba, rất ít khi ở câu đầu.', false, true),
+        Y('2:47', 'Mẹo số ba, quan trọng nhất: đáp án đúng gần như luôn là paraphrase. Nếu nghe “I’ll swing by the office”, đáp án sẽ là “visit a workplace”.', true),
+        Y('4:05', 'Bẫy hay gặp: một lựa chọn lặp lại đúng từ bạn vừa nghe. Đó thường là đáp án sai.'),
+        Y('5:30', 'Mình làm thử câu 32 đến 34 nhé. Các bạn bấm dừng, nghe đoạn hội thoại giữa Ms. Park và người quản lý kho…'),
+      ],
+    };
+    const M = (label, on) => ({ label, on: on ? 'true' : 'false', bg: on ? t.blue : 'transparent', fg: on ? '#fff' : t.ink });
+    const modes = [M('Article', false), M('Selection', true), M('Bookmark', false)];
+
+    return {
+      t, b, side, books: ['Client work', 'Waymark', 'English practice', 'Personal'], notes, listCount: String(notes.length),
+      note: dialog ? editNote : clipNote, hasChip: !dialog, yt, showYt: video, notYt: !video, dlg, modes,
+      showApp: !browser, showBrowser: browser, showDialog: dialog, mainOp: dialog ? 0.6 : 1, showEdited: clipped || video,
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e0f11}
+a{color:#7AA7FF}a:hover{color:#A9C6FF}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;position:relative;background:#1b1c1f;color:#d7d9dc;font-family:Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:10px;border:1px solid #2c2e33">
+
+<div aria-hidden="true" style="position:absolute;inset:0;display:flex;opacity:.5">
+<div style="width:44px;background:#161719;border-right:1px solid #2c2e33"></div>
+<div style="width:260px;background:#1b1c1f;border-right:1px solid #2c2e33;padding:20px 14px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px">
+<sc-for list="{{skelSide}}" as="w" hint-placeholder-count="10"><div style="height:10px;border-radius:5px;background:#2a2c31;width:{{w}}"></div></sc-for>
+</div>
+<div style="flex:1;background:#212226;padding:70px 48px;box-sizing:border-box;display:flex;flex-direction:column;gap:14px">
+<sc-for list="{{skelMain}}" as="w" hint-placeholder-count="12"><div style="height:10px;border-radius:5px;background:#2c2e33;width:{{w}}"></div></sc-for>
+</div>
+<div style="width:224px;background:#1b1c1f;border-left:1px solid #2c2e33"></div>
+</div>
+<div aria-hidden="true" style="position:absolute;inset:0;background:#000000a6"></div>
+
+<div role="dialog" aria-label="Settings" style="position:absolute;left:260px;top:110px;width:920px;height:640px;box-sizing:border-box;background:#232428;border:1px solid #3a3d43;border-radius:12px;box-shadow:0 24px 60px #000a;display:flex;overflow:hidden">
+
+<nav aria-label="Settings sections" style="width:210px;flex-shrink:0;box-sizing:border-box;padding:18px 10px;background:#1e1f23;border-right:1px solid #2c2e33;display:flex;flex-direction:column;gap:2px">
+<div style="padding:0 10px 12px;font-size:15px;font-weight:600;color:#eef0f2">Settings</div>
+<sc-for list="{{nav}}" as="n" hint-placeholder-count="7">
+<button aria-current="{{n.current}}" style="height:32px;display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:7px;text-align:left;background:{{n.bg}};color:{{n.fg}}">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="{{n.icon}}"/></svg>
+<span>{{n.label}}</span>
+</button>
+</sc-for>
+<div style="flex:1"></div>
+<div style="padding:0 10px;font-size:11px;line-height:1.5;color:#8c9097">Saved on this computer in <span class="mono" style="color:#aeb2b8">settings.json</span></div>
+</nav>
+
+<div style="flex:1;min-width:0;display:flex;flex-direction:column">
+<div style="height:58px;flex-shrink:0;display:flex;align-items:center;padding:0 18px 0 28px;border-bottom:1px solid #2c2e33">
+<h2 style="margin:0;font-size:16px;font-weight:600;color:#eef0f2;flex:1">{{title}}</h2>
+<button aria-label="Close settings" style="width:28px;height:28px;border-radius:6px;color:#8c9097;font-size:16px">×</button>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;padding:6px 28px 20px">
+
+<sc-if value="{{isEditor}}" hint-placeholder-val="{{true}}">
+<sc-for list="{{editorRows}}" as="r" hint-placeholder-count="7">
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2">{{r.label}}</span><span style="font-size:12px;color:#8c9097">{{r.hint}}</span></div>
+<sc-if value="{{r.isStepper}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;align-items:center;border-radius:7px;border:1px solid #3a3d43;background:#1b1c1f">
+<button aria-label="Smaller" style="width:30px;height:28px;color:#aeb2b8">−</button>
+<span class="mono" aria-live="polite" style="width:36px;text-align:center;color:#eef0f2">{{r.value}}</span>
+<button aria-label="Larger" style="width:30px;height:28px;color:#aeb2b8">+</button>
+</div>
+</sc-if>
+<sc-if value="{{r.isSeg}}" hint-placeholder-val="{{false}}">
+<div role="radiogroup" aria-label="{{r.label}}" style="display:flex;padding:2px;gap:2px;border-radius:8px;background:#1b1c1f;border:1px solid #3a3d43">
+<sc-for list="{{r.opts}}" as="o" hint-placeholder-count="3">
+<button role="radio" aria-checked="{{o.on}}" style="height:26px;padding:0 12px;border-radius:6px;font-size:12px;background:{{o.bg}};color:{{o.fg}}">{{o.t}}</button>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{r.isSwitch}}" hint-placeholder-val="{{true}}">
+<button role="switch" aria-checked="{{r.on}}" aria-label="{{r.label}}" style="width:38px;height:22px;border-radius:11px;background:{{r.track}};position:relative;flex-shrink:0">
+<span style="position:absolute;top:3px;left:{{r.knob}};width:16px;height:16px;border-radius:50%;background:#eef0f2"></span>
+</button>
+</sc-if>
+</div>
+</sc-for>
+</sc-if>
+
+<sc-if value="{{isAppearance}}" hint-placeholder-val="{{false}}">
+<div style="padding:18px 0;border-bottom:1px solid #2c2e33;display:flex;flex-direction:column;gap:14px">
+<div style="display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2">Accent colour</span><span style="font-size:12px;color:#8c9097">Used for the cursor, the active tab, status dots and headings.</span></div>
+<div role="radiogroup" aria-label="Accent colour" style="display:flex;gap:18px">
+<sc-for list="{{accents}}" as="a" hint-placeholder-count="4">
+<button role="radio" aria-checked="{{a.on}}" style="display:flex;flex-direction:column;align-items:center;gap:8px;width:72px">
+<span style="width:40px;height:40px;border-radius:50%;background:{{a.c}};box-shadow:{{a.ring}}"></span>
+<span style="font-size:12px;color:{{a.fg}}">{{a.name}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2">Theme</span><span style="font-size:12px;color:#8c9097">A light theme is planned.</span></div>
+<span style="height:28px;display:flex;align-items:center;padding:0 12px;border-radius:7px;border:1px solid #3a3d43;color:#aeb2b8">Dark</span>
+</div>
+</sc-if>
+
+<sc-if value="{{isKeyboard}}" hint-placeholder-val="{{false}}">
+<p style="margin:14px 0;color:#aeb2b8;line-height:1.5">Shortcuts can't be changed yet. Every one is listed here and in the ⌘/ panel.</p>
+<sc-for list="{{kbRows}}" as="k" hint-placeholder-count="6">
+<div style="height:38px;display:flex;align-items:center;border-bottom:1px solid #2c2e33"><span style="flex:1">{{k.label}}</span><span class="mono" style="font-size:12px;padding:2px 8px;border-radius:5px;border:1px solid #3a3d43;color:#d7d9dc">{{k.keys}}</span></div>
+</sc-for>
+<div style="display:flex;gap:10px;margin-top:18px">
+<button style="height:32px;padding:0 14px;border-radius:7px;background:{{accent}};color:#111418;font-weight:600">Show all shortcuts <span class="mono" style="font-weight:500">⌘/</span></button>
+<button style="height:32px;padding:0 14px;border-radius:7px;border:1px solid #3a3d43">Vim help</button>
+</div>
+</sc-if>
+
+<sc-if value="{{isSync}}" hint-placeholder-val="{{false}}">
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2">Sync folder</span><span class="mono" style="font-size:12px;color:#8c9097">~/Library/Mobile Documents/iCloud Drive/Waymark</span></div>
+<button style="height:28px;padding:0 12px;border-radius:7px;border:1px solid #3a3d43">Change…</button>
+</div>
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2;display:flex;align-items:center;gap:8px"><span style="width:7px;height:7px;border-radius:50%;background:#5FC4A6"></span>Synced 2 minutes ago</span><span style="font-size:12px;color:#8c9097">End-to-end encrypted. The folder only ever holds encrypted files.</span></div>
+<button style="height:28px;padding:0 12px;border-radius:7px;border:1px solid #3a3d43">Sync now</button>
+</div>
+<div style="padding:14px 0;border-bottom:1px solid #2c2e33;display:flex;flex-direction:column;gap:8px">
+<span style="color:#eef0f2">Devices</span>
+<sc-for list="{{devices}}" as="d" hint-placeholder-count="2">
+<div style="height:34px;display:flex;align-items:center;gap:10px"><span style="flex:1">{{d.name}} <span style="color:#8c9097">{{d.note}}</span></span><sc-if value="{{d.forget}}" hint-placeholder-val="{{false}}"><button style="height:26px;padding:0 10px;border-radius:6px;border:1px solid #3a3d43;font-size:12px">Forget</button></sc-if></div>
+</sc-for>
+</div>
+<div style="display:flex;gap:10px;margin-top:18px">
+<button style="height:32px;padding:0 14px;border-radius:7px;border:1px solid #3a3d43">Change passphrase</button>
+<button style="height:32px;padding:0 14px;border-radius:7px;border:1px solid #3a3d43;color:#E07A5F">Stop syncing on this computer</button>
+</div>
+</sc-if>
+
+<sc-if value="{{isAgents}}" hint-placeholder-val="{{false}}">
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2;display:flex;align-items:center;gap:8px"><span style="width:7px;height:7px;border-radius:50%;background:#5FC4A6"></span>Agent connection is running</span><span style="font-size:12px;color:#8c9097">While Waymark is open, agent edits appear live. When it's closed, waymark-mcp opens your notes directly.</span></div>
+</div>
+<div style="padding:16px 0;border-bottom:1px solid #2c2e33;display:flex;flex-direction:column;gap:8px">
+<label for="mcp-cmd" style="color:#eef0f2">Add to Claude Code</label>
+<div style="display:flex;gap:8px">
+<input id="mcp-cmd" class="mono" readonly value="claude mcp add waymark -- waymark-mcp" style="flex:1;min-width:0;height:34px;box-sizing:border-box;padding:0 10px;border-radius:7px;background:#1b1c1f;border:1px solid #3a3d43;color:#d7d9dc;font-size:12px">
+<button style="height:34px;padding:0 14px;border-radius:7px;background:{{accent}};color:#111418;font-weight:600">Copy</button>
+</div>
+</div>
+<div style="padding:16px 0;display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center"><span style="flex:1;color:#eef0f2">Other MCP clients</span><button style="height:28px;padding:0 12px;border-radius:7px;border:1px solid #3a3d43;font-size:12px">Copy JSON</button></div>
+<pre class="mono" style="margin:0;padding:12px 14px;border-radius:8px;background:#1b1c1f;border:1px solid #2c2e33;font-size:12px;line-height:1.6;color:#c9ccd1;overflow-x:auto">{
+  "mcpServers": {
+    "waymark": { "command": "waymark-mcp" }
+  }
+}</pre>
+<span style="font-size:12px;color:#8c9097">Put the waymark-mcp download on your PATH first. Use --data-dir to point it at another vault.</span>
+</div>
+</sc-if>
+
+<sc-if value="{{isExport}}" hint-placeholder-val="{{false}}">
+<p style="margin:14px 0;color:#aeb2b8;line-height:1.5">Every note as a plain .md file with frontmatter, in notebook folders. One-way: edits to those files don't come back.</p>
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33;border-top:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2">Export folder</span><span class="mono" style="font-size:12px;color:#8c9097">~/Notes/waymark-md</span></div>
+<button style="height:28px;padding:0 12px;border-radius:7px;border:1px solid #3a3d43">Change…</button>
+</div>
+<div style="min-height:62px;display:flex;align-items:center;gap:20px;border-bottom:1px solid #2c2e33">
+<div style="flex:1;display:flex;flex-direction:column;gap:3px"><span style="color:#eef0f2">Keep it up to date</span><span style="font-size:12px;color:#8c9097">Last written Dec 19, 14:02 · 128 notes</span></div>
+<button role="switch" aria-checked="true" aria-label="Keep it up to date" style="width:38px;height:22px;border-radius:11px;background:{{accent}};position:relative;flex-shrink:0"><span style="position:absolute;top:3px;left:19px;width:16px;height:16px;border-radius:50%;background:#eef0f2"></span></button>
+</div>
+<div style="display:flex;gap:10px;margin-top:18px">
+<button style="height:32px;padding:0 14px;border-radius:7px;background:{{accent}};color:#111418;font-weight:600">Export now</button>
+</div>
+</sc-if>
+
+<sc-if value="{{isAbout}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;align-items:center;gap:18px;padding:22px 0;border-bottom:1px solid #2c2e33">
+<svg width="64" height="64" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<div style="display:flex;flex-direction:column;gap:4px"><span style="font-size:18px;font-weight:600;color:#eef0f2">Waymark 0.1.0</span><span style="color:#8c9097">Open source · MIT OR Apache-2.0</span></div>
+</div>
+<div style="display:flex;flex-direction:column;gap:10px;padding-top:16px">
+<a href="#">Documentation</a><a href="#">Vim guide</a><a href="#">Source code on GitHub</a>
+</div>
+</sc-if>
+
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"section":{"editor":"select","options":["Editor","Appearance","Keyboard","Sync","Agents","Export","About"],"default":"Editor"},"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const section = this.props.section ?? 'Editor';
+    const icons = {
+      Editor: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+      Appearance: 'M12 3a9 9 0 1 0 0 18c1 0 2-1 1-2s0-3 2-3h2a4 4 0 0 0 4-4 9 9 0 0 0-9-9z',
+      Keyboard: 'M3 6h18v12H3zM7 10h1M11 10h1M15 10h1M7 14h10',
+      Sync: 'M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18 3v4.5h-4.5M6 21v-4.5h4.5',
+      Agents: 'M12 3v3M6 8h12v10H6zM9 12h.01M15 12h.01M9 16h6',
+      Export: 'M12 3v12M7 10l5 5 5-5M4 21h16',
+      About: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01',
+    };
+    const nav = Object.keys(icons).map((label) => {
+      const on = label === section;
+      return { label, icon: icons[label], current: on ? 'page' : 'false', bg: on ? '#2f3136' : 'transparent', fg: on ? '#eef0f2' : '#aeb2b8' };
+    });
+    const seg = (opts, val) => opts.map((t) => ({ t, on: t === val ? 'true' : 'false', bg: t === val ? '#3a3d43' : 'transparent', fg: t === val ? '#eef0f2' : '#8c9097' }));
+    const sw = (on) => ({ isSwitch: true, on: on ? 'true' : 'false', track: on ? accent : '#3a3d43', knob: on ? '19px' : '3px' });
+    const base = { isStepper: false, isSeg: false, isSwitch: false };
+    const editorRows = [
+      { ...base, label: 'Font size', hint: 'From 11 to 20.', isStepper: true, value: '13' },
+      { ...base, label: 'Line width', hint: 'How far text runs before it wraps.', isSeg: true, opts: seg(['Narrow', 'Wide', 'Full'], 'Wide') },
+      { ...base, label: 'Tab size', hint: 'Used by Tab in lists and code.', isSeg: true, opts: seg(['2', '4'], '2') },
+      { ...base, label: 'Use spaces', hint: 'Off inserts tab characters.', ...sw(true) },
+      { ...base, label: 'Line numbers', hint: 'Shown in the editor gutter.', ...sw(false) },
+      { ...base, label: 'Spell check', hint: 'Underlines misspelled words while you type.', ...sw(false) },
+      { ...base, label: 'Vim', hint: 'Esc then Tab still leaves the editor. See Keyboard for Vim help.', ...sw(false) },
+    ];
+    const accents = [['Amber', '#F2A93B'], ['Teal', '#5FC4A6'], ['Blue', '#7AA7FF'], ['Coral', '#E07A5F']].map(([name, c]) => {
+      const on = c.toLowerCase() === accent.toLowerCase();
+      return { name, c, on: on ? 'true' : 'false', ring: on ? '0 0 0 3px #232428, 0 0 0 5px ' + c : 'none', fg: on ? '#eef0f2' : '#8c9097' };
+    });
+    const kbRows = [
+      { label: 'Command palette', keys: '⌘K' }, { label: 'Settings', keys: '⌘,' }, { label: 'New note', keys: '⌘N' },
+      { label: 'Split / unsplit', keys: '⌘\\' }, { label: 'Show / hide sidebar', keys: '⌘B' }, { label: 'Show / hide info panel', keys: '⌥⌘I' },
+    ];
+    const devices = [
+      { name: 'MacBook Pro', note: '(this computer)', forget: false },
+      { name: 'Mac mini', note: '· last seen Dec 18', forget: true },
+    ];
+    const skelSide = ['60%', '82%', '70%', '48%', '76%', '64%', '86%', '52%', '72%', '58%'];
+    const skelMain = ['40%', '0%', '88%', '74%', '92%', '0%', '30%', '80%', '66%', '84%', '0%', '58%'];
+    return {
+      accent, nav, title: section, editorRows, accents, kbRows, devices, skelSide, skelMain,
+      isEditor: section === 'Editor', isAppearance: section === 'Appearance', isKeyboard: section === 'Keyboard',
+      isSync: section === 'Sync', isAgents: section === 'Agents', isExport: section === 'Export', isAbout: section === 'About',
+    };
+  }
+}
+</script>
+</body>
+</html>

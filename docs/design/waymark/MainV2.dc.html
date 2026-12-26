@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Waymark main window v2</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e0f11}
+a{color:#7AA7FF}a:hover{color:#A9C6FF}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;display:flex;flex-direction:column;background:#1b1c1f;color:#d7d9dc;font-family:Inter,system-ui,sans-serif;font-size:13px;overflow:hidden;border-radius:10px;border:1px solid #2c2e33">
+
+<div style="flex:1;display:flex;min-height:0">
+
+<div style="width:44px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0;background:#161719;border-right:1px solid #2c2e33">
+<div style="display:flex;gap:6px;margin-bottom:14px" aria-hidden="true">
+<span style="width:10px;height:10px;border-radius:50%;background:#3a3d43"></span>
+</div>
+<button aria-label="Notes" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:7px;background:#26282c;color:#e6e8eb">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z"/><path d="M8 3v18"/></svg>
+</button>
+<button aria-label="Search" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:7px;color:#8c9097">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+</button>
+<button aria-label="Statuses" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:7px;color:#8c9097">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
+</button>
+<button aria-label="Tags" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:7px;color:#8c9097">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/></svg>
+</button>
+<button aria-label="Trash" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:7px;color:#8c9097">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+</button>
+<div style="flex:1"></div>
+<button aria-label="Settings" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:7px;color:#8c9097">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>
+</button>
+</div>
+
+<nav style="width:260px;flex-shrink:0;display:flex;flex-direction:column;gap:12px;padding:12px 10px;box-sizing:border-box;background:#1b1c1f;border-right:1px solid #2c2e33">
+<div style="display:flex;align-items:center;gap:8px;padding:0 4px;height:24px">
+<svg width="18" height="18" viewBox="0 0 100 100" aria-hidden="true"><rect x="2" y="2" width="96" height="96" rx="22" fill="{{accent}}"/><rect x="22" y="64" width="56" height="14" rx="7" fill="#111418"/><rect x="30" y="46" width="40" height="14" rx="7" fill="#111418"/><rect x="39" y="28" width="22" height="14" rx="7" fill="#111418"/></svg>
+<span style="font-weight:600">Waymark</span>
+</div>
+<button style="height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:7px;background:#242529;border:1px solid #2c2e33;color:#8c9097;text-align:left">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+<span style="flex:1">Search</span><span class="mono" style="font-size:11px;color:#7a7e85">⌘K</span>
+</button>
+<div style="display:flex;align-items:center;padding:4px 4px 0">
+<span style="flex:1;font-size:12px;font-weight:500;color:#8c9097">Notebooks</span>
+<button aria-label="New notebook" style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;border-radius:5px;color:#8c9097">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg>
+</button>
+<button aria-label="New note" style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;border-radius:5px;color:#8c9097">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:1px">
+<sc-for list="{{tree}}" as="r" hint-placeholder-count="12">
+<button style="height:28px;display:flex;align-items:center;gap:7px;padding:0 8px 0 {{r.pad}};border-radius:6px;background:{{r.bg}};color:{{r.fg}};text-align:left">
+<sc-if value="{{r.isBook}}" hint-placeholder-val="{{true}}">
+<span style="width:10px;font-size:10px;color:#7a7e85">{{r.caret}}</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z"/><path d="M8 3v18"/></svg>
+</sc-if>
+<sc-if value="{{r.isNote}}" hint-placeholder-val="{{false}}">
+<span style="width:7px;height:7px;border-radius:50%;border:1.5px solid {{r.dot}};background:{{r.dotFill}};box-sizing:border-box;flex-shrink:0"></span>
+</sc-if>
+<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:{{r.weight}}">{{r.name}}</span>
+<sc-if value="{{r.agent}}" hint-placeholder-val="{{false}}"><span title="Edited by an agent" style="width:6px;height:6px;border-radius:50%;background:{{accent}}"></span></sc-if>
+<span style="font-size:11px;color:#7a7e85">{{r.meta}}</span>
+</button>
+</sc-for>
+</div>
+</nav>
+
+<section style="flex:1;min-width:0;display:flex;flex-direction:column;background:#212226;border-right:1px solid #2c2e33">
+<div style="height:38px;flex-shrink:0;display:flex;align-items:center;gap:2px;padding:0 6px;background:#1b1c1f;border-bottom:1px solid #2c2e33">
+<div style="height:28px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:6px;background:#2a2c31;box-shadow:inset 0 -2px 0 {{accent}}">
+<span>Sync protocol</span><button aria-label="Close tab" style="color:#8c9097;font-size:14px">×</button>
+</div>
+<div style="height:28px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:6px;color:#8c9097">
+<span>Launch checklist</span>
+</div>
+<button aria-label="New tab" style="width:26px;height:26px;color:#8c9097;font-size:16px">+</button>
+<div style="flex:1"></div>
+<button aria-label="More" style="width:26px;height:26px;color:#8c9097">⋯</button>
+</div>
+<div style="height:36px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #2c2e33">
+<span class="mono" style="font-size:12px;color:#8c9097;flex:1">Work / waymark / Sync protocol</span>
+<div style="display:flex;padding:2px;gap:2px;border-radius:7px;background:#1b1c1f;border:1px solid #2c2e33">
+<button aria-label="Source" style="width:26px;height:22px;border-radius:5px;background:#2f3136;color:#e6e8eb;font-size:11px" class="mono">&lt;/&gt;</button>
+<button aria-label="Preview" style="width:26px;height:22px;border-radius:5px;color:#8c9097">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+</button>
+</div>
+<button aria-label="Split pane" style="width:26px;height:26px;color:#8c9097;display:flex;align-items:center;justify-content:center">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+</button>
+</div>
+<div style="height:34px;flex-shrink:0;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid #2c2e33;color:#8c9097;font-size:12px">
+<sc-for list="{{fmt}}" as="f" hint-placeholder-count="10">
+<button aria-label="{{f.label}}" style="min-width:16px;font-weight:{{f.w}}">{{f.glyph}}</button>
+</sc-for>
+</div>
+<div class="mono" style="flex:1;min-height:0;padding:18px 22px;font-size:13px;line-height:22px;color:#c9ccd1;display:flex;flex-direction:column;overflow:hidden">
+<sc-for list="{{src}}" as="l" hint-placeholder-count="20">
+<div style="min-height:22px;white-space:pre;display:flex;gap:16px"><span style="width:18px;text-align:right;color:#55595f">{{l.n}}</span><span style="color:{{l.c}};font-weight:{{l.w}}">{{l.t}}</span></div>
+</sc-for>
+</div>
+</section>
+
+<section style="width:400px;flex-shrink:0;display:flex;flex-direction:column;background:#1e1f23;border-right:1px solid #2c2e33">
+<div style="height:38px;flex-shrink:0;display:flex;align-items:center;gap:2px;padding:0 6px;background:#1b1c1f;border-bottom:1px solid #2c2e33">
+<div style="height:28px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:6px;background:#26282c">
+<span>Encryption design</span><button aria-label="Close tab" style="color:#8c9097;font-size:14px">×</button>
+</div>
+<button aria-label="New tab" style="width:26px;height:26px;color:#8c9097;font-size:16px">+</button>
+<div style="flex:1"></div>
+<button aria-label="More" style="width:26px;height:26px;color:#8c9097">⋯</button>
+</div>
+<article style="flex:1;min-height:0;padding:22px 26px;overflow:hidden;line-height:1.6;font-size:14px;color:#c9ccd1">
+<h1 style="margin:0 0 14px;font-size:24px;font-weight:600;letter-spacing:-0.02em;color:#eef0f2">Encryption design</h1>
+<h2 style="margin:0 0 8px;font-size:16px;font-weight:600;color:#eef0f2">Keys</h2>
+<p style="margin:0 0 16px">A random master key encrypts every sync file. It is wrapped twice: by the passphrase and by a recovery key.</p>
+<h2 style="margin:0 0 8px;font-size:16px;font-weight:600;color:#eef0f2">Files</h2>
+<ul style="margin:0 0 16px;padding-left:18px;display:flex;flex-direction:column;gap:4px">
+<li><strong style="color:#eef0f2">Cipher:</strong> XChaCha20-Poly1305</li>
+<li><strong style="color:#eef0f2">KDF:</strong> Argon2id, params in <code class="mono" style="font-size:12px;padding:1px 5px;border-radius:4px;background:#2a2c31;color:#5FC4A6">vault.json</code></li>
+<li>Names reveal only device id and sequence</li>
+</ul>
+<p style="margin:0">See <a href="#">Sync protocol</a></p>
+</article>
+</section>
+
+<aside style="width:224px;flex-shrink:0;display:flex;flex-direction:column;background:#1b1c1f">
+<div style="height:38px;flex-shrink:0;display:flex;align-items:center;gap:4px;padding:0 8px;border-bottom:1px solid #2c2e33">
+<button style="height:26px;padding:0 10px;border-radius:6px;background:#26282c;font-size:12px">Info</button>
+<button style="height:26px;padding:0 10px;border-radius:6px;color:#8c9097;font-size:12px">Outline</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:14px;padding:14px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:11px;color:#7a7e85">Status</span>
+<button style="height:26px;align-self:flex-start;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:6px;background:#242529;border:1px solid #2c2e33;font-size:12px"><span style="width:7px;height:7px;border-radius:50%;background:{{accent}}"></span>Active</button>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:11px;color:#7a7e85">Tags</span>
+<div style="display:flex;flex-wrap:wrap;gap:6px">
+<span style="font-size:12px;padding:2px 8px;border-radius:10px;background:#242529;border:1px solid #2c2e33">#sync</span>
+<span style="font-size:12px;padding:2px 8px;border-radius:10px;background:#242529;border:1px solid #2c2e33">#rust</span>
+<button style="font-size:12px;padding:2px 8px;border-radius:10px;color:#8c9097;border:1px dashed #3a3d43">+ tag</button>
+</div>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px;font-size:12px">
+<span style="font-size:11px;color:#7a7e85">Notebook</span><span>Work / waymark</span>
+</div>
+<div style="display:flex;flex-direction:column;gap:4px;font-size:12px">
+<span style="font-size:11px;color:#7a7e85">Updated</span><span>4m ago · by Claude Code</span>
+<span style="font-size:11px;color:#7a7e85;margin-top:6px">Created</span><span>Dec 12</span>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px;padding-top:12px;border-top:1px solid #2c2e33">
+<span style="font-size:11px;color:#7a7e85">Outline</span>
+<span style="font-size:12px">Sync protocol v1</span>
+<span style="font-size:12px;padding-left:12px;color:#aeb2b8">Layout</span>
+<span style="font-size:12px;padding-left:12px;color:#aeb2b8">Open questions</span>
+</div>
+</div>
+</aside>
+</div>
+
+<div style="height:26px;flex-shrink:0;display:flex;align-items:center;gap:16px;padding:0 14px;background:#161719;border-top:1px solid #2c2e33;font-size:11px;color:#8c9097">
+<span style="display:flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:#5FC4A6"></span>Synced · iCloud Drive</span>
+<span>MCP · 1 agent</span>
+<div style="flex:1"></div>
+<span>142 words</span><span>Ln 19, Col 31</span><span style="color:{{accent}}">Vim · NORMAL</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#F2A93B","options":["#F2A93B","#5FC4A6","#7AA7FF","#E07A5F"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#F2A93B';
+    const book = (name, depth, open) => ({ isBook: true, isNote: false, name, caret: open ? '▾' : '▸', pad: (8 + depth * 14) + 'px', meta: '', bg: 'transparent', fg: '#c9ccd1', weight: 500, agent: false });
+    const note = (name, depth, meta, status, opts = {}) => {
+      const dots = { active: [accent, accent], hold: ['#7AA7FF', 'transparent'], done: ['#5FC4A6', '#5FC4A6'], none: ['#55595f', 'transparent'] };
+      const [dot, dotFill] = dots[status];
+      return { isBook: false, isNote: true, name, meta, dot, dotFill, pad: (8 + depth * 14 + 17) + 'px', weight: 400,
+        bg: opts.sel ? '#2a2c31' : 'transparent', fg: opts.sel ? '#eef0f2' : '#aeb2b8', agent: !!opts.agent, caret: '' };
+    };
+    const tree = [
+      book('Work', 0, true),
+      book('waymark', 1, true),
+      note('Sync protocol', 2, '4m', 'active', { sel: true, agent: true }),
+      note('Encryption design', 2, '1h', 'active'),
+      note('Editor ↔ Loro binding', 2, '3h', 'active', { agent: true }),
+      note('MCP tool list', 2, 'Tue', 'hold'),
+      note('Launch checklist', 2, 'Mon', 'active'),
+      book('api-design', 1, false),
+      book('Personal', 0, false),
+      book('Inbox', 0, true),
+      note('Read: CRDT survey', 1, 'Dec 9', 'none'),
+      note('Rust 2024 notes', 1, 'Dec 2', 'done'),
+    ];
+    const fmt = [
+      { glyph: 'H1', label: 'Heading 1', w: 600 }, { glyph: 'H2', label: 'Heading 2', w: 600 }, { glyph: 'H3', label: 'Heading 3', w: 600 },
+      { glyph: 'B', label: 'Bold', w: 700 }, { glyph: 'I', label: 'Italic', w: 400 }, { glyph: 'S', label: 'Strikethrough', w: 400 },
+      { glyph: '•', label: 'Bullet list', w: 400 }, { glyph: '1.', label: 'Numbered list', w: 400 }, { glyph: '☐', label: 'Task list', w: 400 },
+      { glyph: '[[ ]]', label: 'Link a note', w: 400 }, { glyph: '</>', label: 'Code block', w: 400 },
+    ];
+    const H = accent, M = '#7a7e85', C = '#5FC4A6', L = '#7AA7FF', T = '#c9ccd1';
+    const lines = [
+      ['---', M], ['tags: [sync, rust]', M], ['status: active', M], ['---', M], ['', T],
+      ['# Sync protocol v1', H, 600], ['', T],
+      ['Each device appends encrypted change files.', T], ['No server, no write conflicts.', T], ['', T],
+      ['## Layout', H, 600], ['', T],
+      ['- `devices/<id>/<seq>.bin`', C], ['- `snapshots/latest.bin`', C], ['- `vault.json` wraps the master key', C], ['', T],
+      ['## Open questions', H, 600], ['', T],
+      ['- [x] Batch updates per sync round', T], ['- [ ] Prune rule for retired devices', T], ['- [ ] See [[Encryption design]]', L],
+    ];
+    const src = lines.map(([t, c, w], i) => ({ n: i + 1, t, c, w: w || 400 }));
+    return { accent, tree, fmt, src };
+  }
+}
+</script>
+</body>
+</html>
