@@ -551,8 +551,10 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
         tr.changes.iterChangedRanges((fromA, toA, from, to) => {
           // Line breaks or blanks added or removed beside a table leave it as it was.
           if (touched(tr.startState.doc, fromA, toA) === touched(doc, from, to)) return
-          // ↩ out of a table leaves a blank line where the change is: the table is just before it.
-          const p = from > 0 && isBlank(doc.lineAt(from).text) ? from - 1 : from
+          // ↩ out of a table leaves a blank line where the change is: the table is just before it. But a heading
+          // or list right under a table was no row of it.
+          const left = from > 0 && isBlank(doc.lineAt(from).text) && !OTHER_BLOCK.test(tr.startState.doc.lineAt(fromA).text)
+          const p = left ? from - 1 : from
           if (!mayBeTable(doc, p)) return
           const line = doc.lineAt(p)
           const same = (m: Mark) => m.at >= line.from && m.at <= line.to

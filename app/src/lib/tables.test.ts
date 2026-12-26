@@ -351,6 +351,11 @@ describe('in the editor', () => {
     ['Backspace on the second blank line', under + '\n‸', (v) => press(v, 'Backspace')],
     ['deleting the paragraph under it', under + '\npara‸', (v) => v.dispatch({ changes: { from: under.length + 1, to: v.state.doc.length }, userEvent: 'delete.selection' })],
     ['deleting that paragraph with its blank line', under + '\npara‸\n\ntext', (v) => v.dispatch({ changes: { from: under.length - 1, to: under.length + 5 }, userEvent: 'delete.selection' })],
+    // A heading or list right under a table was never a row of it.
+    ['Enter in front of a heading right under it', under + '‸# H\n\ntext', (v) => press(v, 'Enter')],
+    ['Enter in front of a list right under it', under + '‸- x\n\ntext', (v) => press(v, 'Enter')],
+    ['erasing a heading right under it', under + '# H‸\n\ntext', (v) => v.dispatch({ changes: { from: under.length, to: under.length + 3 }, userEvent: 'delete.selection' })],
+    ['typing a dash right under it and taking it back', under + '‸\n\ntext', (v) => { type(v, '-'); press(v, 'Backspace'); type(v, '\n') }],
   ])('a table nobody edited stays as it is: %s', async (_, marked, act) => {
     const v = editor(marked)
     const before = doc(v)
