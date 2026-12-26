@@ -43,7 +43,8 @@ export const saves = {
     s.version = version
     s.body = body.includes('\r\n') ? body : undefined
   },
-  /** Notes that locked or are gone: no text of them stays here once the saves that need it are through. */
+  /** Notes that locked or are gone: no text of them stays here once the saves that need it are through.
+   * Close their panes in the same step: one that is still open can load the note, and its text is back. */
   forget(ids: string[]) {
     for (const id of ids) {
       saves.flush(id)
