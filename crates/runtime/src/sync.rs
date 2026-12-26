@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use waymark_core::crypto::{AccountKeys, KdfParams, Key, VaultFile};
 use waymark_core::{DeviceInfo, FolderStore, StoreError, SyncReport, SyncStore, now_ms};
 
-use crate::server_store::check_url;
 use crate::{
     Net, NewPassword, Runtime, ServerClient, ServerStore, SetupError, SetupRequest, events,
 };
@@ -94,6 +93,16 @@ struct Waiting {
     keys: Vec<Pending>,
     /// The keychain has them too, so they outlive this run.
     kept: bool,
+    /// What the keychain had is in `keys`. Until then nothing is written over it.
+    read: bool,
+}
+
+/// A recovery key to show, and the account it opens.
+#[derive(Serialize)]
+pub struct UnsavedKey {
+    pub key: String,
+    pub server: String,
+    pub user: String,
 }
 
 /// What a signed-in server target needs outside the lock.
@@ -274,7 +283,14 @@ impl SyncCtl {
             });
         }
         if let (Some(url), Some(user)) = (&cfg.server, &cfg.user) {
-            ctl.keys(&account(url, user), |_| ()); // one may still have to be shown
+            // One may still have to be shown: also one that a sign-in couldn't look at, with the
+            // keychain locked then. The others stay, their account may be made since.
+            let here = active.as_ref().map(|a| VaultFile::verifier_for(&a.key));
+            ctl.keys(&account(url, user), |keys| {
+                for p in keys {
+                    p.made |= Some(&p.verifier) == here.as_ref();
+                }
+            });
         }
         *ctl.status.lock().unwrap() = SyncStatus {
             locked: active.is_none(),
@@ -287,43 +303,61 @@ impl SyncCtl {
     /// Reads or changes the recovery keys that wait for `acct`. They are as secret as the sync
     /// key and kept beside it in the keychain: never in a file or a log.
     fn keys<T>(&self, acct: &str, f: impl FnOnce(&mut Vec<Pending>) -> T) -> T {
-        let entry = (self.keychain.as_ref())
-            .and_then(|svc| keyring::Entry::new(svc, &format!("{acct}|recovery")).ok());
+        let name = format!("{acct}|recovery");
+        let entry = (self.keychain.as_ref()).map(|svc| keyring::Entry::new(svc, &name));
         let mut waiting = self.waiting.lock().unwrap();
         let w = waiting.entry(acct.into()).or_insert_with(|| Waiting {
-            keys: (entry.as_ref())
-                .and_then(|e| serde_json::from_slice(&e.get_secret().ok()?).ok())
-                .unwrap_or_default(),
+            keys: vec![],
             kept: true,
+            read: false,
         });
-        let before = w.keys.clone();
+        let mut before = w.keys.clone();
+        if !w.read {
+            let stored = match &entry {
+                None => Some(vec![]),
+                Some(Ok(e)) => match e.get_secret() {
+                    Ok(b) => Some(serde_json::from_slice(&b).unwrap_or_default()),
+                    Err(keyring::Error::NoEntry) => Some(vec![]),
+                    Err(_) => None, // locked, or the person said no: asked again next time
+                },
+                Some(Err(_)) => None,
+            };
+            if let Some(stored) = stored {
+                w.read = true;
+                w.keys.splice(..0, stored.clone());
+                before = stored;
+            }
+        }
         let out = f(&mut w.keys);
         if w.keys != before {
             let json = serde_json::to_vec(&w.keys).expect("json");
-            w.kept = entry.is_some_and(|e| match w.keys.is_empty() {
+            let write = |e: keyring::Entry| match w.keys.is_empty() {
                 true => e.delete_credential().is_ok(),
                 false => e.set_secret(&json).is_ok(),
-            });
+            };
+            w.kept = w.read && entry.is_some_and(|e| e.is_ok_and(write));
         }
         out
     }
 
     /// The account is there with this verifier. Returns its recovery key if a /setup from here
-    /// made it and nobody said they saved it; `made` in it: it came back before. The keys of
-    /// tries that made nothing go.
-    fn made_here(&self, acct: &str, verifier: &[u8]) -> Option<Pending> {
+    /// made it and nobody said they saved it. The keys of tries that made nothing go.
+    fn made_here(&self, acct: &str, verifier: &[u8]) -> Option<String> {
         self.keys(acct, |keys| {
             // The same verifier is the same master key, so the vault made here.
             keys.retain(|p| p.verifier == verifier);
             let p = keys.first_mut()?;
-            let before = p.clone();
             p.made = true;
-            Some(before)
+            Some(p.recovery.clone())
         })
     }
 
-    /// What to say after a /setup that may have landed, with nothing that came back.
-    fn may_have_landed(&self, error: &str, acct: &str) -> String {
+    /// Why a sign-in failed, and that a key still waits, if one does: a /setup before may have
+    /// landed without its answer.
+    fn failed(&self, error: String, acct: &str) -> String {
+        if self.keys(acct, |keys| keys.is_empty()) {
+            return error;
+        }
         let kept = self
             .waiting
             .lock()
@@ -862,15 +896,17 @@ impl Runtime {
         // Server names are lowercase.
         let user = user.trim().to_lowercase();
         let user = user.as_str();
+        let acct = account(url, user);
         let folder = self.folder_target();
         let Some(code) = setup_code.map(str::trim).filter(|c| !c.is_empty()) else {
-            let auth = self.server_auth(url, user, password)?;
-            return self.server_join(url, user, auth, folder.as_ref());
+            let auth =
+                (self.server_auth(url, user, password)).map_err(|e| self.sync.failed(e, &acct))?;
+            return self.server_join(url, user, auth, folder.as_ref(), false);
         };
         check_new_password(password)?;
-        check_url(url)?; // before a key waits for an account there
+        // Changes nothing there. If nobody answers, no /setup is sent and no key has to wait.
+        (self.sync.client(url).prelogin(user)).map_err(|e| self.sync.failed(e, &acct))?;
         let new = self.new_account(password, folder.as_ref())?;
-        let acct = account(url, user);
         if let Some(recovery) = &new.recovery {
             let p = Pending {
                 verifier: new.vf.verifier.clone(),
@@ -886,14 +922,14 @@ impl Runtime {
         // /setup may have landed with its reply lost, or a move broke off after it: sign in and
         // resume.
         if let Ok(auth) = self.server_auth(url, user, password) {
-            return self.server_join(url, user, auth, folder.as_ref());
+            let just_made = auth.vf.verifier == new.vf.verifier;
+            return self.server_join(url, user, auth, folder.as_ref(), just_made);
         }
-        if failed.unsure && new.recovery.is_some() {
-            return Err(self.sync.may_have_landed(&failed.message, &acct));
+        if !failed.unsure {
+            self.sync
+                .keys(&acct, |keys| keys.retain(|p| p.verifier != new.vf.verifier));
         }
-        self.sync
-            .keys(&acct, |keys| keys.retain(|p| p.verifier != new.vf.verifier));
-        Err(failed.message)
+        Err(self.sync.failed(failed.message, &acct))
     }
 
     /// The account vault a setup uploads: the folder's master key rewrapped, or a new one.
@@ -979,7 +1015,7 @@ impl Runtime {
         let made_here = (self.sync).made_here(&account(url, user), &new.vf.verifier);
         match made_here {
             // The account exists now: never lose its recovery key over a later failure.
-            Some(p) => Ok(Some(self.with_key(&p.recovery, finish()))),
+            Some(key) => Ok(Some(self.with_key(key, finish()))),
             None => {
                 finish()?;
                 self.sync_now()?;
@@ -988,13 +1024,13 @@ impl Runtime {
         }
     }
 
-    /// `recovery`, of an account just made: whatever failed since goes to the status.
-    fn with_key(&self, recovery: &str, done: Res<()>) -> String {
+    /// `recovery`, of an account made here: whatever failed since goes to the status.
+    fn with_key(&self, recovery: String, done: Res<()>) -> String {
         match done {
             Ok(()) => self.sync_soon(),
             Err(e) => self.sync.status.lock().unwrap().error = Some(e),
         }
-        recovery.into()
+        recovery
     }
 
     /// Copies this device's folder files to the server, then one round there so images upload.
@@ -1039,24 +1075,25 @@ impl Runtime {
 
     /// After `server_auth`: goes over to that account and does the first round there. Returns
     /// the recovery key if a /setup from here made the account and nobody saved its key yet.
+    /// `just_made`: a moment ago, so nobody else can be in it.
     fn server_join(
         &self,
         url: &str,
         user: &str,
         auth: Auth,
         folder: Option<&(String, [u8; 32])>,
+        just_made: bool,
     ) -> Res<Option<String>> {
-        let acct = account(url, user);
-        let made_here = self.sync.made_here(&acct, &auth.vf.verifier);
+        let made_here = (self.sync).made_here(&account(url, user), &auth.vf.verifier);
         // Just made and empty: its key doesn't wait for the first round.
-        let new = made_here.as_ref().is_some_and(|p| !p.made);
+        let empty = just_made && made_here.is_some();
         let switched = self.server_switch(url, user, auth, folder);
-        let joined = switched.and_then(|moved| match moved || new {
+        let joined = switched.and_then(|moved| match moved || empty {
             true => Ok(()),
             false => self.catch_up(),
         });
         match made_here {
-            Some(p) => Ok(Some(self.with_key(&p.recovery, joined))),
+            Some(key) => Ok(Some(self.with_key(key, joined))),
             None => joined.map(|()| None),
         }
     }
@@ -1257,10 +1294,17 @@ impl Runtime {
 
     /// The recovery key of an account made here, until the person says they saved it. Asked at
     /// launch: Waymark may have ended with it on the screen.
-    pub fn unsaved_recovery_key(&self) -> Option<String> {
+    pub fn unsaved_recovery_key(&self) -> Option<UnsavedKey> {
         let waiting = self.sync.waiting.lock().unwrap();
-        let mut keys = waiting.values().flat_map(|w| &w.keys);
-        keys.find(|p| p.made).map(|p| p.recovery.clone())
+        waiting.iter().find_map(|(acct, w)| {
+            let (server, user) = acct.rsplit_once('|')?;
+            let p = w.keys.iter().find(|p| p.made)?;
+            Some(UnsavedKey {
+                key: p.recovery.clone(),
+                server: server.into(),
+                user: user.into(),
+            })
+        })
     }
 
     /// The person saved this recovery key: nothing of it stays here.

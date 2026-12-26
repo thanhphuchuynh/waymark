@@ -349,6 +349,7 @@ test("a key on screen can't be lost: the server's", async () => {
   expect(asks()).toBe(true)
   signIn.answer('WXYZ-2345')
   await screen.findByText('WXYZ-2345')
+  expect(screen.getByText('alice on https://notes.example.com')).toBeTruthy()
   stuck(seen)
   await wait(20)
   stuck(seen)

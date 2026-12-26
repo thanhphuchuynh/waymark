@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+/// A recovery key to show.
+public struct RecoveryKey: Identifiable, Equatable, Sendable {
+    public let key: String
+    /// Whose it is on which Waymark server; nil for a sync folder.
+    public var account: String?
+    public var id: String { key }
+}
+
 /// The app's one open vault: what the sidebar and every window show.
 @Observable @MainActor
 public final class Library {
@@ -15,7 +23,7 @@ public final class Library {
     public private(set) var syncing = false
     /// The recovery key of a new account or sync folder, until the user confirms they saved it.
     /// Kept here, not in the Settings window, so closing the window meanwhile doesn't lose it.
-    public private(set) var pendingRecoveryKey: String?
+    public private(set) var pendingRecoveryKey: RecoveryKey?
     public private(set) var recoveryKeyComing = false
     /// One waits that the Keychain didn't take, such as that of a set-up that broke off: it can
     /// still come, but only in this run.
@@ -165,7 +173,9 @@ public final class Library {
         await sendTimeZone()
         await refresh()
         // Waymark ended before the person said they saved it.
-        if pendingRecoveryKey == nil { pendingRecoveryKey = try? await run { $0.unsavedRecoveryKey() } }
+        if pendingRecoveryKey == nil, let k = try? await run({ $0.unsavedRecoveryKey() }) {
+            pendingRecoveryKey = RecoveryKey(key: k.key, account: "\(k.user) on \(k.server)")
+        }
         await reminders.applyQueued()
     }
 
@@ -348,7 +358,7 @@ public final class Library {
     public func setUpSync(folder: String, passphrase: String) async throws {
         recoveryKeyComing = true
         defer { recoveryKeyComing = false }
-        pendingRecoveryKey = try await run { try $0.syncSetup(folder: folder, passphrase: passphrase) }
+        pendingRecoveryKey = RecoveryKey(key: try await run { try $0.syncSetup(folder: folder, passphrase: passphrase) })
         markStarted()
         await refresh()
     }
@@ -358,7 +368,8 @@ public final class Library {
         defer { recoveryKeyComing = false }
         do {
             if let key = try await runNetwork({ try $0.serverSignIn(url: url, user: user, password: password, setupCode: setupCode) }) {
-                pendingRecoveryKey = key
+                let (name, server) = (user.trimmingCharacters(in: .whitespaces), url.trimmingCharacters(in: .whitespaces))
+                pendingRecoveryKey = RecoveryKey(key: key, account: "\(name) on \(server)")
             }
         } catch {
             await checkRecoveryKey()
@@ -375,7 +386,7 @@ public final class Library {
 
     /// The person saved the key they were shown: nothing of it stays here.
     public func recoveryKeySaved() {
-        guard let key = pendingRecoveryKey else { return }
+        guard let key = pendingRecoveryKey?.key else { return }
         pendingRecoveryKey = nil
         Task {
             try? await run { $0.recoveryKeySaved(key: key) }

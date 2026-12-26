@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 @testable import WaymarkKit
 
@@ -152,6 +153,7 @@ func syncedPair() async throws -> (Library, Library) {
     #expect(lib.recoveryKeyAtRisk && lib.pendingRecoveryKey == nil)
     try await setUp.value
     let key = try #require(lib.pendingRecoveryKey)
+    #expect(key.account == nil)   // a folder has none
     #expect(lib.recoveryKeyAtRisk && lib.sync?.folder == folder.path && lib.lastError == nil)
     for _ in 0..<300 where lib.sync?.error == nil { try await Task.sleep(for: .milliseconds(20)) }
     #expect(lib.sync?.error != nil && lib.pendingRecoveryKey == key)
@@ -159,8 +161,34 @@ func syncedPair() async throws -> (Library, Library) {
     #expect(!lib.recoveryKeyAtRisk)
 }
 
-/// A set-up on a server that never answers, with the Keychain off: a key may still come with the
-/// next sign-in, but only in this run, so quitting asks. Turning on a folder instead stays possible.
+/// A server that answers the question before a set-up, and hangs up on the set-up itself.
+private final class HangsUp: Sendable {
+    let port: UInt16
+    private let listener: NWListener
+
+    init() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { c in
+            c.start(queue: .global())
+            c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+                guard data?.starts(with: Data("GET".utf8)) == true else { return c.cancel() }
+                let body = #"{"salt":"00","kdf":{"m_kib":65536,"t":3,"p":1}}"#
+                let answer = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+                c.send(content: Data(answer.utf8), completion: .contentProcessed { _ in c.cancel() })
+            }
+        }
+        listener.start(queue: .global())
+        while listener.state != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        port = listener.port!.rawValue
+    }
+    deinit { listener.cancel() }
+}
+
+/// A set-up whose answer never comes, with the Keychain off: a key may still come with the next
+/// sign-in, but only in this run, so quitting asks. Turning on a folder instead stays possible.
+/// Where nobody answers at all, nothing was sent and no key can come.
 @MainActor @Test func aSetUpWithoutAnAnswerPutsItsKeyAtRisk() async throws {
     let lib = await openLibrary()
     func failure(_ url: String) async -> String {
@@ -171,7 +199,10 @@ func syncedPair() async throws -> (Library, Library) {
     }
     #expect(await failure("notes.example.com") == "The server address must start with https://")
     #expect(!lib.recoveryKeyAtRisk)
-    let said = await failure("http://127.0.0.1:9")   // nobody listens there
+    #expect(await !failure("http://127.0.0.1:9").contains("recovery key"))   // nobody listens there
+    #expect(!lib.recoveryKeyAtRisk)
+    let server = try await HangsUp()
+    let said = await failure("http://127.0.0.1:\(server.port)")
     #expect(said.hasSuffix(". If the account was made all the same, its recovery key comes with your next sign-in, but only while Waymark stays open."), "\(said)")
     #expect(lib.recoveryKeyAtRisk && !lib.recoveryKeyComing && lib.pendingRecoveryKey == nil)
 }

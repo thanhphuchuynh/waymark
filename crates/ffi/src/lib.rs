@@ -687,6 +687,14 @@ pub struct SyncReport {
     pub skipped: u32,
 }
 
+/// A recovery key to show, and the account it opens.
+#[derive(uniffi::Record)]
+pub struct UnsavedKey {
+    pub key: String,
+    pub server: String,
+    pub user: String,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeviceInfo {
     pub id: String,
@@ -1468,8 +1476,13 @@ impl Session {
     }
 
     /// The recovery key of an account made here that nobody said they saved. Ask at launch.
-    pub fn unsaved_recovery_key(&self) -> Option<String> {
-        self.rt.unsaved_recovery_key()
+    pub fn unsaved_recovery_key(&self) -> Option<UnsavedKey> {
+        let k = self.rt.unsaved_recovery_key()?;
+        Some(UnsavedKey {
+            key: k.key,
+            server: k.server,
+            user: k.user,
+        })
     }
 
     /// The person saved this recovery key: nothing of it stays here.

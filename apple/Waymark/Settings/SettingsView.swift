@@ -204,8 +204,9 @@ struct SyncPane: View {
         .formStyle(.grouped)
         .task(id: devicesOf) { await loadDevices() }
         .onChange(of: library.sync?.server, initial: true) { _, server in if server != nil { mode = .server } }
-        .sheet(item: Binding(get: { library.pendingRecoveryKey.map(Key.init) }, set: { if $0 == nil { library.recoveryKeySaved() } })) {
-            keySheet($0.value).interactiveDismissDisabled()
+        // Only the sheet's button lets go of the key, not a sheet that goes by itself.
+        .sheet(item: Binding(get: { library.pendingRecoveryKey }, set: { _ in })) {
+            RecoveryKeySheet(key: $0).interactiveDismissDisabled()
         }
         .sheet(isPresented: $unlocking) { UnlockView(folder: choosing ?? "") { choosing = nil } }
         .sheet(isPresented: $changing) { ChangePassphraseSheet() }
@@ -222,15 +223,6 @@ struct SyncPane: View {
     }
 
     @State private var unlocking = false
-    private struct Key: Identifiable { let value: String; var id: String { value } }
-
-    @ViewBuilder private func keySheet(_ key: String) -> some View {
-        if mode == .server {
-            RecoveryKeySheet(key: key, note: "Save this recovery key. Waymark can't show it again.")
-        } else {
-            RecoveryKeySheet(key: key)
-        }
-    }
 
     /// Changes after the first round too: this Mac is in the folder only then.
     private var devicesOf: String { "\(library.sync?.folder ?? "")|\(library.sync?.lastSync == nil)" }

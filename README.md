@@ -395,7 +395,7 @@ No automated test opens a real window. Check on Windows 11 and on Linux (X11 and
 **Closing, menus and dropped files**
 
 - While a recovery key is on the screen, close the window, also from the taskbar with the window minimised: Waymark asks first.
-- Set up an account on a sync server and end Waymark in the task manager while its recovery key is on the screen: at the next start Settings opens with the key.
+- Set up an account on a sync server and end Waymark in the task manager while its recovery key is on the screen: at the next start Settings opens with the key, its server and its user.
 - On Linux, right-click selected text, a picture and empty space: a menu comes for the first two only.
 - Drop a file from the file manager on the window, on Settings, on the preview and on the editor: Waymark is never replaced by the file, and a picture dropped on the editor is added to the note.
 

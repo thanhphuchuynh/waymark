@@ -1,5 +1,5 @@
 import { createResource, createSignal, For, type JSX, Show } from 'solid-js'
-import { api, isSignedOut, serverLine, type SyncStatus } from '../api'
+import { api, isSignedOut, serverLine, type SyncStatus, type UnsavedKey } from '../api'
 
 export const Field = (p: { label: string; value: string; onInput: (v: string) => void; type?: string; placeholder?: string; onEnter?: () => void }) => (
   <label style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
@@ -42,7 +42,7 @@ export default function ServerSync(props: {
   signingIn: boolean
   /** `'key'` when a recovery key is being made. */
   setSigningIn: (on: 'key' | 'busy' | false) => void
-  onKey: (recoveryKey: string) => void
+  onKey: (key: UnsavedKey) => void
 }) {
   const [server, setServer] = createSignal(props.status.server ?? '')
   const [user, setUser] = createSignal(props.status.user ?? '')
@@ -74,9 +74,10 @@ export default function ServerSync(props: {
       // Without a code one can come too, from a set-up that broke off: the app keeps that one, or asks by itself.
       setSigningIn(code().trim() ? 'key' : 'busy')
       try {
+        const to = { server: server().trim(), user: user().trim() }
         const key = await api.serverSignIn(server(), user(), password(), code().trim() ? code() : null)
         setPassword(''); setCode(''); setConfirm('')
-        if (key) onKey(key)
+        if (key) onKey({ key, ...to })
         await refetch()
       } finally { setSigningIn(false) }
     })

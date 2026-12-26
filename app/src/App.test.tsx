@@ -2407,10 +2407,11 @@ test('a page that starts has no recovery key on it', async () => {
 })
 
 test('a recovery key that nobody said they saved is shown again when the app starts', async () => {
-  vault.sync.unsavedKey = 'WXYZ-2345'
+  vault.sync.unsavedKey = { key: 'WXYZ-2345', server: 'https://notes.example.com', user: 'alice' }
   render(() => <App />)
   const settings = within(await screen.findByRole('dialog', { name: 'Settings' }))
   expect(await settings.findByText('WXYZ-2345')).toBeTruthy()
+  expect(settings.getByText('alice on https://notes.example.com')).toBeTruthy() // it may be another account than today's
   expect(settings.getByRole('heading', { level: 2 }).textContent).toBe('Sync')
   expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(true)
   esc()

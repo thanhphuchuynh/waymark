@@ -17,7 +17,7 @@ pub use server_store::{
     DEFAULT_MAX_UPLOAD, Net, NewPassword, STALL_TIMEOUT, ServerClient, ServerDevice, ServerStore,
     SetupError, SetupRequest,
 };
-pub use sync::SyncStatus;
+pub use sync::{SyncStatus, UnsavedKey};
 
 pub struct Options {
     /// Keychain service for the sync key; `None` never touches the keychain (tests, WAYMARK_DATA_DIR).

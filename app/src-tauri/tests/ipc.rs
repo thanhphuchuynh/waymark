@@ -947,6 +947,7 @@ fn agent_status_reports_the_endpoint() {
 
 #[test]
 fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
+    use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
     use tauri::Listener;
     let dir = tempfile::tempdir().unwrap();
@@ -994,7 +995,21 @@ fn closing_asks_about_a_recovery_key_before_it_ends_anything() {
     invoke(&w, "sync_disconnect", json!({}));
     let lost = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", lost.local_addr().unwrap());
-    std::thread::spawn(move || lost.incoming().for_each(drop)); // hangs up on everyone
+    // Answers the question before a set-up, and hangs up on the rest.
+    std::thread::spawn(move || {
+        for c in lost.incoming() {
+            let (mut c, mut request) = (c.unwrap(), [0; 4096]);
+            let n = c.read(&mut request).unwrap_or(0);
+            if request[..n].starts_with(b"GET") {
+                let body = r#"{"salt":"00","kdf":{"m_kib":65536,"t":3,"p":1}}"#;
+                let len = body.len();
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}"
+                );
+            }
+        }
+    });
     let args = json!({ "url": url, "user": "alice", "password": "correct horse battery",
         "setupCode": "ABCD-EFGH" });
     let e = try_invoke(&w, "server_sign_in", args).unwrap_err();

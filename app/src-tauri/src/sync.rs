@@ -73,7 +73,7 @@ pub fn server_sign_in(
 
 /// The recovery key of an account made here that nobody said they saved. Asked at launch.
 #[tauri::command]
-pub fn unsaved_recovery_key(rt: State<Rt>) -> Option<String> {
+pub fn unsaved_recovery_key(rt: State<Rt>) -> Option<waymark_runtime::UnsavedKey> {
     rt.unsaved_recovery_key()
 }
 
