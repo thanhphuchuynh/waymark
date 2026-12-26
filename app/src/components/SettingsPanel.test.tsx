@@ -357,6 +357,44 @@ test("a key on screen can't be lost: the server's", async () => {
   free(seen)
 })
 
+test('after a set-up on the server whose answer never came, the next sign-in may bring its key', async () => {
+  const signIn = vi.spyOn(api, 'serverSignIn').mockRejectedValueOnce('no answer')
+  const seen = show('sync')
+  const fill = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Waymark server' }))
+    await screen.findByLabelText('Server')
+    type('Server', 'https://notes.example.com'); type('Username', 'alice'); type('Password', 'correct horse battery')
+  }
+  await fill()
+  type('Server', 'https://notes.example.com/ '); type('Username', 'Alice ')
+  type('Setup code', '1234'); type('Confirm password', 'correct horse battery')
+  fireEvent.click(button('Sign In'))
+  await screen.findByText('no answer')
+  expect(asks()).toBe(false)
+  // Settings closed and opened again: the app still knows the account it may have made.
+  free(seen)
+  cleanup()
+  show('sync')
+  await fill()
+  const answer = held<string | null>()
+  signIn.mockImplementationOnce(() => answer.promise)
+  fireEvent.click(button('Sign In')) // without the code
+  expect(asks()).toBe(true)
+  answer.answer('WXYZ-2345')
+  await screen.findByText('WXYZ-2345')
+  await wait(20)
+  expect(asks()).toBe(true)
+  fireEvent.click(button('I’ve saved it'))
+  expect(asks()).toBe(false)
+  // Its key has been given: from now on none can come.
+  await fill()
+  const next = held<string | null>()
+  signIn.mockImplementationOnce(() => next.promise)
+  fireEvent.click(button('Sign In'))
+  expect(asks()).toBe(false)
+  next.answer(null)
+})
+
 test('a sign-in or a set-up that fails lets go again', async () => {
   vault.sync.pickedFolder = '/shared'
   const seen = show('sync')

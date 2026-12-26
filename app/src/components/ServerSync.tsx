@@ -32,6 +32,10 @@ const muted = { margin: 0, color: 'var(--text-2)' } as const
 const column = { display: 'flex', 'flex-direction': 'column', gap: '10px' } as const
 const PASSWORD_CHANGED = 'Password changed. Use the new one from now on.'
 
+/** Accounts whose set-up failed here: it may have made them all the same. Then the next sign-in brings the recovery key,
+ * also without the code. The app remembers them until one works, so this outlives the panel too. */
+const unseen = new Set<string>()
+
 /** The "Waymark server" half of the sync panel: the sign-in form, or the signed-in account. */
 export default function ServerSync(props: {
   status: SyncStatus
@@ -40,7 +44,7 @@ export default function ServerSync(props: {
   setNote: (s: string) => void
   refetch: () => unknown
   signingIn: boolean
-  /** `'key'` with a setup code: only then a recovery key comes back. */
+  /** `'key'` when a recovery key may come back. */
   setSigningIn: (on: 'key' | 'busy' | false) => void
   onKey: (recoveryKey: string) => void
 }) {
@@ -71,9 +75,12 @@ export default function ServerSync(props: {
     if (!canSignIn()) return
     const { onKey, refetch, setSigningIn } = props
     void props.act(async () => {
-      setSigningIn(code().trim() ? 'key' : 'busy')
+      const who = `${server().trim().replace(/\/+$/, '')}|${user().trim().toLowerCase()}` // as the app tells accounts apart
+      if (code().trim()) unseen.add(who)
+      setSigningIn(unseen.has(who) ? 'key' : 'busy')
       try {
         const key = await api.serverSignIn(server(), user(), password(), code().trim() ? code() : null)
+        unseen.delete(who)
         setPassword(''); setCode(''); setConfirm('')
         if (key) onKey(key)
         await refetch()
