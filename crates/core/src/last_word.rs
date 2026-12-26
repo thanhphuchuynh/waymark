@@ -43,7 +43,9 @@ fn changes(all: &[Write]) -> impl Iterator<Item = (usize, &Write)> {
             let late = n.key.strip_prefix("late:") == Some(&w.key);
             late && n.copied.is_none() && n.id == w.id.inc(1)
         });
-        let field = META_KEYS.contains(&w.key.as_str()) && w.key != "updated_at";
+        // Not the template flag: a locked note is no template, whoever made it one. See `take_late`.
+        let judged = !["updated_at", "template"].contains(&w.key.as_str());
+        let field = META_KEYS.contains(&w.key.as_str()) && judged;
         field && w.copied.is_none() && locking != Some(w.change) && !took
     })
 }

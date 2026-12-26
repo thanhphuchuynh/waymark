@@ -22,10 +22,15 @@ public final class Library {
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
+    /// Why the last thing a person asked for failed, in words to show; the window that shows it
+    /// clears it. Sync and refreshing have their own lines.
+    public var actionError: String?
     public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
     /// Locked notes no held key opens: shown locked, and nothing of them is kept.
     public private(set) var lockedAway: Set<String> = []
     public private(set) var agentsSeePersonal = false
+    /// The template today's note is made from, as chosen, also when it can't be used.
+    public private(set) var dailyTemplate: String?
     /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
     public private(set) var useTouchID: Bool {
         didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
@@ -36,6 +41,9 @@ public final class Library {
     @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
+    /// Notes just made whose editor hasn't placed the cursor yet, or focused the title.
+    @ObservationIgnored var carets: [String: CaretStart] = [:]
+    @ObservationIgnored var titleFocus: Set<String> = []
     /// The note a new tab should show; the tab clears it.
     public var tabRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
@@ -75,6 +83,8 @@ public final class Library {
     @ObservationIgnored public var transcriber: any Transcriber = Transcribers.system
     /// The recording under way, if any.
     @ObservationIgnored public lazy var recorder = RecordingModel(library: self)
+    /// Draws the diagrams and formulas of notes.
+    @ObservationIgnored public private(set) lazy var renderer = Renderer()
     /// Goes up when recognised text may have changed: views reread it.
     public private(set) var mediaTextRevision = 0
     /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
@@ -100,7 +110,7 @@ public final class Library {
 
     /// "Today" in the core follows the device's zone.
     private func sendTimeZone() async {
-        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { report(error) }
+        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { note(error) }
     }
 
     private func timeZoneChanged() async {
@@ -206,13 +216,13 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate())
             }
             let wasAway = lockedAway
             let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
             // The lists hold every note, trashed ones too: one that leaves them was deleted.
             let listed = Set(allNotes.map(\.meta.id))
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate) = r
             let gone = listed.subtracting(allNotes.map(\.meta.id)), goneLocked = gone.intersection(wasLocked)
             for w in browsers { w.browser?.notesGone(gone, locked: goneLocked) }
             // What a window still has of a deleted locked note is locked away with the keys, as any other.
@@ -223,6 +233,7 @@ public final class Library {
             if !away.isEmpty {
                 // ponytail: every image, not just theirs; the cache refills as images show.
                 imageCache.removeAllObjects()
+                renderer.drop()
                 let open = openNotes.filter { away.contains($0.meta.id) }
                 audio.stop { hash in open.contains { $0.body.contains(hash) } }
                 if !lock.unlocked { audio.stopIfLocked() }
@@ -251,7 +262,7 @@ public final class Library {
 
     /// Runs `body` on the vault, reports a failure, then refreshes.
     func act(_ body: @Sendable (Session) throws -> Void) async {
-        do { try await run(body) } catch { lastError = String(describing: error) }
+        do { try await run(body) } catch { report(error) }
         await refresh()
     }
 
@@ -362,13 +373,19 @@ public final class Library {
         }
     }
 
-    func report(_ error: Error) { lastError = String(describing: error) }
+    func report(_ error: Error, saying words: String? = nil) {
+        note(error)
+        actionError = words ?? describe(error)
+    }
+
+    /// A failure of something nobody asked for just now.
+    func note(_ error: Error) { lastError = String(describing: error) }
 
     /// Typing a lock or a deletion elsewhere kept from being saved is said in `saveError` until
     /// it is.
     func keepUnsavedError() {
         if browsers.contains(where: { $0.browser?.holdsUnsavedDeletedText == true }) {
-            saveError = saveError ?? "This note was deleted on another device. Copy your text to keep it."
+            saveError = saveError ?? deletedElsewhere
         }
         guard browsers.contains(where: { $0.browser?.holdsUnsavedLockedText == true }) else { return }
         saveError = saveError ?? "Typing in a locked note isn't saved yet. Unlock to save it."
@@ -444,9 +461,9 @@ extension Library {
         try? await run { try $0.media(hash: hash).bytes }
     }
 
-    /// Titles of notes not in Trash, for `[[` completion.
+    /// Titles of notes, not templates or those in Trash, for `[[` completion.
     public var noteTitles: [String] {
-        allNotes.filter { !$0.meta.trashed && !$0.meta.title.isEmpty }.map(\.meta.title)
+        allNotes.filter { !$0.meta.trashed && !$0.meta.template && !$0.meta.title.isEmpty }.map(\.meta.title)
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 }
@@ -454,7 +471,7 @@ extension Library {
 extension Library {
     /// The newest untrashed notes, for the menu bar.
     public func recentNotes(_ n: Int) -> [NoteSummary] {
-        Array(allNotes.filter { !$0.meta.trashed }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
+        Array(allNotes.filter { !$0.meta.trashed && !$0.meta.template }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
     }
 }
 

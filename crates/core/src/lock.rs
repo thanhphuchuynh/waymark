@@ -12,7 +12,7 @@ use crate::last_word::{COPIED, commit_copied, last_words};
 use crate::note::{META_KEYS, TEXT_KEYS, as_str};
 use crate::store::pending_gen;
 use crate::sync::landed;
-use crate::vault::{index_note, locked_aad};
+use crate::vault::locked_aad;
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
@@ -378,7 +378,10 @@ impl Vault {
 
     /// Applies `change` to a copy of the workspace, which replaces the real one only once it is
     /// saved: a failed save changes nothing.
-    fn change_workspace(&mut self, change: impl FnOnce(&mut WorkspaceDoc)) -> Result<()> {
+    pub(crate) fn change_workspace(
+        &mut self,
+        change: impl FnOnce(&mut WorkspaceDoc),
+    ) -> Result<()> {
         let mut next = self.workspace.copy()?;
         change(&mut next);
         self.store.write_workspace(&next.snapshot())?;
@@ -466,6 +469,11 @@ impl Vault {
     pub fn lock_note(&mut self, id: &str) -> Result<NoteMeta> {
         if let Some(meta) = self.locked_meta(id) {
             return Ok(meta);
+        }
+        if self.meta_of(id)?.template {
+            return Err(Error::Invalid(
+                "Stop using this note as a template before locking it".into(),
+            ));
         }
         let key_id = self
             .workspace
@@ -579,10 +587,8 @@ impl Vault {
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
         }
-        let doc = &self.notes[id];
-        index_note(&self.index, doc)?;
+        let meta = self.index_note(&self.notes[id])?;
         self.index.clear_dirty(id)?;
-        let meta = doc.meta();
         let _ = self.drop_marked_media(); // the note is plain: this only clears its mark
         Ok(meta)
     }

@@ -78,8 +78,8 @@ public final class SpotlightSync {
             lastMode = mode
         }
         guard mode != .off else { return }
-        // Locked notes are never in Spotlight: one just locked is deleted with the trashed ones.
-        let live = library.allNotes.filter { !$0.meta.trashed && !$0.meta.locked }
+        // Locked notes and templates are never in Spotlight: one just made so is deleted with the trashed ones.
+        let live = library.allNotes.filter { !$0.meta.trashed && !$0.meta.locked && !$0.meta.template }
         let ids = Set(live.map(\.meta.id))
         let gone = indexed.keys.filter { !ids.contains($0) }
         if !gone.isEmpty {

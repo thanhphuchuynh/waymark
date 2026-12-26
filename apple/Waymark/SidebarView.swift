@@ -15,6 +15,7 @@ struct SidebarView: View {
                 row(.inbox, "Inbox", "tray").noteDrop(.inbox, browser)
                 Label { Text("Edited by agents") } icon: { Image(systemName: "sparkle").foregroundStyle(Accent.current) }
                     .badge(library.count(.agents)).tag(SidebarItem.agents)
+                row(.templates, "Templates", "doc.text")
                 let reminders = library.reminderBadge
                 Label { Text("Reminders") } icon: { Image(systemName: "alarm").foregroundStyle(.secondary) }
                     .badge(reminders.count)
@@ -78,7 +79,7 @@ struct SidebarView: View {
         } message: {
             if let b = deleting {
                 let n = noteCount(in: b.id, books: library.notebooks, notes: library.allNotes)
-                Text(n == 1 ? "Its 1 note moves to Trash." : "Its \(n) notes move to Trash, including those in notebooks inside it.")
+                Text(deleteNotebookMessage(notes: n))
             }
         }
     }

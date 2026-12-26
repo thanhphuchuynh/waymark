@@ -76,7 +76,13 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-const READ_ONLY_TOOLS: [&str; 4] = ["search_notes", "read_note", "list_notebooks", "list_tags"];
+const READ_ONLY_TOOLS: [&str; 5] = [
+    "search_notes",
+    "read_note",
+    "list_notebooks",
+    "list_tags",
+    "list_templates",
+];
 
 pub struct Runtime {
     vault: Arc<Mutex<Vault>>,

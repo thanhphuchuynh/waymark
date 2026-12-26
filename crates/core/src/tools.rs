@@ -4,26 +4,28 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use crate::{
-    AgentEdit, Error, MediaKind, MediaText, MetaPatch, NoteMeta, Notebook, Repeat, Result, Status,
-    TextChange, Vault, images::typed_references, parse_agent_time,
+    AgentEdit, Error, MediaKind, MediaText, MetaPatch, NoteFilter, NoteMeta, Notebook, Repeat,
+    Result, Status, TextChange, Vault, images::typed_references, links::key, parse_agent_time,
+    reminder::zoned,
 };
 
 /// MCP `tools/list` entries.
 pub fn definitions() -> Value {
     let s = |props: Value, req: &[&str]| json!({ "type": "object", "properties": props, "required": req });
     json!([
-        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, due:overdue|today|week|any|none, remind:overdue|today|upcoming|any, -word.",
+        { "name": "search_notes", "description": "Search notes. Words match titles and bodies; qualifiers: tag:x, book:Name, status:active|on_hold|completed|dropped, title:x, due:overdue|today|week|any|none, remind:overdue|today|upcoming|any, -word. Templates are left out; template:yes searches them instead.",
           "inputSchema": s(json!({ "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
         { "name": "read_note", "description": "Read a note as Markdown with its metadata. `## Transcript:` and `## Text in image:` sections after the text are machine-made, not part of the body: leave them out of update_note.",
           "inputSchema": s(json!({ "id": { "type": "string" } }), &["id"]) },
-        { "name": "create_note", "description": "Create a note. `notebook` is a path like Work/infra; missing notebooks are created.",
+        { "name": "create_note", "description": "Create a note. `notebook` is a path like Work/infra; missing notebooks are created. `template` is a title from list_templates: the note starts with that template's text, tags and status, `body` is added after the text, `tags` are added and `status` replaces (`none` clears it).",
           "inputSchema": s(json!({ "title": { "type": "string" }, "body": { "type": "string" }, "notebook": { "type": "string" },
-            "tags": { "type": "array", "items": { "type": "string" } }, "status": { "type": "string" } }), &["title"]) },
+            "tags": { "type": "array", "items": { "type": "string" } }, "status": { "type": "string" }, "template": { "type": "string" } }), &["title"]) },
         { "name": "update_note", "description": "Change a note. `body` replaces the text (merged by diff with the user's edits); `append` adds a line at the end.",
           "inputSchema": s(json!({ "id": { "type": "string" }, "title": { "type": "string" }, "body": { "type": "string" }, "append": { "type": "string" },
             "notebook": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } } }), &["id"]) },
         { "name": "list_notebooks", "description": "All notebooks as paths.", "inputSchema": s(json!({}), &[]) },
         { "name": "list_tags", "description": "All tags.", "inputSchema": s(json!({}), &[]) },
+        { "name": "list_templates", "description": "Templates by title, with their ids. Give a title as `template` to create_note; read_note shows a template's text.", "inputSchema": s(json!({}), &[]) },
         { "name": "set_status", "description": "Set a note's status: active, on_hold, completed, dropped, or none.",
           "inputSchema": s(json!({ "id": { "type": "string" }, "status": { "type": "string" } }), &["id", "status"]) },
         { "name": "set_reminder", "description": "Set a note's one reminder, replacing any. `at` needs an offset or a zone: 2026-12-26T18:00+01:00 or 2026-12-26T18:00 Europe/Berlin. `repeat`: none, daily, weekdays, weekly, monthly, yearly. `message` is at most 200 characters.",
@@ -58,6 +60,26 @@ fn status(s: &str) -> Result<Option<Status>> {
         .ok_or_else(|| Error::Invalid(format!("unknown status `{s}`")))
 }
 
+/// Without line breaks: a title can't pass for another line of a reply.
+fn one_line(s: &str) -> String {
+    s.replace(
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+        " ",
+    )
+    .trim()
+    .to_string()
+}
+
+/// `extra` as it is added at the end of `text`: on a line of its own.
+fn on_new_line(text: &str, extra: &str) -> String {
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{sep}{extra}")
+}
+
 fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
     for b in books {
         let p = if prefix.is_empty() {
@@ -71,9 +93,50 @@ fn paths(books: &[Notebook], prefix: &str, out: &mut Vec<(String, String)>) {
 }
 
 impl Vault {
-    /// Agents don't get this note: it is private and the setting is off.
+    /// Agents don't get this note: it is private and the setting is off, or locked. Nor what is
+    /// left of one deleted for good: it may have become either before that, unseen here.
     pub fn hidden_from_agents(&self, meta: &NoteMeta) -> bool {
-        (!self.agents_see_personal() && self.is_private(meta)) || meta.locked
+        (!self.agents_see_personal() && self.is_private(meta))
+            || meta.locked
+            || self.workspace.is_purged(&meta.id)
+    }
+
+    /// The templates an agent may use, each with the title it goes by, ordered by it.
+    fn agent_templates(&self) -> Result<Vec<(String, NoteMeta)>> {
+        let mut all: Vec<_> = (self.list_notes(&NoteFilter::default())?.into_iter())
+            .map(|s| s.meta)
+            .filter(|m| m.template && !self.hidden_from_agents(m))
+            .map(|m| match one_line(&m.title) {
+                t if t.is_empty() => ("Untitled".to_string(), m),
+                t => (t, m),
+            })
+            .collect();
+        all.sort_by_cached_key(|(t, m)| (t.to_lowercase(), m.id.clone()));
+        Ok(all)
+    }
+
+    /// The id of the template called `name`: of several, the one edited last. A hidden one is
+    /// unknown.
+    fn agent_template(&self, name: &str) -> Result<String> {
+        let name = one_line(name);
+        // As links compare titles: an accent typed as its own character is the same title.
+        let wanted = key(&name);
+        let all = self.agent_templates()?;
+        if let Some((_, m)) = (all.iter())
+            .filter(|(t, _)| key(t) == wanted)
+            .max_by_key(|(_, m)| (m.updated_at, &m.id))
+        {
+            return Ok(m.id.clone());
+        }
+        let titles: Vec<&str> = all.iter().map(|(t, _)| t.as_str()).collect();
+        let others = if titles.is_empty() {
+            "There are no templates.".into()
+        } else {
+            format!("Templates: {}", titles.join(", "))
+        };
+        Err(Error::Invalid(format!(
+            "No template called “{name}”. {others}"
+        )))
     }
 
     /// Notebook id for a path like `Work/infra`, creating missing parts. With `skip_personal`,
@@ -276,8 +339,9 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
                     json!(r.message.as_deref().unwrap_or(""))
                 );
             }
+            let template = if m.template { "template: yes\n" } else { "" };
             Ok(format!(
-                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\n{when}trashed: {}\n---\n{}{}",
+                "---\nid: {}\ntitle: {}\nnotebook: {}\ntags: [{}]\nstatus: {}\n{template}{when}trashed: {}\n---\n{}{}",
                 m.id,
                 m.title,
                 v.notebook_path(m.notebook_id.as_deref()),
@@ -290,32 +354,58 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         }
         "create_note" => {
             let title = need(a, "title")?;
-            let st = arg(a, "status").map(status).transpose()?.flatten();
+            let st = arg(a, "status").map(status).transpose()?;
+            // Found before anything is made: an unknown one leaves nothing behind.
+            // Blank is what an agent sends for a field it doesn't use.
+            let template = (arg(a, "template").filter(|n| !n.trim().is_empty()))
+                .map(|n| v.agent_template(n))
+                .transpose()?;
             let nb = match arg(a, "notebook") {
                 Some(p) => v.ensure_notebook_path(p, !v.agents_see_personal())?,
                 None => None,
             };
-            let id = v.create_note(nb.as_deref())?.id;
-            v.set_title(&id, title)?;
-            if let Some(body) = arg(a, "body") {
-                v.apply_edit_as(
+            let id = if let Some(template) = template {
+                let (now, zone) = v.clock();
+                let here = zoned(now, &zone).expect("the clock's time is in range");
+                let date = here.strftime("%Y-%m-%d").to_string();
+                let time = here.strftime("%H:%M").to_string();
+                let mut filled =
+                    v.from_template(&template, Some(title), nb.as_deref(), &date, &time)?;
+                // Changed before it is saved, so the note has one version.
+                let note = &mut filled.note;
+                if let Some(body) = arg(a, "body").filter(|b| !b.is_empty()) {
+                    let added = on_new_line(&note.body, body);
+                    note.body.push_str(&added);
+                }
+                note.tags.extend(tags(a).unwrap_or_default());
+                if arg(a, "status") != Some("") {
+                    note.status = st.unwrap_or(note.status);
+                }
+                v.create_filled(&filled, Some(agent))?
+            } else {
+                let id = v.create_note(nb.as_deref())?.id;
+                v.set_title(&id, title)?;
+                if let Some(body) = arg(a, "body") {
+                    v.apply_edit_as(
+                        &id,
+                        &[TextChange {
+                            from: 0,
+                            to: 0,
+                            insert: body.into(),
+                        }],
+                        Some(agent),
+                    )?;
+                }
+                v.update_meta(
                     &id,
-                    &[TextChange {
-                        from: 0,
-                        to: 0,
-                        insert: body.into(),
-                    }],
-                    Some(agent),
+                    &MetaPatch {
+                        tags: tags(a),
+                        status: Some(st.flatten()),
+                        ..Default::default()
+                    },
                 )?;
-            }
-            v.update_meta(
-                &id,
-                &MetaPatch {
-                    tags: tags(a),
-                    status: Some(st),
-                    ..Default::default()
-                },
-            )?;
+                id
+            };
             v.mark_agent(&id, agent, "")?;
             Ok(format!("Created note {id}"))
         }
@@ -341,17 +431,12 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             if let Some(extra) = arg(a, "append") {
                 let body = v.note(&id)?.1;
                 let at = body.encode_utf16().count();
-                let sep = if body.is_empty() || body.ends_with('\n') {
-                    ""
-                } else {
-                    "\n"
-                };
                 v.apply_edit_as(
                     &id,
                     &[TextChange {
                         from: at,
                         to: at,
-                        insert: format!("{sep}{extra}"),
+                        insert: on_new_line(&body, extra),
                     }],
                     Some(agent),
                 )?;
@@ -434,6 +519,17 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
             } else {
                 all.into_iter()
                     .map(|(_, p)| p)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        }
+        "list_templates" => {
+            let all = v.agent_templates()?;
+            Ok(if all.is_empty() {
+                "No templates.".into()
+            } else {
+                all.iter()
+                    .map(|(t, m)| format!("- {t} (id: {})", m.id))
                     .collect::<Vec<_>>()
                     .join("\n")
             })

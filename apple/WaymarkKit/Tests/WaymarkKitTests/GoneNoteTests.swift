@@ -19,7 +19,7 @@ private func lockingPair() async throws -> (Library, Library) {
 
 /// A locked note open on the phone, its key held, that the Mac then deletes for good.
 @MainActor
-private func purgedElsewhere(history: Bool) async throws -> (Library, Browser, String, HistoryModel?) {
+private func purgedElsewhere(history: Bool, before: (Library, Browser, String) -> Void = { _, _, _ in }) async throws -> (Library, Browser, String, HistoryModel?) {
     let (phone, mac) = try await lockingPair()
     let b = Browser(library: phone)
     await b.createNote()
@@ -36,6 +36,7 @@ private func purgedElsewhere(history: Bool) async throws -> (Library, Browser, S
         #expect(model?.text == "secret words")
     }
     #expect(b.openNote?.body == "secret words")
+    before(phone, b, id)
     await phone.syncRound()
     await mac.syncRound()
     try await mac.run { _ = try $0.trashNote(id: id); _ = try $0.emptyTrash() }
@@ -54,6 +55,25 @@ private func purgedElsewhere(history: Bool) async throws -> (Library, Browser, S
     #expect(b.history == nil)
     #expect(model?.text == "" && model?.lines.isEmpty == true && model?.versions.isEmpty == true)
     #expect(b.openNote == nil && b.latestText(for: id) == nil && b.links.isEmpty)
+}
+
+/// As at a lock: its editor is there a moment longer than the first drop, and may still ask for a picture.
+@MainActor @Test func goneLockedNoteLeavesNoPictures() async throws {
+    let key = Renderer.Key(kind: .inline, source: "x^2", dark: false)
+    var caller: CheckedContinuation<Renderer.Outcome?, Never>?, stillOpen = false
+    let editor = Task { await withCheckedContinuation { caller = $0 } }
+    while caller == nil { await Task.yield() }
+    let (phone, b, _, _) = try await purgedElsewhere(history: false) { phone, b, id in
+        phone.renderer.timeout = .seconds(60)   // the Mac may be busy
+        phone.onRefresh = {
+            guard let asking = caller, !phone.allNotes.contains(where: { $0.meta.id == id }) else { return }
+            (caller, stillOpen) = (nil, b.openNote != nil)
+            phone.renderer.ask(key, asking)
+        }
+    }
+    #expect(await editor.value == nil)
+    #expect(stillOpen && b.openNote == nil)
+    #expect(phone.renderer.cached(key) == nil && phone.renderer.drawn == 0)
 }
 
 @MainActor @Test func goneLockedNoteLeavesNoOpenText() async throws {
@@ -231,4 +251,63 @@ private let deletedSentence = "This note was deleted on another device. Copy you
     b.libraryRefreshed(justLocked: [], gone: [id])
     await b.flush()
     #expect(b.openNote?.body == "here" && b.latestText(for: id) == "here")
+}
+
+/// The window's alert says it once, and the question at quit in the same words.
+@MainActor @Test func goneNoteTypedInGivesOneMessage() async throws {
+    for titleFirst in [false, true] {
+        let lib = await openLibrary(); let b = Browser(library: lib)
+        await b.createNote()
+        let id = try #require(b.selectedNoteId)
+        await b.edit(text: "first")
+        await lib.refresh()
+        try await purge(lib, id)
+        if titleFirst { b.queueTitle("Plan", for: id) }
+        b.type(text: "first, typed late", in: id)
+        await b.flush()
+        #expect(lib.actionError == deletedSentence)
+        lib.actionError = nil   // the window took it
+        await lib.refresh()
+        b.type(text: "first, typed later", in: id)
+        b.queueTitle("Plans", for: id)
+        await b.flush()
+        await lib.refresh()
+        #expect(lib.actionError == nil && lib.saveError == deletedSentence)
+        #expect(b.latestText(for: id) == "first, typed later")
+    }
+}
+
+/// Not typed in, it just goes.
+@MainActor @Test func goneNoteNotTypedInGivesNoMessage() async throws {
+    let lib = await openLibrary(); let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: "first")
+    await lib.refresh()
+    try await purge(lib, id)
+    await lib.refresh()
+    await b.flush()
+    #expect(b.openNote == nil && lib.actionError == nil && lib.saveError == nil)
+}
+
+/// Its file can't be removed here yet, so it is still in the Trash: typing in it is said the same
+/// way, and asked about at quit.
+@MainActor @Test func goneNoteWhoseFileIsStuckSaysTheSame() async throws {
+    let dir = tempVault()
+    let lib = Library(defaults: suite()); let b = Browser(library: lib)
+    await lib.open(dataDir: dir, keychain: false)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    await b.edit(text: "first")
+    try await lib.run { _ = try $0.trashNote(id: id); _ = $0.saveNow() }
+    let notes = dir.appending(path: "notes").path
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: notes)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: notes) }
+    _ = try? await lib.run { try $0.emptyTrash() }
+    await lib.refresh()
+    #expect(lib.allNotes.contains { $0.meta.id == id && $0.meta.trashed })
+    b.type(text: "first, typed late", in: id)
+    await b.flush()
+    #expect(lib.actionError == deletedSentence)
+    #expect(await lib.unsavedBeforeQuit() == deletedSentence)
 }

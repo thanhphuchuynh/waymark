@@ -2,15 +2,17 @@ import { autocompletion, type CompletionContext } from '@codemirror/autocomplete
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { Annotation, ChangeSet, Compartment, EditorState, Text } from '@codemirror/state'
+import { ChangeSet, Compartment, EditorState, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
 import { api, type NoteMeta } from '../api'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
+import { Mirrored, runTable, tableEditing, type TableAction } from '../lib/tables'
+import { placeholderChips } from '../lib/templates'
 import { GOTO_EVENT } from './InfoPanel'
 import Preview from './Preview'
 
@@ -20,7 +22,6 @@ export type Cursor = { line: number; col: number }
 const MIRROR_EVENT = 'waymark:mirror'
 /** Ask every pane showing a note to reload it from the Vault (after a failed save). */
 export const RELOAD_EVENT = 'waymark:reload'
-const Mirrored = Annotation.define<boolean>()
 
 const FORMATS: { kind: FormatKind; glyph: string; label: string; weight?: number }[] = [
   { kind: 'h1', glyph: 'H1', label: 'Heading 1', weight: 600 }, { kind: 'h2', glyph: 'H2', label: 'Heading 2', weight: 600 },
@@ -55,6 +56,9 @@ const theme = EditorView.theme({
   '.cm-tooltip': { backgroundColor: 'var(--bg-raise)', border: '1px solid var(--line-strong)' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#3a4558', color: 'var(--text)' },
   '.cm-fat-cursor': { background: 'var(--accent) !important' },
+  // A template's chips. CodeMirror has its own grey style for this class, and highlighting colours the spans inside.
+  '.cm-placeholder': { display: 'inline', userSelect: 'text', verticalAlign: 'baseline', borderRadius: '4px', padding: '1px 3px', background: '#619dfc38', color: '#a9c6ff' },
+  '.cm-placeholder span': { color: 'inherit' },
 }, { dark: true })
 
 export default function EditorPane(props: {
@@ -70,13 +74,22 @@ export default function EditorPane(props: {
   onWikilink: (title: string) => void
   onSplit?: () => void
   onError?: (e: unknown) => void
+  /** Shows the placeholder chips, and the banner if a note can be made from it (`onNewFromThis`). */
+  template: boolean
+  /** Not for one in the Trash. */
+  onNewFromThis?: () => void
+  /** For a note just made: where its cursor goes, and whether the title is typed first. */
+  takeStart?: (id: string) => { cursor: number | null; title: boolean } | undefined
 }) {
   let host!: HTMLDivElement
   let view: EditorView | undefined
+  let titleInput!: HTMLInputElement
   let disposed = false
   const vimSlot = new Compartment()
+  const chipSlot = new Compartment()
   const [text, setText] = createSignal('')
   const [locked, setLocked] = createSignal(false)
+  const [shownId, setShownId] = createSignal('') // the note `text` belongs to
   const [mode, setMode] = createSignal<Mode>((localStorage.getItem(`waymark.mode.${props.paneId}`) as Mode) || (props.paneId === 'p2' ? 'preview' : 'source'))
   const [vimOn, setVimOn] = createSignal(localStorage.getItem('waymark.vim') === '1')
   // Set only when a note loads, so a late save never overwrites what is being typed.
@@ -92,7 +105,7 @@ export default function EditorPane(props: {
     const hits = q ? await api.search(`title:"${q}"`) : await api.listNotes({ trashed: false })
     return {
       from: m.from + 2,
-      options: hits.filter((h) => h.meta.title).slice(0, 20).map((h) => ({ label: h.meta.title, apply: `${h.meta.title}]]` })),
+      options: hits.filter((h) => h.meta.title && !h.meta.template).slice(0, 20).map((h) => ({ label: h.meta.title, apply: `${h.meta.title}]]` })),
     }
   }
 
@@ -128,9 +141,12 @@ export default function EditorPane(props: {
     extensions: [
       vimSlot.of(vimOn() ? vim() : []),
       basicSetup,
+      // Before markdown(), whose own ↩ has the same precedence.
+      tableEditing(() => !vimOn() || !!(view && getCM(view)?.state.vim?.insertMode)),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(highlight),
       theme,
+      chipSlot.of(props.template ? placeholderChips : []),
       EditorView.lineWrapping,
       autocompletion({ override: [wikiSource] }),
       EditorView.updateListener.of((u) => {
@@ -160,13 +176,13 @@ export default function EditorPane(props: {
     try { n = await api.note(id) } catch (e) { return reload || disposed ? undefined : props.onError?.(e) }
     if (disposed || id !== props.noteId) return
     // Edits typed in another pane while this one was loading are not in n.body yet.
-    let body = n.body
-    saves.setVersion(id, n.version)
+    let body = n.body.replace(/\r\n?/g, '\n') // as the editor keeps it
+    saves.setVersion(id, n.version, n.body)
     const p = saves.pending(id)
-    if (p) try { body = p.apply(Text.of(n.body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
+    if (p) try { body = p.apply(Text.of(body.split('\n'))).toString() } catch { /* stale: show the saved body */ }
     setTitleDraft(n.meta.title)
     setLocked(!!n.meta.locked)
-    setText(body)
+    batch(() => { setShownId(id); setText(body) })
     props.onSaved(n.meta)
     props.onBody(body)
     if (reload && view) {
@@ -182,6 +198,14 @@ export default function EditorPane(props: {
     }
     view?.setState(makeState(body))
     attachVim()
+    const start = props.takeStart?.(id)
+    if (!start || !view) return
+    if (mode() !== 'source') pickMode('source')
+    // The core counts a Windows line end as two characters, the editor as one.
+    const cursor = start.cursor == null ? body.length : n.body.slice(0, start.cursor).replace(/\r\n/g, '\n').length
+    view.dispatch({ selection: { anchor: Math.min(cursor, view.state.doc.length) }, scrollIntoView: true })
+    if (start.title) { titleInput.focus(); titleInput.select() } // typing replaces the template's title
+    else view.focus()
   }
 
   const onMirror = (e: Event) => {
@@ -204,6 +228,13 @@ export default function EditorPane(props: {
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
     view.focus()
   }
+  // The palette's table commands go to the focused pane, in the source.
+  const onTable = (e: Event) => {
+    if (!props.focused || !view) return
+    if (mode() !== 'source') pickMode('source')
+    runTable(view, (e as CustomEvent<TableAction>).detail)
+    view.focus()
+  }
   const toggleVim = () => {
     const next = !vimOn()
     setVimOn(next)
@@ -218,9 +249,11 @@ export default function EditorPane(props: {
     window.addEventListener(RELOAD_EVENT, onReload)
     window.addEventListener('waymark:title', onTitleMirror)
     window.addEventListener(GOTO_EVENT, onGoto)
+    window.addEventListener('waymark:table', onTable)
     window.addEventListener('waymark:toggle-vim', toggleVim)
   })
   createEffect(on(() => props.noteId, (id) => { load(id) }))
+  createEffect(on(() => props.template, (t) => view?.dispatch({ effects: chipSlot.reconfigure(t ? placeholderChips : []) }), { defer: true }))
   onCleanup(() => {
     disposed = true
     flush()
@@ -228,6 +261,7 @@ export default function EditorPane(props: {
     window.removeEventListener(RELOAD_EVENT, onReload)
     window.removeEventListener('waymark:title', onTitleMirror)
     window.removeEventListener(GOTO_EVENT, onGoto)
+    window.removeEventListener('waymark:table', onTable)
     window.removeEventListener('waymark:toggle-vim', toggleVim)
     view?.destroy()
   })
@@ -271,15 +305,23 @@ export default function EditorPane(props: {
               style={{ width: 'auto', 'min-width': '26px', padding: '0 4px', 'font-size': '12px', 'font-weight': f.weight ?? 400, 'font-style': f.kind === 'italic' ? 'italic' : 'normal' }}>{f.glyph}</button>}</For>
         </div>
       </Show>
+      <Show when={props.template && props.onNewFromThis}>
+        <div role="note" class="template-banner">
+          <span style={{ flex: 1, 'min-width': '180px' }}>
+            <b>This is a template.</b> New notes made from it copy its text, tags and status, and fill in <code>{'{{date}}'}</code>, <code>{'{{time}}'}</code>, <code>{'{{title}}'}</code> and <code>{'{{cursor}}'}</code>.
+          </span>
+          <button class="field" style={{ height: '24px', 'font-size': '12px' }} onClick={() => props.onNewFromThis!()}>New Note from This</button>
+        </div>
+      </Show>
       <label style={{ display: 'flex', padding: '14px 22px 4px' }}>
         <span class="sr-only">Title</span>
-        <input value={titleDraft()} placeholder="Untitled" onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
+        <input ref={titleInput} value={titleDraft()} placeholder="Untitled" onInput={(e) => onTitle(e.currentTarget.value)} onFocus={props.onFocus}
           style={{ flex: 1, height: '34px', background: 'none', border: 0, outline: 'none', 'font-size': '20px', 'font-weight': 600, 'letter-spacing': '-0.01em', color: 'var(--text-strong)' }} />
       </label>
       <div style={{ flex: 1, display: 'flex', 'min-height': 0 }}>
         <div ref={host} style={{ flex: 1, 'min-width': 0, display: mode() === 'source' ? 'block' : 'none', overflow: 'hidden', padding: '0 8px' }} />
         <Show when={mode() === 'preview'}>
-          <Preview source={text()} locked={locked()} onWikilink={props.onWikilink} />
+          <Preview source={text()} noteId={shownId()} locked={locked()} onWikilink={props.onWikilink} />
         </Show>
       </div>
     </div>

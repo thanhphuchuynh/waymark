@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
-import { api, type Backlink } from '../api'
+import { api, isGone, type Backlink } from '../api'
 import { saves } from '../lib/saves'
 import { RELOAD_EVENT } from './EditorPane'
 import { ago } from './Sidebar'
@@ -43,7 +43,7 @@ export default function LinksSection(props: {
       if (mine !== seq) return
       setLinked(r)
     } catch (e) {
-      if (mine !== seq) return
+      if (mine !== seq || isGone(e)) return // gone: the app closes the note, and says what there is to say
       props.onError(e)
     }
     try {
@@ -53,7 +53,7 @@ export default function LinksSection(props: {
       settled = settled.filter((x) => !done.includes(x))
       setHidden((h) => h.filter((x) => !done.includes(x)))
     } catch (e) {
-      if (mine === seq) props.onError(e)
+      if (mine === seq && !isGone(e)) props.onError(e)
     }
   }
 

@@ -70,6 +70,12 @@ impl WorkspaceDoc {
         self.doc.commit();
     }
 
+    /// Takes the note off that list.
+    pub(crate) fn unpurge(&mut self, note_id: &str) {
+        self.doc.get_map("purged").delete(note_id).unwrap();
+        self.doc.commit();
+    }
+
     pub fn is_purged(&self, note_id: &str) -> bool {
         self.doc.get_map("purged").get(note_id).is_some()
     }
@@ -207,6 +213,25 @@ impl WorkspaceDoc {
             .get_map("settings")
             .insert("agents_see_personal", on)
             .unwrap();
+        self.doc.commit();
+    }
+
+    pub fn daily_template(&self) -> Option<String> {
+        match self.doc.get_map("settings").get_value() {
+            LoroValue::Map(m) => match m.get("daily_template") {
+                Some(LoroValue::String(id)) => Some(id.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn set_daily_template(&mut self, id: Option<&str>) {
+        let settings = self.doc.get_map("settings");
+        match id {
+            Some(id) => settings.insert("daily_template", id).unwrap(),
+            None => settings.delete("daily_template").unwrap(),
+        }
         self.doc.commit();
     }
 

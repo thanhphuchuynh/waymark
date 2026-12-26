@@ -12,7 +12,10 @@ export function installFakeVault() {
   const away: string[] = []
   /** An older text of a note, to give it a second version. */
   const older = new Map<string, string>()
-  const locks = { refuse: false }
+  const locks = { refuse: '' }
+  /** Notes whose file can't be removed: Empty Trash fails, but deletes the others. */
+  const stuck = new Set<string>()
+  const daily = { template: null as string | null }
   let seq = 0
   const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
@@ -21,23 +24,50 @@ export function installFakeVault() {
     books.filter((b) => b.parent === parent).map((b) => ({ id: b.id, name: b.name, children: tree(b.id) }))
   const summary = (id: string) => ({ meta: notes.get(id)!.meta, snippet: notes.get(id)!.body.slice(0, 160) })
   const get = (id: string) => { const n = notes.get(id); if (!n) throw new Error(`not found: note ${id}`); return n }
+  const live = (id: string | null) => { const n = id ? notes.get(id) : undefined; return n?.meta.template && !n.meta.trashed ? n : undefined }
+  const add = (title: string, notebookId: string | null, body = '', over: Partial<NoteMeta> = {}) => {
+    const id = `n${seq++}`
+    notes.set(id, { body, meta: { id, title, notebookId, tags: [], status: null, pinned: false, trashed: false, createdAt: now(), updatedAt: now(), template: false, due: null, reminder: null, ...over } })
+    return id
+  }
+  const fromTemplate = (templateId: string | null, title: string | null, notebookId: string | null, date: string, time: string) => {
+    const t = live(templateId)
+    if (!t) throw "That note isn't a template"
+    const fill = (s: string, name: string) => s.replace(/\{\{(title|date|time)\}\}/g, (_, k) => ({ title: name, date, time })[k as 'title' | 'date' | 'time'])
+    const name = title ?? fill(t.meta.title, '').replace('{{cursor}}', '').trim()
+    const text = fill(t.body, name)
+    const at = text.indexOf('{{cursor}}')
+    const id = add(name, notebookId, text.split('{{cursor}}').join(''), { tags: t.meta.tags, status: t.meta.status })
+    return { id, cursor: at < 0 ? null : at, created: true }
+  }
   const touch = (id: string) => { get(id).meta = { ...get(id).meta, updatedAt: now() } ; return get(id).meta }
 
   mockIPC((cmd, a: any) => {
     seq++
     sync.calls.push({ cmd, args: a })
     switch (cmd) {
-      case 'create_note': {
-        const id = `n${seq}`
-        notes.set(id, { body: '', meta: { id, title: '', notebookId: a.notebookId, tags: [], status: null, pinned: false, trashed: false, createdAt: now(), updatedAt: now() } })
-        return notes.get(id)!.meta
+      case 'create_note': return notes.get(add('', a.notebookId))!.meta
+      case 'set_template': {
+        const n = get(a.id)
+        if (a.on && n.meta.locked) throw "A locked note can't be a template"
+        // As the core: a template shows no due date or reminder, and the time of the last edit stays.
+        n.meta = { ...n.meta, template: a.on, ...(a.on && { due: null, reminder: null }) }
+        return n.meta
       }
+      case 'new_from_template': return fromTemplate(a.templateId, a.title, a.notebookId, a.date, a.time)
+      case 'daily_note': {
+        const found = [...notes.values()].find((n) => !n.meta.trashed && !n.meta.template && n.meta.title === a.date)
+        if (found) return { id: found.meta.id, cursor: null, created: false }
+        return live(daily.template) ? fromTemplate(daily.template, a.date, a.notebookId, a.date, a.time) : { id: add(a.date, a.notebookId), cursor: null, created: true }
+      }
+      case 'daily_template': return daily.template
+      case 'set_daily_template': daily.template = a.id; return null
       case 'note':
         if (away.includes(a.id)) throw 'the note is locked'
         return { meta: get(a.id).meta, body: get(a.id).body, version: String(seq) }
       case 'apply_edit': {
         const n = get(a.id)
-        if (locks.refuse) throw 'the note is locked'
+        if (locks.refuse) throw locks.refuse
         for (const c of [...(a.changes as TextChange[])].reverse()) n.body = n.body.slice(0, c.from) + c.insert + n.body.slice(c.to)
         return { meta: touch(a.id), version: String(seq), held: away.includes(a.id) }
       }
@@ -59,7 +89,12 @@ export function installFakeVault() {
         get(a.id).meta = { ...m, trashed: false, notebookId: orphan ? null : m.notebookId }
         return touch(a.id)
       }
-      case 'empty_trash': { const gone = [...notes.values()].filter((n) => n.meta.trashed); gone.forEach((n) => notes.delete(n.meta.id)); return gone.length }
+      case 'empty_trash': {
+        const gone = [...notes.values()].filter((n) => n.meta.trashed && !stuck.has(n.meta.id))
+        gone.forEach((n) => notes.delete(n.meta.id))
+        if (stuck.size) throw 'io: The file is in use'
+        return gone.length
+      }
       case 'list_notes': {
         const f = a.filter as NoteFilter
         const inBooks = f.notebookId ? desc(f.notebookId) : null
@@ -67,11 +102,12 @@ export function installFakeVault() {
       }
       case 'search': {
         const words = String(a.query).toLowerCase().replace(/["*()^]/g, ' ').split(/\s+/).filter((w) => w && !w.includes(':') && w !== '-')
-        return [...notes.values()].filter((n) => !n.meta.trashed && words.length && words.every((w) => (n.meta.title + ' ' + n.body).toLowerCase().includes(w))).map((n) => summary(n.meta.id))
+        const templates = /\btemplate:yes\b/.test(a.query)
+        return [...notes.values()].filter((n) => !n.meta.trashed && !!n.meta.template === templates && (words.length || templates) && words.every((w) => (n.meta.title + ' ' + n.body).toLowerCase().includes(w))).map((n) => summary(n.meta.id))
       }
       // No links: tests that need them mock the calls themselves.
       case 'backlinks':
-      case 'unlinked_mentions': return []
+      case 'unlinked_mentions': get(a.id); return []
       case 'link_mention': return false
       case 'history': return a.before ? [] : ['v1', ...(older.has(a.id) ? ['v0'] : [])].map((version) => ({ version, at: get(a.id).meta.updatedAt, device: null, agent: null, import: null, added: 0, removed: 0 }))
       case 'version_text': return a.version === 'v0' ? older.get(a.id) : get(a.id).body
@@ -111,7 +147,7 @@ export function installFakeVault() {
         if (a.secret !== 'correct horse') throw 'wrong passphrase or recovery key'
         sync.status = { ...sync.status, folder: a.folder, locked: false, lastSync: Date.now() }
         return null
-      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0 }
+      case 'sync_now': sync.status = { ...sync.status, lastSync: Date.now() }; return { sent: 0, received: 0, skipped: 0, stuck: null }
       case 'sync_disconnect': sync.status = { server: null, user: null, folder: null, locked: false, lastSync: null, error: null }; return null
       case 'change_passphrase': if (a.old !== 'correct horse') throw 'the current passphrase is wrong'; return null
       case 'server_sign_in':
@@ -125,5 +161,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks, older }
+  return { notes, books, sync, away, locks, older, daily, stuck }
 }

@@ -16,7 +16,17 @@ public final class Browser {
     }
 
     public let library: Library
-    public var selection: SidebarItem = .allNotes
+    public var selection: SidebarItem = .allNotes {
+        didSet {
+            // A search belongs to the list it was made for: a new list searches again.
+            guard selection != oldValue else { return }
+            searchTask?.cancel()
+            searchResults = []
+            guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            searchAll = false
+            search()
+        }
+    }
     public private(set) var query = ""
     /// The search field's text (the list searches when it changes).
     public var searchText = ""
@@ -62,10 +72,19 @@ public final class Browser {
     @ObservationIgnored private var typed: [String: String] = [:]
     /// Notes changed elsewhere while this window was typing in them: offer a reload after the next save.
     @ObservationIgnored private var stale: Set<String> = []
+    @ObservationIgnored private var failedSaves: Set<String> = []
     @ObservationIgnored private var lastTyped = Date.distantPast
     @ObservationIgnored private var queue: Task<Void, Never>?
-    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var searchTask: Task<Void, Never>?
+    /// How often the core was searched (for tests).
+    @ObservationIgnored private(set) var searches = 0
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
+    /// The entries of the new-note menu being made, and the one asked for last.
+    @ObservationIgnored private var making: Set<String> = []
+    @ObservationIgnored private var wanted = ""
+    /// Calls of `selectNote`, and the last one's note: counted as asked, before it waits for saves.
+    @ObservationIgnored private var picks = 0
+    @ObservationIgnored private var picked: String?
 
     /// The newest load of `links`, and it again while it hasn't started.
     @ObservationIgnored private(set) var linksTask: Task<Void, Never>?
@@ -100,10 +119,13 @@ public final class Browser {
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             // In the order of its groups.
             if selection == .reminders { return library.reminderGroups().flatMap(\.1) }
+            if selection == .templates { return library.templates }
             return sorted(library.allNotes.filter { matches($0.meta, selection, descendants: ids) }, by: sort)
         }
         // Search results keep their ranking.
-        return searchResults.filter { searchAll ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
+        // Everything found shows in All Notes, so a typed `template:yes` works.
+        let all = searchAll || selection == .allNotes
+        return searchResults.filter { all ? !$0.meta.trashed : matches($0.meta, selection, descendants: ids) }
     }
 
     public func select(_ item: SidebarItem) async {
@@ -112,17 +134,24 @@ public final class Browser {
 
     public func setQuery(_ q: String) async {
         query = q
+        await search().value
+    }
+
+    @discardableResult
+    private func search() -> Task<Void, Never> {
+        let q = query
         searchTask?.cancel()
         let task = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             // Scope in the core too: its results are capped, so filtering afterwards could miss matches.
             let scoped = searchAll ? q : q + scope()
+            searches += 1
             let found = (try? await library.run { try $0.search(query: scoped) }) ?? []
             if !Task.isCancelled { searchResults = found }
         }
         searchTask = task
-        await task.value
+        return task
     }
 
     /// "Search all notebooks": widen the current search.
@@ -137,6 +166,7 @@ public final class Browser {
         case .tag(let t): " tag:\"\(t)\""
         case .status(let s): " status:" + (s == .onHold ? "on_hold" : "\(s)")
         case .reminders: " remind:any"
+        case .templates: " template:yes"
         default: ""
         }
     }
@@ -150,6 +180,8 @@ public final class Browser {
     }
 
     public func selectNote(_ id: String?) async {
+        picks += 1
+        picked = id
         await flush()
         if id != selectedNoteId {
             (panel, links, linksStamp) = (nil, NoteLinks(), nil)
@@ -173,17 +205,98 @@ public final class Browser {
         reloadLinks()   // not waited for: the note shows first
     }
 
-    /// A new note in the selected notebook (or unfiled), selected.
+    /// A new note in the selected notebook (or unfiled), selected. In Templates, a new template.
     public func createNote() async {
-        await flush()
-        let book: String? = if case .notebook(let id) = selection { id } else { nil }
-        guard let m = try? await library.run({ try $0.createNote(notebookId: book) }) else { return }
-        library.markStarted()
-        await library.refresh()
-        if !matches(m, selection, descendants: book.map { descendantIds(of: $0, in: library.notebooks) } ?? []) {
-            selection = .allNotes
+        let book = selectedNotebook
+        let template = selection == .templates
+        _ = await make(template ? "template" : "blank") {
+            await self.flush()
+            do {
+                let m = try await self.library.run { s in
+                    let m = try s.createNote(notebookId: book)
+                    return template ? try s.setTemplate(id: m.id, on: true) : m
+                }
+                self.library.markStarted()
+                await self.library.refresh()
+                return m.id
+            } catch {
+                self.library.report(error)
+                return nil
+            }
+        } show: { id in
+            let ids = book.map { descendantIds(of: $0, in: self.library.notebooks) } ?? []
+            if let m = self.library.allNotes.first(where: { $0.meta.id == id })?.meta, !matches(m, self.selection, descendants: ids) {
+                self.selection = .allNotes
+            }
+            await self.selectNote(id)
         }
-        await selectNote(m.id)
+    }
+
+    // MARK: Templates
+
+    /// Selects the note, in a list that has it.
+    public func show(_ id: String) async {
+        if !visibleNotes.contains(where: { $0.meta.id == id }) {
+            (query, searchText, searchAll) = ("", "", false)
+            if !visibleNotes.contains(where: { $0.meta.id == id }),
+               let m = library.allNotes.first(where: { $0.meta.id == id })?.meta {
+                selection = m.trashed ? .trash : m.template ? .templates : .allNotes
+            }
+        }
+        await selectNote(id)
+    }
+
+    private var selectedNotebook: String? { if case .notebook(let id) = selection { id } else { nil } }
+
+    /// As the core counts it: one that isn't here may be Personal. No notebook isn't.
+    func isPersonal(_ notebook: String?) -> Bool {
+        notebook.map { findNotebook($0, in: library.notebooks)?.personal ?? true } ?? false
+    }
+
+    /// The new note's id, once it shows. Nil: it failed (and that is reported), was asked for
+    /// already, or something else was asked for or chosen meanwhile.
+    @discardableResult
+    public func newNote(from templateId: String, fromBanner: Bool = false) async -> String? {
+        // The banner's button is on a note's page, not on a list: a Personal note doesn't leave
+        // Personal for whichever list is open. The core finds it the template's notebook.
+        let home = library.allNotes.first { $0.meta.id == templateId }?.meta.notebookId
+        let stays = fromBanner && isPersonal(home) && !isPersonal(selectedNotebook)
+        let book = stays ? nil : selectedNotebook
+        return await make(templateId) {
+            await self.library.drain()   // the words just typed in the template are in the new note
+            return await self.library.newNote(from: templateId, in: book)
+        }
+    }
+
+    /// Today's note's id, as `newNote(from:)`.
+    @discardableResult
+    public func openTodaysNote() async -> String? {
+        let book = selectedNotebook
+        return await make("today") { await self.library.todaysNote(in: book) }
+    }
+
+    /// Two quick taps on an entry make one note, and the last entry tapped is the one shown,
+    /// unless another note was chosen meanwhile.
+    func make(_ key: String, _ op: () async -> String?, show: ((String) async -> Void)? = nil) async -> String? {
+        wanted = key
+        guard making.insert(key).inserted else { return nil }
+        defer { making.remove(key) }
+        let before = picks
+        guard let id = await op() else { return nil }
+        // Picking the new note itself (a window with nothing selected does) is no other choice.
+        guard wanted == key, picks == before || picked == id else {
+            // Or its title would take the keyboard whenever it is chosen later.
+            if picked != id { library.dropCaret(id) }
+            return nil
+        }
+        if let show { await show(id) } else { await self.show(id) }
+        return id
+    }
+
+    /// Makes the selected note a template, or stops using it as one.
+    public func setTemplate(_ on: Bool, for id: String? = nil) async {
+        await update(id) { try $0.setTemplate(id: $1, on: on) }
+        await library.refresh()
     }
 
     // MARK: Saving
@@ -233,11 +346,14 @@ public final class Browser {
                 let n = try await library.run { try $0.note(id: id) }
                 (from, base) = (n.body, n.version)
             }
-            guard let e = singleEdit(from: from ?? "", to: text) else { sent[id] = text; return }
+            let edits = smallEdits(from: from ?? "", to: text)
+            if edits.isEmpty { sent[id] = text; return }
             let base = base
-            let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            let v = try await library.run { try $0.applyEdit(id: id, edits: edits, baseVersion: base) }
             versions[id] = v
             sent[id] = text
+            failedSaves.remove(id)
+            deleted[id] = nil
             // Keep the open note current: a view built again from it (the phone reopening it) shows what was saved.
             if openNote?.meta.id == id { openNote?.body = text; openNote?.version = v }
             library.noteEdited(id, by: self)
@@ -248,12 +364,21 @@ public final class Browser {
             }
         } catch {
             // Not saved: the editor still has the text, and the next save sends it again.
-            library.report(error)
+            notSaved(id, error)
             stale.insert(id)
             library.keepUnsavedError()
             return
         }
         if stale.contains(id) { Task { await self.offerReload(id) } }
+    }
+
+    /// Said once, not at every key; a lock holding it up is said by `saveError`.
+    private func notSaved(_ id: String, _ error: Error) {
+        // In the words `saveError` has at quit. The lists can still have the note: they are older,
+        // or its file can't be removed here yet.
+        let copyIt = isDeleted(error) && unsaved(id)
+        if copyIt, deleted[id] == nil { deleted[id] = isLocked(id) }
+        if failedSaves.insert(id).inserted, !isAway(id) { library.report(error, saying: copyIt ? deletedElsewhere : nil) }
     }
 
     private func scheduleListRefresh() {
@@ -305,10 +430,16 @@ public final class Browser {
             if let id = self.selectedNoteId, self.isAway(id) {
                 (self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, false, nil)
                 if !self.unsaved(id) { self.openNote = nil }
+                // Again: until now the editor could still ask for its pictures.
+                self.library.renderer.drop()
             }
             self.library.keepUnsavedError()
         }
     }
+
+    /// Whether the text of note `id`, open here, can still be read. Its editor is there a moment longer
+    /// than its key, or much longer with typing that couldn't be saved.
+    public func isReadable(_ id: String) -> Bool { openNote?.meta.id == id && !isAway(id) }
 
     /// Quick Look, Open in Preview, drag-out and Share write or hand over plain copies: only
     /// for an open note that isn't locked.
@@ -468,6 +599,8 @@ public final class Browser {
                 (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
                 guard self.selectedNoteId == id else { continue }
                 (self.openNote, self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, nil, false, nil)
+                // Again, as at a lock: until now the editor could still ask for its pictures.
+                if self.deleted[id] == true { self.library.renderer.drop() }
             }
             self.library.keepUnsavedError()
         }
@@ -502,6 +635,8 @@ public final class Browser {
     func libraryRefreshed(justLocked: Set<String>, gone: Set<String> = []) {
         // At once: a load can take seconds.
         links = withoutLocked(links)
+        // Deleted here, in another window or by sync: its list is no more.
+        if let book = selectedNotebook, findNotebook(book, in: library.notebooks) == nil { selection = .allNotes }
         if !gone.isEmpty { dropGone(gone) }
         guard let id = selectedNoteId, !gone.contains(id) else { return }
         if justLocked.contains(id) || isAway(id) { lockHistory() }
@@ -627,10 +762,9 @@ public final class Browser {
     /// Opens the note a `[[wiki link]]` names (title, ignoring case). False if there's none.
     public func openNote(titled title: String) async -> Bool {
         let t = title.trimmingCharacters(in: .whitespaces)
-        guard let n = library.allNotes.first(where: { !$0.meta.trashed && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
+        guard let n = library.allNotes.first(where: { !$0.meta.trashed && !$0.meta.template && $0.meta.title.caseInsensitiveCompare(t) == .orderedSame })
         else { return false }
-        if !visibleNotes.contains(where: { $0.meta.id == n.meta.id }) { selection = .allNotes; query = "" }
-        await selectNote(n.meta.id)
+        await show(n.meta.id)
         return true
     }
 
@@ -652,8 +786,11 @@ public final class Browser {
         enqueue {
             do {
                 let m = try await self.library.run { try $0.setTitle(id: id, title: t) }
+                self.failedSaves.remove(id)
                 if self.openNote?.meta.id == id { self.openNote?.meta = m }
-            } catch { self.library.report(error) }
+            } catch {
+                self.notSaved(id, error)
+            }
             self.scheduleListRefresh()
         }
     }
@@ -661,14 +798,17 @@ public final class Browser {
     public func setTitle(_ t: String, for id: String? = nil) async { await update(id) { try $0.setTitle(id: $1, title: t) } }
     public func setStatus(_ s: NoteStatus?) async { await update(nil) { try $0.setStatus(id: $1, status: s) }; await library.refresh() }
     public func setTags(_ t: [String]) async { await update(nil) { try $0.setTags(id: $1, tags: t) }; await library.refresh() }
-    public func setPinned(_ p: Bool) async { await update(nil) { try $0.setPinned(id: $1, pinned: p) }; await library.refresh() }
+    public func setPinned(_ p: Bool, for id: String? = nil) async { await update(id) { try $0.setPinned(id: $1, pinned: p) }; await library.refresh() }
     public func move(toNotebook book: String?) async { await update(nil) { try $0.setNotebook(id: $1, notebookId: book) }; await library.refresh() }
-    public func trash() async {
-        await update(nil) { try $0.trashNote(id: $1) }
+    /// A row's menu says which note (as `restore`, `setPinned` and `setTemplate`): going by
+    /// way of the selection would reach whatever was chosen meanwhile.
+    public func trash(_ id: String? = nil) async {
+        guard let id = id ?? selectedNoteId else { return }
+        await update(id) { try $0.trashNote(id: $1) }
         await library.refresh()
-        await selectNote(nil)
+        if selectedNoteId == id, picked == id { await selectNote(nil) }
     }
-    public func restore() async { await update(nil) { try $0.restoreNote(id: $1) }; await library.refresh() }
+    public func restore(_ id: String? = nil) async { await update(id) { try $0.restoreNote(id: $1) }; await library.refresh() }
 }
 
 public enum LockSheet: String, Identifiable, Sendable {

@@ -436,3 +436,41 @@ fn links_and_history_cross_the_bridge() {
     assert!(s.unlinked_mentions(target.clone()).unwrap().is_empty());
     assert!(!s.link_mention(target, linker).unwrap());
 }
+
+#[test]
+fn templates_cross_the_bridge() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let id = s.create_note(None).unwrap().id;
+    s.set_title(id.clone(), "Standup".into()).unwrap();
+    s.apply_edit(
+        id.clone(),
+        vec![edit(0, 0, "👋 {{title}} {{date}} {{time}}: {{cursor}}")],
+        None,
+    )
+    .unwrap();
+    assert!(!s.note(id.clone()).unwrap().meta.template);
+    assert!(s.set_template(id.clone(), true).unwrap().template);
+
+    let (date, time) = ("2026-12-26".to_string(), "09:05".to_string());
+    let made = s
+        .new_from_template(id.clone(), None, None, date.clone(), time.clone())
+        .unwrap();
+    let body = "👋 Standup 2026-12-26 09:05: ";
+    assert_eq!(s.note(made.id).unwrap().body, body);
+    assert_eq!(made.cursor, Some(body.encode_utf16().count() as u32));
+    assert!(made.created);
+
+    assert_eq!(s.daily_template(), None);
+    s.set_daily_template(Some(id.clone())).unwrap();
+    assert_eq!(s.daily_template(), Some(id.clone()));
+    let first = s.daily_note(date.clone(), time.clone(), None).unwrap();
+    let again = s.daily_note(date, time, None).unwrap();
+    assert!(first.created && !again.created);
+    assert_eq!(first.id, again.id);
+    s.set_daily_template(None).unwrap();
+    assert_eq!(s.daily_template(), None);
+
+    s.set_up_lock("open sesame".into(), None, None).unwrap();
+    assert!(matches!(s.lock_note(id), Err(WaymarkError::Invalid { .. })));
+}

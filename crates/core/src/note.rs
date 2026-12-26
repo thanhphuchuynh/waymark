@@ -481,6 +481,8 @@ pub(crate) const TEXT_KEYS: [&str; 2] = ["title", "tags"];
 impl MetaFields {
     pub(crate) fn meta(&self, id: &str) -> NoteMeta {
         let m = self.meta.get_value();
+        // Whatever another device set before it synced, a template never fires.
+        let template = matches!(field(&m, "template"), Some(LoroValue::Bool(true)));
         NoteMeta {
             id: id.to_string(),
             title: as_str(self.now("title")).unwrap_or_default(),
@@ -495,10 +497,13 @@ impl MetaFields {
             updated_at: field(&m, "updated_at").and_then(as_i64).unwrap_or(0),
             agent: matches!(field(&m, "agent"), Some(LoroValue::Bool(true))),
             source: field(&m, "source").and_then(as_str),
-            due: field(&m, "due").and_then(as_str),
-            reminder: field(&m, "reminder").and_then(parse_json),
+            due: field(&m, "due").and_then(as_str).filter(|_| !template),
+            reminder: field(&m, "reminder")
+                .and_then(parse_json)
+                .filter(|_| !template),
             personal_trash: matches!(field(&m, "personal_trash"), Some(LoroValue::Bool(true))),
             locked: false,
+            template,
         }
     }
 
@@ -580,6 +585,13 @@ impl MetaFields {
     pub(crate) fn set_personal_trash(&self, on: bool) {
         if on != self.meta("").personal_trash {
             self.meta.insert("personal_trash", on).unwrap();
+        }
+    }
+
+    /// `updated_at` stays. Only written when it changes, as `set_personal_trash`.
+    pub(crate) fn set_template(&self, on: bool) {
+        if on != self.meta("").template {
+            self.meta.insert("template", on).unwrap();
         }
     }
 
@@ -679,8 +691,10 @@ impl MetaFields {
         let theirs = |k: &str| back.get(k).cloned().unwrap_or_else(|| from.now(k));
         let newer = from.updated_at() >= self.updated_at();
         // Also one that is the same here: unseen, it would look like a late change once the person
-        // sets the field back.
-        keys.retain(|k| *k != "updated_at" && self.late(k) != Some(theirs(k)));
+        // sets the field back. Not the template flag: a locked note is no template, also when it was
+        // made one beside the lock. Its record never says so, which would hide its due date and
+        // reminder, and Remove Lock takes the flag away.
+        keys.retain(|k| !["updated_at", "template"].contains(k) && self.late(k) != Some(theirs(k)));
         let mut done: Vec<_> = from.done.keys().collect();
         done.retain(|k| self.done.get(k).is_none());
         // It takes a while. Before anything is written: a fork commits that, and the caller has to.
