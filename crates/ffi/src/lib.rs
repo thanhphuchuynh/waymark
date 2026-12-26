@@ -533,6 +533,108 @@ pub struct TextEdit {
     pub insert: String,
 }
 
+impl From<TextEdit> for TextChange {
+    fn from(e: TextEdit) -> Self {
+        TextChange {
+            from: e.from as usize,
+            to: e.to as usize,
+            insert: e.insert,
+        }
+    }
+}
+
+impl From<TextChange> for TextEdit {
+    fn from(c: TextChange) -> Self {
+        TextEdit {
+            from: c.from as u32,
+            to: c.to as u32,
+            insert: c.insert,
+        }
+    }
+}
+
+/// What to do about the links to a note the user renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OnRename {
+    Ask,
+    Always,
+    Never,
+}
+
+impl From<waymark_core::OnRename> for OnRename {
+    fn from(on: waymark_core::OnRename) -> Self {
+        use waymark_core::OnRename as C;
+        match on {
+            C::Ask => OnRename::Ask,
+            C::Always => OnRename::Always,
+            C::Never => OnRename::Never,
+        }
+    }
+}
+
+impl From<OnRename> for waymark_core::OnRename {
+    fn from(on: OnRename) -> Self {
+        use waymark_core::OnRename as C;
+        match on {
+            OnRename::Ask => C::Ask,
+            OnRename::Always => C::Always,
+            OnRename::Never => C::Never,
+        }
+    }
+}
+
+/// What a rename changed in one note, for `undo_rename_links`.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct LinkEdit {
+    pub id: String,
+    /// What its links say now.
+    pub title: String,
+    /// The note right after the change.
+    pub version: String,
+    /// One per changed link, against the text at `version`.
+    pub undo: Vec<TextEdit>,
+}
+
+impl From<waymark_core::LinkEdit> for LinkEdit {
+    fn from(e: waymark_core::LinkEdit) -> Self {
+        LinkEdit {
+            id: e.id,
+            title: e.title,
+            version: e.version,
+            undo: e.undo.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<LinkEdit> for waymark_core::LinkEdit {
+    fn from(e: LinkEdit) -> Self {
+        waymark_core::LinkEdit {
+            id: e.id,
+            title: e.title,
+            version: e.version,
+            undo: e.undo.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What to show once a rename is finished; nothing when both are empty.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Renamed {
+    /// How many notes link to the old title: ask the user.
+    pub ask: u32,
+    /// Changed already, by "Always update".
+    pub edits: Vec<LinkEdit>,
+}
+
+impl From<waymark_core::Renamed> for Renamed {
+    fn from(r: waymark_core::Renamed) -> Self {
+        Renamed {
+            ask: r.ask,
+            edits: r.edits.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct AgentEdit {
     pub agent: String,
@@ -885,14 +987,7 @@ impl Session {
         edits: Vec<TextEdit>,
         base_version: Option<String>,
     ) -> Res<String> {
-        let changes: Vec<TextChange> = edits
-            .into_iter()
-            .map(|e| TextChange {
-                from: e.from as usize,
-                to: e.to as usize,
-                insert: e.insert,
-            })
-            .collect();
+        let changes: Vec<TextChange> = edits.into_iter().map(Into::into).collect();
         Ok(self
             .v()
             .apply_edit_at(&id, &changes, base_version.as_deref())?
@@ -1304,6 +1399,36 @@ impl Session {
     /// Makes `src`'s first mention of `target` a link; `false` when there is none to make.
     pub fn link_mention(&self, src: String, target: String) -> Res<bool> {
         Ok(self.v().link_mention(&src, &target)?)
+    }
+
+    /// The user finished renaming `id` from `old_title`. `None`: a link can't hold the new
+    /// title, so keep `old_title` for the next change.
+    pub fn renamed(&self, id: String, old_title: String) -> Res<Option<Renamed>> {
+        Ok(self.v().renamed(&id, &old_title)?.map(Into::into))
+    }
+
+    /// Makes the notes that link to `old_title` link to the title `id` has now.
+    pub fn rename_links(&self, id: String, old_title: String) -> Res<Vec<LinkEdit>> {
+        Ok(self
+            .v()
+            .rename_links(&id, &old_title)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Puts the links back and keeps what was typed since; the ids of the notes it changed.
+    pub fn undo_rename_links(&self, edits: Vec<LinkEdit>) -> Res<Vec<String>> {
+        let edits: Vec<_> = edits.into_iter().map(Into::into).collect();
+        Ok(self.v().undo_rename_links(&edits)?)
+    }
+
+    pub fn on_rename(&self) -> OnRename {
+        self.v().on_rename().into()
+    }
+
+    pub fn set_on_rename(&self, on: OnRename) -> Res<()> {
+        Ok(self.v().set_on_rename(on.into())?)
     }
 
     /// The note's versions, newest first, a page at a time; `before` is the oldest version

@@ -474,3 +474,54 @@ fn templates_cross_the_bridge() {
     s.set_up_lock("open sesame".into(), None, None).unwrap();
     assert!(matches!(s.lock_note(id), Err(WaymarkError::Invalid { .. })));
 }
+
+#[test]
+fn renaming_crosses_the_bridge() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = open(d.path());
+    let note = |title: &str, body: &str| {
+        let id = s.create_note(None).unwrap().id;
+        s.set_title(id.clone(), title.into()).unwrap();
+        s.apply_edit(id.clone(), vec![edit(0, 0, body)], None)
+            .unwrap();
+        id
+    };
+    let body = |id: &String| s.note(id.clone()).unwrap().body;
+    let rename = |id: &String, title: &str| s.set_title(id.clone(), title.into()).unwrap();
+    let text = "the 👋 [[roadmap]] slips";
+    let (target, linker) = (note("Roadmap", ""), note("Linker", text));
+
+    rename(&target, "Plan");
+    assert_eq!(s.on_rename(), OnRename::Ask);
+    let old = || (target.clone(), "Roadmap".to_string());
+    let ask = |(id, title)| s.renamed(id, title).unwrap();
+    let asked = ask(old()).unwrap();
+    assert_eq!((asked.ask, asked.edits.len()), (1, 0));
+
+    let edits = s.rename_links(target.clone(), "Roadmap".into()).unwrap();
+    assert_eq!(body(&linker), "the 👋 [[Plan]] slips");
+    assert_eq!(
+        edits,
+        [LinkEdit {
+            id: linker.clone(),
+            title: "Plan".into(),
+            version: s.note(linker.clone()).unwrap().version,
+            undo: vec![edit(9, 13, "roadmap")],
+        }]
+    );
+    let undone = s.undo_rename_links(edits).unwrap();
+    assert_eq!(undone, std::slice::from_ref(&linker));
+    assert_eq!(body(&linker), text);
+
+    s.set_on_rename(OnRename::Never).unwrap();
+    assert_eq!(s.on_rename(), OnRename::Never);
+    let never = ask(old()).unwrap();
+    assert_eq!((never.ask, never.edits.len()), (0, 0));
+    s.set_on_rename(OnRename::Always).unwrap();
+    rename(&target, "");
+    assert_eq!(ask(old()), None);
+    rename(&target, "Plan");
+    let done = ask(old()).unwrap();
+    assert_eq!((done.ask, done.edits.len()), (0, 1));
+    assert_eq!(body(&linker), "the 👋 [[Plan]] slips");
+}
