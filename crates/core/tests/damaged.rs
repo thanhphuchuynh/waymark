@@ -1577,6 +1577,154 @@ fn a_device_without_the_key_sends_no_damaged_piece() {
     assert!(sealed > 0, "what the folder has of it goes on");
 }
 
+/// The lock takes the row that has the move, and the damaged file is sealed unread.
+#[test]
+fn a_move_into_personal_holds_when_the_note_is_locked_elsewhere() {
+    for (key_held, sent) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("key held: {key_held}, Personal before: {sent}");
+        let mut t = devices(2);
+        t.set_up_lock();
+        let [work, attic] = ["Work", "Attic"].map(|n| t.v[A].create_notebook(n, None).unwrap());
+        let diary = t.v[A].create_notebook("Diary", None).unwrap();
+        t.v[A].set_notebook_personal(&diary, true).unwrap();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.put(A, &plans, if sent { &diary } else { &work });
+        t.all();
+        if sent {
+            t.put(A, &plans, &attic); // knowing that it was Personal, and nothing is unsent on B
+        } else {
+            t.put(B, &plans, &diary);
+        }
+        t.damage(B, &loro(&plans), one_bit);
+        if key_held {
+            t.unlock(B);
+        }
+        t.v[A].lock_note(&plans).unwrap();
+        t.sync(A);
+        t.sync(B);
+        // Also when the app is closed before the next round.
+        t.reopen(B);
+        t.all();
+        t.unlock(B);
+        t.all();
+        let place = if sent { &attic } else { &diary };
+        for step in ["locked", "plain"] {
+            for i in [A, B] {
+                let (m, body) = t.v[i].note(&plans).unwrap();
+                let case = format!("{case}, {step}, device {i}");
+                assert_eq!(m.notebook_id.as_ref(), Some(place), "{case}");
+                assert_eq!((m.locked, &*body), (step == "locked", "zanzibar"), "{case}");
+            }
+            if step == "locked" {
+                t.v[A].remove_lock(&plans).unwrap();
+                t.all();
+            }
+        }
+    }
+}
+
+/// A record names the note's version when it was locked, or when its lock was removed. If only the
+/// damaged file had that, no device could ever tell what was changed late.
+#[test]
+fn what_was_changed_late_arrives_though_the_locks_version_is_lost() {
+    for removed in [false, true] {
+        for (key_held, first) in [(true, A), (true, B), (false, A), (false, B)] {
+            let case = format!("lock removed: {removed}, key held: {key_held}, first: {first}");
+            let mut t = devices(2);
+            t.set_up_lock();
+            let [work, attic] = ["Work", "Attic"].map(|n| t.v[A].create_notebook(n, None).unwrap());
+            let diary = t.v[A].create_notebook("Diary", None).unwrap();
+            t.v[A].set_notebook_personal(&diary, true).unwrap();
+            let plans = t.add(A, "Plans", "zanzibar");
+            t.put(A, &plans, &work);
+            if removed {
+                t.v[A].lock_note(&plans).unwrap();
+            }
+            t.all();
+            t.unlock(B);
+            t.put(B, &plans, &attic);
+            let name = if removed {
+                t.v[B].remove_lock(&plans).unwrap();
+                loro(&plans)
+            } else {
+                t.v[B].lock_note(&plans).unwrap();
+                format!("{plans}.locked")
+            };
+            t.damage(B, &name, one_bit);
+            t.unlock(B);
+            if !key_held {
+                t.reopen(A);
+            }
+            t.put(A, &plans, &diary);
+            let status = MetaPatch {
+                status: Some(Some(Status::Active)),
+                ..Default::default()
+            };
+            t.v[A].update_meta(&plans, &status).unwrap();
+            t.sync(first);
+            t.all();
+            t.unlock(A);
+            t.all();
+            for step in ["first", "lock changed"] {
+                for i in [A, B] {
+                    let (m, body) = t.v[i].note(&plans).unwrap();
+                    let case = format!("{case}, {step}, device {i}");
+                    assert_eq!(m.notebook_id.as_ref(), Some(&diary), "{case}");
+                    assert_eq!(body, "zanzibar", "{case}");
+                    if first == B {
+                        assert_eq!(m.status, Some(Status::Active), "{case}");
+                    }
+                }
+                if step == "first" {
+                    let _ = match removed {
+                        true => t.v[A].lock_note(&plans).unwrap(),
+                        false => t.v[A].remove_lock(&plans).unwrap(),
+                    };
+                    t.all();
+                }
+            }
+            // From now on a late change is told from an earlier one again.
+            t.put(A, &plans, &work);
+            t.all();
+            for i in [A, B] {
+                let m = t.v[i].note(&plans).unwrap().0;
+                assert_eq!(m.notebook_id.as_ref(), Some(&work), "{case}, device {i}");
+            }
+        }
+    }
+}
+
+/// The version written anew goes out a round after the lock did. Until then the note is sealed but
+/// shown where it was locked, and Remove Lock would copy that.
+#[test]
+fn a_lock_removed_before_its_version_came_leaves_the_note_personal() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let [work, attic] = ["Work", "Attic"].map(|n| t.v[A].create_notebook(n, None).unwrap());
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.put(A, &plans, &work);
+    t.all();
+    t.unlock(B);
+    t.put(B, &plans, &attic);
+    t.v[B].lock_note(&plans).unwrap();
+    t.damage(B, &format!("{plans}.locked"), one_bit);
+    t.unlock(B);
+    t.put(A, &plans, &diary);
+    t.sync(B);
+    t.sync(A);
+    assert!(t.v[A].note(&plans).unwrap().0.locked);
+    let m = t.v[A].remove_lock(&plans).unwrap();
+    assert_eq!(m.notebook_id.as_ref(), Some(&diary));
+    t.all();
+    for i in [A, B] {
+        let (m, body) = t.v[i].note(&plans).unwrap();
+        assert_eq!((m.locked, &*body), (false, "zanzibar"), "device {i}");
+        assert_eq!(m.notebook_id.as_ref(), Some(&diary), "device {i}");
+    }
+}
+
 /// Whatever happens in whatever order: no round fails, all that was synced is on every device
 /// in the end, and typing that wasn't is in the note or in a recovered one.
 #[test]
@@ -1610,11 +1758,15 @@ fn damage_at_random(seed: u64) {
     // What each device showed after a round: it shows that from then on, or says it can't.
     let mut shown: Vec<String> = vec!["start ".into(); 3];
     let mut ever_locked = false;
+    // In every other story devices can lack the key. One without it can't tell that its sealed file
+    // is damaged, and its snapshot takes the place of the plain copies: then one file stays whole.
+    let keys_held = rnd(2) == 0;
+    let mut bad = [false; 3];
     let mut moved = [false; 3];
     let mut copied = BTreeSet::new();
     for step in 0..14 {
         let i = rnd(3);
-        let act = rnd(13);
+        let act = rnd(15);
         log.push(format!("{step}: device {i} act {act}"));
         let case = format!("seed {seed} {log:#?}");
         match act {
@@ -1631,6 +1783,7 @@ fn damage_at_random(seed: u64) {
                 if r.unreadable.is_empty()
                     && let Ok((_, body)) = t.v[i].note(&id)
                 {
+                    bad[i] = false;
                     sent.append(&mut waiting[i]);
                     for w in shown[i].split_whitespace() {
                         assert!(body.contains(w), "{w} in {body:?} {case}");
@@ -1643,15 +1796,20 @@ fn damage_at_random(seed: u64) {
                     true => loro(&id),
                     false => format!("{id}.locked"),
                 };
-                if t.data(i).join("notes").join(&name).exists() {
+                let whole = keys_held || (0..3).any(|j| j != i && !bad[j]);
+                if whole && t.data(i).join("notes").join(&name).exists() {
+                    bad[i] = true;
                     t.damage(i, &name, DAMAGE[rnd(4)].1);
-                    t.unlock(i);
+                    if keys_held || rnd(3) > 0 {
+                        t.unlock(i);
+                    }
                     log.push(format!("   damaged {name}"));
                     lost.append(&mut waiting[i]);
                 }
             }
             9 => t.v[i].write_snapshot_now(&t.folder, &t.key).unwrap(),
-            10 => {
+            // Also while its file on another device is damaged.
+            10..=12 => {
                 let is_locked = t.v[i].list_notes(&NoteFilter::default()).unwrap();
                 let is_locked = is_locked.iter().any(|s| s.meta.id == id && s.meta.locked);
                 ever_locked = true;
@@ -1660,9 +1818,11 @@ fn damage_at_random(seed: u64) {
                     false => t.v[i].lock_note(&id),
                 };
             }
-            11 => {
+            13 => {
                 t.reopen(i);
-                t.unlock(i);
+                if keys_held || rnd(3) > 0 {
+                    t.unlock(i);
+                }
             }
             // Nobody moves it out again.
             _ => {
@@ -1674,8 +1834,10 @@ fn damage_at_random(seed: u64) {
         let (own, copies): (Vec<_>, _) =
             (all.into_iter().map(|s| s.meta)).partition(|m| m.id == id);
         let is_in = |m: &NoteMeta| m.notebook_id.as_ref() == Some(&diary);
-        assert!(!moved[i] || is_in(&own[0]), "out of Personal: {case}");
-        moved[i] = is_in(&own[0]);
+        // A sealed one may be shown where it was locked for a round: see the test above.
+        let held = !moved[i] || is_in(&own[0]) || own[0].locked;
+        assert!(held, "out of Personal: {case}");
+        moved[i] |= is_in(&own[0]);
         for copy in copies {
             // The others get it as it is.
             if copied.insert(copy.id.clone()) {
@@ -1684,6 +1846,7 @@ fn damage_at_random(seed: u64) {
         }
     }
     let case = format!("seed {seed} {log:#?}");
+    [A, B, C].into_iter().for_each(|i| t.unlock(i));
     for _ in 0..6 {
         for i in [A, B, C] {
             let r = t.try_sync(i);
@@ -1711,4 +1874,10 @@ fn damage_at_random(seed: u64) {
     }
     let titles = [A, B, C].map(|i| titles(&t.v[i]));
     assert!(titles.iter().all(|x| *x == titles[0]), "{titles:?} {case}");
+    if moved.contains(&true) {
+        for i in [A, B, C] {
+            let m = t.v[i].note(&id).unwrap().0;
+            assert_eq!(m.notebook_id.as_ref(), Some(&diary), "device {i}: {case}");
+        }
+    }
 }

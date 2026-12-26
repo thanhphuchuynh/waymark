@@ -1266,7 +1266,36 @@ impl Vault {
             if here && self.doc(&id).is_ok() && self.carry(&id) && !locked {
                 self.save_received(&id)?;
             }
+            if locked {
+                self.keep_personal(&id)?;
+            }
         }
+        Ok(())
+    }
+
+    /// For a note that was plain here until now, and whose file is damaged: only its row still says
+    /// that it was moved into Personal and that this never went out, and the lock takes the row.
+    /// Whether the other device knew that it was Personal nobody can tell, so then it stays so too.
+    fn keep_personal(&self, id: &str) -> Result<()> {
+        let row = self.index.note(id)?.map(|(m, _)| m).filter(|m| !m.locked);
+        let (Some(row), Some(record)) = (row, self.workspace.locked_fields(id)) else {
+            return Ok(());
+        };
+        let private = |m: &NoteMeta| self.is_private_book(m.notebook_id.as_deref());
+        let now = record.meta(id);
+        if !private(&row)
+            || private(&now)
+            || !self.index.changed_since(i64::MAX)?.contains(&row.id)
+            || !(self.store.read_note(id)).is_ok_and(|b| plain_doc(id, &b).is_err())
+        {
+            return Ok(());
+        }
+        let patch = MetaPatch {
+            notebook_id: Some(row.notebook_id),
+            ..Default::default()
+        };
+        record.patch_meta(&patch, row.updated_at.max(now.updated_at));
+        self.workspace.doc().commit();
         Ok(())
     }
 
@@ -1847,13 +1876,57 @@ impl Vault {
         }
         self.notes.insert(id.into(), doc);
         self.index.mark_unsent(id)?; // it may have more now than what went out
-        if let Err(e) = self.save_received(id) {
+        let renewed = self.renew_lock_versions(id);
+        if let Err(e) = renewed.and_then(|()| self.save_received(id)) {
+            self.notes.remove(id);
             // The next round makes it again.
             recovered.map_or(Ok(()), |new| self.purge_local(&new))?;
             return Err(e);
         }
         self.unreadable.retain(|u| u != id);
         Ok(true)
+    }
+
+    /// Lock and Remove Lock name the version the note had then: `carry` tells by it what was
+    /// changed late. If only a damaged file had that version, no device ever gets it, and the note
+    /// as it is here now takes its place. The note has to be open, with all that has come of it.
+    ///
+    /// Something late may be in it, or in the removed record, already. Nobody can tell: a Personal
+    /// notebook goes first, and for the rest what counts now stays.
+    pub(crate) fn renew_lock_versions(&mut self, id: &str) -> Result<()> {
+        let doc = &self.notes[id];
+        let mut lost = self.workspace.lock_versions(id);
+        lost.retain(|(_, version)| !doc.has_version(version));
+        let Some(record) = self.workspace.record(id).filter(|_| !lost.is_empty()) else {
+            return Ok(()); // the usual case
+        };
+        let gens: Vec<String> = lost.into_iter().map(|(g, _)| g).collect();
+        let locked = self.workspace.is_locked(id);
+        let back = self.workspace.put_back_to(id).remove("notebook_id");
+        let in_record = back.map_or_else(|| record.meta(id).notebook_id, as_str);
+        let in_note = doc.meta().notebook_id;
+        let (from, to) = match locked {
+            true => (in_note, in_record),
+            false => (in_record, in_note),
+        };
+        let private = |nb: &Option<String>| self.is_private_book(nb.as_deref());
+        let patch = (private(&from) && !private(&to)).then(|| MetaPatch {
+            notebook_id: Some(from),
+            ..Default::default()
+        });
+        let at = record.meta(id).updated_at.max(doc.meta().updated_at);
+        if let Some(patch) = patch.as_ref().filter(|_| !locked) {
+            doc.fields().patch_meta(patch, at);
+            doc.doc().commit();
+        }
+        let version = doc.version();
+        self.change_workspace(|w| {
+            if let Some((patch, record)) = patch.as_ref().zip(w.locked_fields(id)) {
+                record.patch_meta(patch, at);
+            }
+            w.set_lock_versions(id, &gens, &version);
+            w.doc().commit();
+        })
     }
 
     /// Puts what was changed here and never went out into `doc`: Trash, notebook, tags, status and

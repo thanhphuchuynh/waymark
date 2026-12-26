@@ -378,6 +378,11 @@ impl NoteDoc {
         self.at(&common?).ok()
     }
 
+    /// Whether the note's history has this version.
+    pub(crate) fn has_version(&self, version: &str) -> bool {
+        parse_version(version).is_ok_and(|f| self.doc.frontiers_to_vv(&f).is_some())
+    }
+
     /// The note as it was with only these changes.
     pub(crate) fn at(&self, vv: &VersionVector) -> Result<NoteDoc> {
         self.fork(&token(&self.doc.vv_to_frontiers(vv)))

@@ -578,6 +578,7 @@ impl Vault {
             return self.meta_of(id);
         }
         self.doc(id)?;
+        self.renew_lock_versions(id)?; // a damaged file elsewhere may have had the lock's
         self.carry(id); // the last moment for what came late
         let record = self.workspace.locked_fields(id).expect("locked");
         let doc = &self.notes[id];
