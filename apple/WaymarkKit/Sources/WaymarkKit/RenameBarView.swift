@@ -12,10 +12,10 @@ public struct RenameBarView: View {
                 if case .done = bar.phase {
                     HStack(spacing: 8) {
                         text(line)
-                        button("Undo") { Task { await browser.undoLinks() } }.buttonStyle(.bordered).fixedSize()
+                        button("Undo") { Task { await browser.undoLinks(bar) } }.buttonStyle(.bordered).fixedSize()
                     }
                 } else {
-                    question(line).disabled(bar.phase.isUpdating)
+                    question(line, bar).disabled(bar.phase.isUpdating)
                 }
             }
             .font(.callout)
@@ -26,23 +26,23 @@ public struct RenameBarView: View {
         }
     }
 
-    @ViewBuilder private func question(_ line: String) -> some View {
+    @ViewBuilder private func question(_ line: String, _ bar: RenameBar) -> some View {
         #if os(iOS)
         VStack(alignment: .leading, spacing: 8) {
             text(line)
-            HStack(spacing: 8) { answers }
+            HStack(spacing: 8) { answers(bar) }
         }
         #else
         HStack(spacing: 8) {
             text(line)
-            answers.fixedSize()
+            answers(bar).fixedSize()
         }
         #endif
     }
 
-    @ViewBuilder private var answers: some View {
-        button("Update Links", wide: true) { Task { await browser.updateLinks() } }.buttonStyle(.borderedProminent)
-        button("Not Now", wide: true) { browser.dismissRename() }.buttonStyle(.bordered)
+    @ViewBuilder private func answers(_ bar: RenameBar) -> some View {
+        button("Update Links", wide: true) { Task { await browser.updateLinks(bar) } }.buttonStyle(.borderedProminent)
+        button("Not Now", wide: true) { browser.dismissRename(bar) }.buttonStyle(.bordered)
     }
 
     /// Every line of it: the note's text below takes only the height that is left. Verbatim, as

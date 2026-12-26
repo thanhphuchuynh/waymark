@@ -442,6 +442,11 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(b.renameBar == ask(s.one, "One", 1))
     #expect(try await body(s.lib, both) == "[[Old]] and [[One]]")
     for _ in 0..<500 where b.shownBar != b.renameBar { try await Task.sleep(for: .milliseconds(10)) }
+    // Pressed before the bar changed, and run after it.
+    await b.updateLinks(ask(s.old, "Old", 3))
+    b.dismissRename(ask(s.old, "Old", 3))
+    #expect(b.renameBar == ask(s.one, "One", 1))
+    #expect(try await body(s.lib, both) == "[[Old]] and [[One]]")
     // The same note, asked about again: the press counts.
     try await s.lib.run { _ = try $0.applyEdit(id: s.two, edits: [TextEdit(from: 0, to: 0, insert: "[[One]] ")], baseVersion: nil) }
     b.textPressed()
@@ -462,7 +467,10 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(b.renameBar == nil && b.renameText == "Updated 3 links")
-    await b.undoLinks()
+    // The bar goes with the button's release, before what the button starts gets its turn.
+    let pressed = try #require(b.shownBar)
+    for _ in 0..<500 where b.shownBar != nil { try await Task.sleep(for: .milliseconds(10)) }
+    await b.undoLinks(pressed)
     #expect(try await body(s.lib, s.one) == "see [[Old]] now")
 }
 #endif

@@ -728,8 +728,9 @@ public final class Browser {
     }
 
     /// Update Links: every link to the title in the question gets the one the note has now.
-    public func updateLinks() async {
-        guard let bar = renameBar, bar.noteId == shownBar?.noteId, case .ask(let notes) = bar.phase else { return }
+    /// `pressed`: the bar whose button it was. By the time this runs another one can show.
+    public func updateLinks(_ pressed: RenameBar? = nil) async {
+        guard let bar = renameBar, bar.noteId == (pressed ?? shownBar)?.noteId, case .ask(let notes) = bar.phase else { return }
         let id = bar.noteId, old = bar.oldTitle
         renameBar?.phase = .updating(notes: notes)
         await afterRenames {
@@ -759,9 +760,9 @@ public final class Browser {
     }
 
     /// Puts the links back as they were spelled, and keeps what was typed since.
-    public func undoLinks() async {
-        // The one that is shown: its time can have run out during the press.
-        guard let bar = shownBar, case .done(let edits) = bar.phase else { return }
+    public func undoLinks(_ pressed: RenameBar? = nil) async {
+        // Not `renameBar`: its time can have run out during the press.
+        guard let bar = pressed ?? shownBar, case .done(let edits) = bar.phase else { return }
         if renameBar == bar { renameBar = nil }   // at once: a second press has nothing to undo
         await afterRenames {
             await self.library.drain()
@@ -776,8 +777,8 @@ public final class Browser {
     }
 
     /// Not Now: this rename isn't asked about again.
-    public func dismissRename() {
-        guard let bar = renameBar, bar.noteId == shownBar?.noteId, case .ask = bar.phase else { return }
+    public func dismissRename(_ pressed: RenameBar? = nil) {
+        guard let bar = renameBar, bar.noteId == (pressed ?? shownBar)?.noteId, case .ask = bar.phase else { return }
         (renameBar, renamedFrom[bar.noteId]) = (nil, nil)
     }
 
