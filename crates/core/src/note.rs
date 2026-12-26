@@ -378,27 +378,6 @@ impl NoteDoc {
         self.fork(&token(&self.doc.vv_to_frontiers(&common?))).ok()
     }
 
-    /// Devices that lock the note at once each write its title and tags into the one record, which
-    /// has them one after the other then. That is no change: which of them `record` holds so.
-    pub(crate) fn doubled(&self, record: &MetaFields, same_at: &[String]) -> Vec<&'static str> {
-        let bases = record.meta.keys().filter(|k| k.starts_with("base:"));
-        let bases: Vec<_> = bases
-            .filter_map(|k| as_str(value(&record.meta, &k)?))
-            .collect();
-        if bases.len() < 2 {
-            return vec![];
-        }
-        let then = bases.iter().chain(same_at);
-        let then: Vec<_> = then.filter_map(|v| self.fork(v).ok()).collect();
-        let copies = |k| -> Vec<Vec<String>> {
-            let copies = then.iter().map(|n| pieces(&n.fields().now(k)));
-            copies.filter(|c| !c.is_empty()).collect()
-        };
-        (TEXT_KEYS.into_iter())
-            .filter(|k| is_joined(&pieces(&record.now(k)), &copies(k), bases.len()))
-            .collect()
-    }
-
     fn fork(&self, version: &str) -> Result<NoteDoc> {
         let doc = self
             .doc
@@ -706,12 +685,11 @@ impl MetaFields {
         let theirs = |k: &str| back.get(k).cloned().unwrap_or_else(|| from.now(k));
         let mut keys: Vec<&str> = META_KEYS.into();
         keys.extend(texts);
-        // A locked note is no template, also when it was made one beside the lock: its record never
-        // says so, which would hide its due date and reminder, and Remove Lock takes the flag away.
-        keys.retain(|k| {
-            !["updated_at", "template"].contains(k)
-                && theirs(k) != self.late(k).unwrap_or_else(|| self.now(k))
-        });
+        // Also one that is the same here: unseen, it would look like a late change once the person
+        // sets the field back. Not the template flag: a locked note is no template, also when it was
+        // made one beside the lock. Its record never says so, which would hide its due date and
+        // reminder, and Remove Lock takes the flag away.
+        keys.retain(|k| !["updated_at", "template"].contains(k) && self.late(k) != Some(theirs(k)));
         let mut done: Vec<_> = from.done.keys().collect();
         done.retain(|k| self.done.get(k).is_none());
         if keys.is_empty() && done.is_empty() {
@@ -752,19 +730,18 @@ impl MetaFields {
 
     /// `copy_into` for Remove Lock, from the record into its note. `was`: the note when it was
     /// locked. A title or tags changed since by a device that didn't know of the lock are in the
-    /// note only; they stay, unless the record's were changed later. `doubled`: these never were.
-    pub(crate) fn copy_back(&self, note: &MetaFields, was: Option<&NoteDoc>, doubled: &[&str]) {
+    /// note only; they stay, unless the record's were changed later.
+    pub(crate) fn copy_back(&self, note: &MetaFields, was: Option<&NoteDoc>) {
         let newer = note.updated_at() >= self.updated_at();
         let stays = |k: &&str| {
-            doubled.contains(k)
-                || was.is_some_and(|was| {
-                    let (late, mine, base) = (note.now(k), self.now(k), was.fields().now(k));
-                    late != base && (mine == base || newer)
-                })
+            was.is_some_and(|was| {
+                let (late, mine, base) = (note.now(k), self.now(k), was.fields().now(k));
+                late != base && (mine == base || newer)
+            })
         };
         let keep: Vec<&str> = TEXT_KEYS.into_iter().filter(stays).collect();
         self.copy(note, &keep);
-        for k in keep.iter().filter(|k| !doubled.contains(k)) {
+        for k in &keep {
             note.meta.insert(&format!("late:{k}"), self.now(k)).unwrap();
         }
     }
@@ -851,24 +828,6 @@ pub(crate) fn field(map: &LoroValue, key: &str) -> Option<LoroValue> {
         LoroValue::Map(m) => m.get(key).cloned(),
         _ => None,
     }
-}
-
-/// A title's letters, or the tags.
-fn pieces(v: &LoroValue) -> Vec<String> {
-    match v {
-        LoroValue::String(s) => s.chars().map(String::from).collect(),
-        _ => strings(v),
-    }
-}
-
-/// Whether `all` is up to `n` of `copies` one after the other.
-fn is_joined(all: &[String], copies: &[Vec<String>], n: usize) -> bool {
-    all.is_empty()
-        || n > 0
-            && copies.iter().any(|c| {
-                all.strip_prefix(&c[..])
-                    .is_some_and(|rest| is_joined(rest, copies, n - 1))
-            })
 }
 
 fn value(map: &LoroMap, key: &str) -> Option<LoroValue> {

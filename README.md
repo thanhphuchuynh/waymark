@@ -144,7 +144,8 @@ Each card shows the note's title, notebook, date and the line with the link or m
 - A title needs at least 3 characters to have mentions, and can't contain `[` or `]`.
 - Titles made only of emoji or signs never have mentions. Chinese and Japanese titles are found only between spaces or punctuation.
 - Text inside another link, a web address, a file name or code isn't counted as a mention.
-- At most 200 mentions are listed. The first 20 cards of each list show until you choose **Show all**.
+- At most 200 mentions are listed; the count then says "200+". The first 20 cards of each list show until you choose **Show all**.
+- `[[Title|other text]]` and `[[Title#Heading]]` don't count as links to Title.
 - Two notes with the same title both show the links to that title.
 - A locked note is never listed as a link or mention in other notes. Others can still link to it.
 
@@ -164,7 +165,7 @@ Pick a version to read it. **Highlight changes since this version** shows what h
 
 - Text written before this version of Waymark shows as one entry, "Earlier".
 - Edits from an older Waymark have no time or computer of their own.
-- Times are exact to about a minute, and follow each computer's own clock.
+- Times are exact to about a minute, and follow each computer's own clock. If one computer's clock is ahead, edits made after its own can't get an earlier time, on any device: until the real time catches up, a day of them can show as one version. The note's text is safe, but the texts in between can't be restored.
 - Only the text has a history, not the title, tags or status.
 - A locked note's history opens only while it is unlocked.
 - Each note keeps the names of the computers that edited it. They sync encrypted with the note, and the export leaves them out.
@@ -175,7 +176,7 @@ Pick a version to read it. **Highlight changes since this version** shows what h
 
 This version also fixes ways that sync could lose changes.
 
-- **Update Waymark on every device before you turn syncing on again.** Each device has to run this version to repair its own record of what it has sent, above all the one that imported from Apple Notes. A v0.1.0 device can't join some sync folders at all.
+- **Update Waymark on every device before they sync again.** Each device has to run this version to repair its own record of what it has sent, above all the one that imported from Apple Notes. A v0.1.0 device can't join some sync folders at all.
 - **Update `waymark-mcp` before you lock notes.** An old one can leave removed text in the search index.
 - **Let every device finish syncing before you remove one.** In a sync folder, changes from the removed device that haven't arrived yet can be lost. With a sync server that hasn't been updated, the device is signed out only after its notes are saved.
 - A change can wait for a file from another device, so a note or notebook may be missing for a while. Waymark doesn't say so on screen.
@@ -276,6 +277,8 @@ Personal notes are **not encrypted** on your disk, and they appear in Spotlight.
 - **Other devices keep the plain note until you unlock there.** A device that already had the note holds its images and recordings **unencrypted** until you unlock on that device (and the locked copies have arrived), or until the 30-day cleanup removes them; the cleanup waits while a locked file hasn't arrived. The note's text is kept, and sent in sync files, encrypted with your sync key only, not your lock password, until that device unlocks.
 - **A recording in progress when a note is locked from another device** stays unencrypted in `recordings-in-progress/` in the data folder until you unlock.
 - **Typing that arrives after a note was locked from another device** is kept until you unlock, encrypted with your sync key only, not your lock password. If it can't be kept, Waymark says so.
+- **Lock or unlock a note on one device at a time.** If two devices do it before they have synced, the title can come out mixed or doubled until you correct it, and another change made around that time, such as a new title, a move, a status, a pin or Trash, can be undone.
+- **After Lock Note or Remove Lock, let every device sync before you move or pin the note.** If you move it on two devices before they have synced, the older move can win: a note you put back into Personal can end up outside it, where agents can read it. A pin you took off can come back, and a new title can be lost.
 - **Touch ID and Face ID protect the saved copy of the key only inside Waymark.** The Keychain item isn't bound to your fingerprint or face (the check is Waymark's own); beyond that, only the Keychain's per-app access protects it.
 - **No recording into a locked note** ("Remove the lock to record, or record in another note and move it in."), and recordings in locked notes are never transcribed. Choosing **Lock Note** while recording stops and saves the recording first.
 - Text you copy from a locked note's editor goes to the clipboard as usual, including Universal Clipboard.

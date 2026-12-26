@@ -12,7 +12,7 @@ export function installFakeVault() {
   const away: string[] = []
   /** An older text of a note, to give it a second version. */
   const older = new Map<string, string>()
-  const locks = { refuse: false }
+  const locks = { refuse: '' }
   /** Notes whose file can't be removed: Empty Trash fails, but deletes the others. */
   const stuck = new Set<string>()
   const daily = { template: null as string | null }
@@ -67,7 +67,7 @@ export function installFakeVault() {
         return { meta: get(a.id).meta, body: get(a.id).body, version: String(seq) }
       case 'apply_edit': {
         const n = get(a.id)
-        if (locks.refuse) throw 'the note is locked'
+        if (locks.refuse) throw locks.refuse
         for (const c of [...(a.changes as TextChange[])].reverse()) n.body = n.body.slice(0, c.from) + c.insert + n.body.slice(c.to)
         return { meta: touch(a.id), version: String(seq), held: away.includes(a.id) }
       }
@@ -107,7 +107,7 @@ export function installFakeVault() {
       }
       // No links: tests that need them mock the calls themselves.
       case 'backlinks':
-      case 'unlinked_mentions': return []
+      case 'unlinked_mentions': get(a.id); return []
       case 'link_mention': return false
       case 'history': return a.before ? [] : ['v1', ...(older.has(a.id) ? ['v0'] : [])].map((version) => ({ version, at: get(a.id).meta.updatedAt, device: null, agent: null, import: null, added: 0, removed: 0 }))
       case 'version_text': return a.version === 'v0' ? older.get(a.id) : get(a.id).body

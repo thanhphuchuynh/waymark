@@ -180,7 +180,8 @@ Locked notes:
 - A lock password has at least 8 characters.
 - The vault recovery key offered at first lock is checked against the sync target's `vault.json`. With no sync target, only a new lock recovery key is offered.
 - `locked_notes[id]` is a nested Loro map: the note `meta` field names, a `reminder_done` map, `key_id` and a `media` map (blob id → true), merged per field. `NoteMeta.locked` is true when the record is present; the note document stores no flag.
-- Late plain edits merged into a locked note bring their body and `media` changes; their metadata changes are ignored, because the record wins.
+- Late plain edits merged into a locked note bring their body and `media` changes. When a note's metadata changes on both sides of a lock that comes or goes, what stays is the last change that no later change or lock knew of, and a move into Personal wins. A late title or tags stay in the sealed text until Remove Lock.
+- Where that falls short: a field changed and changed back on one side, before the other side's change arrives, counts as unchanged there. And a device that takes such a late change over, not knowing yet that someone has undone it elsewhere, can bring it back.
 - Remove Lock resets the note's exported version so it is sent whole again as `note:<id>`.
 - Plain stragglers in `pending/` are sealed with the vault key and merged at the first sync round after unlock; entries sealed with a lock key are merged at unlock.
 - A snapshot carries each locked note's sealed file and sealed pending entries as `lnote:<id>`, and plain stragglers as `note:<id>`.

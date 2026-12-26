@@ -44,6 +44,12 @@ test('shows backlinks and mentions with the hit marked, and a card opens its not
   expect(opened).toEqual(['a'])
 })
 
+test('says that there are more mentions than are listed', async () => {
+  mentions = { n1: Array.from({ length: 200 }, (_, i) => card(`m${i}`, `Mid ${i}`, 'design')) }
+  show()
+  await screen.findByText('Mentioned without a link · 200+')
+})
+
 test('says when no note links here', async () => {
   back = {}; mentions = {}
   show()

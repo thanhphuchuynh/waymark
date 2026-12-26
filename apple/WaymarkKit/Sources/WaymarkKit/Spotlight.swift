@@ -17,9 +17,13 @@ public protocol SpotlightIndex: AnyObject, Sendable {
     func deleteAll() async
 }
 
-/// The system's index. Item id = note id, so opening a result opens that note.
+/// The system's index. Item id = note id, so opening a result opens that note. Every copy of
+/// the app has the same one, so it is only for the notes folder they share: with `--data-dir`
+/// it is nil, or trying the app would replace the person's notes in Spotlight.
 public final class CoreSpotlightIndex: SpotlightIndex, @unchecked Sendable {
-    public init() {}
+    public init?(arguments: [String], environment: [String: String]) {
+        guard resolveDataDir(arguments: arguments, environment: environment).keychain else { return nil }
+    }
     private var index: CSSearchableIndex { .default() }
 
     public func index(_ entries: [SpotlightEntry]) async {

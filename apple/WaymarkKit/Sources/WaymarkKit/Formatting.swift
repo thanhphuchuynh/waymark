@@ -45,6 +45,18 @@ public func describe(_ error: Error) -> String {
     }
 }
 
+/// Typing in a note that is deleted for good: the editor has the only copy.
+let deletedElsewhere = "This note was deleted on another device. Copy your text to keep it."
+
+/// A save failed because the note is deleted for good, also when its file is still here.
+func isDeleted(_ error: Error) -> Bool {
+    switch error as? WaymarkError {
+    case .NotFound(let m): m.hasPrefix("note ")
+    case .Invalid(let m): m.hasPrefix("This note was deleted for good")
+    default: false
+    }
+}
+
 /// A server account this device can no longer use until the user signs in again.
 public func isSignedOut(_ s: SyncState?) -> Bool {
     guard let s, s.server != nil else { return false }

@@ -147,9 +147,9 @@ impl Vault {
         v.keep_restored(); // before anything asks what was deleted
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
         let mut ids = v.store.note_ids()?;
-        for id in ids.iter().filter(|id| locked.contains(*id)) {
+        for id in &locked {
             // Finishes a lock cut short after the sealed copy and the record were saved.
-            if v.store.read_locked(id)?.is_some() {
+            if v.store.has_plain(id) && v.store.read_locked(id)?.is_some() {
                 v.store.delete_note(id)?;
             }
         }
@@ -1208,6 +1208,7 @@ impl Vault {
                 w.purge(&s.meta.id);
                 w.remove_locked(&s.meta.id, None);
             }
+            w.drop_put_back();
         })?;
         // These, and what is left of those deleted before.
         match self.purge_deleted() {

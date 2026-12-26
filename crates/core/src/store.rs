@@ -85,12 +85,27 @@ impl Store {
         }
     }
 
+    /// The note's plain file, and what a write of it that a crash cut short left behind.
+    fn plain_paths(&self, id: &str) -> [PathBuf; 2] {
+        let path = self.note_path(id);
+        let tmp = path.with_extension("loro.tmp");
+        [path, tmp]
+    }
+
     pub fn delete_note(&self, id: &str) -> Result<()> {
         check_id(id)?;
-        match fs::remove_file(self.note_path(id)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        for path in self.plain_paths(id) {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
+        Ok(())
+    }
+
+    /// Whether `delete_note` has something to delete.
+    pub(crate) fn has_plain(&self, id: &str) -> bool {
+        check_id(id).is_ok() && self.plain_paths(id).iter().any(|p| p.exists())
     }
 
     fn locked_path(&self, id: &str) -> PathBuf {

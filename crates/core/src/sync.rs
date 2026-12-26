@@ -1151,7 +1151,7 @@ impl Vault {
     /// `carry` for the notes whose record isn't what it was `before`.
     fn carry_changed(&mut self, before: &HashMap<String, [LoroValue; 3]>) -> Result<()> {
         for (id, record) in self.workspace.records() {
-            if before.get(&id) == Some(&record) || self.workspace.is_purged(&id) {
+            if before.get(&id) == Some(&record) {
                 continue;
             }
             let locked = self.workspace.is_locked(&id);
@@ -1267,6 +1267,10 @@ impl Vault {
     /// Deletes here what was deleted for good, here or elsewhere. Every note gets its try; for
     /// the first that can't be removed it says why.
     pub(crate) fn purge_deleted(&mut self) -> Option<String> {
+        // This device may have noted something for the note before it heard of that.
+        if self.workspace.drop_put_back() {
+            let _ = self.save_workspace(); // else dropped again after the next open
+        }
         // Without files too: a row can be left of a note whose files went some other way.
         let rows = self.index.ids().unwrap_or_default().0;
         let rows: HashSet<String> = rows.into_iter().collect();

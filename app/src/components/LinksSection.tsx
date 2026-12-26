@@ -1,10 +1,12 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from 'solid-js'
-import { api, type Backlink } from '../api'
+import { api, isGone, type Backlink } from '../api'
 import { saves } from '../lib/saves'
 import { RELOAD_EVENT } from './EditorPane'
 import { ago } from './Sidebar'
 
 const SHOWN = 20
+/** The core's `MENTIONS_MAX`: a list this long may leave some out. */
+const MENTIONS_MAX = 200
 
 /** The notes that link to this one, then those that only say its title. */
 export default function LinksSection(props: {
@@ -41,7 +43,7 @@ export default function LinksSection(props: {
       if (mine !== seq) return
       setLinked(r)
     } catch (e) {
-      if (mine !== seq) return
+      if (mine !== seq || isGone(e)) return // gone: the app closes the note, and says what there is to say
       props.onError(e)
     }
     try {
@@ -51,7 +53,7 @@ export default function LinksSection(props: {
       settled = settled.filter((x) => !done.includes(x))
       setHidden((h) => h.filter((x) => !done.includes(x)))
     } catch (e) {
-      if (mine === seq) props.onError(e)
+      if (mine === seq && !isGone(e)) props.onError(e)
     }
   }
 
@@ -112,7 +114,7 @@ export default function LinksSection(props: {
         {showAll(links()!.length, allLinked(), setAllLinked)}
       </Show>
       <Show when={rest().length}>
-        <b>Mentioned without a link · {rest().length}</b>
+        <b>Mentioned without a link · {rest().length}{rest().length >= MENTIONS_MAX ? '+' : ''}</b>
         <For each={allMentions() ? rest() : rest().slice(0, SHOWN)}>{(l) => (
           <div class="links-row mention">
             {card(l)}

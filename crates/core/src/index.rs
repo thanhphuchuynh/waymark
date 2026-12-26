@@ -280,13 +280,14 @@ impl Index {
         Ok(())
     }
 
-    /// Removes deleted text from the file itself: merges the search segments (old ones still
-    /// hold deleted rows' words) and empties the write-ahead log. For after a note is locked.
+    /// Removes deleted text from the file itself: writes the search segments again (old ones
+    /// still hold deleted rows' words) and empties the write-ahead log. For after a note is
+    /// locked. Not `optimize`: when a small index was once larger, it keeps those words.
     /// Clears the `mark_scrub` mark only once it has worked: a reader of an older snapshot
     /// (another process) keeps the log from being emptied.
     pub fn scrub(&self) -> Result<()> {
         self.conn
-            .execute_batch("INSERT INTO notes_fts(notes_fts) VALUES('optimize');")?;
+            .execute_batch("INSERT INTO notes_fts(notes_fts) VALUES('rebuild');")?;
         let vacuum: bool =
             self.conn
                 .query_row("SELECT count(*) FROM scrub_due WHERE x = 2", [], |r| {
@@ -402,7 +403,7 @@ impl Index {
     /// Keeps the note in `changed_since` until `sent`, whatever its `updated_at` says: `save`
     /// calls it for whatever there is to send.
     // ponytail: a rebuilt index marks plain notes again, from the sync state; a locked one's
-    // change goes out with its next edit if index.db is deleted first.
+    // change goes out with its next edit if index.sqlite is deleted first.
     pub fn mark_unsent(&self, id: &str) -> Result<()> {
         self.conn
             .execute("INSERT OR IGNORE INTO unsent(id) VALUES (?)", [id])?;
@@ -433,8 +434,8 @@ impl Index {
         Ok(())
     }
 
-    /// Every row's id, and those to read again at startup: marked dirty, or written by a build
-    /// that knows no templates.
+    /// The notes with a row, and those to read again at startup: marked dirty, or written by an
+    /// older build, which leaves the note's links out, or whether it is a template.
     pub fn ids(&self) -> Result<(Vec<String>, Vec<String>)> {
         let col = |sql: &str| -> Result<Vec<String>> {
             let mut st = self.conn.prepare(sql)?;
@@ -445,7 +446,9 @@ impl Index {
         };
         Ok((
             col("SELECT id FROM notes")?,
-            col("SELECT id FROM dirty UNION SELECT id FROM notes WHERE template IS NULL")?,
+            col(
+                "SELECT id FROM dirty UNION SELECT id FROM notes WHERE fts IS NULL OR template IS NULL",
+            )?,
         ))
     }
 
