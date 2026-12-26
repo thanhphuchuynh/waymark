@@ -91,6 +91,60 @@ For the shape of the code: one core `Importer` that turns any source into the sa
 - Import is marked with a commit message, which history shows.
 - Tag case is lost (Waymark stores tags lower-case); merges are listed under things to check.
 
+## Calls made while building
+
+Each with what it costs.
+
+**Running and stopping**
+
+- The set of imported source ids is saved at most every 5 seconds, on quit and before a sync, not after each note: each save writes the whole workspace. A preview or an import first adds the source of every note in the index, so a crash makes no second copy. *Cost:* after a crash the next import looks at some notes again.
+- An import stops when going on would lose something for good: Inkdrop is gone, the source folder is gone, the disk is full. The note at hand isn't made, and the next import starts with it. A file that is really missing or refused is a thing to check, and the note keeps its link. This replaces "a failed fetch keeps the original link". *Cost:* the person presses Import again.
+- A note is saved after its images are on disk for good, and a new tag before its note, so a full disk leaves neither half a note nor one that is only in the list. *Cost:* the disk sets the pace, some 10 ms for a short note and 40 ms for one with an image.
+- An imported note doesn't stay in memory. The text of the source does, between the preview and the end; images are read one at a time. Limits: 10 MB a file, 1 GB of text, 200,000 files, 64 folder levels. *Cost:* over the limits for a whole folder nothing is imported.
+- Cancel waits for the note being written, never for an image. Quitting, or closing the window, ends an import the same way, with its log and without a question. *Cost:* who closes by mistake starts again.
+- An import is no rename: a title that isn't the file's name changes links in the notes that come in, never in those that are here, whatever **When renaming a note** says.
+
+**What counts as the same note**
+
+- Two folders with one name are one source. A file moved or renamed comes in again.
+- A folder with `.obsidian` in it is a vault, whichever tab it was chosen on. One that came in as a plain folder before (v0.1.0) counts as imported. *Cost:* one more look for each note.
+- Inkdrop's server and its exported folder don't recognise each other's notes. The preview's "same title and date" line is there for every source.
+- Loose files have no source id: no preview, and twice makes two notes. They keep the files' dates.
+- `import_files` takes only `.md`, `.markdown` and `.txt`, checked in Rust.
+
+**Titles, links, tags, pictures**
+
+- `[[folder/Plan]]` and `[[plan-2024]]` become `[[Title]]` of the note they name, when a link can hold that title. `[Plan](Plan.md)` does if its text is the title or the file name. `[[Note|alias]]` and `[[Note#Heading]]` stay as written. *Cost:* those open nothing.
+- A title that several linked notes have is listed.
+- An Inkdrop note link becomes `[[Title]]`. *Cost:* its own words are lost.
+- Colours are set only on tags Waymark didn't have.
+- Of front matter only `title` and `tags` are read. What isn't front matter stays in the text. *Cost:* Waymark's own export, imported again, has its status, pin and dates only in the `yaml` block.
+- Alt text is kept, and a caption goes behind it; Obsidian's size (`|300`) isn't kept.
+- Of equally near pictures with one name none is taken: the wrong picture is worse than a listed one.
+- The Mac converts HEIC, TIFF, BMP and SVG. Windows and Linux convert only the SVGs from Inkdrop. *Cost:* iPhone photos in a vault don't come across there.
+- Converted photos keep their full size, unless the JPEG is over 20 MB: then 4096 pixels on the longer side.
+- An SVG is drawn by the web view, offline, at twice its size, and the PNG says so (144 dots an inch). One that links to another picture file, or that takes too long, is listed. When the web view doesn't start, all are, at once. *Cost:* a drawing shows twice as large on Windows and Linux.
+- A date in the future becomes the time of the import.
+
+**Inkdrop**
+
+- The address must be `http://` on this computer, without a user, path or query. No proxy, no redirects.
+- The first request goes without the password, which is sent only after Inkdrop's own answer or a 401. *Cost:* a program on this computer that sits at that address and answers 401 can get it. The README says so.
+- The password is in Rust's memory while the import is open, and in the field only until Inkdrop has answered. *Cost:* it is typed again next time.
+- **Continue** connects, reads and shows the preview, which says "Connected to Inkdrop 5.11 · 412 notes found". The mockup has that line on Connect.
+- An Inkdrop that hangs is noticed after up to 20 seconds, as each file is asked for twice.
+- An image is given up only when Inkdrop gives another one after it. Ten in a row, a minute without one, or none at all stop the import before the note is made. The next import goes on without the files that didn't come, and says so.
+- A note stops two imports at most, a file three: then the file is listed and not asked for again until Waymark is opened again. *Cost:* a sound image can be missing in the notes that come after that.
+- A 403 or a 500 for one file is a bad file; a 404 means Inkdrop doesn't have it. *Cost:* a password changed in the middle is noticed only after ten files.
+
+**Screens**
+
+- The import log goes into Personal unless every note it names is known to be open to agents. *Cost:* it can land there without anything private in it.
+- A notebook is matched by its exact name first, then in any case. Of two that match alike the Personal one wins.
+- The preview's fourth tile is "already imported", not the mockup's "tags": it says what a second import does.
+- With the Trash ticked, the number of new notes can be too high, as nobody knows how many of those are here already. Done has the right one.
+- Files dropped on the Mac's list show nothing while they come in.
+
 ## Left to the builder
 
 Colour mapping table, progress reporting mechanism, view structure and tests, within the rules above.
