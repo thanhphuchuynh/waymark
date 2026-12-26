@@ -474,7 +474,9 @@ The automated tests can't type with a composing keyboard or judge colours. After
 
 **`settings.json`** holds this computer's editor, colour and layout settings. You can edit it while Waymark is closed; an edit made while it is open is used from the next start. A value that isn't allowed, such as a font size of 24, becomes its default, and the rest stays. If the file isn't valid JSON, Waymark uses the default settings, keeps your file as `settings.json.broken` (replacing an earlier one) and tells you. If the file is read-only, Waymark says it couldn't save, and your changes last until you close it.
 
-**Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there and can't be edited or restored. Waymark names it when you sync or empty the Trash, and tries again each time and at every start.
+If a note's file gets damaged (by a full disk or another program), your other notes still sync. Waymark brings the note back from your sync folder or server if a whole copy is there, and keeps the damaged file beside it, ending in `.damaged`. Typing that had never synced comes back as a separate note: for "Plans" it's called "Plans (recovered)". Not so in a locked note: what you typed there and hadn't synced can't be brought back. Until the note is back, the sync status names it.
+
+**Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there and can't be edited or restored. Waymark names it when you sync or empty the Trash, and tries again each time and at every start. It does the same if it can't remove the readable copy of a note that is locked now.
 
 ## Develop
 

@@ -173,7 +173,7 @@ pub struct TextChange {
     pub insert: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaPatch {
     pub notebook_id: Option<Option<String>>,

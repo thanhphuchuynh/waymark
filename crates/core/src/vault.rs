@@ -10,11 +10,11 @@ use crate::{
     Snooze, Store, TagDef, TextChange, WorkspaceDoc, check_local,
     crypto::{Key, keyed_hash, open, seal},
     due_bucket,
-    images::{MediaKind, references, typed_references},
+    images::{MediaKind, references, sweep_unfinished, typed_references},
     links, new_id,
     note::{Author, MetaFields},
     now_ms, parse_query, reminder_view,
-    sync::landed,
+    sync::{Stored, landed},
 };
 
 const TAG_COLORS: [&str; 5] = ["#E07A5F", "#7AA7FF", "#5FC4A6", "#F2A93B", "#B79CF2"];
@@ -27,11 +27,13 @@ pub struct Vault {
     pub(crate) notes: HashMap<String, NoteDoc>,
     /// Notes edited in memory but not yet written: typing is applied at once and saved by `flush`.
     pub(crate) dirty: HashSet<String>,
+    /// The same for the workspace, after a save that failed.
+    pub(crate) workspace_unsaved: bool,
     /// Locked notes' unsaved changes, sealed with their lock key, that couldn't be written when
     /// the vault locked: `flush` moves them to `pending/`, and an unlock merges them back.
     pub(crate) held_sealed: HashMap<String, Vec<u8>>,
-    /// Note files that couldn't be read when the vault was opened (shown to the user).
-    unreadable: Vec<String>,
+    /// Notes whose file couldn't be read when it was last tried (shown to the user).
+    pub(crate) unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
     zone: String,
     /// This computer's name, written beside its text changes. Empty until it is set.
@@ -49,6 +51,8 @@ pub struct Vault {
     pub(crate) waits: HashMap<String, Waits>,
     /// Snapshots read since the vault was opened: none has to be read twice.
     pub(crate) snapshots_read: HashSet<String>,
+    /// What the sync store has of the notes in `unreadable`.
+    pub(crate) stored: Stored,
 }
 
 /// While none of these change, the pending files needn't be read again.
@@ -86,6 +90,15 @@ pub(crate) fn read_workspace(store: &Store) -> Result<WorkspaceDoc> {
         let _ = workspace.doc().import(&waiting); // damaged: no reason not to open
     }
     Ok(workspace)
+}
+
+/// A plain note's document; an error if its file is damaged, or another note's.
+pub(crate) fn plain_doc(id: &str, bytes: &[u8]) -> Result<NoteDoc> {
+    let doc = NoteDoc::from_snapshot(bytes)?;
+    match doc.meta().id == id {
+        true => Ok(doc),
+        false => Err(Error::Invalid("the file holds another note".into())),
+    }
 }
 
 /// `source`'s line around `hit`.
@@ -130,6 +143,7 @@ impl Vault {
             workspace,
             notes: HashMap::new(),
             dirty: HashSet::new(),
+            workspace_unsaved: false,
             unreadable: vec![],
             zone: jiff::tz::TimeZone::system()
                 .iana_name()
@@ -142,21 +156,23 @@ impl Vault {
             late_key: None,
             waits: HashMap::new(),
             snapshots_read: HashSet::new(),
+            stored: Stored::default(),
             held_sealed: HashMap::new(),
         };
         v.keep_restored(); // before anything asks what was deleted
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
         let mut ids = v.store.note_ids()?;
         for id in &locked {
-            // Finishes a lock cut short after the sealed copy and the record were saved.
-            if v.store.has_plain(id) && v.store.read_locked(id)?.is_some() {
-                v.store.delete_note(id)?;
+            // Finishes a lock cut short after the sealed copy and the record were saved. What
+            // can't be removed or read now (another program holds it) is tried at the next open.
+            if v.store.has_plain(id) && matches!(v.store.read_locked(id), Ok(Some(_))) {
+                let _ = v.store.delete_note(id);
             }
         }
         ids.retain(|id| !locked.contains(id));
         for id in &ids {
             // Finishes a Remove Lock cut short after the record was removed (here or elsewhere).
-            v.sealed_to_pending(id)?;
+            let _ = v.sealed_to_pending(id);
         }
         if v.index.is_empty()? && !(ids.is_empty() && locked.is_empty()) {
             v.rebuild_index(&ids)?;
@@ -166,6 +182,7 @@ impl Vault {
         v.purge_deleted(); // cut short, or not possible the last time; the next round says so
         let _ = v.index.scrub_if_due(); // an earlier lock's scrub that didn't finish
         let _ = v.drop_marked_media(); // and its plain media
+        sweep_unfinished(&v.images_dir());
         Ok(v)
     }
 
@@ -216,18 +233,11 @@ impl Vault {
         let state = state.unwrap_or_default();
         for id in ids {
             // A note that can't be read is skipped, not fatal: the rest stay usable.
-            match self
-                .store
-                .read_note(id)
-                .and_then(|b| NoteDoc::from_snapshot(&b))
-            {
-                Ok(doc) => {
-                    if state.lacks(id, &doc) {
-                        self.index.mark_unsent(id)?;
-                    }
-                    self.index_note(&doc)?;
+            if let Ok(doc) = self.read_doc(id) {
+                if state.lacks(id, &doc) {
+                    self.index.mark_unsent(id)?;
                 }
-                Err(_) => self.unreadable.push(id.clone()),
+                self.index_note(&doc)?;
             }
         }
         Ok(())
@@ -326,7 +336,7 @@ impl Vault {
 
     /// Nothing is written in a note deleted for good: the next round that can remove its files
     /// would take the words.
-    fn refuse_deleted(&mut self, id: &str) -> Result<()> {
+    pub(crate) fn refuse_deleted(&mut self, id: &str) -> Result<()> {
         if !self.workspace.is_purged(id) {
             return Ok(());
         }
@@ -357,7 +367,8 @@ impl Vault {
         self.save(id)
     }
 
-    /// Note files that couldn't be read when the vault was opened.
+    /// Notes whose file couldn't be read when it was last tried: as the vault was opened, or used
+    /// since. A sync round puts right those it can.
     pub fn unreadable(&self) -> &[String] {
         &self.unreadable
     }
@@ -460,6 +471,62 @@ impl Vault {
         }
     }
 
+    /// Reads the note from its file. One that is there but damaged is remembered in `unreadable`
+    /// until it isn't.
+    fn read_doc(&mut self, id: &str) -> Result<NoteDoc> {
+        let locked = self.workspace.is_locked(id);
+        let read = match locked {
+            true => self.read_locked_doc(id),
+            false => self.store.read_note(id).and_then(|b| plain_doc(id, &b)),
+        };
+        let why = match read {
+            Err(Error::NoteLocked(_)) => return read, // nobody can tell now
+            Ok(_) | Err(Error::NotFound(_)) => {
+                self.unreadable.retain(|u| u != id);
+                return read;
+            }
+            // It can be sealed with a key that isn't held, until all of a merge has arrived.
+            Err(Error::Invalid(_)) if locked && !self.holds_every_key() => return read,
+            // Not known to be damaged: it may be readable again later.
+            Err(Error::Io(e)) => Error::Io(std::io::Error::new(
+                e.kind(),
+                format!("This note's file can't be read: {e}"),
+            )),
+            Err(_) => Error::Invalid(
+                "This note's file on this computer is damaged. Sync puts it right if another \
+                 device has the whole note."
+                    .into(),
+            ),
+        };
+        self.set_unreadable(id);
+        Err(why)
+    }
+
+    /// Not one deleted for good whose file is stuck: `repair` would bring it back.
+    pub(crate) fn set_unreadable(&mut self, id: &str) {
+        if !self.workspace.is_purged(id) && !self.unreadable.iter().any(|u| u == id) {
+            self.unreadable.push(id.into());
+        }
+    }
+
+    /// Whether the note is here but can't be read: nothing can be merged into it, and it must
+    /// not start anew.
+    pub(crate) fn unread(&mut self, id: &str) -> bool {
+        !matches!(
+            self.doc(id),
+            Ok(_) | Err(Error::NotFound(_) | Error::NoteLocked(_))
+        )
+    }
+
+    /// Whether the note can be read, if it is here at all. Not kept in memory, as `doc` does.
+    pub(crate) fn file_reads(&mut self, id: &str) -> bool {
+        self.notes.contains_key(id)
+            || matches!(
+                self.read_doc(id),
+                Ok(_) | Err(Error::NotFound(_) | Error::NoteLocked(_))
+            )
+    }
+
     /// The note, for the user: see `doc_as`.
     pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
         self.doc_as(id, None)
@@ -471,7 +538,7 @@ impl Vault {
         let author = self.author(agent);
         if self.workspace.is_locked(id) {
             if !self.notes.contains_key(id) {
-                let doc = self.read_locked_doc(id)?;
+                let doc = self.read_doc(id)?;
                 // Typing that couldn't be saved when the vault locked.
                 if let Some(held) = self.held_sealed.get(id) {
                     let plain = self.open_locked(id, held)?;
@@ -488,7 +555,7 @@ impl Vault {
             return Ok(self.notes.get_mut(id).expect("just inserted").by(author));
         }
         if !self.notes.contains_key(id) {
-            let doc = NoteDoc::from_snapshot(&self.store.read_note(id)?)?;
+            let doc = self.read_doc(id)?;
             self.notes.insert(id.to_string(), doc);
         }
         Ok(self.notes.get_mut(id).expect("just inserted").by(author))
@@ -499,6 +566,27 @@ impl Vault {
     pub(crate) fn save(&mut self, id: &str) -> Result<NoteMeta> {
         self.refuse_deleted(id)?;
         let typed = self.dirty.remove(id);
+        let saved = self.save_now(id, typed);
+        if saved.is_err() && self.notes.contains_key(id) {
+            // What changed isn't on disk: the next flush tries again, and says so if it can't. No
+            // round sends it before that. Gone here after a restart, it would hold up all that
+            // other devices build on it.
+            self.dirty.insert(id.to_string());
+        }
+        saved
+    }
+
+    /// `save` for what the person didn't change: a failure leaves nothing for the next flush.
+    pub(crate) fn save_again(&mut self, id: &str) -> Result<()> {
+        let unsaved = self.dirty.contains(id);
+        let saved = self.save(id);
+        if saved.is_err() && !unsaved {
+            self.dirty.remove(id);
+        }
+        saved.map(drop)
+    }
+
+    fn save_now(&mut self, id: &str, typed: bool) -> Result<NoteMeta> {
         let locked = self.workspace.is_locked(id);
         // Before the file, so the app dying in between can't lose it. (A power cut can: the index
         // isn't synced to disk at every write.) `updated_at` doesn't tell sync what to send: an
@@ -538,7 +626,9 @@ impl Vault {
         self.keep_unarrived(key, id, &doc.body(), &mut media);
         self.store
             .write_locked(id, &seal(key, &locked_aad(id), &doc.snapshot()))?;
-        self.store.delete_note(id)?; // a plain copy it was opened from
+        // A plain copy it was opened from. One that can't go is named by each sync round, which
+        // tries again.
+        let _ = self.store.delete_note(id);
         self.workspace.set_locked_media(id, &media);
         self.save_workspace()?;
         for path in merged {
@@ -606,6 +696,10 @@ impl Vault {
                 first = first.and(Err(e));
             }
         }
+        if self.workspace_unsaved {
+            let saved = self.save_workspace();
+            first = first.and(saved.and_then(|()| self.index_locked_notes()));
+        }
         // Unless the note's own save above got it to disk.
         if let Some(e) = held_error.filter(|_| !self.held_sealed.is_empty()) {
             first = first.and(Err(e));
@@ -624,7 +718,7 @@ impl Vault {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.dirty.is_empty() || !self.held_sealed.is_empty()
+        !self.dirty.is_empty() || !self.held_sealed.is_empty() || self.workspace_unsaved
     }
 
     /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
@@ -719,8 +813,12 @@ impl Vault {
         self.index_note(&self.notes[id])
     }
 
-    pub(crate) fn save_workspace(&self) -> Result<()> {
-        self.store.write_workspace(&self.workspace.snapshot())
+    /// What can't be written waits for the next `flush`: see `save`.
+    pub(crate) fn save_workspace(&mut self) -> Result<()> {
+        self.workspace_unsaved = true;
+        self.store.write_workspace(&self.workspace.snapshot())?;
+        self.workspace_unsaved = false;
+        Ok(())
     }
 
     fn check_notebook(&self, id: Option<&str>) -> Result<()> {
@@ -737,7 +835,14 @@ impl Vault {
         let id = new_id();
         self.notes
             .insert(id.clone(), NoteDoc::new(&id, notebook_id, self.clock().0));
-        self.save(&id)
+        self.save_new(&id)
+    }
+
+    /// A save cut short leaves no half-made note.
+    fn save_new(&mut self, id: &str) -> Result<NoteMeta> {
+        self.save(id).inspect_err(|_| {
+            let _ = self.purge_local(id);
+        })
     }
 
     /// Creates a note with all its content in one save, and records its `source` as imported.
@@ -757,10 +862,7 @@ impl Vault {
         let id = new_id();
         let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
-        // A save cut short leaves no half-made note.
-        let meta = self.save(&id).inspect_err(|_| {
-            let _ = self.purge_local(&id);
-        })?;
+        let meta = self.save_new(&id)?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
@@ -1242,13 +1344,15 @@ impl Vault {
         self.notes.remove(id);
         self.dirty.remove(id);
         self.held_sealed.remove(id);
+        self.unreadable.retain(|u| u != id);
         if self.workspace.is_locked(id) {
             self.workspace.remove_locked(id, None);
             self.save_workspace()?;
         }
         // Each file gets its try.
         let (plain, sealed) = (self.store.delete_note(id), self.store.delete_locked(id));
-        self.store.remove_pending(id).and(sealed).and(plain)?;
+        let damaged = self.store.delete_damaged(id);
+        (self.store.remove_pending(id).and(sealed).and(plain)).and(damaged)?;
         self.index.remove(id)?;
         self.index.sent(id)?; // not in `Index::remove`: locking uses that, and still has to send
         Ok(())
@@ -1337,7 +1441,7 @@ impl Vault {
     }
 
     /// Tags that are on notes hidden from agents and on no other, trashed ones included.
-    pub(crate) fn hidden_only_tags(&self) -> Result<HashSet<String>> {
+    pub(crate) fn hidden_only_tags(&mut self) -> Result<HashSet<String>> {
         let (mut private, mut open) = (HashSet::new(), HashSet::new());
         for trashed in [false, true] {
             let f = NoteFilter {
@@ -1345,7 +1449,9 @@ impl Vault {
                 ..Default::default()
             };
             for s in self.list_notes(&f)? {
-                let side = match self.hidden_from_agents(&s.meta) {
+                // A note whose tags are all on others needs no reading.
+                let new = s.meta.tags.iter().any(|t| !open.contains(t));
+                let side = match new && self.hidden_in_lists(&s.meta) {
                     true => &mut private,
                     false => &mut open,
                 };
@@ -1479,7 +1585,7 @@ mod tests {
         // The workspace can't be saved without the note's record.
         std::fs::create_dir(dir.path().join("workspace.loro.tmp")).unwrap();
         assert!(v.purge_local(&id).is_err());
-        v.flush().unwrap();
+        assert!(v.flush().is_err(), "the workspace still isn't saved");
         assert!(v.store.read_note(&id).is_err(), "written back, and plain");
     }
 }
