@@ -1338,6 +1338,40 @@ fn each_failed_try_to_put_a_note_right_leaves_nothing_behind() {
     }
 }
 
+/// The same after a removed lock: the version named for it is one that others get, or none.
+#[test]
+fn a_repair_that_cannot_be_written_sends_nothing_each_round() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.v[A].lock_note(&plans).unwrap();
+    t.all();
+    t.unlock(B);
+    t.v[B].set_title(&plans, "Trip").unwrap();
+    t.v[B].remove_lock(&plans).unwrap();
+    t.damage(B, &loro(&plans), one_bit);
+    t.unlock(B);
+    let blocker = t.data(B).join(format!("notes/{plans}.loro.tmp"));
+    std::fs::create_dir(&blocker).unwrap();
+    let mut left = vec![];
+    for _ in 0..5 {
+        let _ = t.try_sync(B);
+        left.push(files(t.folder.root()));
+    }
+    assert_eq!(left[1], left[4]);
+    std::fs::remove_dir(&blocker).unwrap();
+    assert!(t.sync(B).unreadable.is_empty());
+    let late = t.v[A].create_notebook("Late", None).unwrap();
+    t.put(A, &plans, &late); // still not knowing that the lock is gone
+    t.all();
+    for i in [A, B] {
+        let (m, body) = t.v[i].note(&plans).unwrap();
+        assert_eq!((m.locked, &*body), (false, "zanzibar"), "device {i}");
+        assert_eq!(m.notebook_id.as_ref(), Some(&late), "device {i}");
+        assert_eq!(titles(&t.v[i]), ["Trip"], "device {i}");
+    }
+}
+
 /// Another program holds the note's file for a moment. The change is an error here: it must not go
 /// out alone, or this device lacks a change of its own that all later ones build on.
 #[test]
@@ -2026,6 +2060,41 @@ fn what_was_changed_since_the_lock_was_removed_holds() {
             assert_eq!(m.notebook_id, moved.then(|| diary.clone()), "{case}");
             assert_eq!(m.status, Some(Status::Active), "{case}");
             assert_eq!(titles(&t.v[i]), ["Trip"], "{case}");
+        }
+    }
+}
+
+/// Two devices put the same note right, each on its own.
+#[test]
+fn a_note_put_right_twice_after_a_lock_has_its_title_once() {
+    for first in [A, B] {
+        let mut t = devices(3);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.all();
+        (B..=C).for_each(|i| t.unlock(i));
+        t.v[B].set_title(&plans, "Trip").unwrap();
+        let tags = MetaPatch {
+            tags: Some(vec!["sea".into(), "sun".into()]),
+            ..Default::default()
+        };
+        t.v[B].update_meta(&plans, &tags).unwrap();
+        t.v[B].remove_lock(&plans).unwrap();
+        t.damage(B, &loro(&plans), one_bit);
+        t.damage(A, &format!("{plans}.locked"), one_bit);
+        (A..=B).for_each(|i| t.unlock(i));
+        t.sync(B);
+        t.sync(first);
+        t.sync(A + B - first);
+        t.all();
+        t.all();
+        for i in [A, B, C] {
+            let case = format!("first: {first}, device {i}");
+            assert_eq!(titles(&t.v[i]), ["Trip"], "{case}");
+            let (m, body) = t.v[i].note(&plans).unwrap();
+            assert_eq!(m.tags, ["sea", "sun"], "{case}");
+            assert_eq!((m.locked, &*body), (false, "zanzibar"), "{case}");
         }
     }
 }

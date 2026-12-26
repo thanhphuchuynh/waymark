@@ -761,6 +761,19 @@ impl MetaFields {
         self.copy(other, &[]);
     }
 
+    /// `copy_into` where another device may do the same on its own: a title or tags written on
+    /// both would come out twice, so they go in as `take_late` has them.
+    pub(crate) fn copy_once(&self, other: &MetaFields) {
+        for k in TEXT_KEYS
+            .into_iter()
+            .filter(|k| other.now(k) != self.now(k))
+        {
+            let pair = LoroValue::from(vec![other.raw(k), self.now(k)]);
+            other.meta.insert(&format!("over:{k}"), pair).unwrap();
+        }
+        self.copy_into(other);
+    }
+
     fn copy(&self, other: &MetaFields, keep: &[&str]) {
         // From here on both hold the same.
         for k in META_KEYS.iter().chain(&TEXT_KEYS) {

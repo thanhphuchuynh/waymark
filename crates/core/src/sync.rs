@@ -1855,7 +1855,7 @@ impl Vault {
         if doc.meta().id != id || !doc.doc().oplog_vv().includes_vv(&had) {
             return Ok(false);
         }
-        self.renew_lock_versions(id, &doc)?;
+        let renewed = self.renew_lock_versions(id, &doc)?;
         let mut recovered = None;
         if locked {
             let Some(damaged) = self.store.read_locked(id)? else {
@@ -1894,6 +1894,14 @@ impl Vault {
             recovered.map_or(Ok(()), |new| self.purge_local(&new))?;
             return Err(e);
         }
+        if let Some((gens, version)) = renewed {
+            // Only now: no device ever gets a version that couldn't be saved, and the next try
+            // makes another one.
+            self.change_workspace(|w| {
+                w.set_lock_versions(id, &gens, &version);
+                w.doc().commit();
+            })?;
+        }
         self.unreadable.retain(|u| u != id);
         Ok(true)
     }
@@ -1904,11 +1912,18 @@ impl Vault {
     ///
     /// Something late may be in `doc`, or in the removed record, already. Nobody can tell: a Personal
     /// notebook goes first. For the rest a locked note's record stays; else the newer of the two.
-    pub(crate) fn renew_lock_versions(&mut self, id: &str, doc: &NoteDoc) -> Result<()> {
+    ///
+    /// For removed locks the version is one that this writes into `doc`. It is returned, with their
+    /// generations: the caller names it once `doc` is saved.
+    pub(crate) fn renew_lock_versions(
+        &mut self,
+        id: &str,
+        doc: &NoteDoc,
+    ) -> Result<Option<(Vec<String>, String)>> {
         let mut lost = self.workspace.lock_versions(id);
         lost.retain(|(_, version)| !doc.has_version(version));
         let Some(record) = self.workspace.record(id).filter(|_| !lost.is_empty()) else {
-            return Ok(()); // the usual case
+            return Ok(None); // the usual case
         };
         let gens: Vec<String> = lost.into_iter().map(|(g, _)| g).collect();
         let private = |m: &NoteMeta| self.is_private_book(m.notebook_id.as_deref());
@@ -1926,17 +1941,18 @@ impl Vault {
         if self.workspace.is_locked(id) {
             let patch = personal(&now, &[&was]);
             let version = doc.version();
-            return self.change_workspace(|w| {
+            self.change_workspace(|w| {
                 if let Some((patch, record)) = patch.zip(w.locked_fields(id)) {
                     record.patch_meta(&patch, at);
                 }
                 w.set_lock_versions(id, &gens, &version);
                 w.doc().commit();
-            });
+            })?;
+            return Ok(None);
         }
         // What Remove Lock did, once more.
         let fields = doc.fields();
-        record.copy_into(&fields);
+        record.copy_once(&fields);
         for (k, v) in self.workspace.put_back_to(id) {
             fields.meta.insert(&k, v).map_err(loro_err)?;
         }
@@ -1944,16 +1960,13 @@ impl Vault {
         let version = doc.version();
         let copied = doc.meta();
         if was.updated_at > now.updated_at {
-            before.fields().copy_into(&fields);
+            before.fields().copy_once(&fields);
         }
         if let Some(patch) = personal(&fields.meta(id), &[&copied, &was]) {
             fields.patch_meta(&patch, at);
         }
         doc.doc().commit();
-        self.change_workspace(|w| {
-            w.set_lock_versions(id, &gens, &version);
-            w.doc().commit();
-        })
+        Ok(Some((gens, version)))
     }
 
     /// Puts what was changed here and never went out into `doc`: Trash, notebook, tags, status and
@@ -2005,9 +2018,12 @@ impl Vault {
         doc: &NoteDoc,
         then: &NoteDoc,
     ) -> Result<Option<String>> {
-        let known: Vec<String> = [then.doc(), doc.doc()]
+        let known: Vec<String> = [then, doc]
             .iter()
-            .flat_map(|d| ["title", "body"].map(|t| d.get_text(t).to_string()))
+            .flat_map(|d| {
+                let raw = d.doc().get_text("title").to_string(); // see `take_late`
+                [d.meta().title, raw, d.body()]
+            })
             .collect();
         let known: BTreeSet<&str> = known.iter().flat_map(|t| t.lines()).collect();
         let typed = |l: &str| !l.trim().is_empty() && !known.contains(l);
