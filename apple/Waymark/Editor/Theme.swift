@@ -58,6 +58,8 @@ struct Theme {
             return [.font: mono, .backgroundColor: NSColor.quaternarySystemFill]
         case .codeBlock:
             return [.font: mono, .backgroundColor: NSColor.quaternarySystemFill]
+        case .math:
+            return [.font: mono]
         case .quote:
             return [.foregroundColor: NSColor.secondaryLabelColor]
         case .link, .wikiLink:

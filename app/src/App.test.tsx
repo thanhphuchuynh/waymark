@@ -7,7 +7,10 @@ import App from './App'
 import { api, serverLine, type NoteMeta } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
+import { cachedDrawing, draw } from './lib/diagrams'
+import { saves } from './lib/saves'
 import { installFakeVault } from './test/fakeVault'
+import { FakeWorker } from './test/fakeWorker'
 
 beforeAll(() => {
   // CodeMirror measures layout; jsdom has no layout engine.
@@ -182,6 +185,49 @@ test('changes arriving from elsewhere keep the cursor where the user is typing',
   expect(view.state.selection.main.head).toBe(8)
 })
 
+test('a note with Windows line ends is saved as the editor shows it', async () => {
+  const meta = { id: 'w', title: 'From Windows', notebookId: null, tags: [], status: null, pinned: false, trashed: false, createdAt: 1, updatedAt: 1, template: false, due: null, reminder: null }
+  const n = { meta, body: '# List\r\n\r\n| Item | Kg |\r\n|---|---|\r\n| tea | 12 |\r\n| milk | 8 |\r\n\r\nend\r\nlast' }
+  vault.notes.set('w', n)
+  render(() => <App />)
+  fireEvent.click(await library().findByText('Unfiled'))
+  fireEvent.click(await library().findByText('From Windows'))
+  const view = await waitFor(() => {
+    const v = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    expect(v.state.doc.lines).toBe(9)
+    return v
+  })
+  const text = () => view.state.doc.toString()
+  const type = (from: number, to: number, insert: string) => view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' })
+  const isSaved = () => waitFor(() => {
+    expect(n.body.replace(/\r\n/g, '\n')).toBe(text())
+    expect(n.body).not.toMatch(/\r(?!\n)/)
+  })
+  const inTea = text().indexOf('tea') + 3
+  type(inTea, inTea, 's')
+  view.dispatch({ selection: { anchor: 0 }, userEvent: 'select' }) // out of the table
+  await new Promise((r) => setTimeout(r, 50))
+  expect(text()).toMatch(/^\| teas +\| 12 +\|$/m)
+  await isSaved()
+  const end = () => view.state.doc.lineAt(text().indexOf('end')).to
+  type(end(), end(), '.') // at the end of a line, and more while that is being saved
+  await Promise.resolve()
+  type(end(), end(), '\nmore')
+  await isSaved()
+  const join = text().indexOf('\nlast')
+  type(join, join + 1, ' ') // two lines become one
+  await isSaved()
+  expect(text().endsWith('\n\nend.\nmore last')).toBe(true)
+  expect(n.body.startsWith('# List\r\n\r\n| Item')).toBe(true)
+  // A sync that brings nothing new leaves the cursor and the undo steps.
+  const { head } = view.state.selection.main
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(view.state.selection.main.head).toBe(head)
+  fireEvent.keyDown(view.contentDOM, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  await isSaved()
+})
+
 test('clicking a reminder notification opens its note', async () => {
   const { emit } = await import('@tauri-apps/api/event')
   render(() => <App />)
@@ -274,6 +320,89 @@ test('after a lock, Vim cannot paste what was yanked from the locked note', asyn
   expect(other.state.doc.toString()).toBe('')
 })
 
+test('a lock clears the pictures', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await new Promise((r) => setTimeout(r, 50))
+  draw('mermaid', 'pie')
+  FakeWorker.all[0].answer()
+  draw('mermaid', 'gantt')
+  expect(cachedDrawing('mermaid', 'pie')).toBeDefined()
+  vault.away.push('some note')
+  await emit('waymark://synced')
+  await waitFor(() => expect(cachedDrawing('mermaid', 'pie')).toBeUndefined())
+  expect(FakeWorker.all[0].terminated).toBe(true)
+  vi.unstubAllGlobals()
+})
+
+test("the palette's Insert Table puts a table into the note, saved as one insertion", async () => {
+  render(() => <App />)
+  const view = await newNote()
+  view.dispatch({ changes: { from: 0, insert: 'intro' }, selection: { anchor: 5 } })
+  const note = [...vault.notes.values()][0]
+  await waitFor(() => expect(note.body).toBe('intro'))
+  vault.sync.calls.length = 0
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.click(await within(await screen.findByRole('dialog')).findByText('Insert Table'))
+  const table = '\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |'
+  await waitFor(() => expect(note.body).toBe('intro' + table))
+  expect(vault.sync.calls.filter((c) => c.cmd === 'apply_edit').map((c) => c.args.changes)).toEqual([[{ from: 5, to: 5, insert: table }]])
+  expect(view.state.selection.main.head).toBe(9) // in the first header cell
+})
+
+const fence = (s: string) => '```mermaid\n' + s + '\n```'
+const pictures = () => [...document.querySelectorAll('img.diagram')].map((i) => decodeURIComponent(i.getAttribute('src')!))
+/** A note with `body`, open in the only pane. */
+const noteWith = async (body: string) => {
+  fireEvent.keyDown(window, { key: 'n', metaKey: true })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Markdown source' })).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown source' }))
+  await new Promise((r) => setTimeout(r, 50))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body } })
+  await waitFor(() => expect([...vault.notes.values()].some((n) => n.body === body)).toBe(true), { timeout: 2000 })
+}
+
+test('another note opened in the preview is drawn at once, without the last picture', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  const asked = () => FakeWorker.all.flatMap((w) => w.asked.map((a) => a.source))
+  render(() => <App />)
+  await noteWith(fence('first'))
+  fireEvent.input(screen.getByPlaceholderText('Untitled'), { target: { value: 'One' } })
+  await noteWith(fence('second'))
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+  await waitFor(() => expect(asked()).toContain('second'))
+  FakeWorker.all[0].answer()
+  await waitFor(() => expect(pictures().join()).toContain('second'))
+  fireEvent.click(await library().findByText('One'))
+  // Well under the 600 ms that typing waits for.
+  await waitFor(() => expect(asked()).toContain('first'), { timeout: 300 })
+  expect(pictures()).toEqual([])
+  vi.unstubAllGlobals()
+})
+
+test('a note locked while its preview waits to draw is not drawn afterwards', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  FakeWorker.all = []
+  render(() => <App />)
+  await noteWith('text')
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  await screen.findByRole('region', { name: 'Right pane' })
+  await new Promise((r) => setTimeout(r, 100))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '$secret$' } })
+  await waitFor(() => expect(document.querySelector('.preview .math')).toBeTruthy())
+  vault.away.push([...vault.notes.keys()][0])
+  await emit('waymark://synced')
+  await waitFor(() => expect(document.querySelector('.preview')).toBeNull())
+  await new Promise((r) => setTimeout(r, 700))
+  expect(FakeWorker.all.flatMap((w) => w.asked)).toEqual([])
+  vi.unstubAllGlobals()
+})
+
 test('the version history closes, with its text, when its note locks away', async () => {
   render(() => <App />)
   const view = await newNote()
@@ -321,6 +450,28 @@ test('a locked note deleted for good elsewhere leaves nothing on the screen afte
   const other = await newNote()
   Vim.handleKey(getCM(other)!, 'p', 'user')
   expect(other.state.doc.toString()).toBe('')
+})
+
+test('of a locked note deleted for good elsewhere no drawing stays, nor the text its saves go by', async () => {
+  vi.stubGlobal('Worker', FakeWorker)
+  const forget = vi.spyOn(saves, 'forget')
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  const drawn = draw('inline', 'secret')
+  FakeWorker.all[FakeWorker.all.length - 1].answer({ html: 'secret' })
+  await drawn
+  expect(cachedDrawing('inline', 'secret')).toBeTruthy()
+  vault.notes.delete(id)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(cachedDrawing('inline', 'secret')).toBeUndefined()
+  expect(forget).toHaveBeenCalledWith([id])
+  forget.mockRestore()
+  vi.unstubAllGlobals()
 })
 
 test('a note deleted for good elsewhere while typed in gives one message', async () => {
@@ -548,6 +699,21 @@ test("Today's Note pressed twice quickly makes one note and opens it", async () 
   await screen.findByRole('tab', { selected: true })
   expect(calls('daily_note')).toHaveLength(1)
   expect(vault.notes.size).toBe(1)
+})
+
+test('the cursor of a template goes into its cell of a table, also with Windows line ends', async () => {
+  const sheet = ['Intro', '', '| Day | What |', '| --- | --- |', '| x | {{cursor}} |', 'end']
+  for (const end of ['\n', '\r\n']) {
+    seed('t1', { title: 'Sheet', template: true }, sheet.join(end))
+    vault.daily.template = 't1'
+    const { unmount } = render(() => <App />)
+    await library().findByText('Sheet')
+    today()
+    await waitFor(() => expect(editor().state.doc.toString()).toContain('| x |  |'))
+    await waitFor(() => expect(editor().state.selection.main.head).toBe(editor().state.doc.toString().indexOf('| x |  |') + 6))
+    unmount()
+    vault.notes.clear()
+  }
 })
 
 test("today's note from the daily template has the cursor in the text", async () => {

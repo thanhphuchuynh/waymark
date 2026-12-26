@@ -16,6 +16,15 @@ import { reminderGroups } from './lib/reminders'
 import { saves } from './lib/saves'
 import { splitTemplates } from './lib/templates'
 import { groupByNotebook } from './lib/tree'
+import { clearDrawings } from './lib/diagrams'
+import type { TableAction } from './lib/tables'
+
+const TABLE_COMMANDS: [string, TableAction][] = [
+  ['Insert Table', 'insertTable'], ['Add Table Row Above', 'rowAbove'], ['Add Table Row Below', 'rowBelow'],
+  ['Add Table Column Left', 'columnLeft'], ['Add Table Column Right', 'columnRight'], ['Align Table Column Left', 'alignLeft'],
+  ['Align Table Column Center', 'alignCenter'], ['Align Table Column Right', 'alignRight'], ['Delete Table Row', 'deleteRow'],
+  ['Delete Table Column', 'deleteColumn'], ['Line Up Columns', 'lineUp'],
+]
 
 type PaneId = 'p1' | 'p2'
 type Pane = { id: PaneId; tabs: string[]; active?: string }
@@ -78,7 +87,9 @@ export default function App() {
 
   const refreshLock = () => api.lockedAway().then((ids) => {
     // Vim's registers are shared by every editor: they must not outlive a lock.
-    if (ids.some((id) => !away().has(id))) Vim.resetVimGlobalState_()
+    // Pictures of diagrams and formulas hold a note's text too.
+    if (ids.some((id) => !away().has(id))) { Vim.resetVimGlobalState_(); clearDrawings() }
+    saves.forget(ids)
     // Its history closes, and stays closed after an unlock.
     if (ids.includes(historyOf()!)) setHistoryOf(undefined)
     setAway((old) => (old.size === ids.length && ids.every((id) => old.has(id)) ? old : new Set(ids)))
@@ -167,8 +178,9 @@ export default function App() {
     if (summaryOf(id)) return
     api.note(id).catch((e) => {
       if (!isGone(e)) return
-      if (metas()[id]?.locked) Vim.resetVimGlobalState_()
+      if (metas()[id]?.locked) { Vim.resetVimGlobalState_(); clearDrawings() }
       if (historyOf() === id) setHistoryOf(undefined)
+      saves.forget([id])
       closeEverywhere(id)
       setBodies((all) => Object.fromEntries(Object.entries(all).filter(([other]) => other !== id)))
     })
@@ -451,6 +463,7 @@ export default function App() {
           { label: 'Privacy', run: () => setPrivacy(true) },
           ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
           { label: 'Export to Markdown…', run: () => setSyncOpen(true) },
+          ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),
         ]} />
       </Show>
     </div>
