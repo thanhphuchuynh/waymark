@@ -339,6 +339,16 @@ func changesBesideEachOtherMergeCleanly(_ old: String, _ one: String, _ two: Str
     #expect(try await merges(old, one, two) == [expected])
 }
 
+/// What another device writes at the end of a deleted line may not end up in the line above: 500 would read 5000.
+@MainActor @Test(arguments: [
+    ("- rent 500\n- food 105\n- fun 30", "- rent 500\n- fun 30", "- rent 500\n- food 1050\n- fun 30"),
+    ("- [ ] call An\n- [ ] call Bo\n- [ ] eat", "- [ ] call An\n- [ ] eat", "- [ ] call An\n- [ ] call Bo at 5\n- [ ] eat"),
+    ("rent 500\r\nfood 105\r\nfun 30", "rent 500\r\nfun 30", "rent 500\r\nfood 1050\r\nfun 30"),
+])
+func aDeletedLineLeavesTheLineAbove(_ old: String, _ one: String, _ two: String) async throws {
+    for text in try await merges(old, one, two) { #expect(text.split(whereSeparator: \.isNewline).first == old.split(whereSeparator: \.isNewline).first, "\(text)") }
+}
+
 @MainActor @Test func anAgentEditsACellWhileColumnsLineUp() async throws {
     let dir = tempVault(); let lib = await openLibrary(dir)
     let b = Browser(library: lib)
