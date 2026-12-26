@@ -310,7 +310,9 @@ fn read(path: &Path, folder: Option<&Path>) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Not if it is empty: some systems leave the folder a disk was in. This one had notes.
+/// Not if it is empty: some systems leave the folder a disk was in. This one had notes. Nor if a
+/// link stands in its place: what that leads to is outside the folder.
 fn is_there(folder: &Path) -> bool {
-    fs::read_dir(folder).is_ok_and(|mut d| d.next().is_some_and(|e| e.is_ok()))
+    folder.canonicalize().is_ok_and(|now| now == folder)
+        && fs::read_dir(folder).is_ok_and(|mut d| d.next().is_some_and(|e| e.is_ok()))
 }
