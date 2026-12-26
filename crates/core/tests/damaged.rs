@@ -775,6 +775,48 @@ fn a_file_that_cannot_be_opened_just_now_is_not_replaced() {
     assert!(t.kept(B, &plans).is_empty());
 }
 
+/// The same for a sealed file, also once its lock is gone.
+#[cfg(unix)]
+#[test]
+fn a_sealed_file_that_cannot_be_opened_just_now_stops_no_round() {
+    use std::os::unix::fs::PermissionsExt;
+    for removed_elsewhere in [false, true] {
+        let case = format!("removed elsewhere: {removed_elsewhere}");
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.all();
+        t.unlock(B);
+        t.all();
+        t.reopen(B);
+        t.unlock(B);
+        let path = t.data(B).join(format!("notes/{plans}.locked"));
+        let may = |mode| std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        may(0o000);
+        if std::fs::read(&path).is_ok() {
+            return; // run by root
+        }
+        if removed_elsewhere {
+            t.v[A].remove_lock(&plans).unwrap();
+        }
+        t.edit(A, &plans, "beach ");
+        t.add(A, "Later", "from A");
+        t.sync(A);
+        for _ in 0..2 {
+            t.try_sync(B).unwrap_or_else(|e| panic!("{e}: {case}"));
+            let snapshot = t.v[B].write_snapshot_now(&t.folder, &t.key);
+            snapshot.unwrap_or_else(|e| panic!("{e}: {case}, snapshot"));
+        }
+        assert_eq!(titles(&t.v[B]), ["Later", "Plans"], "{case}");
+        may(0o600);
+        t.all();
+        assert_eq!(t.body(B, &plans), "beach zanzibar", "{case}");
+        assert_eq!(t.body(A, &plans), "beach zanzibar", "{case}");
+        assert!(t.sync(B).unreadable.is_empty(), "{case}");
+    }
+}
+
 /// "note 2.loro" and the like, from a sync tool that found two versions of the vault folder.
 #[test]
 fn a_file_with_a_strange_name_among_the_notes_stops_nothing() {
@@ -906,6 +948,69 @@ fn each_failed_try_to_put_a_note_right_leaves_nothing_behind() {
     for i in [A, B] {
         assert_eq!(titles(&t.v[i]), ["Plans", "Plans (recovered)"]);
         assert_eq!(t.body(i, &plans), "zanzibar");
+    }
+}
+
+/// A lock change here has the note go out in full again: nothing says any more what was sent.
+#[test]
+fn a_note_damaged_right_after_a_lock_change_is_put_right() {
+    for remove in [true, false] {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.all();
+        t.unlock(B);
+        t.v[B].lock_note(&plans).unwrap();
+        let mut name = format!("{plans}.locked");
+        if remove {
+            t.all();
+            t.v[B].remove_lock(&plans).unwrap();
+            name = loro(&plans);
+        }
+        t.damage(B, &name, one_bit);
+        t.unlock(B);
+        assert!(t.v[B].note(&plans).is_err());
+        t.all();
+        t.all();
+        for i in [A, B] {
+            assert!(
+                t.v[i].unreadable().is_empty(),
+                "remove: {remove}, device {i}"
+            );
+            assert_eq!(
+                t.body(i, &plans),
+                "zanzibar",
+                "remove: {remove}, device {i}"
+            );
+            assert_eq!(titles(&t.v[i]), ["Plans"], "remove: {remove}, device {i}");
+        }
+    }
+}
+
+/// Sealed text never goes plain while its lock may just not have been seen here, though the key
+/// is held.
+#[test]
+fn a_note_is_not_put_right_with_text_of_a_lock_not_seen_yet() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.v[A].lock_note(&plans).unwrap();
+    t.edit(A, &plans, "secret ");
+    let sealed = std::fs::read(t.data(A).join(format!("notes/{plans}.locked"))).unwrap();
+    let entries = [
+        (format!("lgen:{plans}"), b"77-5".to_vec()),
+        (format!("lnote:{plans}"), sealed),
+    ];
+    send(&t, "third", 1, &entries);
+    t.damage(B, &loro(&plans), one_bit);
+    t.unlock(B);
+    for _ in 0..2 {
+        assert!(t.sync(B).unreadable.is_empty());
+        assert_eq!(t.body(B, &plans), "zanzibar");
+    }
+    for f in files(t.data(B)) {
+        assert!(!holds(&std::fs::read(&f).unwrap(), "secret"), "{f:?}");
     }
 }
 
