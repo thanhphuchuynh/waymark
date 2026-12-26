@@ -20,6 +20,9 @@ struct SetLockPasswordSheet: View {
     @State private var checking = true
     @State private var busy = false
     @State private var error: String?
+    /// Esc would throw the new key away, or look like a cancel while the lock is made all the same.
+    /// Not always: the recovery step has no Cancel.
+    private var holds: Bool { if case .newKey = step { true } else { busy } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -30,6 +33,7 @@ struct SetLockPasswordSheet: View {
             }
         }
         .textFieldStyle(.roundedBorder).padding(20).frame(width: 420)
+        .interactiveDismissDisabled(holds)
         .task { problem = await library.lockSetUpProblem(); checking = false }
     }
 
@@ -48,7 +52,7 @@ struct SetLockPasswordSheet: View {
         if let error { Text(error).foregroundStyle(.red) }
         HStack {
             Spacer()
-            Button("Cancel", role: .cancel) { done(false) }.keyboardShortcut(.cancelAction)
+            Button("Cancel", role: .cancel) { done(false) }.keyboardShortcut(.cancelAction).disabled(busy)
             Button("Set") {
                 guard password.unicodeScalars.count >= minLockPassword else { error = shortPassword; return }
                 error = nil
@@ -166,7 +170,7 @@ struct ChangeLockPasswordSheet: View {
             if let error { Text(error).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 Button("Change") {
                     guard new.unicodeScalars.count >= minLockPassword else { error = shortPassword; return }
                     let (o, n) = (old, new)
@@ -181,5 +185,6 @@ struct ChangeLockPasswordSheet: View {
             }
         }
         .textFieldStyle(.roundedBorder).padding(20).frame(width: 380)
+        .interactiveDismissDisabled(busy)   // the password changes all the same
     }
 }
