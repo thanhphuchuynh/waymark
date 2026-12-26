@@ -87,7 +87,7 @@ struct NoteDetailView: View {
                     .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                     .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 6)
                     .frame(maxWidth: .infinity)
-                if browser.renameBar != nil {
+                if browser.shownBar != nil {
                     RenameBarView(browser: browser)
                         .frame(maxWidth: LineWidth(rawValue: lineWidth)?.points ?? .infinity)
                         .padding(.horizontal, 24).padding(.bottom, 6)

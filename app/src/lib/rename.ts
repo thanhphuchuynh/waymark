@@ -12,7 +12,7 @@ export function renameLine(b: RenameBarState, open: string | undefined, newTitle
     const n = b.edits.reduce((sum, e) => sum + e.undo.length, 0)
     return `Updated ${n} ${n === 1 ? 'link' : 'links'}`
   }
-  return `${b.notes} ${b.notes === 1 ? 'note links' : 'notes link'} to “${b.from}”${open === b.id ? '' : `, now “${newTitle}”`}.`
+  return `${b.notes} ${b.notes === 1 ? 'note links' : 'notes link'} to “${b.from}”${open === b.id || !newTitle ? '' : `, now “${newTitle}”`}.`
     + (lockedNotes ? " Locked notes aren't checked." : '')
 }
 
@@ -26,8 +26,11 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
   /** The title of `id` was left: asks about the links to the title it had, or changes them, as the vault is set. */
   left(id: string, pane: string): Promise<void>
   update(): Promise<void>
-  undo(): Promise<void>
+  /** `shown`: the bar whose Undo was pressed. Its time can have run out during the press. */
+  undo(shown?: RenameBarState): Promise<void>
   dismiss(): void
+  /** The note was deleted for good. */
+  gone(id: string): void
   /** The app closes, maybe with the cursor still in a title. */
   finish(): Promise<void>
 } {
@@ -59,6 +62,7 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
     if (r) r.from = edits[0].title
     on.changed(edits.map((e) => e.id))
   }
+  const gone = (id: string) => { endQuestion(id); renamed.delete(id) }
   const some = (edits: LinkEdit[]) => edits.filter((e) => e.undo.length)
 
   const left = (id: string, pane: string) => next(async () => {
@@ -81,7 +85,7 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
         forget(id, change)
       }
     } catch (e) {
-      if (isGone(e)) { endQuestion(id); renamed.delete(id) }
+      if (isGone(e)) gone(id)
       else if (!lost) on.fail(e) // else said already
     }
   })
@@ -90,6 +94,7 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
     bar,
     typed(id, before) { renamed.set(id, { from: renamed.get(id)?.from ?? before, change: ++changes }) },
     left,
+    gone,
     async update() {
       const b = bar()
       if (b?.phase !== 'ask') return
@@ -116,10 +121,9 @@ export function createRename(on: { changed: (ids: string[]) => void; fail: (e: u
       })
     },
     /** Puts the links back as they were spelled, and keeps what was typed since. */
-    async undo() {
-      const b = bar()
+    async undo(b = bar()) {
       if (b?.phase !== 'done') return
-      setBar() // at once: a second press has nothing to undo
+      if (bar() === b) setBar() // at once: a second press has nothing to undo
       await next(async () => {
         await saves.flushAll()
         try { on.changed(await api.undoRenameLinks(b.edits)) } catch (e) {

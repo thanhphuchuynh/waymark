@@ -7,7 +7,7 @@ public struct RenameBarView: View {
     public init(browser: Browser) { self.browser = browser }
 
     public var body: some View {
-        if let bar = browser.renameBar, let line = browser.renameText {
+        if let bar = browser.shownBar, let line = browser.renameText {
             Group {
                 if case .done = bar.phase {
                     HStack(spacing: 8) {

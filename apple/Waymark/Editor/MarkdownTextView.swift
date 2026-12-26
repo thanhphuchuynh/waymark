@@ -15,6 +15,8 @@ final class MarkdownTextView: NSTextView {
     var onLook: (() -> Void)?
     /// The text got the focus, or a click ended: the selection counts, also if it is the same. Shows at once.
     var onSelect: (() -> Void)?
+    /// The mouse button was pressed in the text, and is up again.
+    var onPressed: (() -> Void)?
     /// Where a click on a closed table, diagram or formula puts the caret. Nil: there is none at the point.
     var closedCaret: ((NSPoint) -> Int?)?
     /// Where something dropped at an offset goes if a closed block is there: behind it. Nil: there is none.
@@ -148,6 +150,7 @@ final class MarkdownTextView: NSTextView {
         isSelecting = true
         super.mouseDown(with: event)   // until the button is up
         isSelecting = false
+        onPressed?()
         if plain, selectedRange().length == 0, let caret = closedCaret?(point) { open(caret, clicked: point) } else { onSelect?() }
     }
 

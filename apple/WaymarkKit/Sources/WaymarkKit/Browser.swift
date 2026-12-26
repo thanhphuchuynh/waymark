@@ -2,6 +2,9 @@ import Foundation
 import ImageIO
 import Observation
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 /// One window's view of the library: what's selected, searched and open.
 @Observable @MainActor
@@ -107,7 +110,12 @@ public final class Browser {
     @ObservationIgnored private var historyAt: Int64?
 
     /// The question after a rename in this window, then what Update Links did.
-    public private(set) var renameBar: RenameBar?
+    public private(set) var renameBar: RenameBar? { didSet { showBar() } }
+    /// `renameBar` as the window shows it: see `isPressing`.
+    public private(set) var shownBar: RenameBar?
+    @ObservationIgnored private var showsLater = false
+    /// When the last press of the mouse in the note's text ended.
+    @ObservationIgnored private var pressEnd = -TimeInterval.infinity
     /// How long Undo shows (shorter in tests).
     @ObservationIgnored var undoShown = Duration.seconds(10)
     /// Per note whose title was typed here: the title from before that, which links may still
@@ -683,7 +691,6 @@ public final class Browser {
             do {
                 let found = try await self.library.run { try $0.renamed(id: id, oldTitle: from.title) }
                 if let found, found.ask > 0 { await self.library.refresh() }   // the question can name the new title
-                await self.pressEnded()
                 // No link can hold this title: the old one counts for the next.
                 guard let found else { self.endQuestion(id); return }
                 let edits = found.edits.filter { !$0.undo.isEmpty }
@@ -749,8 +756,9 @@ public final class Browser {
 
     /// Puts the links back as they were spelled, and keeps what was typed since.
     public func undoLinks() async {
-        guard let bar = renameBar, case .done(let edits) = bar.phase else { return }
-        renameBar = nil   // at once: a second press has nothing to undo
+        // The one that is shown: its time can have run out during the press.
+        guard let bar = shownBar, case .done(let edits) = bar.phase else { return }
+        if renameBar == bar { renameBar = nil }   // at once: a second press has nothing to undo
         await afterRenames {
             await self.library.drain()
             do {
@@ -795,18 +803,33 @@ public final class Browser {
         show(bar)
         Task { [weak self, undoShown] in
             try? await Task.sleep(for: undoShown)
-            await self?.pressEnded()
             if self?.renameBar == bar { self?.renameBar = nil }
         }
     }
 
-    /// The bar moves the note's lines when it comes and when it goes. A mouse button that is down in
-    /// the text would then select those that pass under the pointer, and the next letter replace them.
-    private func pressEnded() async {
+    /// The bar moves the note's lines when it comes and when it goes. A mouse button that is down would
+    /// then select those that pass under the pointer, and the second press of a double click the word
+    /// that is there by then: the next letter replaces them.
+    private var isPressing: Bool {
         #if os(macOS)
         // AppKit follows the mouse in a loop of its own until the button is up.
-        while RunLoop.main.currentMode == .eventTracking { try? await Task.sleep(for: .milliseconds(20)) }
+        RunLoop.main.currentMode == .eventTracking || ProcessInfo.processInfo.systemUptime - pressEnd < NSEvent.doubleClickInterval
+        #else
+        false
         #endif
+    }
+
+    /// The mouse button was pressed in the note's text, and is up again.
+    public func textPressed() { pressEnd = ProcessInfo.processInfo.systemUptime }
+
+    private func showBar() {
+        guard !showsLater else { return }
+        guard isPressing else { shownBar = renameBar; return }
+        showsLater = true
+        Task {
+            while isPressing { try? await Task.sleep(for: .milliseconds(20)) }
+            (showsLater, shownBar) = (false, renameBar)
+        }
     }
 
     private func endQuestion(_ id: String) {

@@ -209,6 +209,7 @@ export default function App() {
     api.note(id).catch((e) => {
       if (!isGone(e)) return
       if (metas()[id]?.locked) forgetText()
+      rename.gone(id)
       // Before its tabs: a dialog that closes gives the keyboard back, and what is typed must not go into the next note.
       if (historyOf() === id) setHistoryOf(undefined)
       if (reminding()?.id === id) setReminding(undefined)
@@ -433,14 +434,28 @@ export default function App() {
     },
     fail: failOpen,
   })
-  // Its bar moves the text. Not while a mouse button is down: the press would select what passes under it, and the
-  // next letter replace that. `buttons` also tells when it was let go outside the window.
+  // Its bar moves the text. Not while a mouse button is down, nor before the second press of a double click: that
+  // would select what is there by then, and the next letter replace it.
+  // ponytail: 500 ms is the usual time for a double click; a slower one set in the system isn't told to a page
   const [pressing, setPressing] = createSignal(false)
-  const onMouse = (e: MouseEvent) => setPressing(!!(e.buttons & 1))
-  window.addEventListener('mousedown', onMouse, true)
-  window.addEventListener('mousemove', onMouse, true)
-  window.addEventListener('mouseup', onMouse) // after the editor's own
-  onCleanup(() => { window.removeEventListener('mousedown', onMouse, true); window.removeEventListener('mousemove', onMouse, true); window.removeEventListener('mouseup', onMouse) })
+  let letGoOf: number | undefined
+  const onMouse = (e: MouseEvent | FocusEvent) => {
+    const m = e as MouseEvent
+    // On the press itself `buttons` can still say what it was before. A move also tells of a release nobody saw.
+    if (e.type === 'mousedown' ? !m.button : e.type === 'mousemove' && m.buttons & 1) {
+      clearTimeout(letGoOf)
+      letGoOf = undefined
+      setPressing(true)
+    } else if (pressing()) {
+      // Its own buttons answer at once: after the click, which is still to come.
+      const onBar = e.target instanceof Element && !!e.target.closest('.rename-bar')
+      letGoOf ??= window.setTimeout(() => { letGoOf = undefined; setPressing(false) }, onBar ? 0 : 500)
+    }
+  }
+  // `blur` only of the window itself, not of what is in it.
+  const mouse = [['mousedown', true], ['mousemove', true], ['mouseup', true], ['blur', false]] as const
+  mouse.forEach(([type, first]) => window.addEventListener(type, onMouse, first))
+  onCleanup(() => { mouse.forEach(([type, first]) => window.removeEventListener(type, onMouse, first)); clearTimeout(letGoOf) })
   const bar = createMemo<ReturnType<typeof rename.bar>>((last) => (pressing() ? last : rename.bar()))
   /** In the pane where the title was typed, or in the first that shows a note. */
   const renameBar = (where: PaneId) => {
@@ -712,7 +727,7 @@ export default function App() {
                   onTitleTyped={(before) => rename.typed(noteId, before)} onTitleLeft={() => rename.left(noteId, p().id)}
                   bar={<Show when={renameBar(p().id)}>{(b) => (
                     <RenameBar bar={b()} line={renameLine(b(), noteId, summaryOf(b().id)?.meta.title ?? '', locked().size > 0)}
-                      onUpdate={() => { leaveBar(); rename.update() }} onNotNow={rename.dismiss} onUndo={rename.undo} />
+                      onUpdate={() => { leaveBar(); rename.update() }} onNotNow={rename.dismiss} onUndo={() => rename.undo(b())} />
                   )}</Show>}
                   onSplit={p().id === 'p1' ? split : undefined} onError={failOpen} />
                 </Show>

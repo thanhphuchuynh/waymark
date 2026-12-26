@@ -12,7 +12,7 @@ public struct RenameBar: Equatable, Sendable {
 public func renameLine(_ bar: RenameBar, open: String?, newTitle: String, lockedNotes: Bool) -> String {
     switch bar.phase {
     case .ask(let n), .updating(let n):
-        let now = open == bar.noteId ? "" : ", now “\(newTitle)”"
+        let now = open == bar.noteId || newTitle.isEmpty ? "" : ", now “\(newTitle)”"
         return "\(n) \(n == 1 ? "note links" : "notes link") to “\(bar.oldTitle)”\(now)."
             + (lockedNotes ? " Locked notes aren't checked." : "")
     case .done(let edits):
@@ -24,7 +24,7 @@ public func renameLine(_ bar: RenameBar, open: String?, newTitle: String, locked
 extension Browser {
     /// What the bar says; nil without one.
     var renameText: String? {
-        guard let bar = renameBar else { return nil }
+        guard let bar = shownBar else { return nil }
         let notes = library.allNotes
         return renameLine(bar, open: openNote?.meta.id,
                           newTitle: notes.first { $0.meta.id == bar.noteId }?.meta.title ?? "",

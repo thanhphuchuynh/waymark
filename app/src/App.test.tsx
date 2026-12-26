@@ -3097,30 +3097,89 @@ test('Always update changes the links also when the app closes with the cursor i
   expect(linkBar()).toMatchObject({ text: 'Updated 1 link', buttons: ['Undo'] })
 })
 
-test('the bar waits for the mouse button: under a press it would move the text, and select what passes', async () => {
+test('the bar waits for the mouse button and for a second press: it would move the text, and select what passes', async () => {
+  seed('a', { title: 'Old' }, 'text')
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  const text = editor().scrollDOM
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    typeTitle(title(), 'New')
+    fireEvent.mouseDown(text) // `buttons` can still say what it was before the event
+    editor().focus()
+    await vi.waitFor(() => expect(calls('renamed')).toHaveLength(1))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(linkBar()).toBeUndefined()
+    fireEvent.mouseUp(text)
+    await vi.advanceTimersByTimeAsync(300)
+    fireEvent.mouseMove(text)
+    expect(linkBar()).toBeUndefined()
+    fireEvent.mouseDown(text, { detail: 2 })
+    await vi.advanceTimersByTimeAsync(300)
+    fireEvent.mouseUp(text)
+    // A letter over the word that is selected now: the question neither comes sooner nor is lost.
+    editor().dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(linkBar()).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(linkBar()?.text).toBe('1 note links to “Old”.')
+    // Nor does it go then: no link can hold this title, so the question ends.
+    title().focus()
+    fireEvent.input(title(), { target: { value: 'New]]' } })
+    fireEvent.mouseDown(text)
+    editor().focus()
+    await vi.waitFor(() => expect(calls('renamed')).toHaveLength(2))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(linkBar()?.text).toBe('1 note links to “Old”.')
+    fireEvent.blur(window) // let go in another app
+    await vi.advanceTimersByTimeAsync(600)
+    expect(linkBar()).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+test('Undo pressed before its time is over counts, and only what is pressed on the bar shows at once', async () => {
+  vault.rename.on = 'always'
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    typeTitle(title(), 'New')
+    editor().focus()
+    await vi.waitFor(() => expect(linkBar()?.text).toBe('Updated 1 link'))
+    await vi.advanceTimersByTimeAsync(9_500)
+    const undo = within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Undo' })
+    fireEvent.mouseDown(undo)
+    await vi.advanceTimersByTimeAsync(1000)
+    fireEvent.mouseUp(undo)
+    fireEvent.click(undo)
+    await vi.waitFor(() => expect(vault.notes.get('b')!.body).toBe('see [[Old]] now'))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(linkBar()).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+test('the renamed note is deleted for good elsewhere: there is no question', async () => {
   seed('a', { title: 'Old' })
   seed('b', { title: 'Plan' }, 'see [[Old]] now')
   render(() => <App />)
   await openAll('Old')
   await waitFor(() => expect(title().value).toBe('Old'))
   typeTitle(title(), 'New')
-  fireEvent.mouseDown(editor().scrollDOM, { buttons: 1 })
-  editor().focus()
-  await waitFor(() => expect(calls('renamed')).toHaveLength(1))
-  await pause()
-  expect(linkBar()).toBeUndefined()
-  fireEvent.mouseUp(editor().scrollDOM, { buttons: 0 })
-  expect(linkBar()?.text).toBe('1 note links to “Old”.')
-  // Nor does it go then: no link can hold this title, so the question ends.
-  title().focus()
-  fireEvent.input(title(), { target: { value: 'New]]' } })
-  fireEvent.mouseDown(editor().scrollDOM, { buttons: 1 })
-  editor().focus()
-  await waitFor(() => expect(calls('renamed')).toHaveLength(2))
-  await pause()
-  expect(linkBar()?.text).toBe('1 note links to “Old”.')
-  fireEvent.mouseMove(window, { buttons: 0 }) // let go outside the window
-  expect(linkBar()).toBeUndefined()
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”, now “New”.'))
+  fireEvent.click(await screen.findByLabelText('Close New'))
+  await waitFor(() => expect(tabs()).toEqual(['Plan']))
+  const real = api.note, said: unknown[] = []
+  vi.spyOn(api, 'note').mockImplementation(async (id) => { said.push(linkBar()?.text); return real(id) })
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(linkBar()).toBeUndefined())
+  expect(said.join()).not.toContain('“”')
 })
 
 test('a word that an input method ends after the title was left is in the links too', async () => {
@@ -3182,6 +3241,7 @@ test('a press on the bar leaves the other pane the one that is worked in', async
   typeTitle(titleIn('Left pane'), 'New')
   fireEvent.mouseDown(screen.getByRole('region', { name: 'Right pane' }))
   textIn('Right pane').focus()
+  fireEvent.mouseUp(textIn('Right pane').scrollDOM)
   await waitFor(() => expect(linkBar()).toBeTruthy())
   const button = within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Not Now' })
   expect(fireEvent.mouseDown(button)).toBe(false) // the keyboard stays where it is

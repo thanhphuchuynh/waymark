@@ -376,6 +376,40 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(try await body(s.lib, s.one) == "see [[Key]] now")
 }
 
+#if os(macOS)
+/// The bar moves the lines: it leaves time for the second press of a double click. Only what shows waits.
+@MainActor @Test func renameBarWaitsForASecondPress() async throws {
+    let s = try await renameSetup(), b = s.b
+    b.textPressed()
+    await rename(b, s.old, to: "Key")
+    #expect(b.renameBar == ask(s.old, "Old") && b.shownBar == nil && b.renameText == nil)
+    b.queueTitle("Keys", for: s.old)   // typed meanwhile: the question isn't lost
+    b.textPressed()
+    for _ in 0..<500 where b.shownBar == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(b.shownBar == ask(s.old, "Old"))
+    b.textPressed()
+    b.dismissRename()
+    #expect(b.renameBar == nil && b.shownBar != nil)
+    for _ in 0..<500 where b.shownBar != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(b.shownBar == nil)
+}
+
+/// Undo pressed while it shows, though its time was over before the button was up again.
+@MainActor @Test func renameUndoThatStillShowsCounts() async throws {
+    let s = try await renameSetup(), b = s.b
+    b.undoShown = .milliseconds(500)
+    await rename(b, s.old, to: "Key")
+    await b.updateLinks()
+    for _ in 0..<500 where b.renameBar != nil {
+        b.textPressed()
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(b.renameBar == nil && b.renameText == "Updated 3 links")
+    await b.undoLinks()
+    #expect(try await body(s.lib, s.one) == "see [[Old]] now")
+}
+#endif
+
 @MainActor @Test func renameKeepsTypingInAnotherWindow() async throws {
     let s = try await renameSetup(), b = s.b
     let other = Browser(library: s.lib)
@@ -575,6 +609,7 @@ private func turns() async { for _ in 0..<20 { await Task.yield() } }
     #expect(line(.ask(notes: 1)) == "1 note links to “Old”.")
     #expect(line(.ask(notes: 3)) == "3 notes link to “Old”.")
     #expect(line(.ask(notes: 3), open: "b") == "3 notes link to “Old”, now “New”.")
+    #expect(renameLine(ask("a", "Old"), open: "b", newTitle: "", lockedNotes: false) == "2 notes link to “Old”.")   // deleted a moment ago
     #expect(line(.ask(notes: 1), open: nil) == "1 note links to “Old”, now “New”.")
     #expect(line(.ask(notes: 3), locked: true) == "3 notes link to “Old”. Locked notes aren't checked.")
     #expect(line(.ask(notes: 3), open: "b", locked: true) == "3 notes link to “Old”, now “New”. Locked notes aren't checked.")
