@@ -24,10 +24,11 @@ import AppKit
 
     /// The text at `old` in `text` became `new`: the line that is held moves along when it is below. When it is inside,
     /// as when an agent changed something above it and below it, it goes where `new` has the same words, if they stand
-    /// once in both: of a text that stood twice, the one that is left can be the other.
+    /// once in both: of a text that stood twice, the one that is left can be the other. Else, with as many lines as
+    /// before, as when links change, it is still the same one.
     /// The note's first line stays the first: what comes in above it shows.
-    public mutating func moved(_ old: NSRange, to new: String, in text: String) {
-        let new = new as NSString, end = NSMaxRange(old)
+    public mutating func moved(_ old: NSRange, to insert: String, in text: String) {
+        let new = insert as NSString, end = NSMaxRange(old)
         if end <= line {
             if line > 0 { line += new.length - old.length }
         } else if old.location < line {
@@ -36,7 +37,13 @@ import AppKit
                 let found = text.range(of: words, options: .literal, range: range)
                 return found.location != NSNotFound && found == text.range(of: words, options: [.literal, .backwards], range: range) ? found.location : nil
             }
-            if only(in: text as NSString, old) != nil, let at = only(in: new, NSRange(location: 0, length: new.length)) { line = old.location + at }
+            func breaks(_ text: NSString) -> Int { units(text).count { $0 == 10 } }
+            if only(in: text as NSString, old) != nil, let at = only(in: new, NSRange(location: 0, length: new.length)) {
+                line = old.location + at
+            } else if case let was = text as NSString, breaks(was.substring(with: old) as NSString) == breaks(new) {
+                line = movedCaret(line, past: TextEdit(from: UInt32(old.location), to: UInt32(end), insert: insert), from: text,
+                                  to: was.replacingCharacters(in: old, with: insert))
+            }
         }
     }
 

@@ -190,6 +190,20 @@ private let added = (0..<30).map { "new \($0)\n" }.joined()
     #expect(page.tv.line(at: page.tv.visibleRect.minY + 1)?.location == at)
 }
 
+/// Links to a renamed note change above the line that is read, in it and below it, in one change.
+@MainActor @Test(arguments: [false, true]) func renamedLinksKeepTheLineThatIsRead(caret: Bool) throws {
+    let page = Page(lines: 430)
+    try page.take(page.tv.string.replacingOccurrences(of: ": ", with: ": [[Old]] "))
+    page.scroll(to: 200, below: caret ? 200 : 0)
+    if caret { page.tv.setSelectedRange(NSRange(location: page.start(200) + 12, length: 0)) }
+    let old = page.tv.string
+    for new in [old.replacingOccurrences(of: "[[Old]]", with: "[[The same note with a longer title]]"), old] {
+        try page.take(new)
+        #expect(isNear(page.y(200), caret ? 200 : 0) && page.isWhole)
+        if caret { page.tv.setSelectedRange(NSRange(location: page.start(200) + 12, length: 0)) }
+    }
+}
+
 @MainActor @Test func aTextPutInAtTheTopShowsAtTheTop() throws {
     let page = Page(lines: 430)
     try page.take(added + page.tv.string)

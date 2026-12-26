@@ -843,6 +843,28 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
         #expect(leave() == nil)
     }
 
+    /// Update Links and its Undo, with the caret in an open table whose cells link to the renamed note.
+    @Test(arguments: [false, true]) func renamedLinksInAnOpenTableKeepTheCaretAndTheLineUp(typed: Bool) throws {
+        let e = Editor("see [[Old]]\n\n| note    | size |\n|---------|------|\n| [[Old]] | 10   |\n| [[Old]] | 20   |\n\nand [[Old]]")
+        let cell = typed ? "| 100" : "| 10"
+        if typed { e.type("0", at: e.end("| 10")) } else { e.select(e.end(cell)) }
+        let first = e.text
+        for new in [first.replacing("Old", with: "A longer title"), first, first.replacing("Old", with: "A longer title")] {
+            let edit = try #require(singleEdit(from: e.text, to: new)), caret = movedSelection(try #require(e.selection), from: e.text, to: new)
+            e.edit(NSRange(location: Int(edit.from), length: Int(edit.to - edit.from)), edit.insert, byUser: false, caret: caret.location)
+            #expect(e.text == new && caret == NSRange(location: e.end(cell), length: 0) && e.blocks.openTable != nil)
+        }
+        // Only what the person typed lines the table up, with the new title in it.
+        let end = NSRange(location: e.storage.length, length: 0)
+        e.select(end.location)
+        let command = e.blocks.lineUpAfterLeaving(e.text, selection: end)
+        #expect((command != nil) == typed)
+        guard let command else { return }
+        e.apply(command)
+        #expect(e.text.contains("| note               | size |\n| ------------------ | ---- |\n| [[A longer title]] | 100  |\n| [[A longer title]] | 20   |\n"), "\(e.text)")
+        #expect(command.selection.location == e.storage.length)
+    }
+
     @Test func whatDoesntChangeATableDoesntLineItUp() {
         let e = Editor("a\n\(table)\n\nb")
         func left() -> TextCommand? { e.blocks.lineUpAfterLeaving(e.text, selection: NSRange(location: e.storage.length, length: 0)) }

@@ -235,11 +235,12 @@ public func movedSelection(_ s: NSRange, from old: String, to new: String) -> NS
     return NSRange(location: start, length: s.length == 0 ? 0 : movedCaret(NSMaxRange(s), past: e, from: old, to: new) - start)
 }
 
-private func movedCaret(_ at: Int, past e: TextEdit, from old: String, to new: String) -> Int {
+/// `e`: any one replacement that turns `old` into `new`.
+func movedCaret(_ at: Int, past e: TextEdit, from old: String, to new: String) -> Int {
     let first = Int(e.from), last = Int(e.to)
     if at <= first { return at }
     if at >= last { return at - (last - first) + e.insert.utf16.count }
-    var a = Array(old.utf16)[first..<last], b = Array(e.insert.utf16)[...]
+    var a = units(old as NSString)[first..<last], b = units(e.insert as NSString)[...]
     var at = at - first, moved = first
     // As many lines as before, as when links change: only the cursor's own is looked at.
     let was = a.split(separator: 10, omittingEmptySubsequences: false)
@@ -249,22 +250,28 @@ private func movedCaret(_ at: Int, past e: TextEdit, from old: String, to new: S
         while at > was[i].count { at -= was[i].count + 1; moved += now[i].count + 1; i += 1 }
         (a, b) = (was[i], now[i])
     }
-    // ponytail: a longer line that changed goes to its end; word by word if that ever matters.
-    guard a.count <= 4000, b.count <= 4000 else { return moved + b.count }
-    var removed: Set<Int> = [], inserted: Set<Int> = []
-    for c in Array(b).difference(from: Array(a)) {
-        switch c {
-        case .remove(let i, _, _): removed.insert(i)
-        case .insert(let i, _, _): inserted.insert(i)
+    let (p, s) = commonEnds(a, b) ?? (a.count, 0)
+    var place = at
+    if at > p, at >= a.count - s {
+        place = b.count - (a.count - at)
+    } else if at > p {
+        // ponytail: between two changes of a longer line it goes to the end; word by word if that ever matters.
+        guard a.count <= 4000, b.count <= 4000 else { return moved + b.count }
+        var removed: Set<Int> = [], inserted: Set<Int> = []
+        for c in Array(b).difference(from: Array(a)) {
+            switch c {
+            case .remove(let i, _, _): removed.insert(i)
+            case .insert(let i, _, _): inserted.insert(i)
+            }
         }
+        // Right behind the letter it was behind, or behind what took that letter's place.
+        place = 0
+        for i in 0..<at where !removed.contains(i) {
+            while inserted.contains(place) { place += 1 }
+            place += 1
+        }
+        if removed.contains(at - 1) { while inserted.contains(place) { place += 1 } }
     }
-    // Right behind the letter it was behind, or behind what took that letter's place.
-    var place = 0
-    for i in 0..<at where !removed.contains(i) {
-        while inserted.contains(place) { place += 1 }
-        place += 1
-    }
-    if at > 0, removed.contains(at - 1) { while inserted.contains(place) { place += 1 } }
     moved += place
     let text = new as NSString
     guard moved < text.length else { return moved }

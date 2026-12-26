@@ -172,7 +172,13 @@ public struct BlockLook {
                 return now
             }
             // One that is still there, only elsewhere, isn't what this was: this one is new.
-            let places = before(block), place = places.first { !stayed.contains($0) }
+            let places = before(block)
+            var place = places.first { !stayed.contains($0) }
+            // Links that changed above and in it moved it by a part of that.
+            if places.isEmpty, case .table(let table) = block.kind {
+                let all = old.indices.filter { !stayed.contains($0) && isOnlyOne(table, like: old[$0].block) }
+                if all.count == 1 { place = all[0] }
+            }
             if key(block) != nil {
                 drawAgain = true
                 now.last = place.flatMap { i in key(old[i].block).flatMap { pictures[$0] } ?? old[i].last }

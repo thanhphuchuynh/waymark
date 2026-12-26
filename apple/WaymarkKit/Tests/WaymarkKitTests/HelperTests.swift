@@ -154,4 +154,8 @@ private func moved(_ from: String, _ to: String) -> String {
     let long = String(repeating: "word [[Old]] and more of it\n", count: 3000)
     #expect(moved("[[Old]]\n\(long)here| [[Old]]\n\(long)", "[[Key]]\n\(long.replacing("Old", with: "Key"))here [[Key]]\n\(long.replacing("Old", with: "Key"))")
         .contains("\nhere| [[Key]]\n"))
+    // A paragraph too long to compare: around its one link it holds.
+    let words = String(repeating: "word ", count: 2000)
+    #expect(moved("[[Old]]\n\(words)|[[Old]] \(words)", "[[Key ring]]\n\(words)[[Key ring]] \(words)") == "[[Key ring]]\n\(words)|[[Key ring]] \(words)")
+    #expect(moved("[[Old]]\n\(words)[[Old]] an|d \(words)", "[[K]]\n\(words)[[K]] and \(words)") == "[[K]]\n\(words)[[K]] an|d \(words)")
 }
