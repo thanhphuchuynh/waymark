@@ -2406,6 +2406,25 @@ test('a page that starts has no recovery key on it', async () => {
   expect(calls('recovery_key_shown').map((c) => c.args.on)).toEqual([false])
 })
 
+test('a recovery key that nobody said they saved is shown again when the app starts', async () => {
+  vault.sync.unsavedKey = { key: 'WXYZ-2345', server: 'https://notes.example.com', user: 'alice' }
+  render(() => <App />)
+  const settings = within(await screen.findByRole('dialog', { name: 'Settings' }))
+  expect(await settings.findByText('WXYZ-2345')).toBeTruthy()
+  expect(settings.getByText('alice on https://notes.example.com')).toBeTruthy() // it may be another account than today's
+  expect(document.activeElement).toBe(screen.getByRole('dialog')) // on no button: a Return typed for a note saves nothing
+  expect(settings.getByRole('heading', { level: 2 }).textContent).toBe('Sync')
+  expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(true)
+  esc()
+  expect(dialogs()).toHaveLength(1)
+  expect(calls('recovery_key_saved')).toEqual([])
+  fireEvent.click(settings.getByText('I’ve saved it'))
+  expect(calls('recovery_key_saved').map((c) => c.args)).toEqual([{ key: 'WXYZ-2345' }])
+  expect(calls('recovery_key_shown').slice(-1)[0].args.on).toBe(false)
+  esc()
+  expect(dialogs()).toEqual([])
+})
+
 test('leaving the palette without a choice gives the keyboard back', async () => {
   threeNotes()
   render(() => <App />)
@@ -2916,6 +2935,25 @@ test('the reminder dialog of a note that is deleted for good elsewhere closes, a
   expect(dialogs()).toEqual([])
   nobody()
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('typing goes on into no other note when the reminder of a note in a tab behind goes with its note', async () => {
+  threeNotes()
+  const { listNotes } = api
+  vi.spyOn(api, 'listNotes').mockImplementation(async (f) => (await listNotes(f)).map((n) =>
+    n.meta.title === 'One' ? { ...n, reminder: { dueAt: null, dueKey: null, nextAt: 9e15, nextKey: 'k', missed: 0, bucket: 'upcoming' } } : n))
+  render(() => <App />)
+  await openAll('One', 'Two')
+  fireEvent.click(screen.getByLabelText('Reminders'))
+  fireEvent.click(await screen.findByLabelText('Edit reminder for One'))
+  within(await screen.findByRole('dialog', { name: 'Remind Me' })).getByLabelText('Message').focus()
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(dialogs()).toEqual([]))
+  nobody()
+  await waitFor(() => expect(tabs()).toEqual(['Two']))
+  await pause()
+  nobody()
 })
 
 test('a picture that can no longer be put into its note is reported', async () => {

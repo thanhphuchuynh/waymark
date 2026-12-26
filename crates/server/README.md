@@ -34,7 +34,8 @@ The second command creates the user `me` and prints a **setup code**, valid for
 7 days. In Waymark, open Settings › Sync › Waymark server and enter
 `https://notes.example.com`, the user name, the setup code, and a new password
 (at least 12 characters). You choose the password on your device; the admin
-never sees it.
+never sees it. If the connection breaks off, sign in again, also after a
+restart: Waymark shows the account's recovery key until you say you saved it.
 
 Add `--restart unless-stopped` to `docker run` if the server should come back
 after a reboot.

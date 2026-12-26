@@ -87,7 +87,9 @@ fn recovery_key_shown(shown: tauri::State<KeyShown>, on: bool) {
 /// closes all the same. Blocks, so never on the main thread.
 pub fn may_close<R: Runtime>(app: &AppHandle<R>, ask: impl Fn(&str, &str, &str) -> bool) -> bool {
     // First: saving ends the sync round that may be bringing the key, also for who then stays.
-    if app.state::<KeyShown>().0.load(Ordering::SeqCst)
+    // One that may still come, of a set-up that broke off, counts if only this run has it.
+    if (app.state::<KeyShown>().0.load(Ordering::SeqCst)
+        || app.state::<Rt>().recovery_key_at_risk())
         && !ask(
             "Save your recovery key",
             "Your recovery key is still on the screen. Close Waymark without saving it?",
@@ -303,6 +305,8 @@ pub fn builder<R: Runtime>(b: Builder<R>, data_dir: Option<PathBuf>) -> Builder<
         sync::sync_disconnect,
         sync::change_passphrase,
         sync::server_sign_in,
+        sync::unsaved_recovery_key,
+        sync::recovery_key_saved,
         sync::server_devices,
         sync::server_revoke_device,
         sync::server_change_password,
