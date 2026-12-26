@@ -1348,6 +1348,15 @@ private let diagram = "```mermaid\ngraph TD\n  A --> B\n```"
             #expect(changed.min()! < .seconds(1))   // the target is 50 ms; the limit is this high so a busy Mac doesn't fail it
         }
     }
+
+    /// Update Links: each table has changed, and they all have the same header.
+    @Test func linksThatChangeInManyTablesAreFast() {
+        func text(_ title: String) -> String { (0..<200).map { "| a | b |\n|---|---|\n| [[\(title)]] | \($0) |" }.joined(separator: "\n\n") }
+        let e = Editor(text("Old")), new = text("A new one"), clock = ContinuousClock()
+        let took = clock.measure { _ = e.blocks.textChanged(new, byUser: false) }
+        print("a changed link in 200 tables: \(took)")
+        #expect(took < .seconds(2))   // about 0.1 s; without the header looked at first many times as long as the limit
+    }
 }
 
 private func color(_ image: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) -> String {

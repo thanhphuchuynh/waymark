@@ -176,8 +176,11 @@ public struct BlockLook {
             var place = places.first { !stayed.contains($0) }
             // Links that changed above and in it moved it by a part of that.
             if places.isEmpty, case .table(let table) = block.kind {
-                let all = old.indices.filter { !stayed.contains($0) && isOnlyOne(table, like: old[$0].block) }
-                if all.count == 1 { place = all[0] }
+                let header = text.substring(with: table.header.line)
+                let all = old.indices.filter { i in
+                    if !stayed.contains(i), case .table(let t) = old[i].block.kind { oldText.substring(with: t.header.line) == header } else { false }
+                }
+                if all.count == 1, isOnlyOne(table, like: old[all[0]].block) { place = all[0] }   // it goes through all blocks: once
             }
             if key(block) != nil {
                 drawAgain = true
