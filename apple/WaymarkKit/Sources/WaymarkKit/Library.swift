@@ -51,6 +51,8 @@ public final class Library {
     public private(set) var agentsSeePersonal = false
     /// The template today's note is made from, as chosen, also when it can't be used.
     public private(set) var dailyTemplate: String?
+    /// What happens to the links to a note you rename. Read here: asking the vault can take seconds.
+    public private(set) var onRename = OnRename.ask
     /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
     public private(set) var useTouchID: Bool {
         didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
@@ -240,13 +242,14 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate())
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate(),
+                 s.onRename())
             }
             let wasAway = lockedAway
             let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
             // The lists hold every note, trashed ones too: one that leaves them was deleted.
             let listed = Set(allNotes.map(\.meta.id))
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate) = r
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate, onRename) = r
             let gone = listed.subtracting(allNotes.map(\.meta.id)), goneLocked = gone.intersection(wasLocked)
             for w in browsers { w.browser?.notesGone(gone, locked: goneLocked) }
             // What a window still has of a deleted locked note is locked away with the keys, as any other.
@@ -451,6 +454,12 @@ public final class Library {
     /// Waits until every window's queued typing and title changes are saved (for quitting).
     public func drain() async {
         for w in browsers { await w.browser?.flush() }
+    }
+
+    /// Before quitting: Update Links just pressed, and with Always update a rename whose title
+    /// still has the cursor, change the links first.
+    public func finishRenames() async {
+        for w in browsers { await w.browser?.finishRename() }
     }
 
     func mediaTextChanged() { mediaTextRevision += 1 }

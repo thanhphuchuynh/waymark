@@ -87,6 +87,12 @@ export interface DiffLine { kind: 'same' | 'added' | 'removed'; text: string }
 export interface NoteWithBody { meta: NoteMeta; body: string; version: string }
 /** UTF-16 offsets into the body before this batch; sorted, non-overlapping. */
 export interface TextChange { from: number; to: number; insert: string }
+/** What to do about the links to a note that was renamed. */
+export type OnRename = 'ask' | 'always' | 'never'
+/** What Update Links changed in one note, for its Undo. `title`: what its links say now. */
+export interface LinkEdit { id: string; title: string; version: string; undo: TextChange[] }
+/** How many notes link to the old title, or what "Always update" changed already. */
+export interface Renamed { ask: number; edits: LinkEdit[] }
 export interface MetaPatch {
   notebookId?: string | null
   tags?: string[]
@@ -152,6 +158,15 @@ export const api = {
   versionChanges: (id: string, version: string) => invoke<DiffLine[]>('version_changes', { id, version }),
   /** Writes the text at `version` back as a new edit. */
   restoreVersion: (id: string, version: string) => invoke<NoteMeta>('restore_version', { id, version }),
+  /** The person has renamed `id` from `oldTitle`. Null: no link can hold the new title, so the old one still counts. */
+  renamed: (id: string, oldTitle: string) => invoke<Renamed | null>('renamed', { id, oldTitle }),
+  /** Every link to `oldTitle` gets the title `id` has now. */
+  renameLinks: (id: string, oldTitle: string) => invoke<LinkEdit[]>('rename_links', { id, oldTitle }),
+  /** The ids of the notes whose links are back. */
+  undoRenameLinks: (edits: LinkEdit[]) => invoke<string[]>('undo_rename_links', { edits }),
+  /** Follows the person to their other devices. */
+  onRename: () => invoke<OnRename>('on_rename'),
+  setOnRename: (on: OnRename) => invoke<void>('set_on_rename', { on }),
   setTemplate: (id: string, on: boolean) => invoke<NoteMeta>('set_template', { id, on }),
   newFromTemplate: (templateId: string, notebookId: string | null) => invoke<OpenedNote>('new_from_template', { templateId, title: null, notebookId, ...now() }),
   /** Today's note, made from the daily template if there is none yet. */

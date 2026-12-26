@@ -7,6 +7,7 @@ import Palette from './components/Palette'
 import SettingsPanel, { type Section } from './components/SettingsPanel'
 import ShortcutsPanel from './components/ShortcutsPanel'
 import LockedNote from './components/LockedNote'
+import RenameBar from './components/RenameBar'
 import LinksSection from './components/LinksSection'
 import HistoryDialog from './components/HistoryDialog'
 import Resizer from './components/Resizer'
@@ -15,6 +16,7 @@ import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { fitLayout, PANE_MIN, PANEL_MIN, type Panel } from './lib/layout'
 import { reminderGroups } from './lib/reminders'
+import { createRename, renameLine } from './lib/rename'
 import { saves } from './lib/saves'
 import { DEFAULTS, dismissNotice, type Layout, settings, settingsNotice, updateSettings } from './lib/settings'
 import { keysOf, matchShortcut, SHORTCUTS, type ShortcutId } from './lib/shortcuts'
@@ -207,6 +209,7 @@ export default function App() {
     api.note(id).catch((e) => {
       if (!isGone(e)) return
       if (metas()[id]?.locked) forgetText()
+      rename.gone(id)
       // Before its tabs: a dialog that closes gives the keyboard back, and what is typed must not go into the next note.
       if (historyOf() === id) setHistoryOf(undefined)
       // The reminder can be that of a note behind the open one, which would get the keyboard.
@@ -424,6 +427,47 @@ export default function App() {
     if (exact) open(exact.meta.id)
   }
 
+  // The links to a note renamed here. The notes that link to it have another text once they are changed.
+  const rename = createRename({
+    changed: (ids) => {
+      ids.forEach((id) => window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } })))
+      refreshAll()
+    },
+    fail: failOpen,
+  })
+  // Its bar moves the text. Not while a mouse button is down, nor before the second press of a double click: that
+  // would select what is there by then, and the next letter replace it.
+  // ponytail: 500 ms is the usual time for a double click; a slower one set in the system isn't told to a page
+  const [pressing, setPressing] = createSignal(false)
+  let letGoOf: number | undefined
+  const onMouse = (e: MouseEvent | FocusEvent) => {
+    const m = e as MouseEvent
+    // On the press itself `buttons` can still say what it was before. A move also tells of a release nobody saw.
+    if (e.type === 'mousedown' ? !m.button : e.type === 'mousemove' && m.buttons & 1) {
+      clearTimeout(letGoOf)
+      letGoOf = undefined
+      setPressing(true)
+    } else if (pressing()) {
+      // Its own buttons answer at once: after the click, which is still to come.
+      const onBar = e.target instanceof Element && !!e.target.closest('.rename-bar')
+      letGoOf ??= window.setTimeout(() => { letGoOf = undefined; setPressing(false) }, onBar ? 0 : 500)
+    }
+  }
+  // `blur` only of the window itself, not of what is in it.
+  const mouse = [['mousedown', true], ['mousemove', true], ['mouseup', true], ['blur', false]] as const
+  mouse.forEach(([type, first]) => window.addEventListener(type, onMouse, first))
+  onCleanup(() => { mouse.forEach(([type, first]) => window.removeEventListener(type, onMouse, first)); clearTimeout(letGoOf) })
+  const bar = createMemo<ReturnType<typeof rename.bar>>((last) => (pressing() ? last : rename.bar()))
+  /** In the pane where the title was typed, or in the first that shows a note. */
+  const renameBar = (where: PaneId) => {
+    const b = bar()
+    const shows = (id: PaneId) => { const open = pane(id)?.active; return !!open && !away().has(open) }
+    return b && [b.pane as PaneId, 'p1', 'p2'].find((id) => shows(id as PaneId)) === where ? b : undefined
+  }
+  /** Its button has the keyboard, and goes: the note gets it. */
+  const leaveBar = () => { if (document.activeElement?.closest('.rename-bar')) { letGo(); keepKeyboard() } }
+  createComputed(on(bar, (b) => { if (!b) leaveBar() }, { defer: true }))
+
   // As the core compares titles (links.rs).
   const titleKey = (t: string) => t.trim().normalize('NFC').toLowerCase()
   /** `:e` opens only the note with that very title: what is typed next goes into it. Of two, the pinned one, else the last changed. */
@@ -553,7 +597,11 @@ export default function App() {
     panes().forEach((p) => p.active && !away().has(p.active) && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
   // Closing: send what is still held here, which the Rust side can't see.
-  const offQuit = listen('waymark://quit', async () => api.quitReady(await saves.flushAllReporting())).catch(() => () => {})
+  const offQuit = listen('waymark://quit', async () => {
+    const lost = await saves.flushAllReporting()
+    await rename.finish()
+    api.quitReady(lost ?? await saves.flushAllReporting())
+  }).catch(() => () => {})
   const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); show(e.payload) }).catch(() => () => {})
   const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
@@ -680,6 +728,11 @@ export default function App() {
                   onVimMode={(m) => { if (focused() === p().id) setVimMode(m) }}
                   template={!!metas()[noteId]?.template} takeStart={takeStart}
                   onNewFromThis={metas()[noteId]?.trashed ? undefined : () => { setFocused(p().id); newFrom(noteId) }}
+                  onTitleTyped={(before) => rename.typed(noteId, before)} onTitleLeft={() => rename.left(noteId, p().id)}
+                  bar={<Show when={renameBar(p().id)}>{(b) => (
+                    <RenameBar bar={b()} line={renameLine(b(), noteId, summaryOf(b().id)?.meta.title ?? '', locked().size > 0)}
+                      onUpdate={() => { leaveBar(); rename.update(b()) }} onNotNow={() => rename.dismiss(b())} onUndo={() => rename.undo(b())} />
+                  )}</Show>}
                   onSplit={p().id === 'p1' ? split : undefined} onError={failOpen} />
                 </Show>
               )}
@@ -750,6 +803,7 @@ export default function App() {
           { label: 'Privacy', run: () => openSettings() },
           ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
           { label: 'Export to Markdown…', run: () => openSettings('export') },
+          { label: 'When renaming a note…', run: () => openSettings('editor') },
           ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),
         ]} />
       </Show>

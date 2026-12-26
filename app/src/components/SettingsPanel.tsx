@@ -1,9 +1,9 @@
 import { getVersion } from '@tauri-apps/api/app'
 import { createEffect, createResource, createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
-import { api, type NoteSummary } from '../api'
+import { api, type NoteSummary, type OnRename } from '../api'
 import { type Accent, ACCENTS, dismissNotice, type LineWidth, settings, settingsNotice, updateSettings } from '../lib/settings'
 import { AgentsSwitch, LockSection } from './PrivacyPanel'
-import { Btn } from './ServerSync'
+import { Btn, Message } from './ServerSync'
 import { ShortcutsList } from './ShortcutsPanel'
 import { type Block, ExportSection, SyncSection } from './SyncPanel'
 
@@ -28,7 +28,7 @@ const muted = { margin: 0, color: 'var(--muted)' } as const
 
 /** One setting: its name and a hint on the left, the control (with `id`) on the right. */
 const Row = (p: { id: string; label: string; hint?: string; children: JSX.Element }) => (
-  <div style={{ 'min-height': '48px', display: 'flex', 'align-items': 'center', gap: '20px', 'border-bottom': '1px solid var(--line)' }}>
+  <div style={{ 'min-height': '48px', padding: '4px 0', display: 'flex', 'align-items': 'center', gap: '20px', 'border-bottom': '1px solid var(--line)' }}>
     <div style={{ flex: 1 }}>
       <label for={p.id} style={{ color: 'var(--text-strong)' }}>{p.label}</label>
       <Show when={p.hint}><div id={`${p.id}-hint`} style={{ ...muted, 'font-size': '12px' }}>{p.hint}</div></Show>
@@ -43,6 +43,27 @@ const Check = (p: { flag: 'useSpaces' | 'lineNumbers' | 'spellCheck' | 'vim'; la
       checked={!p.disabled && settings().editor[p.flag]} onChange={(e) => updateSettings({ editor: { [p.flag]: e.currentTarget.checked } })} />
   </Row>
 )
+
+/** Kept in the vault, unlike the rows above it. */
+function OnRenamePicker() {
+  const [error, setError] = createSignal('')
+  const fail = (e: unknown) => { setError(String(e)); return undefined }
+  const [on, { refetch }] = createResource(() => api.onRename().catch(fail))
+  const save = (select: HTMLSelectElement) => {
+    setError('')
+    api.setOnRename(select.value as OnRename).catch(fail).then(refetch).then(() => { select.value = on() ?? 'ask' })
+  }
+  return (
+    <>
+      <Row id="onRename" label="When renaming a note" hint="Changes [[links]] to it in your other notes. Locked notes stay as they are.">
+        <select id="onRename" aria-describedby="onRename-hint" class="field" value={on() ?? 'ask'} onChange={(e) => save(e.currentTarget)}>
+          <option value="ask">Ask</option><option value="always">Always update</option><option value="never">Never</option>
+        </select>
+      </Row>
+      <Message error text={error()} />
+    </>
+  )
+}
 
 function EditorSection() {
   // On leaving the field, on Enter and on each step of the arrows, never while typing: each save writes the file.
@@ -75,6 +96,7 @@ function EditorSection() {
       <Check flag="lineNumbers" label="Line numbers" />
       <Check flag="spellCheck" label="Check spelling while typing" disabled={linux} hint={linux ? 'Not available on Linux' : undefined} />
       <Check flag="vim" label="Vim mode" hint="Esc then Tab still leaves the editor. See Keyboard for Vim help." />
+      <OnRenamePicker />
     </div>
   )
 }

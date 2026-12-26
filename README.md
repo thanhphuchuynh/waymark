@@ -12,7 +12,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 - **[Tables, diagrams and math](#tables-diagrams-and-math):** tables with keys for editing them, Mermaid diagrams and KaTeX formulas, drawn on your device.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
-- **Links and history:** see [which notes link to a note](#links-between-notes), and bring back an [earlier version](#version-history) of its text. Not in the iPhone app yet.
+- **Links and history:** see [which notes link to a note](#links-between-notes), [update the links](#when-you-rename-a-note) when you rename one, and bring back an [earlier version](#version-history) of its text. Not in the iPhone app yet.
 - **Templates and Today's Note:** [start a note from any note you made a template](#templates-and-todays-note), and open today's note with one shortcut. Not in the iPhone app yet.
 - **Reminders and due dates:** [remind yourself about a note](#reminders-and-due-dates), once or on a repeat, and give it a due date.
 - **Personal and locked notes:** a [Personal](#personal) section that agents and export skip, and [locked notes](#locked-notes) encrypted with their own password.
@@ -172,7 +172,24 @@ Each card shows the note's title, notebook, date and the line with the link or m
 
 **Where to find it.** On the Mac it is under the note's text: you can fold it, and ⌘-click opens a card in a new tab. It is hidden when there is nothing to show. In the Windows and Linux app it is in the panel beside the note, on the **Outline** tab, under the headings, and says "No notes link here yet" when empty. The iPhone app doesn't have this list yet.
 
-**Renaming a note** doesn't update the links to it. Links with the old title stop counting.
+### When you rename a note
+
+On the Mac, Windows and Linux, a bar under the title asks about the links to the old title: "3 notes link to “Old”." It comes when you leave the title, not while you type or when you only switch to another app.
+
+- **Update Links** makes every `[[Old]]` in your notes and templates say the new title. The notes that change get a new edit date, so they come first in a list sorted by it. The bar then says how many links changed and offers **Undo** for 10 seconds. Undo keeps what you typed since. Later, the [version history](#version-history) of each changed note has the text from before.
+- **Not Now** leaves the links as they are; they stop counting for this note. A question about another note takes its place, and closing the window ends it.
+
+**What stays as it is:** links inside code, `[[Old|other text]]`, `[[Old#Heading]]`, and links in locked notes and in the Trash.
+
+**The setting** is **Settings › Editor › When renaming a note**. In the Windows and Linux app the Ctrl+K palette has it too. It syncs.
+
+- **Ask** shows the question. This is the default.
+- **Always update** changes the links without asking, also when you close the window with the cursor still in the title. The bar shows what changed, with **Undo**.
+- **Never** leaves the links alone and doesn't ask.
+
+**On the iPhone** no question comes yet, and the setting isn't there. A rename leaves the links as they are, unless you chose **Always update** on a computer: then the iPhone changes them too, once you open another note, and doesn't tell you.
+
+**Agents:** a rename through `update_note` changes no links, whatever the setting. The answer says how many notes still link to the old title, counting only notes the agent may read.
 
 ### Known limits of links
 
@@ -180,9 +197,15 @@ Each card shows the note's title, notebook, date and the line with the link or m
 - Titles made only of emoji or signs never have mentions. Chinese and Japanese titles are found only between spaces or punctuation.
 - Text inside another link, a web address, a file name or code isn't counted as a mention.
 - At most 200 mentions are listed; the count then says "200+". The first 20 cards of each list show until you choose **Show all**.
-- `[[Title|other text]]` and `[[Title#Heading]]` don't count as links to Title.
+- `[[Title|other text]]` and `[[Title#Heading]]` don't count as links to Title, and a rename doesn't change them.
 - Two notes with the same title both show the links to that title.
 - A locked note is never listed as a link or mention in other notes. Others can still link to it.
+- Links in locked notes are not checked or changed when you rename a note, not even while they are unlocked. Look through them yourself.
+- A title that is empty or has `[`, `]`, `` ` `` or `|` can't be linked to. Nothing is offered until you change the title again; the question is then about the title from before.
+- If another note still has the old title, nothing is offered: the links stay and lead to that one.
+- `[[Old]]` written on another device before it learned of the rename stays.
+- If two devices rename the same note before syncing, the links can end up with both titles together, like `[[New ANew B]]`. Fix those by hand, or restore the note's earlier version.
+- When you rename a Personal or locked note, its new title goes into the ordinary notes that link to it, which agents and the export can read.
 
 ## Version history
 
@@ -190,7 +213,7 @@ Waymark keeps the earlier versions of a note's text, so you can read one, copy i
 
 **Opening it.** On the Mac: **Version History…** (⌥⌘Y) in the **Note** menu, or in the toolbar's **More** menu. In the Windows and Linux app: **Version History…** in the panel beside the note, or in the ⌘K / Ctrl+K palette; it isn't offered for a note in the Trash. The iPhone app doesn't have this screen yet.
 
-**Versions** are listed by day, newest first. Each shows its time, who made it ("You on <computer>", an agent, or "Imported from …") and how many lines changed. Edits close together make one version. A new one starts after a pause of more than 5 minutes, on a new day, when another computer or an agent takes over, and at a restore. An agent's versions have an amber mark.
+**Versions** are listed by day, newest first. Each shows its time, who made it ("You on <computer>", an agent, or "Imported from …") and how many lines changed. Edits close together make one version. A new one starts after a pause of more than 5 minutes, on a new day, when another computer or an agent takes over, and at a restore or an update of links. An agent's versions have an amber mark.
 
 Pick a version to read it. **Highlight changes since this version** shows what has been added and removed from then to now. **Copy Text** copies it. 200 versions are listed at first; **Show older versions** gets more.
 
@@ -223,6 +246,8 @@ The automated tests don't click through these screens.
 
 - **Mac, links:** look under an empty note, a one-line note, a long one and one ending with an image or a recording: the list sits below the text and never covers it. Press ⌘A then ⌘C: only the note's text is copied. Click a card, ⌘-click one, press **Link**, fold the list, switch notes and come back. Check the pointer over the list, VoiceOver, Find, Quick Note, light and dark, and each line width.
 - **Mac, history:** edit, let an agent edit through `waymark-mcp`, edit again: three versions, the agent's in amber. Restore the first, then press ⌘Z: the later text is back. Type and press ⌥⌘Y at once: the new text is in the newest version. Try the menus, **Done**, **Copy Text** and **Show older versions**, in light and dark. Lock the note, open its history and press ⌃⌘L: the sheet closes and "This note is locked" shows.
+- **Mac, renaming:** rename a note that others link to, and use **Update Links**, **Not Now** and **Undo** with the mouse. With Vietnamese Telex, leave the title in the middle of a word by clicking in the text, with ⌘N, by choosing another note and, with **Always update**, with ⌘Q: the title is saved whole and the links say the same. Press ⌘-Tab away and back with the cursor in the title: nothing is asked. With a linking note open in a second window, update, then press ⌘Z there. Click the lowest line in the window right after a rename: it stays in view when the bar comes. Listen to the bar with VoiceOver.
+- **Windows and Linux, renaming:** the same in the real app window, with Alt+Tab, Ctrl+N and Ctrl+Z, and with Narrator, NVDA or Orca. With **Always update**, close the window with the cursor in the title of a note that many others link to: it may ask whether your last typing was saved, but nothing is lost.
 - **Windows and Linux:** in the real app window, open the list on the **Outline** tab, press **Link**, then open **Version History…**, restore a version and undo it with Ctrl+Z. Repeat the lock check with **Lock Now**.
 - **iPhone, with the Vietnamese keyboard:** open a note, tap right after a word and type. The word must not be replaced.
 
@@ -337,7 +362,7 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 | Section | What is there |
 |---|---|
 | General | Accent colour, the password for [locked notes](#locked-notes), the daily note template |
-| Editor | Font size, line width, tab size, spaces or tabs, line numbers, spell checking, Vim mode |
+| Editor | Font size, line width, tab size, spaces or tabs, line numbers, spell checking, Vim mode, what happens to links [when you rename a note](#when-you-rename-a-note) |
 | Keyboard | Every shortcut and the Vim help |
 | Sync | Sync setup and devices |
 | Agents | Whether agents see [Personal](#personal) notes, and the text that connects an agent |
@@ -365,7 +390,7 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 - There is no light theme yet.
 - Shortcuts can't be changed.
 - There is no spell checking on Linux.
-- Settings stay on this computer: they don't sync. The lock password, the daily note template and **Let agents see Personal notes** are kept with your notes, so those three do.
+- Settings stay on this computer: they don't sync. The lock password, the daily note template, **When renaming a note** and **Let agents see Personal notes** are kept with your notes, so those four do.
 - Ctrl+F searches the Markdown source, not the preview.
 - A link in the preview has no right-click menu. To copy its text, select it and press Ctrl+C. Its address is in the source.
 - In a list numbered 100 or higher that is indented with tabs or 4 spaces, Shift+Tab can turn the next item into plain text in the preview.

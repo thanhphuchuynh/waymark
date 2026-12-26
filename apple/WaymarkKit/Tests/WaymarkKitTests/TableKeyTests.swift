@@ -105,6 +105,35 @@ private let table = "| a | b |\n|---|---|\n| 1 | 2 |"
     }
 }
 
+/// Many links change at once: that is one replacement from the first to the last. ⌘Z must not select all of it, as the
+/// next letter would replace it.
+@MainActor @Test(arguments: [0, 2]) func undoOfAChangeFromElsewhereKeepsTheSelection(_ length: Int) {
+    let n = Note("[[Old]] one\nt‸wo\n[[Old]] three")
+    func shown() -> String { (n.tv.string as NSString).replacingCharacters(in: n.tv.selectedRange(), with: "‸") }
+    let first = n.tv.string
+    n.type("?")   // typed before it: a step of its own
+    n.tv.setSelectedRange(NSRange(location: n.tv.selectedRange().location, length: length))
+    let old = n.tv.string, new = old.replacingOccurrences(of: "Old", with: "A new one"), was = shown()
+    undoStep(in: n.tv) { takeChange(singleEdit(from: old, to: new)!, in: n.tv) { n.tv.textStorage!.replaceCharacters(in: $0, with: $1) } }
+    n.turn()
+    let now = shown()
+    #expect(n.tv.string == new && now == was.replacingOccurrences(of: "Old", with: "A new one"))
+    for _ in 0..<2 {
+        n.undo.undo(); n.turn()
+        #expect(n.tv.string == old && shown() == was)
+        n.undo.redo(); n.turn()
+        #expect(n.tv.string == new && shown() == now)
+    }
+    n.undo.undo(); n.turn()
+    n.type("x")
+    #expect(n.tv.string == was.replacingOccurrences(of: "‸", with: "x"))
+    for text in [old, first] {
+        n.undo.undo(); n.turn()
+        #expect(n.tv.string == text)
+    }
+    #expect(!n.undo.canUndo)
+}
+
 /// Tab or ↩ also ends what an input method composes: it puts in its word, then hands the key on.
 @MainActor @Test func aWordPutInByTheSameKeyIsAStepOfItsOwn() {
     for key in [tab, enter] {
