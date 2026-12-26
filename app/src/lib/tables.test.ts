@@ -78,6 +78,28 @@ test.each(['every row', 'one row'] as const)('two devices lining up any table ke
   expect(bad.length, bad[0]).toBe(0)
 })
 
+// The delimiter row then has another number of cells than before.
+test('two devices adding the same column keep a table, each cell once', () => {
+  const dashes = ['--', '---', ':--', '--:', ':--:', '-----']
+  const rows = (cells: string[]) => [cells.map((_, c) => 'abc'[c]), cells, cells.map((_, c) => 'ABC'[c].repeat(4))]
+  const bad: string[] = []
+  const one = dashes.map((d) => [d]), more = (r: string[][]) => r.flatMap((cells) => dashes.map((d) => [...cells, d]))
+  for (const cells of [...one, ...more(one), ...more(more(one))]) {
+    const text = rows(cells).map((r) => `|${r.join('|')}|`).join('\n')
+    for (const action of ['columnLeft', 'columnRight'] as const) {
+      for (let c = 0; c < cells.length; c++) {
+        const e = tableEdit(text, 1 + 2 * c, 1 + 2 * c, action)!
+        const merged = apply(text, { cursor: 0, changes: e.changes.map((c) => ({ ...c, insert: c.insert + c.insert })) })
+        const lines = merged.split('\n'), columns = lines.map((l) => l.split('|').length)
+        const kept = lines.map((l) => l.split('|').map((c) => c.trim()).filter(Boolean).join()) // the new cells are empty
+        const table = lines.length === 3 && /^\|( *:?-+:? *\|)+$/.test(lines[1]) && columns[0] === columns[1]
+        if (!table || kept[0] !== rows(cells)[0].join() || kept[2] !== rows(cells)[2].join()) bad.push(`${action} ${c}\n${text}\n=>\n${merged}`)
+      }
+    }
+  }
+  expect(bad.length, bad[0]).toBe(0)
+})
+
 test('every table of the shared block cases is found, and no other', () => {
   for (const c of blocks) {
     for (const t of c.tables) {

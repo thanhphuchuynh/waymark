@@ -256,8 +256,10 @@ function lineChanges(old: string, next: string, at: number, delimiter: boolean):
   if (delimiter && cellsOf(old).length === cellsOf(next).length) kept = delimiterMatching(old, next)
   else {
     const text = (s: string[]) => s.flatMap((c, i) => (c === ' ' || c === '\t' ? [] : [i]))
+    // Here too the first dash of a run is matched only with a first one, and the last with a last one.
+    const key = (s: string[], i: number) => (s[i] !== '-' ? s[i] : s[i + 1] !== '-' ? '-.' : s[i - 1] !== '-' ? '-<' : '-')
     const ia = text(a), ib = text(b)
-    kept = matching(ia.map((i) => a[i]), ib.map((i) => b[i])).map(([x, y]) => [ia[x], ib[y]])
+    kept = matching(ia.map((i) => key(a, i)), ib.map((i) => key(b, i))).map(([x, y]) => [ia[x], ib[y]])
   }
   const out: Change[] = []
   let i = 0, j = 0
