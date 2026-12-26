@@ -287,9 +287,14 @@ impl Store {
         }
     }
 
-    /// Whether any file of the note is here: plain, sealed or pending.
+    /// Whether any file of the note is here: plain, sealed, pending or a damaged one kept.
     pub(crate) fn has_note_files(&self, id: &str) -> bool {
-        check_id(id).is_ok() && (self.has_note(id) || self.pending_dir(id).exists())
+        let kept = |ext| self.damaged_path(id, ext, 1).exists();
+        check_id(id).is_ok()
+            && (self.has_note(id)
+                || self.pending_dir(id).exists()
+                || kept("loro")
+                || kept("locked"))
     }
 
     /// Whether the note itself is here, plain or sealed.

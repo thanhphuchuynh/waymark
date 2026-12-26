@@ -375,7 +375,12 @@ impl NoteDoc {
             let vv = self.doc.frontiers_to_vv(&parse_version(v).ok()?)?;
             common = Some(common.map_or(vv.clone(), |c| c.intersection(&vv)));
         }
-        self.fork(&token(&self.doc.vv_to_frontiers(&common?))).ok()
+        self.at(&common?).ok()
+    }
+
+    /// The note as it was with only these changes.
+    pub(crate) fn at(&self, vv: &VersionVector) -> Result<NoteDoc> {
+        self.fork(&token(&self.doc.vv_to_frontiers(vv)))
     }
 
     fn fork(&self, version: &str) -> Result<NoteDoc> {

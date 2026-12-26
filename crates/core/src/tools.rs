@@ -101,6 +101,18 @@ impl Vault {
             || self.workspace.is_purged(&meta.id)
     }
 
+    fn hidden_by_id(&mut self, id: &str) -> bool {
+        // A damaged one goes by its row. Without a row nobody can tell: it counts as Personal.
+        let meta = match self.meta_of(id) {
+            Ok(meta) => Some(meta),
+            Err(_) => (self.index.note(id).ok().flatten()).map(|(meta, _)| meta),
+        };
+        match meta {
+            Some(meta) => self.hidden_from_agents(&meta),
+            None => !self.agents_see_personal() && self.unreadable().iter().any(|u| u == id),
+        }
+    }
+
     /// The templates an agent may use, each with the title it goes by, ordered by it.
     fn agent_templates(&self) -> Result<Vec<(String, NoteMeta)>> {
         let mut all: Vec<_> = (self.list_notes(&NoteFilter::default())?.into_iter())
@@ -271,8 +283,7 @@ pub fn call_as(v: &mut Vault, agent: &str, name: &str, a: &Value) -> Result<Stri
         name,
         "read_note" | "update_note" | "set_status" | "set_reminder" | "clear_reminder" | "set_due"
     ) && let Some(id) = arg(a, "id")
-        && let Ok(meta) = v.meta_of(id)
-        && v.hidden_from_agents(&meta)
+        && v.hidden_by_id(id)
     {
         return Err(Error::NotFound(format!("note {id}")));
     }

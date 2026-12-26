@@ -246,6 +246,10 @@ test('notes that could not be read are reported when the app opens', async () =>
   vault.sync.unreadable = ['0198-bad']
   render(() => <App />)
   expect(await screen.findByText(/1 note couldn't be read/)).toBeTruthy()
+  // Sync put it right. The other one was found since: it is in the lists, not hidden.
+  vault.sync.unreadable = ['0198-other']
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryByText(/couldn't be read/)).toBeNull())
 })
 
 test('a damaged note is not called a failed sync', () => {

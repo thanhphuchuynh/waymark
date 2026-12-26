@@ -18,8 +18,8 @@ use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{Waits, locked_aad, pending_aad, plain_doc, read_workspace};
 use crate::{
-    Error, NewNote, NoteDoc, PendingKind, Result, StoreError, SyncStore, TextChange, Vault, new_id,
-    now_ms,
+    Error, MetaPatch, NewNote, NoteDoc, NoteMeta, PendingKind, Result, StoreError, SyncStore,
+    TextChange, Vault, new_id, now_ms,
 };
 
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
@@ -1780,11 +1780,12 @@ impl Vault {
     /// Puts right the notes whose file here is damaged, from what the store has of them. Returns
     /// how many.
     fn repair(&mut self, store: &dyn SyncStore, key: &Key, state: &SyncState) -> Result<usize> {
-        // Tried again first: put back from a backup, a note is no longer one of them. One that
-        // can't be read for another reason (`Io`) may be whole, and is left alone.
+        self.read_stored(store, key)?;
+        // Tried again, after what can take long: put back from a backup, or written to its end, a
+        // note is no longer one of them. One that can't be read for another reason (`Io`) may be
+        // whole, and is left alone.
         let mut damaged = self.unreadable.clone();
         damaged.retain(|id| matches!(self.doc(id), Err(Error::Invalid(_))));
-        self.read_stored(store, key)?;
         let mut done = 0;
         for id in damaged {
             // One that fails (a full disk) stops no other.
@@ -1812,7 +1813,17 @@ impl Vault {
         } else {
             let damaged = self.store.read_note(id)?;
             self.store.keep_damaged(id, "loro", &damaged)?;
-            recovered = self.recover_typing(id, &doc, &had)?; // first: the save rewrites the row
+            // First: the save rewrites the row. A locked note's has no text, and its fields are in
+            // the workspace.
+            if let Some((row, body)) = self.index.note(id)?.filter(|(m, _)| !m.locked) {
+                // Nothing is known of what was sent after a lock change, until the next round.
+                let then = match had.is_empty() {
+                    true => NoteDoc::empty(),
+                    false => doc.at(&had)?,
+                };
+                self.take_unsent(&doc, &row, &then.meta())?;
+                recovered = self.recover_typing(row, body, &doc, &then)?;
+            }
         }
         self.notes.insert(id.into(), doc);
         self.index.mark_unsent(id)?; // it may have more now than what went out
@@ -1825,25 +1836,52 @@ impl Vault {
         Ok(true)
     }
 
+    /// Puts what was changed here and never went out into `doc`: Trash, notebook, tags, status and
+    /// pin. The index `row` has it, where that isn't as it was `then`, at the last sync.
+    fn take_unsent(&self, doc: &NoteDoc, row: &NoteMeta, then: &NoteMeta) -> Result<()> {
+        if !self.index.changed_since(i64::MAX)?.contains(&row.id) {
+            return Ok(()); // all of it went out: a row that differs is behind
+        }
+        let (now, f) = (doc.meta(), doc.fields());
+        let at = row.updated_at.max(now.updated_at);
+        // Moved elsewhere too, to Personal: that wins, as in `import_fields`.
+        let stays = now.notebook_id != then.notebook_id
+            && self.is_private_book(now.notebook_id.as_deref())
+            && !self.is_private_book(row.notebook_id.as_deref());
+        let patch = MetaPatch {
+            notebook_id: (row.notebook_id != then.notebook_id && !stays)
+                .then(|| row.notebook_id.clone()),
+            tags: (row.tags != then.tags).then(|| row.tags.clone()),
+            status: (row.status != then.status).then_some(row.status),
+            pinned: (row.pinned != then.pinned).then_some(row.pinned),
+        };
+        if patch != MetaPatch::default() {
+            f.patch_meta(&patch, at);
+        }
+        if (row.trashed, row.personal_trash) != (then.trashed, then.personal_trash) {
+            f.set_personal_trash(row.personal_trash || (row.trashed && now.personal_trash));
+            if row.trashed {
+                f.set_reminder(None, at); // see `trash_note`
+                f.set_reminder_snooze(None);
+            }
+            f.set_trashed(row.trashed, at);
+        }
+        doc.doc().commit();
+        Ok(())
+    }
+
     /// Typing that never went out was in the damaged file, but the index has the text too. It
     /// becomes a note of its own: merged into `doc`, a row that is behind could undo changes.
-    /// `had`: what this device had sent or received. Returns the new note's id.
+    /// `then`: the note as it was at the last sync. Returns the new note's id.
     fn recover_typing(
         &mut self,
-        id: &str,
+        meta: NoteMeta,
+        body: String,
         doc: &NoteDoc,
-        had: &VersionVector,
+        then: &NoteDoc,
     ) -> Result<Option<String>> {
-        let Some((meta, body)) = self.index.note(id)?.filter(|(m, _)| !m.locked) else {
-            return Ok(None); // a locked note's text isn't there
-        };
-        // Nothing is known of what was sent after a lock change, until the next round: `had` is
-        // empty then, and there is no such version.
-        let then = (!had.is_empty())
-            .then(|| doc.doc().fork_at(&doc.doc().vv_to_frontiers(had)))
-            .transpose()
-            .map_err(loro_err)?;
-        let known: Vec<String> = (then.iter().chain([doc.doc()]))
+        let known: Vec<String> = [then.doc(), doc.doc()]
+            .iter()
             .flat_map(|d| ["title", "body"].map(|t| d.get_text(t).to_string()))
             .collect();
         let known: BTreeSet<&str> = known.iter().flat_map(|t| t.lines()).collect();
@@ -1851,12 +1889,17 @@ impl Vault {
         if !typed(&meta.title) && !body.lines().any(typed) {
             return Ok(None);
         }
-        let notebook_id = match meta.notebook_id {
-            // One that isn't here counts as Personal.
-            Some(nb) if !self.workspace.exists(&nb) => Some(self.personal_home()?),
-            nb => nb,
+        // Personal if either is: the row doesn't know of a move made elsewhere.
+        let now = doc.meta();
+        let notebook_id = if self.is_private(&meta) || self.is_private(&now) {
+            let mut books = [&meta, &now].into_iter().flat_map(|m| &m.notebook_id);
+            match books.find(|nb| self.workspace.is_personal(nb)) {
+                Some(nb) => Some(nb.clone()),
+                None => Some(self.personal_home()?), // it isn't here, or the note was trashed
+            }
+        } else {
+            meta.notebook_id
         };
-        let now = now_ms();
         let new = self.create_complete_note(&NewNote {
             title: format!("{} (recovered)", meta.title).trim().into(),
             body,
@@ -1865,7 +1908,7 @@ impl Vault {
             status: meta.status,
             trashed: meta.trashed,
             created_at: Some(meta.created_at),
-            updated_at: Some(now),
+            updated_at: Some(now_ms()),
             ..Default::default()
         })?;
         Ok(Some(new.id))

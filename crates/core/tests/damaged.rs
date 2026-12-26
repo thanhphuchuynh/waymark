@@ -1,7 +1,9 @@
 //! A note's file that can't be read: cut off by a full disk, or changed by something else than
 //! Waymark. The other notes go on, and nothing good is replaced by less.
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use waymark_core::crypto::{KdfParams, Key, VaultFile, open, seal};
 use waymark_core::*;
@@ -100,6 +102,10 @@ impl Devices {
         self.v[i].apply_edit(id, &ins(text)).unwrap();
         self.v[i].flush().unwrap();
     }
+    fn put(&mut self, i: usize, id: &str, notebook: &str) {
+        self.v[i].update_meta(id, &to(notebook)).unwrap();
+        self.v[i].flush().unwrap();
+    }
     fn body(&mut self, i: usize, id: &str) -> String {
         self.v[i].note(id).unwrap().1
     }
@@ -165,6 +171,18 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 }
 fn holds(bytes: &[u8], text: &str) -> bool {
     bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+/// A move there.
+fn to(notebook: &str) -> MetaPatch {
+    MetaPatch {
+        notebook_id: Some(Some(notebook.into())),
+        ..Default::default()
+    }
+}
+/// What an agent gets for it.
+fn agent(v: &mut Vault, tool: &str, arg: &str, value: &str) -> String {
+    let args = serde_json::json!({ arg: value });
+    tools::call(v, tool, &args).unwrap_or_else(|e| e.to_string())
 }
 fn loro(id: &str) -> String {
     format!("{id}.loro")
@@ -326,6 +344,223 @@ fn typing_that_never_went_out_comes_back_as_a_note_of_its_own() {
             assert_eq!(t.body(i, &copy.id), text, "{how}");
         }
     }
+}
+
+/// Wherever the row or the folder is behind: what was Personal, or had just gone there, doesn't
+/// come into the open by a repair. Only a move out of there made elsewhere takes it out.
+#[test]
+fn a_personal_note_is_not_put_right_in_the_open() {
+    let cases = [
+        "moved elsewhere",
+        "moved here",
+        "moved here while locked",
+        "moved to different notebooks",
+        "moved out elsewhere",
+        "moved out elsewhere, its notebook deleted",
+    ];
+    for case in cases {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let [work, club] = ["Work", "Club"].map(|n| t.v[A].create_notebook(n, None).unwrap());
+        let diary = t.v[A].create_notebook("Diary", None).unwrap();
+        t.v[A].set_notebook_personal(&diary, true).unwrap();
+        let plans = t.add(A, "Plans", "zanzibar");
+        let out = case.starts_with("moved out");
+        t.put(A, &plans, if out { &diary } else { &work });
+        t.all();
+        t.unlock(B);
+        match case {
+            "moved elsewhere" => t.put(A, &plans, &diary),
+            "moved here" => t.put(B, &plans, &diary),
+            "moved here while locked" => {
+                t.v[B].lock_note(&plans).unwrap();
+                t.put(B, &plans, &diary);
+                t.v[B].remove_lock(&plans).unwrap();
+            }
+            "moved to different notebooks" => {
+                t.put(A, &plans, &diary);
+                t.put(B, &plans, &club);
+            }
+            _ => t.put(A, &plans, &work),
+        }
+        if case.ends_with("deleted") {
+            t.v[A].delete_notebook(&diary).unwrap();
+        }
+        t.edit(B, &plans, "typed offline\n");
+        t.damage(B, &loro(&plans), one_bit);
+        t.unlock(B);
+        assert!(t.v[B].note(&plans).is_err(), "{case}");
+        t.sync(A);
+        assert!(t.sync(B).unreadable.is_empty(), "{case}");
+        for round in 0..2 {
+            // A hears of it in the next round.
+            for i in [B, A].into_iter().take(1 + round) {
+                let case = format!("{case}, device {i}, round {round}");
+                let found = agent(&mut t.v[i], "search_notes", "query", "zanzibar");
+                let dir = tempfile::tempdir().unwrap();
+                t.v[i].export_markdown(dir.path()).unwrap();
+                let text = |f: &PathBuf| std::fs::read_to_string(f).unwrap_or_default();
+                let mut written: Vec<_> = files(dir.path());
+                written.retain(|f| text(f).contains("zanzibar"));
+                if out {
+                    assert!(found.contains("[Work]"), "{case}: {found}");
+                    assert_eq!(found.matches("Plans").count(), 1, "{case}: {found}");
+                    assert_eq!(written, [dir.path().join("Work/Plans.md")], "{case}");
+                } else {
+                    assert_eq!(found, "No notes match.", "{case}");
+                    assert!(written.is_empty(), "{case}: {written:?}");
+                }
+            }
+            t.all();
+        }
+        let both = ["Plans", "Plans (recovered)"];
+        assert_eq!(titles(&t.v[B]), both, "{case}");
+        assert_eq!(titles(&t.v[A]), both, "{case}");
+    }
+}
+
+/// Not only the text was in the damaged file. What was changed elsewhere meanwhile stays too.
+#[test]
+fn what_else_was_changed_here_and_not_sent_holds() {
+    let mut t = devices(2);
+    let work = t.v[A].create_notebook("Work", None).unwrap();
+    let plans = t.add(A, "Plans", "zanzibar");
+    let gone = t.add(A, "Gone", "quagga");
+    let back = t.add(A, "Back", "okapi");
+    let secret = t.add(A, "Secret", "tapir");
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let tags = |s: &str| MetaPatch {
+        tags: Some(s.split(' ').map(String::from).collect()),
+        ..Default::default()
+    };
+    t.v[A].update_meta(&plans, &tags("old")).unwrap();
+    t.v[A].trash_note(&back).unwrap();
+    let at = "2030-01-02T09:00";
+    (t.v[A].set_reminder(&gone, at, "UTC", Repeat::None, None)).unwrap();
+    t.all();
+    t.put(B, &plans, &work);
+    t.v[B].update_meta(&plans, &tags("trip sea")).unwrap();
+    let status = |s| MetaPatch {
+        status: Some(Some(s)),
+        pinned: Some(true),
+        ..Default::default()
+    };
+    t.v[B].update_meta(&plans, &status(Status::Active)).unwrap();
+    t.v[B].trash_note(&gone).unwrap();
+    t.v[B].restore_note(&back).unwrap();
+    t.v[B].trash_note(&secret).unwrap();
+    for id in [&plans, &gone, &back, &secret] {
+        t.damage(B, &loro(id), one_bit);
+        assert!(t.v[B].note(id).is_err());
+    }
+    t.v[A].set_due(&plans, Some("2030-01-02"), None).unwrap();
+    t.v[A].update_meta(&gone, &status(Status::OnHold)).unwrap();
+    t.edit(A, &plans, "elsewhere ");
+    // It was Personal when it went to the Trash there, and stays so.
+    t.put(A, &secret, &diary);
+    t.v[A].trash_note(&secret).unwrap();
+    t.v[A].set_notebook_personal(&diary, false).unwrap();
+    t.sync(A);
+    assert!(t.sync(B).unreadable.is_empty());
+    t.all();
+    for i in [B, A] {
+        let m = t.v[i].note(&secret).unwrap().0;
+        assert!(m.trashed && t.v[i].hidden_from_agents(&m), "device {i}");
+        assert_eq!(titles(&t.v[i]), ["Back", "Plans"], "device {i}");
+        let (m, body) = t.v[i].note(&plans).unwrap();
+        assert_eq!(body, "elsewhere zanzibar", "device {i}");
+        assert_eq!(m.notebook_id.as_ref(), Some(&work), "device {i}");
+        assert_eq!(m.tags, ["trip", "sea"], "device {i}");
+        assert_eq!((m.status, m.pinned), (Some(Status::Active), true));
+        assert_eq!(m.due.as_deref(), Some("2030-01-02"), "device {i}");
+        let m = t.v[i].note(&gone).unwrap().0;
+        assert_eq!((m.trashed, m.reminder), (true, None), "device {i}");
+        assert_eq!(m.status, Some(Status::OnHold), "device {i}");
+        assert!(!t.v[i].note(&back).unwrap().0.trashed, "device {i}");
+    }
+}
+
+/// The row differs as well when a change that came still waits for another: that is no change made
+/// here.
+#[test]
+fn a_change_that_waited_is_not_undone() {
+    let mut t = devices(3);
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.edit(A, &plans, "sunny ");
+    t.sync(A);
+    t.sync(C);
+    t.v[C].trash_note(&plans).unwrap(); // knowing A's change
+    t.sync(C);
+    // Which is still on its way to B.
+    let sent = t.folder.root().join("devices").join(t.device_id(A));
+    let last = files(&sent)
+        .into_iter()
+        .rfind(|f| f.extension().is_some_and(|e| e == "bin"));
+    let (last, aside) = (last.unwrap(), t.data(A).join("aside"));
+    std::fs::rename(&last, &aside).unwrap();
+    t.sync(B);
+    assert_eq!(titles(&t.v[B]), ["Plans"]);
+    t.damage(B, &loro(&plans), one_bit);
+    std::fs::rename(&aside, &last).unwrap();
+    t.sync(B);
+    t.all();
+    for i in [A, B, C] {
+        assert!(t.v[i].note(&plans).unwrap().0.trashed, "device {i}");
+    }
+}
+
+/// While the folder was read, whatever was writing the file finished it.
+#[test]
+fn a_file_that_is_whole_again_is_not_replaced() {
+    type Reply<T> = std::result::Result<T, StoreError>;
+    struct Slow<'a>(&'a FolderStore, PathBuf, Vec<u8>, AtomicUsize);
+    impl SyncStore for Slow<'_> {
+        fn write(&self, rel: &str, bytes: &[u8]) -> Reply<()> {
+            self.0.write(rel, bytes)
+        }
+        fn read(&self, rel: &str) -> Reply<Vec<u8>> {
+            self.0.read(rel)
+        }
+        fn remove(&self, rel: &str) -> Reply<()> {
+            self.0.remove(rel)
+        }
+        fn list(&self, dir: &str) -> Reply<Vec<String>> {
+            // The first time is for what others sent, the second for the damaged note.
+            if dir == "snapshots" && self.3.fetch_add(1, Relaxed) == 1 {
+                std::fs::write(&self.1, &self.2).unwrap();
+            }
+            self.0.list(dir)
+        }
+        fn devices(&self) -> Reply<Vec<String>> {
+            self.0.devices()
+        }
+        fn remove_device(&self, id: &str) -> Reply<()> {
+            self.0.remove_device(id)
+        }
+    }
+    let mut t = devices(1);
+    let plans = t.add(A, "Plans", "zanzibar\nbeach");
+    t.sync(A);
+    let change = TextChange {
+        from: 9,
+        to: 14,
+        insert: "typed offline".into(),
+    };
+    t.v[A].apply_edit(&plans, &[change]).unwrap();
+    t.v[A].flush().unwrap();
+    let path = t.data(A).join("notes").join(loro(&plans));
+    let good = std::fs::read(&path).unwrap();
+    t.damage(A, &loro(&plans), one_bit);
+    assert!(t.v[A].note(&plans).is_err());
+    let slow = Slow(&t.folder, path, good, AtomicUsize::new(0));
+    let r = t.v[A].sync(&slow, &t.key, "device").unwrap();
+    assert!(slow.3.into_inner() > 1);
+    assert!(r.unreadable.is_empty());
+    assert_eq!(titles(&t.v[A]), ["Plans"]);
+    assert_eq!(t.body(A, &plans), "zanzibar\ntyped offline");
+    assert!(t.kept(A, &plans).is_empty());
 }
 
 #[test]
@@ -722,7 +957,9 @@ fn a_vault_opens_and_works_with_a_damaged_note() {
         assert_eq!(t.v[A].unreadable(), [plans.as_str()], "{case}");
         let args = serde_json::json!({ "id": plans });
         let read = tools::call(&mut t.v[A], "read_note", &args);
-        assert!(read.unwrap_err().to_string().contains("damaged"), "{case}");
+        // Without its row it could be a Personal one, for all anyone knows.
+        let says = if index_gone { "not found" } else { "damaged" };
+        assert!(read.unwrap_err().to_string().contains(says), "{case}");
     }
 }
 
@@ -1050,6 +1287,62 @@ fn a_damaged_note_deleted_for_good_does_not_come_back() {
     assert!(files(&notes).is_empty());
 }
 
+/// The file kept of it is a piece of the note like any other: named until it is gone, and gone
+/// once it can be.
+#[test]
+fn a_kept_damaged_file_goes_with_its_note() {
+    let mut t = devices(2);
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.damage(B, &loro(&plans), one_bit);
+    assert!(t.v[B].note(&plans).is_err());
+    t.sync(B);
+    let kept = t.kept(B, &plans).remove(0);
+    let bytes = std::fs::read(&kept).unwrap();
+    t.v[A].trash_note(&plans).unwrap();
+    t.v[A].empty_trash().unwrap();
+    t.sync(A);
+    // A folder in its place can't be removed as a file.
+    std::fs::remove_file(&kept).unwrap();
+    std::fs::create_dir(&kept).unwrap();
+    for _ in 0..3 {
+        let why = t.sync(B).stuck.expect("still named");
+        assert!(why.contains("“Plans”"), "{why}");
+        t.reopen(B);
+    }
+    std::fs::remove_dir(&kept).unwrap();
+    std::fs::write(&kept, bytes).unwrap();
+    t.reopen(B);
+    assert!(files(&t.data(B).join("notes")).is_empty());
+    assert_eq!(t.sync(B).stuck, None);
+}
+
+/// Unless agents may see Personal notes. A note that nothing is known of counts as Personal.
+#[test]
+fn an_agent_cannot_tell_a_damaged_personal_note_from_none() {
+    let mut t = devices(1);
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.put(A, &plans, &diary);
+    t.damage(A, &loro(&plans), one_bit);
+    for index_gone in [false, true] {
+        if index_gone {
+            std::fs::remove_file(t.data(A).join("index.sqlite")).unwrap();
+            t.reopen(A);
+        }
+        let mut read = |id: &str| agent(&mut t.v[A], "read_note", "id", id);
+        let none = "01890000-0000-7000-8000-000000000000";
+        let missing = read(none).replace(none, &plans);
+        assert!(missing.contains("not found"), "{missing}");
+        assert_eq!(read(&plans), missing, "index gone: {index_gone}");
+        t.v[A].set_agents_see_personal(true).unwrap();
+        let says = agent(&mut t.v[A], "read_note", "id", &plans);
+        assert!(says.contains("damaged"), "{says}");
+        t.v[A].set_agents_see_personal(false).unwrap();
+    }
+}
+
 /// Such a device can't tell after a restart, but the damaged file shows it: sealed with the vault
 /// key, as nothing else in its place is.
 #[test]
@@ -1098,6 +1391,8 @@ fn damage_at_random(seed: u64) {
     let mut t = devices(3);
     t.set_up_lock();
     let id = t.add(A, "Plans", "start ");
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
     t.all();
     (B..=C).for_each(|i| t.unlock(i));
     // Words typed at each device since it last synced, and those that went out.
@@ -1108,9 +1403,11 @@ fn damage_at_random(seed: u64) {
     // What each device showed after a round: it shows that from then on, or says it can't.
     let mut shown: Vec<String> = vec!["start ".into(); 3];
     let mut ever_locked = false;
+    let mut moved = [false; 3];
+    let mut copied = BTreeSet::new();
     for step in 0..14 {
         let i = rnd(3);
-        let act = rnd(12);
+        let act = rnd(13);
         log.push(format!("{step}: device {i} act {act}"));
         let case = format!("seed {seed} {log:#?}");
         match act {
@@ -1156,9 +1453,26 @@ fn damage_at_random(seed: u64) {
                     false => t.v[i].lock_note(&id),
                 };
             }
-            _ => {
+            11 => {
                 t.reopen(i);
                 t.unlock(i);
+            }
+            // Nobody moves it out again.
+            _ => {
+                let _ = t.v[i].update_meta(&id, &to(&diary));
+            }
+        }
+        // Personal once, Personal for good, and so is a copy made from it.
+        let all = t.v[i].list_notes(&NoteFilter::default()).unwrap();
+        let (own, copies): (Vec<_>, _) =
+            (all.into_iter().map(|s| s.meta)).partition(|m| m.id == id);
+        let is_in = |m: &NoteMeta| m.notebook_id.as_ref() == Some(&diary);
+        assert!(!moved[i] || is_in(&own[0]), "out of Personal: {case}");
+        moved[i] = is_in(&own[0]);
+        for copy in copies {
+            // The others get it as it is.
+            if copied.insert(copy.id.clone()) {
+                assert!(!moved[i] || is_in(&copy), "a copy in the open: {case}");
             }
         }
     }

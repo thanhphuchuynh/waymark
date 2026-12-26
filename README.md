@@ -393,7 +393,7 @@ The automated tests can't type with a composing keyboard or judge colours. After
 | Sync passphrase-derived key | your OS keychain (only once sync is set up) |
 | Sync folder | wherever you chose; it holds only encrypted files |
 
-If a note's file gets damaged (by a full disk or another program), your other notes still sync. Waymark brings the note back from your sync folder or server if a whole copy is there, and keeps the damaged file beside it, ending in `.damaged`. Typing that had never synced comes back as a separate note: for "Plans" it's called "Plans (recovered)". Until the note is back, the sync status names it.
+If a note's file gets damaged (by a full disk or another program), your other notes still sync. Waymark brings the note back from your sync folder or server if a whole copy is there, and keeps the damaged file beside it, ending in `.damaged`. Typing that had never synced comes back as a separate note: for "Plans" it's called "Plans (recovered)". Not so in a locked note: what you typed there and hadn't synced can't be brought back. Until the note is back, the sync status names it.
 
 **Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there and can't be edited or restored. Waymark names it when you sync or empty the Trash, and tries again each time and at every start.
 
