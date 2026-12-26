@@ -30,6 +30,9 @@ pub struct Vault {
     /// Locked notes' unsaved changes, sealed with their lock key, that couldn't be written when
     /// the vault locked: `flush` moves them to `pending/`, and an unlock merges them back.
     pub(crate) held_sealed: HashMap<String, Vec<u8>>,
+    /// The set of imported sources grew: `flush` saves it. Not each note, which would write the
+    /// whole workspace every time. A crash before that is made good by `heal_imported_sources`.
+    sources_unsaved: bool,
     /// Note files that couldn't be read when the vault was opened (shown to the user).
     unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
@@ -143,6 +146,7 @@ impl Vault {
             waits: HashMap::new(),
             snapshots_read: HashSet::new(),
             held_sealed: HashMap::new(),
+            sources_unsaved: false,
         };
         v.keep_restored(); // before anything asks what was deleted
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
@@ -577,7 +581,8 @@ impl Vault {
         }
     }
 
-    /// Writes every note edited since the last flush. Called on a timer and at exit.
+    /// Writes every note edited since the last flush, and the set of imported sources if it
+    /// grew. Called on a timer and at exit.
     /// An error while any typing is still only in memory.
     pub fn flush(&mut self) -> Result<()> {
         // Sealed typing held since the vault locked: written as pending, which needs no key.
@@ -610,6 +615,11 @@ impl Vault {
         if let Some(e) = held_error.filter(|_| !self.held_sealed.is_empty()) {
             first = first.and(Err(e));
         }
+        if self.sources_unsaved {
+            let saved = self.save_workspace();
+            self.sources_unsaved = saved.is_err();
+            first = first.and(saved);
+        }
         first
     }
 
@@ -624,7 +634,7 @@ impl Vault {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.dirty.is_empty() || !self.held_sealed.is_empty()
+        !self.dirty.is_empty() || !self.held_sealed.is_empty() || self.sources_unsaved
     }
 
     /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
@@ -740,7 +750,8 @@ impl Vault {
         self.save(&id)
     }
 
-    /// Creates a note with all its content in one save, and records its `source` as imported.
+    /// Creates a note with all its content in one save, and records its `source` as imported (on
+    /// disk with the next `flush`).
     pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
         self.create_complete_note_as(n, None)
     }
@@ -758,23 +769,34 @@ impl Vault {
         let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
         // A save cut short leaves no half-made note.
-        let meta = self.save(&id).inspect_err(|_| {
-            let _ = self.purge_local(&id);
-        })?;
-        // After the note: a crash in between means a duplicate on re-import, never a lost note.
+        let meta = (self.save(&id))
+            .and_then(|meta| {
+                if new_tag {
+                    self.save_workspace()?;
+                }
+                Ok(meta)
+            })
+            .inspect_err(|_| {
+                let _ = self.purge_local(&id);
+            })?;
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
-        }
-        if (new_tag || n.source.is_some())
-            && let Err(e) = self.save_workspace()
-        {
-            // An import keeps its note: the source is marked in memory and saved later.
-            if n.source.is_none() {
-                let _ = self.purge_local(&id);
-            }
-            return Err(e);
+            self.sources_unsaved = true;
+            self.notes.remove(&id); // an import would fill the memory with notes nobody opened
         }
         Ok(meta)
+    }
+
+    /// Adds the source of every note here to the imported ones. A note holds its own, so those
+    /// that a crash kept out of the saved set aren't imported a second time.
+    pub fn heal_imported_sources(&mut self) -> Result<()> {
+        for source in self.index.sources()? {
+            if !self.workspace.was_imported(&source) {
+                self.workspace.mark_imported(&source);
+                self.sources_unsaved = true;
+            }
+        }
+        Ok(())
     }
 
     pub fn imported_sources(&self) -> BTreeSet<String> {
@@ -1206,6 +1228,9 @@ impl Vault {
         self.change_workspace(|w| {
             for s in &trash {
                 w.purge(&s.meta.id);
+                if let Some(source) = &s.meta.source {
+                    w.mark_imported(source); // no note is left to say so
+                }
                 w.remove_locked(&s.meta.id, None);
             }
             w.drop_put_back();
@@ -1461,6 +1486,20 @@ mod tests {
         assert!(v.notes.is_empty());
         assert_eq!(v.missing_media_text().unwrap().len(), 1);
         assert!(v.notes.is_empty(), "read through, not kept");
+    }
+
+    #[test]
+    fn an_imported_note_does_not_stay_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let imported = NewNote {
+            title: "A".into(),
+            source: Some("folder:a.md".into()),
+            ..Default::default()
+        };
+        let id = v.create_complete_note(&imported).unwrap().id;
+        assert!(v.notes.is_empty());
+        assert_eq!(v.note(&id).unwrap().0.title, "A");
     }
 
     #[test]

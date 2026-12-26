@@ -700,8 +700,8 @@ fn session(v: &mut waymark_core::Vault) -> ImportSession {
         ImportOptions {
             root_name: Some("From Apple Notes".into()),
             keep_dates: true,
-            include_trashed: false,
             commit_message: "import:applenotes".into(),
+            ..Default::default()
         },
     )
     .unwrap()

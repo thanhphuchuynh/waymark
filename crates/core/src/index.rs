@@ -360,6 +360,18 @@ impl Index {
             .optional()?)
     }
 
+    /// Where the imported notes came from, live or trashed.
+    pub(crate) fn sources(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT json_extract(meta_json, '$.source') FROM notes
+             WHERE json_extract(meta_json, '$.source') IS NOT NULL",
+        )?;
+        let rows = st
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// Whether the note's row is a locked note's; `None` without a row.
     pub fn row_locked(&self, id: &str) -> Result<Option<bool>> {
         let json: Option<String> = self

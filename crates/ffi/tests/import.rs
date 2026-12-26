@@ -123,6 +123,32 @@ fn scan_and_import_one_through_ffi() {
     s.shutdown();
 }
 
+/// The app stops there: every other note would fail the same way. The next run makes this one.
+#[test]
+fn a_note_that_cant_be_saved_stops_the_import() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(folder.path().join("Plan.md"), "![](p.png)").unwrap();
+    std::fs::write(folder.path().join("p.png"), b"\x89PNG\r\n\x1a\n rest").unwrap();
+    // A file where the media folder goes: nothing can be stored.
+    let media = vault.path().join("images");
+    std::fs::write(&media, "").unwrap();
+    let s = session(vault.path());
+    let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
+    let id = found.unwrap().scan_id;
+    let stopped = s.import_one(id, 0, options(), vec![]);
+    assert!(
+        matches!(stopped, Err(WaymarkError::Io { .. })),
+        "{stopped:?}"
+    );
+    std::fs::remove_file(&media).unwrap();
+    let made = s.import_one(id, 0, options(), vec![]).unwrap();
+    assert!(
+        matches!(made, WriteOutcomeRecord::Created { .. }),
+        "{made:?}"
+    );
+    s.shutdown();
+}
+
 /// A FIFO stands in for a slow, large attachment: the import sits in its read until the test
 /// writes, and the vault must answer meanwhile.
 #[test]

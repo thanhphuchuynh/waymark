@@ -2,6 +2,8 @@
 //! and sync and export scheduling. The Tauri app and the Mac app (through `waymark-ffi`) share it.
 mod events;
 mod export;
+pub mod import;
+pub mod inkdrop;
 mod server_store;
 mod sync;
 

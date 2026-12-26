@@ -1710,23 +1710,21 @@ impl Session {
     }
 
     pub fn scan_markdown_folder(&self, path: String) -> Res<ScanRecord> {
-        let dir = Path::new(&path);
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        let (items, issues) = import::read_markdown_folder(dir, &name.unwrap_or_default())?;
+        let found = import::read_markdown_folder(Path::new(&path))?;
         let scan = Scan {
-            items,
+            items: found.items,
             locked: 0,
-            trashed: 0,
-            commit_message: "import:folder",
+            trashed: found.trashed as u32,
+            commit_message: found.commit_message,
             session: None,
         };
-        Ok(self.keep(scan, issues))
+        Ok(self.keep(scan, found.issues))
     }
 
     pub fn import_preview(&self, scan_id: u64) -> Res<ImportPreview> {
         let scans = self.scans();
         let scan = scans.get(&scan_id).ok_or_else(no_scan)?;
-        let p = import::preview(&self.v(), &scan.items, scan.locked as usize);
+        let p = import::preview(&mut self.v(), &scan.items, scan.locked as usize)?;
         Ok(ImportPreview {
             notes: p.notes as u32,
             notebooks: p.notebooks as u32,
@@ -1760,7 +1758,7 @@ impl Session {
     }
 
     /// Writes one note. `attachment_bytes[n]` replaces attachment `n`'s file (converted
-    /// images); where None or missing, the core reads the file itself.
+    /// images); where None or missing, the core reads the file itself. An error stops the import.
     pub fn import_one(
         &self,
         scan_id: u64,
@@ -1793,7 +1791,6 @@ impl Session {
                 }
             }
         }
-        let title = item.title.clone();
         let mut v = self.v();
         let session = match &mut scan.session {
             Some(s) => s,
@@ -1804,24 +1801,17 @@ impl Session {
                     keep_dates: opts.keep_dates,
                     include_trashed: opts.include_trashed,
                     commit_message: scan.commit_message.into(),
+                    ..Default::default()
                 },
             )?),
         };
-        Ok(match session.write(&mut v, item) {
-            Ok(import::WriteOutcome::Created(meta)) => WriteOutcomeRecord::Created {
+        Ok(match session.write(&mut v, item)? {
+            import::WriteOutcome::Created(meta) => WriteOutcomeRecord::Created {
                 note_id: meta.id,
                 issues: session.issues.drain(..).map(Into::into).collect(),
             },
-            Ok(import::WriteOutcome::AlreadyImported) => WriteOutcomeRecord::AlreadyImported,
-            Ok(import::WriteOutcome::Failed(i)) => WriteOutcomeRecord::Failed { issue: i.into() },
-            // The title is only known here, so report it with the note instead of throwing.
-            Err(e) => WriteOutcomeRecord::Failed {
-                issue: ImportIssue {
-                    note_title: title,
-                    message: e.to_string(),
-                    note_id: None,
-                },
-            },
+            import::WriteOutcome::AlreadyImported => WriteOutcomeRecord::AlreadyImported,
+            import::WriteOutcome::Failed(i) => WriteOutcomeRecord::Failed { issue: i.into() },
         })
     }
 

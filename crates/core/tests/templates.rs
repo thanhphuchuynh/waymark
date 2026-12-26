@@ -312,10 +312,9 @@ fn a_failed_import_can_be_done_again() {
     use waymark_core::import::*;
     let (d, mut v) = vault();
     let opts = ImportOptions {
-        root_name: None,
         keep_dates: true,
-        include_trashed: false,
         commit_message: "import:folder".into(),
+        ..Default::default()
     };
     let mut session = ImportSession::new(&mut v, opts).unwrap();
     let item = ImportItem {
@@ -324,8 +323,8 @@ fn a_failed_import_can_be_done_again() {
         ..Default::default()
     };
     let db = fail(d.path(), "INSERT ON notes");
-    let out = session.write(&mut v, item.clone()).unwrap();
-    assert!(matches!(out, WriteOutcome::Failed(_)));
+    let out = session.write(&mut v, item.clone());
+    assert!(matches!(out, Err(Error::Sqlite(_))), "stops the import");
     assert_eq!((count(&v), note_files(d.path())), (0, 0));
     assert!(!v.was_imported("folder:a.md"));
     db.execute_batch("DROP TRIGGER fail").unwrap();
@@ -334,23 +333,30 @@ fn a_failed_import_can_be_done_again() {
     assert!(v.was_imported("folder:a.md"));
 }
 
-/// Once the note is saved, an import keeps it: its source is saved with the workspace later.
+/// An import keeps its note: its source is saved with the workspace later.
 #[test]
 fn an_import_keeps_its_note_when_the_workspace_cant_be_saved() {
     let (d, mut v) = vault();
     let tmp = d.path().join("workspace.loro.tmp");
     std::fs::create_dir(&tmp).unwrap();
-    let new = NewNote {
-        source: Some("folder:a.md".into()),
+    let new = |source: &str, tag: &str| NewNote {
+        source: Some(source.into()),
+        tags: vec![tag.into()],
         ..Default::default()
     };
-    assert!(v.create_complete_note(&new).is_err());
+    v.create_complete_note(&new("folder:a.md", "")).unwrap();
+    assert!(v.flush().is_err());
+    assert!(v.has_unsaved(), "tried again");
+    // A new tag needs saving at once: without it there is no note, and the next run makes it.
+    assert!(v.create_complete_note(&new("folder:b.md", "b")).is_err());
+    assert!(!v.was_imported("folder:b.md"));
     std::fs::remove_dir(tmp).unwrap();
-    v.create_notebook("Any", None).unwrap();
-    drop(v);
+    v.flush().unwrap();
+    assert!(!v.has_unsaved());
+    std::mem::forget(v);
     let v = Vault::open(d.path()).unwrap();
-    assert_eq!(count(&v), 1);
-    assert!(v.was_imported("folder:a.md"));
+    assert_eq!((count(&v), note_files(d.path())), (1, 1));
+    assert!(v.was_imported("folder:a.md") && !v.was_imported("folder:b.md"));
 }
 
 fn daily(v: &mut Vault, date: &str) -> OpenedNote {
