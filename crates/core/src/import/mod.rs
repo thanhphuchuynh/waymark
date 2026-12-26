@@ -219,7 +219,8 @@ pub fn look_alikes(vault: &mut Vault, items: &[ImportItem]) -> Result<Vec<Import
             note_title: i.title.clone(),
             message: format!(
                 "Not imported: a note from “{path}” is already here, with another date and text. \
-                 If this is another folder, rename the folder and import it again."
+                 If you changed the file since, that is all: a note already here isn't updated. \
+                 If this is another folder of the same name, rename it and import it again."
             ),
             note_id: Some(notes[0].id.clone()),
         });
@@ -229,8 +230,9 @@ pub fn look_alikes(vault: &mut Vault, items: &[ImportItem]) -> Result<Vec<Import
         let folder = folder.as_deref().and_then(|p| p.split('/').next());
         let message = format!(
             "Not imported: {} files. Notes from files of the same names are already here, with \
-             other dates and texts. If this is another folder, rename the folder and import it \
-             again.",
+             other dates and texts. If you changed the files since, that is all: notes already \
+             here aren't updated. If this is another folder of the same name, rename it and \
+             import it again.",
             out.len()
         );
         out = vec![issue(folder.unwrap_or_default(), message)];

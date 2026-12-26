@@ -46,7 +46,7 @@ You connect or choose a folder, look at a preview, and press **Import**. Nothing
 
 **Import again whenever you like.** Only new notes are added. Notes you already imported aren't updated, and the ones you deleted don't come back. A file you have moved or renamed since counts as a new note, and so does every file when you have renamed the vault's own folder.
 
-**Two folders with the same name count as one:** a file with the same path in both comes in only from the first. Rename one folder before you import it. The preview lists the files that stay out this way, as far as Waymark can tell: when the note that is here has another date and another text. It can't tell for notes imported without **Keep created and edited dates**, and it says nothing of deleted or locked notes, or of two notes that differ only in their pictures.
+**Two folders with the same name count as one:** a file with the same path in both comes in only from the first. Rename one folder before you import it. The preview lists the files that stay out this way, as far as Waymark can tell: when the note that is here has another date and another text. A file of the same folder that you changed since can show there too, for example after a `git pull`: that needs nothing, as notes already here aren't updated. It can't tell for notes imported without **Keep created and edited dates**, and it says nothing of deleted or locked notes, or of two notes that differ only in their pictures.
 
 **When it stops.** You can cancel, or close Waymark in the middle without being asked about the import. It also stops by itself when it would lose something: the disk is full, the folder is gone, Inkdrop is closed. The notes that were made stay, with their images, and importing again goes on from there.
 

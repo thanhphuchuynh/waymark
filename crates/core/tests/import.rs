@@ -1029,7 +1029,8 @@ fn a_note_from_another_folder_of_one_name_is_listed() {
         assert_eq!(
             one.message,
             "Not imported: a note from “Notes/Todo.md” is already here, with another date and \
-             text. If this is another folder, rename the folder and import it again."
+             text. If you changed the file since, that is all: a note already here isn't updated. \
+             If this is another folder of the same name, rename it and import it again."
         );
     }
 }
@@ -1109,7 +1110,8 @@ fn many_notes_from_another_folder_are_one_line() {
     assert_eq!(
         one.message,
         "Not imported: 11 files. Notes from files of the same names are already here, with other \
-         dates and texts. If this is another folder, rename the folder and import it again."
+         dates and texts. If you changed the files since, that is all: notes already here aren't \
+         updated. If this is another folder of the same name, rename it and import it again."
     );
     other.pop();
     assert_eq!(look_alikes(&mut v, &other).unwrap().len(), 10);
