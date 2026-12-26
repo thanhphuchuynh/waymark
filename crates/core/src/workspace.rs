@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use loro::{
@@ -7,6 +8,7 @@ use loro::{
 
 use crate::{
     Error, LockKeyRecord, Notebook, Result, TagDef,
+    last_word::History,
     note::{MetaFields, as_str, field},
 };
 
@@ -16,6 +18,7 @@ use crate::{
 /// locks (`removed_locks`), and fields a removed record should have had (`put_back`).
 pub struct WorkspaceDoc {
     doc: LoroDoc,
+    pub(crate) history: RefCell<History>,
 }
 
 fn loro_err(e: impl std::fmt::Display) -> Error {
@@ -36,6 +39,7 @@ impl WorkspaceDoc {
     pub fn new() -> WorkspaceDoc {
         let w = WorkspaceDoc {
             doc: LoroDoc::new(),
+            history: RefCell::default(),
         };
         w.tree().enable_fractional_index(0);
         w
@@ -43,7 +47,8 @@ impl WorkspaceDoc {
 
     pub fn from_snapshot(bytes: &[u8]) -> Result<WorkspaceDoc> {
         let doc = LoroDoc::from_snapshot(bytes).map_err(loro_err)?;
-        Ok(WorkspaceDoc { doc })
+        let history = RefCell::default();
+        Ok(WorkspaceDoc { doc, history })
     }
 
     pub(crate) fn doc(&self) -> &LoroDoc {
@@ -55,9 +60,10 @@ impl WorkspaceDoc {
         self.doc.export_pending_updates().map_err(loro_err)
     }
 
-    /// A copy, with what is `waiting`.
+    /// A copy, with what is `waiting`. It takes along what was read of the history.
     pub(crate) fn copy(&self) -> Result<WorkspaceDoc> {
         let copy = WorkspaceDoc::from_snapshot(&self.snapshot())?;
+        copy.history.replace(self.history.take());
         if let Some(waiting) = self.waiting()? {
             copy.doc.import(&waiting).map_err(loro_err)?;
         }

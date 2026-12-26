@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use loro::{
@@ -7,7 +8,7 @@ use loro::{
 
 use crate::{
     AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Reminder,
-    ReminderState, Result, Snooze, Status, TextChange, occurrence_key,
+    ReminderState, Result, Snooze, Status, TextChange, last_word::History, occurrence_key,
 };
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
@@ -15,6 +16,7 @@ pub struct NoteDoc {
     doc: LoroDoc,
     /// Who makes the next text change.
     author: Author,
+    pub(crate) history: RefCell<History>,
 }
 
 /// This computer's name, and the agent writing through it, if one is.
@@ -105,6 +107,7 @@ impl NoteDoc {
         NoteDoc {
             doc,
             author: Author::default(),
+            history: RefCell::default(),
         }
     }
 
@@ -334,6 +337,7 @@ impl NoteDoc {
             let mut fork = NoteDoc {
                 doc: self.doc.fork_at(&f).map_err(loro_err)?,
                 author: self.author.clone(),
+                history: RefCell::default(),
             };
             // Same body (only recognised text, the title, tags... moved): the offsets still fit,
             // and the current version goes back, so the editor's next edit needs no fork.
@@ -386,6 +390,7 @@ impl NoteDoc {
         Ok(NoteDoc {
             doc,
             author: self.author.clone(),
+            history: RefCell::default(),
         })
     }
 
@@ -663,7 +668,7 @@ impl MetaFields {
         value(&self.meta, "gen").and_then(as_str)
     }
 
-    fn updated_at(&self) -> i64 {
+    pub(crate) fn updated_at(&self) -> i64 {
         as_i64(self.raw("updated_at")).unwrap_or(0)
     }
 

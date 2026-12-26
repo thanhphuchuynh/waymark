@@ -485,7 +485,9 @@ impl Vault {
         if self.dirty.contains(id) {
             self.save(id)?;
         }
-        let doc = self.doc(id)?;
+        self.doc(id)?;
+        let (_, judged) = self.carry_late(id); // the last moment for what came late
+        let doc = &self.notes[id];
         let fields = doc.fields();
         let version = doc.version();
         let snapshot = doc.snapshot();
@@ -501,6 +503,10 @@ impl Vault {
         self.forget_exported(id, true)?;
         let recorded = self.change_workspace(|w| {
             w.new_locked(id, &key_id, &fields, &version);
+            if !judged {
+                // Else what this device can't see for now would count as given up.
+                commit_copied(w.doc(), None);
+            }
             w.set_locked_media(id, &media);
             w.doc().commit();
         });
@@ -538,6 +544,9 @@ impl Vault {
         let doc = &self.notes[id];
         let same_at = self.workspace.same_at(id);
         record.copy_back(&doc.fields(), doc.common(&same_at).as_ref());
+        // A version no other device had yet, even if there was nothing to copy: whoever has it knows
+        // that the lock is gone.
+        doc.fields().touch(record.updated_at());
         commit_copied(doc.doc(), Some(&seen));
         let version = doc.version();
         let snapshot = doc.snapshot();
@@ -610,7 +619,7 @@ impl Vault {
         let same_at = ws.same_at(id);
         let was = || note.common(&same_at);
         let private = |nb: &LoroValue| self.is_private_book(as_str(nb).as_deref());
-        let last = last_words(note.doc(), ws, id, private).unwrap_or_default();
+        let last = last_words(note, ws, id, private);
         let judged = last.as_ref().map_or(&[][..], |last| &last.fields);
         // If something that another device saw isn't here, by the values: judged once it is.
         let mut keys = if last.is_none() {
@@ -619,6 +628,9 @@ impl Vault {
             vec![]
         };
         let fields = note.fields();
+        if !ws.is_locked(id) && self.is_private_book(fields.meta(id).notebook_id.as_deref()) {
+            keys.retain(|k| *k != "notebook_id"); // the safe side: plain, agents would read it
+        }
         let (took, doc) = if ws.is_locked(id) {
             let none = HashMap::new();
             let took = record.take_late(&fields, judged, &none, was, keys, private);

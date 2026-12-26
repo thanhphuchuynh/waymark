@@ -4341,11 +4341,12 @@ fn changes_beside_a_second_lock_are_kept() {
                 // Two titles in one place come out joined, as ever: nothing is lost.
                 assert!(m.title.contains("Renamed"), "{case}: {}", m.title);
                 assert_eq!(m.tags, ["later"], "{case}");
-                // The Mac only locked it: that is no move back to Personal.
+                // The Mac only locked it: that is no move back to Personal. Removing the lock is.
                 let mut t = start(&base.diary);
                 race(&mut t, &|t| t.move_to(PAD, &base.work));
                 let m = t.settled(&case);
-                assert_eq!(m.notebook_id.as_ref(), Some(&base.work), "{case}");
+                let to = if removed { &base.diary } else { &base.work };
+                assert_eq!(m.notebook_id.as_ref(), Some(to), "{case}");
                 // Both moved it, one to Personal.
                 let mut t = start(&base.work);
                 race(&mut t, &|t| {
@@ -5000,41 +5001,195 @@ fn a_due_date_survives_a_lock_removed_before_its_text_came() {
     assert_eq!((m.locked, m.notebook_id), (false, Some(base.work)));
 }
 
+/// A device that couldn't judge yet locks the note anew. It names what it saw, but gives none of it
+/// up: the iPad's move into Personal, its due date.
+#[test]
+fn a_lock_by_a_device_that_could_not_judge_gives_no_change_up() {
+    let base = Books::new(false);
+    let mut t = base.t.copy(true);
+    let id = t.id.clone();
+    t.move_to(MAC, &base.work);
+    t.settled("in Work");
+    t.turn_lock(MAC);
+    t.turn_lock(MAC);
+    t.move_to(PAD, &base.diary);
+    t.v[PAD].set_due(&id, Some("2031-05-02"), None).unwrap();
+    t.turn_lock(PAD);
+    t.v[PAD].lock_now().unwrap(); // its text can't go out now
+    t.sync(PAD);
+    t.sync(MAC);
+    t.turn_lock(MAC);
+    t.unlock(PAD);
+    let m = t.settled("the iPad unlocked");
+    assert_eq!((m.locked, m.notebook_id), (true, Some(base.diary)));
+    assert_eq!(m.due.as_deref(), Some("2031-05-02"));
+}
+
+/// The note is in Personal and locked. The Mac removes the lock, as it is private there; the iPad,
+/// not knowing, moves it to Work, as it is locked there. No one opened it to agents. Whoever knew
+/// that the lock is gone still can.
+#[test]
+fn removing_a_lock_in_personal_goes_before_a_move_out_that_did_not_know_of_it() {
+    let bases = [Books::new(true), Books::new(false)];
+    for (moved_locked, mac_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        for order in ORDERS {
+            let case = format!("{moved_locked}, the Mac first: {mac_first}, {order:?}");
+            let base = &bases[usize::from(!moved_locked)];
+            let mut t = base.t.copy(true);
+            t.move_to(MAC, &base.diary);
+            if !moved_locked {
+                t.turn_lock(MAC); // then removing it has nothing to write into the note
+            }
+            t.settled("in Personal");
+            if mac_first {
+                t.turn_lock(MAC);
+            }
+            t.move_to(PAD, &base.work);
+            if !mac_first {
+                t.turn_lock(MAC);
+            }
+            for i in order {
+                t.sync(i);
+            }
+            let m = t.settled(&case);
+            let is = (m.locked, m.notebook_id.as_ref());
+            assert_eq!(is, (false, Some(&base.diary)), "{case}");
+            t.move_to(PAD, &base.work);
+            let m = t.settled(&case);
+            assert_eq!(m.notebook_id.as_ref(), Some(&base.work), "{case}");
+        }
+    }
+    // Into another Personal notebook: that move stays.
+    let mut t = bases[0].t.copy(true);
+    let letters = t.v[MAC].create_notebook("Letters", None).unwrap();
+    t.v[MAC].set_notebook_personal(&letters, true).unwrap();
+    t.move_to(MAC, &bases[0].diary);
+    t.settled("in Personal");
+    t.move_to(PAD, &letters);
+    t.turn_lock(MAC);
+    let m = t.settled("in another Personal notebook");
+    assert_eq!((m.locked, m.notebook_id), (false, Some(letters)));
+}
+
+/// The iPad locks a note in Personal with text it hasn't sent, and its key goes: until it unlocks,
+/// no other device can tell what that lock knew of. The Mac removes the lock; the iPhone, not
+/// knowing, moves the note to Work. Plain, it must not show there meanwhile.
+#[test]
+fn a_plain_note_stays_in_personal_while_no_device_can_judge() {
+    let base = Books::new(false);
+    for order in [[MAC, PHONE, MAC], [PHONE, MAC, PHONE]] {
+        let mut t = base.t.copy(true);
+        t.move_to(MAC, &base.diary);
+        t.settled("in Personal");
+        t.edit(PAD, "not sent ");
+        t.turn_lock(PAD);
+        t.v[PAD].lock_now().unwrap();
+        for i in [PAD, MAC, PHONE] {
+            t.sync(i);
+        }
+        t.turn_lock(MAC);
+        t.move_to(PHONE, &base.work);
+        for i in order {
+            t.sync(i);
+            let m = t.listed(i);
+            let shows = !m.locked && m.notebook_id.as_ref() == Some(&base.work);
+            assert!(!shows, "{order:?}: {i}");
+        }
+        t.unlock(PAD);
+        let m = t.settled("the iPad unlocked");
+        assert_eq!((m.locked, m.notebook_id), (false, Some(base.diary.clone())));
+        assert!(t.v[MAC].note(&t.id.clone()).unwrap().1.contains("not sent"));
+    }
+}
+
+/// Both remove the lock in Work, and the Mac moves the note to Home. Once that is settled, it stays,
+/// also if Work becomes Personal later: the iPad's removal was none in Personal.
+#[test]
+fn a_notebook_that_becomes_personal_later_moves_no_note() {
+    let base = Books::new(true);
+    for locked_anew in [false, true] {
+        let mut t = base.t.copy(true);
+        t.move_to(MAC, &base.work);
+        t.settled("in Work");
+        t.turn_lock(PAD);
+        t.turn_lock(MAC);
+        t.move_to(MAC, &base.home);
+        if locked_anew {
+            t.turn_lock(MAC);
+        }
+        let m = t.settled("in Home");
+        assert_eq!(m.notebook_id.as_ref(), Some(&base.home), "{locked_anew}");
+        t.v[PHONE].set_notebook_personal(&base.work, true).unwrap();
+        t.patch(PHONE, &pinned(true));
+        let m = t.settled("Work is Personal now");
+        assert_eq!(m.notebook_id.as_ref(), Some(&base.home), "{locked_anew}");
+    }
+}
+
 /// THE RULE for one field of a note, whatever its lock did meanwhile: of the changes that no other
 /// change of it knew of, one into Personal goes before the others, and else the last one stays. A
 /// change knew of those that were on its device when it was made. A lock that comes or goes takes
 /// the field along: it is no change, and it makes no change older or newer. Nor does a device that
-/// takes another's change over.
+/// takes another's change over. But removing the lock of a note in Personal counts as a move there.
 ///
 /// Written from that alone: `acts` are what the persons did, in order, each with all it knew of.
 struct Act {
     to: String,
     private: bool,
     knew: BTreeSet<usize>,
+    /// Those that came while its device had no key: it could read some of what came, not all.
+    perhaps: BTreeSet<usize>,
 }
-fn last_word<'a>(acts: &'a [Act], known: &BTreeSet<usize>) -> &'a str {
-    let mut open: Vec<usize> = known.iter().copied().collect();
-    open.retain(|a| !known.iter().any(|b| acts[*b].knew.contains(a)));
-    let last = open.into_iter().max_by_key(|a| (acts[*a].private, *a));
-    &acts[last.unwrap()].to
-}
-
-/// Moves and pins only, by two or three devices around one Lock or Remove Lock, judged by the rule:
-/// each device by what it knows after every sync, and all in the end.
-#[test]
-fn random_moves_and_pins_around_a_lock_end_with_the_last_word() {
-    let bases = [Books::new(true), Books::new(false)];
-    let mut judged = 0;
-    for seed in 1..=12 {
-        let base = &bases[(seed % 2) as usize];
-        judged += usize::from(moves_and_pins(base, seed).unwrap_or_else(|e| panic!("{e}")));
+/// What the field may be on a device that knows of `known`: one value, if it is certain what each
+/// change knew of. Without `timed` any of those left will do.
+fn last_words(acts: &[Act], known: &BTreeSet<usize>, timed: bool) -> BTreeSet<String> {
+    let perhaps = |a: &usize| {
+        acts[*a]
+            .perhaps
+            .iter()
+            .map(|b| (*a, *b))
+            .collect::<Vec<_>>()
+    };
+    let perhaps: Vec<(usize, usize)> = known.iter().flat_map(perhaps).collect();
+    let mut words = BTreeSet::new();
+    for picked in 0..1_u32 << perhaps.len() {
+        let mut picks = perhaps.iter().enumerate();
+        let picks: Vec<_> = (picks.by_ref().filter(|(n, _)| picked >> n & 1 == 1))
+            .map(|(_, p)| *p)
+            .collect();
+        let knew = |a: usize, b: usize| acts[a].knew.contains(&b) || picks.contains(&(a, b));
+        let mut open: Vec<usize> = known.iter().copied().collect();
+        open.retain(|a| !known.iter().any(|b| knew(*b, *a)));
+        if open.iter().any(|a| acts[*a].private) {
+            open.retain(|a| acts[*a].private);
+        }
+        if timed {
+            open = open.split_off(open.len() - 1);
+        }
+        words.extend(open.into_iter().map(|a| acts[a].to.clone()));
     }
-    assert!(judged > 8, "{judged}");
+    words
 }
 
-/// False: not judged. Before a note's first lock two moves made at once are Loro's to order, by
-/// what it counts, and a lock keeps what showed then.
-fn moves_and_pins(base: &Books, seed: u64) -> Result<bool, String> {
+/// What a person does on one of three devices.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// To Home, Work or Personal.
+    Move(usize, usize),
+    Pin(usize),
+    Due(usize),
+    /// Lock Note or Remove Lock, after unlocking.
+    Turn(usize),
+    Unlock(usize),
+    /// The key goes, as it does by itself after a while.
+    Drop(usize),
+    Restart(usize),
+    /// Its changes after that count as later to Loro, not to a person.
+    Busy(usize),
+    Sync(usize),
+}
+
+fn story(seed: u64) -> Vec<Step> {
     let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
     let mut rnd = move |n: usize| {
         x ^= x << 13;
@@ -5042,92 +5197,198 @@ fn moves_and_pins(base: &Books, seed: u64) -> Result<bool, String> {
         x ^= x << 17;
         (x >> 20) as usize % n
     };
-    let mut t = base.t.copy(true);
-    let devices = 2 + rnd(2);
-    let pins = rnd(3) == 0;
-    // Loro's counters: ahead in the note, or in the workspace.
+    let (devices, keys_drop) = (2 + rnd(2), rnd(3) > 0);
+    let mut steps = vec![];
     if rnd(2) == 0 {
-        t.edit(MAC, &"typed ".repeat(100));
-        t.all();
+        // The note had its lock turned before, and all heard of it.
+        steps = vec![Step::Turn(0), Step::Sync(0), Step::Sync(1), Step::Sync(2)];
     }
-    let start = t.listed(MAC);
-    let was_locked = start.locked;
-    let shown = |m: &NoteMeta| match pins {
-        true => m.pinned.to_string(),
-        false => m.notebook_id.clone().unwrap_or_default(),
-    };
-    let act = |to: String, knew| Act {
-        private: to == base.diary,
-        to,
-        knew,
-    };
-    let mut acts = vec![act(shown(&start), BTreeSet::new())];
-    // What each device knows of, and what is in the folder.
-    let mut knows = vec![BTreeSet::from([0]); 3];
-    let mut folder = BTreeSet::from([0]);
-    let mut log = vec![];
-    let changes = 2 + rnd(4);
-    let turn_at = rnd(changes + 1);
-    for step in 0..=changes {
-        if step == turn_at {
-            let i = rnd(devices);
-            log.push(format!("{i} turns the lock"));
-            if !was_locked && shown(&t.listed(i)) != last_word(&acts, &knows[i]) {
-                return Ok(false);
-            }
-            t.turn_lock(i);
-        }
-        if step == changes {
-            break;
-        }
+    for _ in 0..5 + rnd(10) {
         let i = rnd(devices);
-        let is = shown(&t.listed(i));
-        let to = match pins {
-            true => (is == "false").to_string(),
-            false => {
-                let mut to = vec![&base.diary, &base.work, &base.diary, &base.home];
-                to.retain(|b| **b != is);
-                to[rnd(to.len())].clone()
-            }
+        let step = match rnd(20) {
+            0..=3 => Step::Move(i, [0, 1, 2, 2][rnd(4)]),
+            4 => Step::Pin(i),
+            5 => Step::Due(i),
+            6..=9 => Step::Turn(i),
+            10 | 11 if keys_drop => Step::Drop(i),
+            12 if keys_drop => Step::Unlock(i),
+            13 => Step::Restart(i),
+            14 => Step::Busy(i),
+            _ => Step::Sync(i),
         };
-        log.push(format!("{} on {i} to {to}", acts.len()));
-        match pins {
-            true => t.patch(i, &pinned(to == "true")),
-            false => t.move_to(i, &to),
+        steps.push(step);
+        if keys_drop && matches!(step, Step::Turn(_)) && rnd(2) == 0 {
+            steps.extend([Step::Drop(i), Step::Sync(i)]); // left alone after that
         }
-        acts.push(act(to, knows[i].clone()));
-        knows[i].insert(acts.len() - 1);
-        for _ in 0..rnd(4) {
-            let i = rnd(devices);
-            log.push(format!("{i} syncs"));
-            if rnd(4) == 0 {
-                // Its changes count as later to Loro, not to the person.
+    }
+    steps
+}
+
+/// Moves, pins and due dates by three devices, any of which turns the lock, more than once, drops
+/// its key, restarts: judged by the rule, each device after every sync and all in the end.
+#[test]
+fn random_changes_around_locks_end_with_the_last_word() {
+    let bases = [Books::new(true), Books::new(false)];
+    let mut judged = 0;
+    // The last ones: each failed while a part of the rule was missing.
+    for seed in (1..=16).chain([37, 122, 341, 860]) {
+        let base = &bases[(seed % 2) as usize];
+        let ok = play(base, &story(seed)).unwrap_or_else(|e| panic!("{seed}: {e}"));
+        judged += usize::from(ok);
+    }
+    assert!(judged > 8, "{judged}");
+}
+
+/// False: not judged. Before a note's first lock two changes made at once are Loro's to order, by
+/// what it counts, and a lock keeps what showed then.
+fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
+    let mut t = base.t.copy(true);
+    let id = t.id.clone();
+    let books = [&base.home, &base.work, &base.diary];
+    let start = t.listed(MAC);
+    // The notebook, the pin, the due date.
+    let shown = |m: &NoteMeta| {
+        let book = m.notebook_id.clone().unwrap_or_default();
+        [
+            book,
+            m.pinned.to_string(),
+            m.due.clone().unwrap_or_default(),
+        ]
+    };
+    let mut acts = shown(&start).map(|to| {
+        vec![Act {
+            to,
+            private: false,
+            knew: BTreeSet::new(),
+            perhaps: BTreeSet::new(),
+        }]
+    });
+    // Of each field, by its acts: what each device knows of, and perhaps; what is in the folder.
+    let first = || [0, 1, 2].map(|_| BTreeSet::from([0]));
+    let none = || [0, 1, 2].map(|_| BTreeSet::new());
+    let (mut knows, mut heard) = ([first(), first(), first()], [none(), none(), none()]);
+    let (mut folder, mut unread) = (first(), none());
+    // Whether each device, and the folder, knows of a lock; who holds the key; whether all did.
+    let (mut locked, mut folder_locked) = ([start.locked; 3], start.locked);
+    let (mut key, mut timed) = ([true; 3], true);
+    // Whether each device locked the note since it last sent its text; if that lock is out without
+    // it, no other device can tell what the lock knew of. It shows what was locked until then.
+    let (mut locks, mut stuck) = ([false; 3], [false; 3]);
+    for (n, step) in steps.iter().enumerate() {
+        let mut act = None;
+        match *step {
+            Step::Move(i, to) => {
+                if t.listed(i).notebook_id.as_ref() == Some(books[to]) {
+                    continue; // no change
+                }
+                t.move_to(i, books[to]);
+                act = Some((i, 0));
+            }
+            Step::Pin(i) => {
+                t.patch(i, &pinned(!t.listed(i).pinned));
+                act = Some((i, 1));
+            }
+            Step::Due(i) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                let due = format!("2031-05-{:02}", n + 1);
+                t.v[i].set_due(&id, Some(&due), None).unwrap();
+                act = Some((i, 2));
+            }
+            Step::Turn(i) => {
+                let m = t.listed(i);
+                let is = shown(&m);
+                let right = |f: usize| last_words(&acts[f], &knows[i][f], true).contains(&is[f]);
+                if !locked[i] && !(0..3).all(right) {
+                    return Ok(false);
+                }
+                t.unlock(i);
+                t.turn_lock(i);
+                (key[i], locked[i], locks[i]) = (true, true, !m.locked);
+                if m.locked && t.listed(i).notebook_id.as_ref() == Some(&base.diary) {
+                    act = Some((i, 0));
+                }
+            }
+            Step::Unlock(i) => {
+                t.unlock(i);
+                key[i] = true;
+            }
+            Step::Drop(i) => {
+                t.v[i].lock_now().unwrap();
+                (key[i], timed) = (false, false);
+            }
+            Step::Restart(i) => {
+                t.v[i].flush().unwrap();
+                t.reopen(i);
+                if key[i] {
+                    t.unlock(i);
+                }
+            }
+            Step::Busy(i) => {
                 for _ in 0..5 {
-                    t.edit(i, "typed ");
+                    if t.v[i].note(&id).is_ok() {
+                        t.edit(i, "typed ");
+                    }
                     t.v[i].create_notebook("more", None).unwrap();
                 }
             }
-            t.sync(i);
-            folder.extend(knows[i].iter().copied());
-            knows[i] = folder.clone();
-            let (m, want) = (t.listed(i), last_word(&acts, &knows[i]));
-            if (was_locked || m.locked) && shown(&m) != want {
-                let is = shown(&m);
-                return Err(format!("seed {seed}: {i} shows {is}, not {want}, {log:#?}"));
+            Step::Sync(i) => {
+                t.sync(i);
+                folder_locked |= locked[i];
+                locked[i] = folder_locked;
+                locks[i] &= !key[i];
+                stuck[i] = locks[i];
+                let is = shown(&t.listed(i));
+                for f in 0..3 {
+                    let own = knows[i][f].clone();
+                    if key[i] {
+                        folder[f].extend(own);
+                        knows[i][f].extend(folder[f].iter().copied());
+                    } else {
+                        unread[f].extend(own); // what is only in its sealed text stays here
+                        heard[i][f].extend(folder[f].iter().copied());
+                    }
+                    unread[f].extend(heard[i][f].iter().copied());
+                    heard[i][f].extend(unread[f].iter().copied());
+                    let known = knows[i][f].clone();
+                    heard[i][f].retain(|a| !known.contains(a));
+                    let want = last_words(&acts[f], &known, timed);
+                    let sure = key[i] && locked[i] && heard[i][f].is_empty();
+                    let sure = sure && !stuck.contains(&true);
+                    if sure && !want.contains(&is[f]) {
+                        let is = &is[f];
+                        return Err(format!("{n}: {i} shows {is}, not {want:?}, {steps:?}"));
+                    }
+                }
             }
         }
+        if let Some((i, f)) = act {
+            let to = shown(&t.listed(i))[f].clone();
+            acts[f].push(Act {
+                private: to == base.diary,
+                to,
+                knew: knows[i][f].clone(),
+                perhaps: heard[i][f].clone(),
+            });
+            knows[i][f].insert(acts[f].len() - 1);
+        }
     }
-    for i in 0..3 {
+    for i in [MAC, PAD, PHONE] {
         t.sync(i);
+        t.unlock(i);
     }
-    let is = shown(&t.settled(&format!("seed {seed}, {log:#?}")));
-    let want = last_word(&acts, &(0..acts.len()).collect());
-    match is == want {
-        true => Ok(true),
-        false => Err(format!(
-            "seed {seed}: in the end {is}, not {want}, {log:#?}"
-        )),
+    t.all();
+    let is = shown(&t.settled(&format!("{steps:?}")));
+    if !locked.contains(&true) {
+        return Ok(false);
     }
+    for f in 0..3 {
+        let want = last_words(&acts[f], &(0..acts[f].len()).collect(), timed);
+        if !want.contains(&is[f]) {
+            let is = &is[f];
+            return Err(format!("in the end {is}, not {want:?}, {steps:?}"));
+        }
+    }
+    Ok(true)
 }
 
 /// Three devices, three phases of random changes. In each phase one device at most changes a field;
@@ -5199,6 +5460,7 @@ fn random_changes(base: &Books, seed: u64) {
         acts.sort_by_key(|(_, act)| *act == 4); // last: a trashed note takes no due date
         let was = want.notebook_id.clone();
         let mut moves = vec![];
+        let mut removers = vec![]; // left it in Personal, and didn't move it since
         for (i, act) in acts {
             log.push(format!("{phase}: {i} does {act}"));
             let mut patch = MetaPatch::default();
@@ -5223,13 +5485,19 @@ fn random_changes(base: &Books, seed: u64) {
                     want.trashed = true;
                     t.v[i].trash_note(&id).unwrap();
                 }
-                10 => drop(match t.listed(i).locked {
-                    true => t.v[i].remove_lock(&id).unwrap(),
-                    false => t.v[i].lock_note(&id).unwrap(),
-                }),
+                10 => {
+                    let removes = t.listed(i).locked;
+                    t.turn_lock(i);
+                    if removes && t.listed(i).notebook_id.as_ref() == Some(&base.diary) {
+                        removers.push(i);
+                    }
+                }
                 11 => {
                     let to = [&base.work, &base.diary][rnd(2)];
                     patch.notebook_id = Some(Some(to.clone()));
+                    if t.listed(i).notebook_id.as_ref() != Some(to) {
+                        removers.retain(|r| *r != i);
+                    }
                     if was.as_ref() != Some(to) {
                         moves.push(to);
                     }
@@ -5279,7 +5547,7 @@ fn random_changes(base: &Books, seed: u64) {
             t.v[rnd(3)].remove_lock(&id).unwrap(); // a late title shows then
             m = t.settled(&case);
         }
-        if moves.contains(&&base.diary) {
+        if moves.contains(&&base.diary) || !removers.is_empty() {
             want.notebook_id = Some(base.diary.clone()); // Personal goes first
         } else if !moves.is_empty() {
             want.notebook_id = Some(base.work.clone());
