@@ -19,10 +19,15 @@ public final class Library {
     public private(set) var unreadable: [String] = []
     public private(set) var saveError: String?
     public private(set) var lastError: String?
+    /// Why the last thing a person asked for failed, in words to show; the window that shows it
+    /// clears it. Sync and refreshing have their own lines.
+    public var actionError: String?
     public private(set) var lock = LockStatus(setUp: false, unlocked: false, keys: [])
     /// Locked notes no held key opens: shown locked, and nothing of them is kept.
     public private(set) var lockedAway: Set<String> = []
     public private(set) var agentsSeePersonal = false
+    /// The template today's note is made from, as chosen, also when it can't be used.
+    public private(set) var dailyTemplate: String?
     /// Touch ID / Face ID opens locked notes on this device. Change it with `setTouchID`.
     public private(set) var useTouchID: Bool {
         didSet { defaults.set(useTouchID, forKey: "lockTouchID") }
@@ -33,6 +38,11 @@ public final class Library {
     @ObservationIgnored private(set) var lockKeychain: any LockKeychain = MemoryLockKeychain()
     /// A note the menu bar or Spotlight asks a window to open; the window clears it.
     public var openRequest: String?
+    /// Notes just made whose editor hasn't placed the cursor yet, or focused the title.
+    @ObservationIgnored var carets: [String: CaretStart] = [:]
+    @ObservationIgnored var titleFocus: Set<String> = []
+    /// The note a new tab should show; the tab clears it.
+    public var tabRequest: String?
     /// The Reminders list should show (the missed-reminders notification was opened); the window clears it.
     public var openReminders = false
     /// The user turned Waymark's notifications off: reminders still show in the list.
@@ -95,7 +105,7 @@ public final class Library {
 
     /// "Today" in the core follows the device's zone.
     private func sendTimeZone() async {
-        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { report(error) }
+        do { try await run { try $0.setTimeZone(zone: TimeZone.current.identifier) } } catch { note(error) }
     }
 
     private func timeZoneChanged() async {
@@ -201,10 +211,11 @@ public final class Library {
         do {
             let r = try await run { s in
                 (s.notebooks(), s.tags(), try s.listNotes(filter: all) + s.listNotes(filter: trashed),
-                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()))
+                 s.syncStatus(), s.unreadable(), s.saveError(), s.lockStatus(), s.agentsSeePersonal(), Set(s.lockedAway()), s.dailyTemplate())
             }
             let wasAway = lockedAway
-            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway) = r
+            let wasLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id))
+            (notebooks, tags, allNotes, sync, unreadable, saveError, lock, agentsSeePersonal, lockedAway, dailyTemplate) = r
             // Notes no held key opens now (idle, Lock Now, a lock by sync, a key merged away):
             // what was decrypted of them for showing and playing goes too.
             let away = lockedAway.subtracting(wasAway), back = wasAway.subtracting(lockedAway)
@@ -216,6 +227,9 @@ public final class Library {
                 if !lock.unlocked { audio.stopIfLocked() }
                 for w in browsers { w.browser?.dropLockedText() }
             }
+            // Before anything is awaited: what a lock takes away goes at once.
+            let justLocked = Set(allNotes.filter { $0.meta.locked }.map(\.meta.id)).subtracting(wasLocked)
+            for w in browsers { w.browser?.libraryRefreshed(justLocked: justLocked) }
             for w in browsers where !back.isEmpty { await w.browser?.keysBack(back) }
             keepUnsavedError()
             // Notes arrived (an agent, sync): the welcome screen has done its job.
@@ -236,7 +250,7 @@ public final class Library {
 
     /// Runs `body` on the vault, reports a failure, then refreshes.
     func act(_ body: @Sendable (Session) throws -> Void) async {
-        do { try await run(body) } catch { lastError = String(describing: error) }
+        do { try await run(body) } catch { report(error) }
         await refresh()
     }
 
@@ -335,7 +349,13 @@ public final class Library {
         }
     }
 
-    func report(_ error: Error) { lastError = String(describing: error) }
+    func report(_ error: Error) {
+        note(error)
+        actionError = describe(error)
+    }
+
+    /// A failure of something nobody asked for just now.
+    func note(_ error: Error) { lastError = String(describing: error) }
 
     /// Typing a lock kept from being saved is said in `saveError` until it is.
     func keepUnsavedError() {
@@ -366,6 +386,7 @@ public final class Library {
     }
 
     fileprivate func changed(id: String?, source: ChangeSource) async {
+        for w in browsers { w.browser?.changedOutside(id) }
         await refresh()
         if source == .sync { mediaTextChanged() }
         for w in browsers { await w.browser?.externalChange(id) }
@@ -412,9 +433,9 @@ extension Library {
         try? await run { try $0.media(hash: hash).bytes }
     }
 
-    /// Titles of notes not in Trash, for `[[` completion.
+    /// Titles of notes, not templates or those in Trash, for `[[` completion.
     public var noteTitles: [String] {
-        allNotes.filter { !$0.meta.trashed && !$0.meta.title.isEmpty }.map(\.meta.title)
+        allNotes.filter { !$0.meta.trashed && !$0.meta.template && !$0.meta.title.isEmpty }.map(\.meta.title)
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 }
@@ -422,7 +443,7 @@ extension Library {
 extension Library {
     /// The newest untrashed notes, for the menu bar.
     public func recentNotes(_ n: Int) -> [NoteSummary] {
-        Array(allNotes.filter { !$0.meta.trashed }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
+        Array(allNotes.filter { !$0.meta.trashed && !$0.meta.template }.sorted { $0.meta.updatedAt > $1.meta.updatedAt }.prefix(n))
     }
 }
 

@@ -34,6 +34,18 @@ struct MainView: View {
             NoteDetailView(browser: browser)
         }
         .focusedSceneValue(\.browser, browser)
+        .onAppear {
+            browser.backlinksOpen = backlinksOpen
+            // Only as a window appears: the new tab takes the note, not a window already open.
+            guard let id = library.tabRequest else { return }
+            library.tabRequest = nil
+            opening = id
+            Task {
+                await browser.selectNote(id)
+                opening = nil
+            }
+        }
+        .onChange(of: browser.backlinksOpen) { _, open in backlinksOpen = open }
         // Like Apple Notes and Bear: open with the most recent note selected.
         // The menu bar or Spotlight asked for a note. Claimed at once so only one window opens it;
         // `opening` keeps the most-recent-note default below from racing it.
@@ -42,13 +54,12 @@ struct MainView: View {
             library.openRequest = nil
             opening = id
             Task {
-                if !browser.visibleNotes.contains(where: { $0.meta.id == id }) { await browser.select(.allNotes) }
-                await browser.selectNote(id)
+                await browser.show(id)
                 opening = nil
             }
         }
         .onChange(of: browser.visibleNotes.first?.meta.id, initial: true) { _, first in
-            if browser.selectedNoteId == nil, opening == nil, library.openRequest == nil, let first {
+            if browser.selectedNoteId == nil, opening == nil, library.openRequest == nil, library.tabRequest == nil, let first {
                 Task { await browser.selectNote(first) }
             }
         }
@@ -68,6 +79,7 @@ struct MainView: View {
 
     @State private var dismissedUnlock = false
     @State private var opening: String?
+    @SceneStorage("backlinksOpen") private var backlinksOpen = true
 }
 
 extension FocusedValues {

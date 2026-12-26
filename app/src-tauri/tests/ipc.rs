@@ -538,3 +538,196 @@ fn a_locked_notes_image_is_only_written_sealed() {
         404
     );
 }
+
+#[test]
+fn link_and_history_commands_take_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let agent = |tool: &str, args: Value| {
+        waymark_core::agent::call_app(dir.path(), "test-agent", tool, &args)
+            .unwrap()
+            .unwrap()
+    };
+    let note = |id: &str| invoke(&w, "note", json!({ "id": id }));
+    let target = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    invoke(&w, "set_title", json!({ "id": target, "title": "Target" }));
+    let src = agent("create_note", json!({ "title": "Source" }))
+        .trim_start_matches("Created note ")
+        .to_string();
+    agent("update_note", json!({ "id": src, "body": "see Target" }));
+
+    let found = invoke(&w, "unlinked_mentions", json!({ "id": target }));
+    assert_eq!(found[0]["id"], src.as_str());
+    assert_eq!(found[0]["notebookId"], Value::Null);
+    assert!(found[0]["updatedAt"].is_i64(), "{found}");
+    assert_eq!(note(&src)["meta"]["agent"], true);
+    let linked = invoke(&w, "link_mention", json!({ "src": src, "target": target }));
+    assert_eq!(linked, true);
+    assert_eq!(note(&src)["meta"]["agent"], false, "linking accepts");
+    let found = invoke(&w, "backlinks", json!({ "id": target }));
+    assert_eq!(found[0]["hit"], "Target");
+
+    agent(
+        "update_note",
+        json!({ "id": src, "append": "by the agent" }),
+    );
+    let all = invoke(&w, "history", json!({ "id": src, "before": null }));
+    let older = all[1]["version"].clone();
+    let args = json!({ "id": src, "version": older });
+    let text = invoke(&w, "version_text", args.clone());
+    let changes = invoke(&w, "version_changes", args.clone());
+    assert!(
+        changes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["kind"] == "added"),
+        "{changes}"
+    );
+    assert_eq!(note(&src)["meta"]["agent"], true);
+    let m = invoke(&w, "restore_version", args);
+    assert_eq!(m["agent"], false, "restoring accepts");
+    assert_eq!(note(&src)["body"], text);
+}
+
+#[test]
+fn template_commands_take_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let new_note = || {
+        invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let id = new_note();
+    invoke(&w, "set_title", json!({ "id": id, "title": "Standup" }));
+    invoke(
+        &w,
+        "apply_edit",
+        json!({ "id": id, "changes": [{ "from": 0, "to": 0, "insert": "{{date}} {{time}} {{cursor}}." }] }),
+    );
+    let m = invoke(&w, "set_template", json!({ "id": id, "on": true }));
+    assert_eq!(m["template"], true);
+
+    let from = |date: &str, time: &str| {
+        let args = json!({ "templateId": id, "title": null, "notebookId": null, "date": date, "time": time });
+        try_invoke(&w, "new_from_template", args)
+    };
+    let made = from("2026-12-25", "09:05").unwrap();
+    assert_eq!(made["cursor"], 17);
+    assert_eq!(made["created"], true);
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["body"], "2026-12-25 09:05 .");
+
+    let nb = invoke(
+        &w,
+        "create_notebook",
+        json!({ "name": "Work", "parent": null }),
+    );
+    let made = invoke(
+        &w,
+        "new_from_template",
+        json!({ "templateId": id, "title": "Monday", "notebookId": nb, "date": "2026-12-25", "time": "09:05" }),
+    );
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["meta"]["title"], "Monday");
+    assert_eq!(n["meta"]["notebookId"], nb);
+    let made = invoke(
+        &w,
+        "daily_note",
+        json!({ "date": "2026-12-24", "time": "09:05", "notebookId": nb }),
+    );
+    let n = invoke(&w, "note", json!({ "id": made["id"] }));
+    assert_eq!(n["meta"]["notebookId"], nb);
+
+    assert_eq!(invoke(&w, "daily_template", json!({})), Value::Null);
+    invoke(&w, "set_daily_template", json!({ "id": id }));
+    assert_eq!(invoke(&w, "daily_template", json!({})), id.as_str());
+    let daily = |date: &str, time: &str| {
+        let args = json!({ "date": date, "time": time, "notebookId": null });
+        try_invoke(&w, "daily_note", args)
+    };
+    for (date, time) in [
+        ("yesterday", "09:05"),
+        ("2026-02-30", "09:05"),
+        ("2026-12-25", "9:05"),
+        ("2026-12-25", "25:00"),
+        ("2026-12-25", ""),
+    ] {
+        assert!(daily(date, time).is_err(), "daily_note took {date} {time}");
+        assert!(
+            from(date, time).is_err(),
+            "new_from_template took {date} {time}"
+        );
+    }
+    let first = daily("2026-12-26", "09:05").unwrap();
+    let again = daily("2026-12-26", "10:00").unwrap();
+    assert_eq!(first["created"], true);
+    assert_eq!(again["created"], false);
+    assert_eq!(again["cursor"], Value::Null);
+    assert_eq!(again["id"], first["id"]);
+
+    invoke(
+        &w,
+        "set_up_lock",
+        json!({ "password": "password1", "hint": null, "vaultRecoveryKey": null }),
+    );
+    let refused = |cmd: &str, args: Value, why: &str| {
+        let e = try_invoke(&w, cmd, args).unwrap_err();
+        assert!(e.contains(why), "{cmd}: {e}");
+    };
+    refused(
+        "lock_note",
+        json!({ "id": id }),
+        "Stop using this note as a template before locking it",
+    );
+
+    // A daily template in Trash, then no template, then locked: the setting stays, the daily
+    // note is blank, and nothing is made from it or set to it.
+    let unusable = |date: &str| {
+        assert_eq!(invoke(&w, "daily_template", json!({})), id.as_str());
+        let made = daily(date, "09:05").unwrap();
+        let n = invoke(&w, "note", json!({ "id": made["id"] }));
+        assert_eq!(n["body"], "");
+        for e in [
+            from("2026-12-25", "09:05"),
+            try_invoke(&w, "set_daily_template", json!({ "id": id })),
+        ] {
+            let e = e.unwrap_err();
+            assert!(e.contains("That note isn't a template"), "{e}");
+        }
+    };
+    invoke(&w, "trash_note", json!({ "id": id }));
+    unusable("2026-12-27");
+    invoke(&w, "restore_note", json!({ "id": id }));
+    invoke(&w, "set_template", json!({ "id": id, "on": false }));
+    unusable("2026-12-28");
+    invoke(&w, "lock_note", json!({ "id": id }));
+    unusable("2026-12-29");
+    refused(
+        "set_template",
+        json!({ "id": id, "on": true }),
+        "A locked note can't be a template",
+    );
+
+    invoke(&w, "set_daily_template", json!({ "id": null }));
+    assert_eq!(invoke(&w, "daily_template", json!({})), Value::Null);
+
+    // Like the app's other edits, it accepts an agent's.
+    let agents = waymark_core::agent::call_app(
+        dir.path(),
+        "test-agent",
+        "create_note",
+        &json!({ "title": "By an agent" }),
+    )
+    .unwrap()
+    .unwrap();
+    let agents = agents.trim_start_matches("Created note ");
+    let m = invoke(&w, "set_template", json!({ "id": agents, "on": true }));
+    assert_eq!(m["agent"], false);
+}

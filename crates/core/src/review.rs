@@ -274,6 +274,11 @@ impl Vault {
             .map(|e| Ok((doc.meta_at(&e.before)?, doc.meta_at(&e.after)?)))
             .collect::<Result<Vec<_>>>()?;
         let meta = self.meta_of(id)?; // a locked note's is in its record
+        // A template hides both, so `None` here is not an agent's clear: leave what is stored.
+        if meta.template {
+            let (reminder, due) = (meta.reminder.clone(), meta.due.clone());
+            return Ok((meta, reminder, due));
+        }
         let reminder = unwind(&meta.reminder, &edits, |m| &m.reminder);
         let due = unwind(&meta.due, &edits, |m| &m.due);
         Ok((meta, reminder, due))
@@ -396,6 +401,7 @@ impl Vault {
         if created && text.trim().is_empty() {
             return self.trash_note(id);
         }
+        self.index.mark_unsent(id)?; // `save` doesn't, for a locked note
         self.save(id)
     }
 }

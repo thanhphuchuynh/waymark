@@ -433,7 +433,7 @@ fn a_new_index_version_scrubs_what_the_old_one_held() {
 }
 
 fn assert_gone(index: &Path, word: &str) {
-    for ext in ["", "-wal"] {
+    for ext in ["", "-wal", "-shm"] {
         if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
             assert!(!has(&bytes, word.as_bytes()), "index{ext}");
         }
@@ -484,6 +484,50 @@ fn locking_after_an_update_from_v0_1_0_leaves_no_text() {
         .query_row("SELECT id FROM unsent WHERE id = 'kept'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kept, "kept");
+}
+
+/// v0.1.0's `waymark-mcp` can edit while the app is closed, and doesn't zero what it deletes.
+#[test]
+fn text_an_older_build_removed_leaves_the_index_at_the_next_open() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("a plain body")).unwrap();
+    v.flush().unwrap();
+    let path = Store::open(dir.path()).unwrap().index_path();
+    // Goes up whenever the whole file is written anew.
+    let rewrites = || -> i64 {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = rewrites();
+    let v = reopen(dir.path(), v);
+    assert_eq!(rewrites(), before, "the usual open doesn't pay for it");
+    drop(v);
+    // It wrote a word into the note and took it out again.
+    let long = "zanzibar ".repeat(5_000);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA secure_delete=OFF;
+             UPDATE notes SET fts = NULL, template = NULL;
+             DELETE FROM notes_fts;
+             INSERT INTO notes_fts(id, body) VALUES ('{id}', '{long}');
+             DELETE FROM notes_fts;
+             INSERT INTO notes_fts(id, body) VALUES ('{id}', 'a plain body');"
+        ))
+        .unwrap();
+    assert!(has(&std::fs::read(&path).unwrap(), b"zanzibar"));
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_gone(&path, "zanzibar");
+    let after = rewrites();
+    v.unlock(PW).unwrap();
+    v.lock_note(&id).unwrap();
+    assert_gone(&path, "zanzibar");
+    let _v = reopen(dir.path(), v);
+    assert_eq!(rewrites(), after, "once is enough");
 }
 
 #[test]
@@ -736,6 +780,24 @@ fn purge_removes_record_and_files() {
     assert!(v.list_notes(&trash).unwrap().is_empty());
 }
 
+/// Without its record, what is still in memory of a locked note would be saved plain.
+#[test]
+fn an_empty_trash_that_cannot_be_saved_leaves_a_locked_note_locked() {
+    let (dir, mut v, id) = locked_note();
+    v.apply_edit(&id, &ins("more ")).unwrap(); // not saved yet
+    v.trash_note(&id).unwrap();
+    let tmp = dir.path().join("workspace.loro.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    assert!(v.empty_trash().is_err());
+    std::fs::remove_dir(&tmp).unwrap();
+    v.flush().unwrap();
+    assert!(!dir.path().join(format!("notes/{id}.loro")).exists());
+    let (meta, body) = v.note(&id).unwrap();
+    assert!(meta.locked && meta.trashed);
+    assert_eq!(body, "more the zanzibar body");
+    assert_eq!(v.empty_trash().unwrap(), 1);
+}
+
 #[test]
 fn lock_without_unlocked_key_refused() {
     let (dir, mut v) = vault();
@@ -822,6 +884,28 @@ fn a_remove_lock_cut_short_keeps_the_sealed_files_pending() {
     assert!(kept.iter().all(|(kind, _, _)| *kind == PendingKind::Sealed));
     assert!(kept.iter().any(|(_, _, b)| *b == sealed));
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
+#[test]
+fn a_remove_lock_cut_short_is_still_sent_and_listed_as_plain() {
+    let (dir, mut v, id) = locked_note();
+    let index = Store::open(dir.path()).unwrap().index_path();
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch("DELETE FROM unsent;")
+        .unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    // It stops at the sealed file, right after the record went, as a crash there would.
+    let sealed = dir.path().join(format!("notes/{id}.locked"));
+    std::fs::remove_file(&sealed).unwrap();
+    std::fs::create_dir(&sealed).unwrap();
+    assert!(v.remove_lock(&id).is_err());
+    let unsent = Index::open(&index).unwrap().changed_since(i64::MAX);
+    assert_eq!(unsent.unwrap(), std::slice::from_ref(&id));
+    std::fs::remove_dir(&sealed).unwrap();
+    let mut v = reopen(dir.path(), v);
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+    assert_eq!(v.search("zanzibar").unwrap().len(), 1);
 }
 
 #[test]
@@ -1292,6 +1376,21 @@ fn a_merge_that_cannot_reseal_keeps_both_keys() {
     assert_eq!(p.a.note(&p.nb).unwrap().1, link(&p.hash_b));
 }
 
+/// Nothing of the locked note is here but its record: what came of it still waits.
+#[test]
+fn a_merge_says_that_a_locked_note_has_not_arrived() {
+    let mut p = pair();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    p.a = reopen(p._d[0].path(), p.a);
+    std::fs::remove_file(p._d[0].path().join(format!("notes/{}.locked", p.nb))).unwrap();
+    p.a.unlock(PW).unwrap();
+    p.a.unlock(PW_B).unwrap();
+    let error = p.a.merge_lock_keys(&p.keep, &p.gone).unwrap_err();
+    let text = "a locked note hasn't fully arrived yet";
+    assert!(matches!(&error, Error::Invalid(m) if m == text), "{error}");
+}
+
 fn record_key(dir: &Path, id: &str) -> String {
     let w = std::fs::read(dir.join("workspace.loro")).unwrap();
     let w = WorkspaceDoc::from_snapshot(&w).unwrap();
@@ -1482,4 +1581,24 @@ fn a_locked_note_is_never_a_mention_or_edited_by_link() {
     assert!(v.unlinked_mentions(&target).unwrap().is_empty());
     assert!(!v.link_mention(&id, &target).unwrap());
     assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
+#[test]
+fn a_template_is_never_locked() {
+    let (_d, mut v, locked) = locked_note();
+    let id = v.create_note(None).unwrap().id;
+    v.set_template(&id, true).unwrap();
+    let before = |v: &mut Vault| {
+        [&id, &locked].map(|i| (v.note(i).unwrap(), v.note_with_version(i).unwrap()))
+    };
+    let was = before(&mut v);
+    assert!(matches!(
+        v.lock_note(&id),
+        Err(Error::Invalid(m)) if m == "Stop using this note as a template before locking it"
+    ));
+    assert!(matches!(
+        v.set_template(&locked, true),
+        Err(Error::Invalid(m)) if m == "A locked note can't be a template"
+    ));
+    assert_eq!(before(&mut v), was);
 }

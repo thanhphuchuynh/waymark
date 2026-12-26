@@ -50,6 +50,12 @@ struct GeneralPane: View {
                 }
             }
             if let shortcutError { Text(shortcutError).font(.caption).foregroundStyle(.red) }
+            Picker("Daily note template", selection: Binding(
+                get: { library.dailyTemplate },
+                set: { id in Task { await library.setDailyTemplate(id) } })) {
+                ForEach(library.dailyTemplateChoices, id: \.id) { Text($0.title).tag($0.id) }
+            }
+            Text("Used by Today's Note. It follows you to your other devices.").font(.caption).foregroundStyle(.secondary)
             LockedNotesSection()
         }
         .formStyle(.grouped)
@@ -207,7 +213,7 @@ struct SyncPane: View {
         .sheet(isPresented: $changing) { ChangePassphraseSheet() }
         .confirmationDialog(forgetting.map { "Forget “\($0.name)”?" } ?? "", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })) {
             Button("Forget", role: .destructive) {
-                if let d = forgetting { Task { try? await library.run { try $0.syncForgetDevice(id: d.id) }; await loadDevices() } }
+                if let d = forgetting { forget(d) }
             }
         } message: { Text("Its files are removed from the sync folder; its notes stay.") }
         .confirmationDialog("Stop syncing on this Mac?", isPresented: $stopping) {
@@ -245,6 +251,15 @@ struct SyncPane: View {
                 await library.refresh()
                 await library.syncNow()
             } catch { self.error = describe(error) }
+        }
+    }
+
+    /// A whole sync round. Its error says why the device stays, or what of it couldn't be read.
+    private func forget(_ d: DeviceInfo) {
+        error = nil
+        Task {
+            do { try await library.runNetwork { try $0.syncForgetDevice(id: d.id) } } catch { self.error = describe(error) }
+            await loadDevices()
         }
     }
 

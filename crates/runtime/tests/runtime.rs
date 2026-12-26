@@ -82,6 +82,103 @@ fn setup_then_unlock_on_a_second_device_syncs_a_note() {
     assert_eq!(rb.sync_status().folder.as_deref(), Some(folder));
 }
 
+/// A device with one note "Old", syncing through `folder`.
+fn with_old_note(data: &Path, folder: &str) -> (Arc<Runtime>, String) {
+    let (rt, _) = open(data);
+    let id = rt.vault().lock().unwrap().create_note(None).unwrap().id;
+    rt.vault().lock().unwrap().set_title(&id, "Old").unwrap();
+    rt.sync_setup(folder, "correct horse").unwrap();
+    (rt, id)
+}
+fn title(rt: &Runtime, id: &str) -> Option<String> {
+    let v = rt.vault();
+    let mut v = v.lock().unwrap();
+    v.note(id).ok().map(|(meta, _)| meta.title)
+}
+fn set_title(rt: &Runtime, id: &str, title: &str) {
+    rt.vault().lock().unwrap().set_title(id, title).unwrap();
+}
+
+#[test]
+fn a_new_folder_gets_every_note() {
+    let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, one, two] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    ra.sync_disconnect().unwrap();
+    ra.sync_setup(two, "correct horse").unwrap();
+    let (rb, _) = open(b.as_ref());
+    rb.sync_unlock(two, "correct horse").unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("Old"));
+    // And what comes after.
+    set_title(&ra, &id, "New");
+    ra.sync_now().unwrap();
+    rb.sync_now().unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("New"));
+}
+
+#[test]
+fn the_same_folder_again_goes_on_where_it_stopped() {
+    let dirs: [_; 3] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let (rb, _) = open(b.as_ref());
+    rb.sync_unlock(one, "correct horse").unwrap();
+    ra.sync_disconnect().unwrap();
+    set_title(&ra, &id, "New");
+    ra.sync_unlock(one, "correct horse").unwrap();
+    rb.sync_now().unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("New"));
+    assert_eq!(ra.sync_devices().unwrap().len(), 2, "still one per device");
+    assert_eq!(rb.sync_now().unwrap().received, 0);
+    assert_eq!(ra.sync_now().unwrap().sent, 0);
+}
+
+/// Both leave the first folder, B with a change there that A never read. B's file with it isn't
+/// in the second folder, and B has nothing newer to send.
+#[test]
+fn a_folder_another_device_filled_meanwhile_is_read_whole() {
+    let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, one, two] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let (rb, _) = open(b.as_ref());
+    rb.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rb, &id, "First from B");
+    rb.sync_now().unwrap();
+    ra.sync_now().unwrap();
+    assert_eq!(title(&ra, &id).as_deref(), Some("First from B"));
+    let mine = ra.vault().lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &mine, "From A");
+    ra.sync_disconnect().unwrap();
+    set_title(&rb, &id, "From B");
+    rb.sync_now().unwrap();
+    rb.sync_disconnect().unwrap();
+    rb.sync_setup(two, "correct horse").unwrap();
+    ra.sync_unlock(two, "correct horse").unwrap();
+    assert_eq!(title(&ra, &id).as_deref(), Some("From B"));
+    rb.sync_now().unwrap();
+    assert_eq!(title(&rb, &mine).as_deref(), Some("From A"));
+}
+
+/// Only A got C's last change, which A doesn't send on. A and B go to another folder, C doesn't.
+#[test]
+fn a_new_folder_brings_what_only_the_other_device_received() {
+    let dirs: [_; 5] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, c, one, two] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let ((rb, _), (rc, _)) = (open(b.as_ref()), open(c.as_ref()));
+    rb.sync_unlock(one, "correct horse").unwrap();
+    rc.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rc, &id, "From C");
+    rc.sync_now().unwrap();
+    ra.sync_now().unwrap();
+    ra.sync_disconnect().unwrap();
+    ra.sync_setup(two, "correct horse").unwrap();
+    rb.sync_disconnect().unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("Old"));
+    rb.sync_unlock(two, "correct horse").unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
+}
+
 #[test]
 fn agent_call_through_the_endpoint_tells_the_listener() {
     let d = tempfile::tempdir().unwrap();
@@ -378,6 +475,98 @@ fn a_missing_sync_folder_blocks_locking() {
     assert!(!folder.exists());
 }
 
+/// B, off since, never read C's last note. A forgets C; the first time, its snapshot can't be
+/// written.
+#[cfg(unix)]
+#[test]
+fn forgetting_a_device_in_a_folder_keeps_its_last_notes() {
+    let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, c, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let ((rb, told), (rc, _)) = (open(b.as_ref()), open(c.as_ref()));
+    rb.sync_unlock(one, "correct horse").unwrap();
+    rc.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rc, &id, "From C");
+    rc.sync_now().unwrap();
+    let idc = rc.vault().lock().unwrap().sync_device_id().unwrap();
+    let snapshots = dirs[3].path().join("snapshots");
+    std::fs::create_dir_all(&snapshots).unwrap();
+    assert!(read_only(&[&snapshots], || ra.sync_forget_device(&idc)).is_err());
+    assert_eq!(ra.sync_devices().unwrap().len(), 3, "nothing deleted");
+    ra.sync_forget_device(&idc).unwrap();
+    assert_eq!(ra.sync_devices().unwrap().len(), 2);
+    told.0.lock().unwrap().clear();
+    rb.sync_now().unwrap();
+    assert!(
+        told.0.lock().unwrap().contains(&"notes".into()),
+        "to show it"
+    );
+    assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
+}
+
+/// C's last file came only in part. C goes all the same, and the person hears what that costs.
+#[test]
+fn forgetting_a_device_says_what_could_not_be_read() {
+    let dirs: [_; 3] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, c, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, id) = with_old_note(a.as_ref(), one);
+    let (rc, _) = open(c.as_ref());
+    rc.sync_unlock(one, "correct horse").unwrap();
+    set_title(&rc, &id, "From C");
+    rc.sync_now().unwrap();
+    let idc = rc.vault().lock().unwrap().sync_device_id().unwrap();
+    let files = std::fs::read_dir(dirs[2].path().join("devices").join(&idc)).unwrap();
+    let last = (files.flatten().map(|f| f.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "bin"))
+        .max()
+        .unwrap();
+    let bytes = std::fs::read(&last).unwrap();
+    std::fs::write(&last, &bytes[..bytes.len() / 2]).unwrap();
+    assert_eq!(
+        ra.sync_forget_device(&idc).unwrap_err(),
+        "The device is removed. 1 of its file(s) could not be read, so changes only in them are lost."
+    );
+    assert_eq!(ra.sync_devices().unwrap().len(), 1);
+    ra.sync_now().unwrap();
+    assert_eq!(ra.sync_status().error, None);
+}
+
+/// The round worked, and its message names the note until its file could go.
+#[test]
+fn a_note_that_cannot_be_removed_is_named_until_it_can_be() {
+    let d = [(); 3].map(|_| tempfile::tempdir().unwrap());
+    let folder = d[2].path().to_str().unwrap();
+    let (ra, _) = open(d[0].path());
+    let (rb, rec) = open(d[1].path());
+    let v = ra.vault();
+    let id = v.lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &id, "Old plan");
+    ra.sync_setup(folder, "correct horse").unwrap();
+    rb.sync_unlock(folder, "correct horse").unwrap();
+    assert_eq!(title(&rb, &id).as_deref(), Some("Old plan"));
+    v.lock().unwrap().trash_note(&id).unwrap();
+    v.lock().unwrap().empty_trash().unwrap();
+    ra.sync_now().unwrap();
+    // A folder in its place can't be deleted as a file.
+    let file = d[1].path().join(format!("notes/{id}.loro"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let before = rb.sync_status().last_sync;
+    std::thread::sleep(Duration::from_millis(5));
+    for _ in 0..2 {
+        rb.sync_now().unwrap();
+        let why = rb.sync_status().error.unwrap();
+        assert!(why.starts_with("“Old plan” was deleted for good"), "{why}");
+        assert!(rb.sync_status().last_sync > before);
+    }
+    std::fs::remove_dir(&file).unwrap();
+    rec.0.lock().unwrap().clear();
+    rb.sync_now().unwrap();
+    assert_eq!(rb.sync_status().error, None);
+    let told = rec.0.lock().unwrap().clone();
+    assert!(told.contains(&"notes".to_string()), "it left the lists");
+}
+
 /// Runs `f` with `dirs` read-only.
 #[cfg(unix)]
 fn read_only<T>(dirs: &[&Path], f: impl FnOnce() -> T) -> T {
@@ -515,5 +704,21 @@ fn mirror_drops_notes_once_their_notebook_is_personal() {
             .iter()
             .any(|p| p.to_string_lossy().contains("Diary")),
         "the Personal notebook's notes left the mirror"
+    );
+}
+
+#[test]
+fn mirror_drops_a_note_once_it_is_a_template() {
+    let (d, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (rt, _) = open(d.path());
+    let id = mirrored_note(&rt, None, out.path());
+    rt.vault().lock().unwrap().set_template(&id, true).unwrap();
+    std::thread::sleep(Duration::from_millis(10_100)); // the mirror's settle time
+    rt.export_tick(false);
+    assert!(
+        !walk(out.path())
+            .iter()
+            .any(|p| p.to_string_lossy().contains("Diary")),
+        "the template's .md left the mirror"
     );
 }

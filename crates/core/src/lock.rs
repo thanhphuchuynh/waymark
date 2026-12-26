@@ -2,10 +2,16 @@
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+use std::collections::HashMap;
+
+use loro::LoroValue;
+
 use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
+use crate::note::{TEXT_KEYS, as_str};
 use crate::store::pending_gen;
-use crate::vault::{index_note, locked_aad};
+use crate::sync::landed;
+use crate::vault::locked_aad;
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
@@ -221,7 +227,8 @@ impl Vault {
         Ok(resealed)
     }
 
-    /// Other devices get newly sealed copies from a snapshot.
+    /// The next round that works writes a snapshot: other devices get newly sealed copies from
+    /// it. A vault that never synced sends it all anyway.
     fn want_snapshot(&self) -> Result<()> {
         if let Some(mut state) = self.store.read_sync_state()? {
             state.snapshot_due = true;
@@ -235,7 +242,12 @@ impl Vault {
     fn move_note(&mut self, id: &str, from: &str, to: &str) -> Result<()> {
         // Read (and sealed pending entries merged) before anything changes. The lock
         // generation stays: it is the same lock, only its key differs.
-        if self.doc(id)?.meta().id != id {
+        let here = match self.doc(id) {
+            Ok(doc) => doc.meta().id == id,
+            Err(Error::NotFound(_)) => false, // all of it waits
+            Err(e) => return Err(e),
+        };
+        if !here {
             return Err(Error::Invalid(
                 "a locked note hasn't fully arrived yet".into(),
             ));
@@ -365,8 +377,11 @@ impl Vault {
 
     /// Applies `change` to a copy of the workspace, which replaces the real one only once it is
     /// saved: a failed save changes nothing.
-    fn change_workspace(&mut self, change: impl FnOnce(&mut WorkspaceDoc)) -> Result<()> {
-        let mut next = WorkspaceDoc::from_snapshot(&self.workspace.snapshot())?;
+    pub(crate) fn change_workspace(
+        &mut self,
+        change: impl FnOnce(&mut WorkspaceDoc),
+    ) -> Result<()> {
+        let mut next = self.workspace.copy()?;
         change(&mut next);
         self.store.write_workspace(&next.snapshot())?;
         self.workspace = next;
@@ -454,6 +469,11 @@ impl Vault {
         if let Some(meta) = self.locked_meta(id) {
             return Ok(meta);
         }
+        if self.meta_of(id)?.template {
+            return Err(Error::Invalid(
+                "Stop using this note as a template before locking it".into(),
+            ));
+        }
         let key_id = self
             .workspace
             .lock_keys()
@@ -466,6 +486,7 @@ impl Vault {
         }
         let doc = self.doc(id)?;
         let fields = doc.fields();
+        let version = doc.version();
         let snapshot = doc.snapshot();
         let body = doc.body();
         let key = self.key_for(&key_id).expect("found unlocked");
@@ -478,8 +499,7 @@ impl Vault {
         // Before the record: harmless if the lock then fails, and never missed if it succeeds.
         self.forget_exported(id, true)?;
         let recorded = self.change_workspace(|w| {
-            let record = w.new_locked(id, &key_id);
-            fields.copy_into(&record);
+            w.new_locked(id, &key_id, &fields, &version);
             w.set_locked_media(id, &media);
             w.doc().commit();
         });
@@ -496,25 +516,42 @@ impl Vault {
             self.index.scrub_if_due()?;
             self.drop_marked_media()
         });
+        // A change of this note that waits for another device's gets the lock key now. Else the
+        // next round does it.
+        if let Some(key) = self.late_key.as_ref().map(|k| Key(k.0)) {
+            let _ = self.fold_pending(Some(&key));
+        }
         Ok(self.locked_meta(id).expect("just locked"))
     }
 
     /// Makes a locked note plain again, with the record's metadata. Needs its key.
     pub fn remove_lock(&mut self, id: &str) -> Result<NoteMeta> {
-        let Some(record) = self.workspace.locked_fields(id) else {
+        if !self.workspace.is_locked(id) {
             return self.meta_of(id);
-        };
-        let doc = self.doc(id)?;
-        record.copy_into(&doc.fields());
+        }
+        self.doc(id)?;
+        self.carry(id); // the last moment for what came late
+        let record = self.workspace.locked_fields(id).expect("locked");
+        let doc = &self.notes[id];
+        let same_at = self.workspace.same_at(id);
+        let doubled = doc.doubled(&record, &same_at);
+        record.copy_back(&doc.fields(), doc.common(&same_at).as_ref(), &doubled);
         doc.doc().commit();
+        let version = doc.version();
         let snapshot = doc.snapshot();
         let body = doc.body();
+        // Before the record goes: harmless if it then stays, and never missed if it goes. Sent
+        // again in full, so a device without the key can rebuild it; and its row is written
+        // again at the next open, should this be cut short.
+        self.forget_exported(id, false)?;
+        self.index.mark_unsent(id)?;
+        self.index.mark_dirty(id)?;
         // Plain files, then record, then the sealed files go: a crash in between leaves the note
         // locked (the next open deletes the plain files), or plain with a stray sealed file.
         self.mark_plain_media(id, self.locked_key(id)?, &body)?;
         let done = self.restore_media(id, &body).and_then(|restored| {
             self.store.write_note(id, &snapshot)?;
-            if let Err(e) = self.change_workspace(|w| w.remove_locked(id)) {
+            if let Err(e) = self.change_workspace(|w| w.remove_locked(id, Some(&version))) {
                 let _ = self.store.delete_note(id);
                 return Err(e);
             }
@@ -531,22 +568,51 @@ impl Vault {
         self.held_sealed.remove(id);
         self.store.delete_locked(id)?;
         // The sealed ones `doc` merged (a held key opens them). Plain ones (late edits) need
-        // the vault key, and any other sealed one another key: a later sync round merges them.
+        // the vault key, any other sealed one another key, and some wait for a change that isn't
+        // here yet: a later sync round merges them.
+        let doc = self.notes[id].doc();
         self.store.remove_pending_where(id, |kind, bytes| {
-            kind == PendingKind::Sealed && self.open_held(id, bytes).is_some()
+            kind == PendingKind::Sealed
+                && self.open_held(id, bytes).is_some_and(|u| landed(doc, &u))
         })?;
         let listed = self.listed_media(); // by the other locked notes now
         for blob in restored.iter().filter(|b| !listed.contains(*b)) {
             let _ = std::fs::remove_file(self.locked_media_path(blob)); // else collected later
         }
-        // Sent again in full, so a device without the key can rebuild it.
-        self.forget_exported(id, false)?;
-        self.index.mark_unsent(id)?;
-        let doc = &self.notes[id];
-        index_note(&self.index, doc)?;
-        let meta = doc.meta();
+        let meta = self.index_note(&self.notes[id])?;
+        self.index.clear_dirty(id)?;
         let _ = self.drop_marked_media(); // the note is plain: this only clears its mark
         Ok(meta)
+    }
+
+    /// Takes over what another device changed in the place this note's metadata was copied from at
+    /// Lock or Remove Lock, not knowing of it yet: from the note into its record while it is locked,
+    /// from the removed record into the note once it is plain. The note has to be open. True if
+    /// something was, and the caller has to save it: all of a locked note, or a plain one.
+    pub(crate) fn carry(&self, id: &str) -> bool {
+        let ws = &self.workspace;
+        let (Some(note), Some(record)) = (self.notes.get(id), ws.record(id)) else {
+            return false;
+        };
+        let same_at = ws.same_at(id);
+        let was = || note.common(&same_at);
+        let private = |nb: &LoroValue| self.is_private_book(as_str(nb).as_deref());
+        let fields = note.fields();
+        let (took, doc) = if ws.is_locked(id) {
+            let none = HashMap::new();
+            let took = record.take_late(&fields, &none, was, &[], private);
+            (took, ws.doc())
+        } else {
+            let doubled = note.doubled(&record, &same_at);
+            let mut texts = TEXT_KEYS.to_vec();
+            texts.retain(|k| !doubled.contains(k));
+            let took = fields.take_late(&record, &ws.put_back_to(id), was, &texts, private);
+            (took, note.doc())
+        };
+        if took {
+            doc.commit();
+        }
+        took
     }
 
     /// Writes back to `images/` what the locked note's body references. Returns the blob ids of
@@ -585,6 +651,7 @@ impl Vault {
 
     fn hold(&mut self, key_id: String, key: Key) {
         self.unlocked.insert(key_id, key);
+        self.waits.clear(); // the new key may open more
         self.hold_retired();
         if self.reseal_retired() {
             let _ = self.want_snapshot(); // else the next full one carries them

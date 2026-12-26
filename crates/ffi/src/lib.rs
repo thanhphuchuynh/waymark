@@ -294,6 +294,9 @@ pub struct NoteMeta {
     /// The body is sealed with a lock key: readable only while unlocked.
     #[uniffi(default = false)]
     pub locked: bool,
+    /// New notes can be made from it. It shows no `due` or `reminder`.
+    #[uniffi(default = false)]
+    pub template: bool,
 }
 
 impl From<waymark_core::NoteMeta> for NoteMeta {
@@ -313,6 +316,27 @@ impl From<waymark_core::NoteMeta> for NoteMeta {
             due: m.due,
             reminder: m.reminder.map(Into::into),
             locked: m.locked,
+            template: m.template,
+        }
+    }
+}
+
+/// A note to open in the editor.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OpenedNote {
+    pub id: String,
+    /// UTF-16, in the new text.
+    pub cursor: Option<u32>,
+    /// false: it was there already.
+    pub created: bool,
+}
+
+impl From<waymark_core::OpenedNote> for OpenedNote {
+    fn from(o: waymark_core::OpenedNote) -> Self {
+        OpenedNote {
+            id: o.id,
+            cursor: o.cursor,
+            created: o.created,
         }
     }
 }
@@ -995,6 +1019,54 @@ impl Session {
 
     pub fn set_agents_see_personal(&self, on: bool) -> Res<()> {
         Ok(self.v().set_agents_see_personal(on)?)
+    }
+
+    // Templates and the daily note. `date` is `YYYY-MM-DD` and `time` `HH:MM`, both local.
+    pub fn set_template(&self, id: String, on: bool) -> Res<NoteMeta> {
+        Ok(self.v().set_template(&id, on)?.into())
+    }
+
+    /// With no `title`, the template's own.
+    pub fn new_from_template(
+        &self,
+        template_id: String,
+        title: Option<String>,
+        notebook_id: Option<String>,
+        date: String,
+        time: String,
+    ) -> Res<OpenedNote> {
+        Ok(self
+            .v()
+            .new_from_template(
+                &template_id,
+                title.as_deref(),
+                notebook_id.as_deref(),
+                &date,
+                &time,
+            )?
+            .into())
+    }
+
+    /// The note titled `date`, made from the daily template if there is none yet.
+    pub fn daily_note(
+        &self,
+        date: String,
+        time: String,
+        notebook_id: Option<String>,
+    ) -> Res<OpenedNote> {
+        Ok(self
+            .v()
+            .daily_note(&date, &time, notebook_id.as_deref())?
+            .into())
+    }
+
+    /// As chosen, also when that note can't be used any more.
+    pub fn daily_template(&self) -> Option<String> {
+        self.v().daily_template()
+    }
+
+    pub fn set_daily_template(&self, id: Option<String>) -> Res<()> {
+        Ok(self.v().set_daily_template(id.as_deref())?)
     }
 
     // Locked notes. Passwords and keys pass straight through: no copy is kept, none is logged.

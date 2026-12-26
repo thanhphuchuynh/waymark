@@ -412,3 +412,31 @@ fn a_nul_in_a_title_or_a_search_is_no_error() {
     v.search("Plan\0 B").unwrap();
     v.search("\"Plan\0 B\"").unwrap();
 }
+
+#[test]
+fn a_template_is_neither_source_nor_target() {
+    let (_d, mut v) = vault();
+    let beta = note(&mut v, "Beta", "");
+    let template = note(&mut v, "Alpha", "[[Beta]] and Alpha");
+    let other = note(&mut v, "Gamma", "[[Alpha]]");
+    let namer = note(&mut v, "Delta", "Alpha");
+    let src = note(&mut v, "Epsilon", "Beta");
+    let plain = note(&mut v, "and Alpha", "");
+    v.set_template(&template, true).unwrap();
+
+    assert!(sources(&mut v, &beta).is_empty());
+    assert_eq!(mentions(&mut v, &beta), std::slice::from_ref(&src));
+    assert!(sources(&mut v, &template).is_empty());
+    assert!(mentions(&mut v, &template).is_empty());
+    assert!(!v.link_mention(&namer, &template).unwrap());
+    assert!(mentions(&mut v, &plain).is_empty());
+    assert!(!v.link_mention(&template, &plain).unwrap());
+    assert_eq!(v.note(&template).unwrap().1, "[[Beta]] and Alpha");
+
+    v.set_template(&template, false).unwrap();
+    assert_eq!(sources(&mut v, &beta), std::slice::from_ref(&template));
+    assert_eq!(sources(&mut v, &template), std::slice::from_ref(&other));
+    assert_eq!(mentions(&mut v, &template), std::slice::from_ref(&namer));
+    assert_eq!(mentions(&mut v, &plain), std::slice::from_ref(&template));
+    assert!(v.link_mention(&template, &plain).unwrap());
+}

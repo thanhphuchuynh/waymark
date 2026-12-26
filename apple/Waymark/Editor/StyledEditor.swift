@@ -54,11 +54,13 @@ struct StyledEditor: NSViewRepresentable {
     /// For text that isn't a note yet (quick capture): makes it editable and reports each change.
     var onText: ((String) -> Void)? = nil
     var onEscape: (() -> Void)? = nil
+    /// Its placeholders show as chips.
+    var isTemplate = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = EditorScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         let tv = MarkdownTextView(usingTextLayoutManager: true)
@@ -87,12 +89,22 @@ struct StyledEditor: NSViewRepresentable {
         tv.onLayout = { [weak coordinator] in coordinator?.placeCards(); coordinator?.placeImages() }
         if let browser {
             tv.storeImage = { data in try? await browser.addImage(data) }
+            let openWindow = context.environment.openWindow
+            tv.footer = BacklinksFooter(browser: browser) { id, inNewTab in
+                if inNewTab { openTab(openWindow, note: id) } else { Task { await browser.show(id) } }
+            }
         }
         scroll.documentView = tv
         controller?.textView = tv
         context.coordinator.attach(tv)
-        apply(tv, scroll, context.coordinator)
+        apply(tv, context.coordinator)
         context.coordinator.restyleAll()
+        // A note just made from a template: the cursor goes where `{{cursor}}` was.
+        if let start = browser?.library.takeCaret(noteId) {
+            tv.setSelectedRange(NSRange(location: caretLocation(start.at, in: initialText), length: 0))
+            tv.takesFocus = start.focus
+            tv.showsCaret = true
+        }
         return scroll
     }
 
@@ -102,10 +114,12 @@ struct StyledEditor: NSViewRepresentable {
         let old = c.parent
         c.parent = self
         controller?.textView = tv
-        apply(tv, scroll, c)
+        apply(tv, c)
         // A pending reload restyles after it's taken: tints index the new text, not the shown one.
         let reloading = reload?.id == noteId && c.handled != reload
-        if (old.agentLines != agentLines || old.fontSize != fontSize) && !reloading { c.restyleAll() }
+        if (old.agentLines != agentLines || old.fontSize != fontSize || old.isTemplate != isTemplate) && !reloading {
+            c.restyleAll()
+        }
         if let r = reload, r.id == noteId, c.handled != r {
             c.handled = r
             // Outside the view update: taking the reload changes the browser's state.
@@ -114,16 +128,16 @@ struct StyledEditor: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.forgetUndo()   // ⌘Z never edits a hidden note, and a locked one's text goes
         coordinator.removeCards()
         coordinator.removeOverlays()
+        (scroll.documentView as? MarkdownTextView)?.footer = nil   // another note's lines go with it
     }
 
-    private func apply(_ tv: NSTextView, _ scroll: NSScrollView, _ c: Coordinator) {
+    private func apply(_ tv: MarkdownTextView, _ c: Coordinator) {
         if tv.isContinuousSpellCheckingEnabled != spellcheck { tv.isContinuousSpellCheckingEnabled = spellcheck }
         if !tv.hasMarkedText() { tv.typingAttributes = c.theme.base }
-        // Centre a column of at most `lineWidth` points; the margin leaves room for agent dots.
-        let side = lineWidth.map { max(28, (scroll.contentSize.width - $0) / 2) } ?? 28
-        if tv.textContainerInset.width != side { tv.textContainerInset = NSSize(width: side, height: max(8, tv.textContainerInset.height)) }
+        tv.lineWidth = lineWidth
     }
 
     @MainActor
@@ -145,6 +159,8 @@ struct StyledEditor: NSViewRepresentable {
         private var analysing: Set<String> = []
         private let analyzer = ImageAnalyzer()
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+        /// The window's undo manager, once this editor has changed something.
+        private weak var undo: UndoManager?
 
         init(_ p: StyledEditor) { parent = p }
 
@@ -155,7 +171,19 @@ struct StyledEditor: NSViewRepresentable {
             let flush: @Sendable (Notification) -> Void = { [weak self] _ in
                 Task { @MainActor in await self?.parent.browser?.flush() }
             }
+            // TextKit 2 sends no textDidChange for undo or redo: without this they are never saved.
+            // Only the window's manager this text is in; an editor out of its window doesn't answer.
+            let undone: @Sendable (Notification) -> Void = { [weak self] n in
+                let manager = (n.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, let tv = self.tv, tv.window != nil, tv.undoManager.map(ObjectIdentifier.init) == manager,
+                          tv.string != self.parent.browser?.latestText(for: self.parent.noteId) else { return }
+                    self.textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
+                }
+            }
             observers = [
+                NotificationCenter.default.addObserver(forName: .NSUndoManagerDidUndoChange, object: nil, queue: .main, using: undone),
+                NotificationCenter.default.addObserver(forName: .NSUndoManagerDidRedoChange, object: nil, queue: .main, using: undone),
                 NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main, using: flush),
                 NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main, using: flush),
             ]
@@ -165,7 +193,11 @@ struct StyledEditor: NSViewRepresentable {
 
         // MARK: Typing
 
+        /// The window's undo stack would outlive the editor.
+        func forgetUndo() { undo?.removeAllActions() }
+
         func textView(_ tv: NSTextView, shouldChangeTextIn r: NSRange, replacementString s: String?) -> Bool {
+            undo = tv.undoManager
             let n = NSRange(location: r.location, length: (s.map { $0 as NSString }?.length ?? 0))
             pending = pending.map { NSUnionRange($0, n) } ?? n
             return true
@@ -260,6 +292,11 @@ struct StyledEditor: NSViewRepresentable {
                 storage.addAttributes(t.attributes(run, font: font), range: r)
                 if case .image(let hash) = run.style { image(hash, at: run.range, in: storage, text: text as NSString) }
                 if case .audio = run.style { recordings.append(run) }
+            }
+            // After the Markdown runs: a chip keeps its look inside code and headings.
+            for run in parent.isTemplate ? placeholderRuns(text, in: range) : [] {
+                let font = storage.attribute(.font, at: run.range.location, effectiveRange: nil) as? NSFont ?? t.body
+                storage.addAttributes(t.attributes(run, font: font), range: run.range)
             }
             for line in agentLineRanges(text as NSString) {
                 let r = NSIntersectionRange(line, range)

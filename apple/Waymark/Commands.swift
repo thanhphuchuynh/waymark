@@ -11,9 +11,14 @@ struct WaymarkCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Note") { Task { await browser?.createNote() } }
+            Button(browser?.selection == .templates ? "New Template" : "New Note") { Task { await browser?.createNote() } }
                 .keyboardShortcut("n").disabled(browser == nil)
-            Button("New Tab") { newTab() }.keyboardShortcut("t")
+            Menu("New Note from Template") {
+                if let browser { TemplateMenu(browser: browser) }
+            }
+            .disabled(browser == nil)
+            TodaysNoteButton(browser: browser)
+            Button("New Tab") { openTab(openWindow) }.keyboardShortcut("t")
             Button("New Window") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .shift])
             // The global shortcut is Carbon's, so it's shown in the title rather than as a key equivalent.
             Button("Quick Note (\(KeyCombo.load(.standard).display))") { QuickCaptureWindow.show() }
@@ -33,13 +38,17 @@ struct WaymarkCommands: Commands {
             }
             .disabled(note == nil)
             if let browser { MoveMenu(browser: browser).disabled(note == nil) }
-            // A trashed note never has a reminder or a due date.
+            // The core's flag as the list has it: `openNote` can be behind another window's change.
+            let isTemplate = selected?.template == true
+            // A trashed note or a template has no reminder and no due date.
             Button("Remind Me…") { if let note { browser?.metaSheet = .reminder(note.id) } }
-                .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(note == nil || note?.trashed == true)
+                .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(note == nil || note?.trashed == true || isTemplate)
             Button("Due Date…") { if let note { browser?.metaSheet = .due(note.id) } }
-                .keyboardShortcut("d", modifiers: [.command, .shift, .option]).disabled(note == nil || note?.trashed == true)
+                .keyboardShortcut("d", modifiers: [.command, .shift, .option]).disabled(note == nil || note?.trashed == true || isTemplate)
             Button(note?.pinned == true ? "Unpin" : "Pin") { Task { await browser?.setPinned(!(note?.pinned ?? false)) } }
                 .keyboardShortcut("p", modifiers: [.command, .shift]).disabled(note == nil)
+            Button(isTemplate ? "Stop Using as Template" : "Make Template") { Task { await browser?.setTemplate(!isTemplate) } }
+                .disabled(selected == nil || selected?.locked == true || selected?.trashed == true)
             if library.recorder.state == .recording {
                 Button("Stop Recording") { Task { await library.recorder.stop() } }
                     .keyboardShortcut("r", modifiers: [.command, .option])
@@ -51,9 +60,11 @@ struct WaymarkCommands: Commands {
             }
             Button("Show Changes") { browser?.showingChanges = true }
                 .disabled(browser?.agentReview == nil)
+            Button("Version History…") { browser?.showHistory() }
+                .keyboardShortcut("y", modifiers: [.command, .option]).disabled(note == nil)
             Divider()
             Button("Lock Note") { Task { await browser?.lockSelectedNote() } }
-                .disabled(selected == nil || selected?.locked == true)
+                .disabled(selected == nil || selected?.locked == true || isTemplate)
             Button("Remove Lock") { Task { await browser?.removeLockFromSelectedNote() } }
                 .disabled(selected?.locked != true)
             Button("Lock Now") { Task { await library.lockNow() } }
@@ -86,6 +97,7 @@ struct WaymarkCommands: Commands {
                     Text("Title").tag(NoteSort.title)
                     Text("Due Date").tag(NoteSort.due)
                 }
+                .disabled(browser.selection == .templates)
             }
         }
         CommandGroup(replacing: .help) {
@@ -98,15 +110,16 @@ struct WaymarkCommands: Commands {
         settingsTab = tab.rawValue
         openSettings()
     }
+}
 
-    /// Opens a window and tabs it onto the current one.
-    private func newTab() {
-        let current = NSApp.keyWindow
-        openWindow(id: "main")
-        DispatchQueue.main.async {
-            guard let current, let new = NSApp.keyWindow, new !== current else { return }
-            current.addTabbedWindow(new, ordered: .above)
-            new.makeKeyAndOrderFront(nil)
-        }
+/// Opens a window, showing `note` if there is one, and tabs it onto the current one.
+@MainActor func openTab(_ openWindow: OpenWindowAction, note: String? = nil) {
+    library.tabRequest = note
+    let current = NSApp.keyWindow
+    openWindow(id: "main")
+    DispatchQueue.main.async {
+        guard let current, let new = NSApp.keyWindow, new !== current else { return }
+        current.addTabbedWindow(new, ordered: .above)
+        new.makeKeyAndOrderFront(nil)
     }
 }
