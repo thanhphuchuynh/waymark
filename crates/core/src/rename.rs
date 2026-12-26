@@ -18,6 +18,26 @@ pub struct LinkEdit {
     pub undo: Vec<TextChange>,
 }
 
+/// What to do about the links to a note the user renamed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OnRename {
+    #[default]
+    Ask,
+    Always,
+    Never,
+}
+
+/// What to show once a rename is finished; nothing when both are empty.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Renamed {
+    /// How many notes link to the old title: ask the user.
+    pub ask: u32,
+    /// Changed already, by "Always update".
+    pub edits: Vec<LinkEdit>,
+}
+
 /// The edit that makes the `[[links]]` in `body` say `title`, and the one that takes it back.
 fn retitle(
     body: &str,
@@ -68,6 +88,32 @@ fn finds_its_links(doc: &NoteDoc, e: &LinkEdit, now: i64) -> Result<bool> {
 }
 
 impl Vault {
+    pub fn on_rename(&self) -> OnRename {
+        self.workspace.on_rename()
+    }
+
+    pub fn set_on_rename(&mut self, on: OnRename) -> Result<()> {
+        self.workspace.set_on_rename(on);
+        self.save_workspace()
+    }
+
+    /// The user finished renaming `id` from `old_title`. `None`: a link can't hold the new
+    /// title, so keep `old_title` for the next change.
+    pub fn renamed(&mut self, id: &str, old_title: &str) -> Result<Option<Renamed>> {
+        if !links::holds(&self.meta_of(id)?.title) {
+            return Ok(None);
+        }
+        let mut done = Renamed::default();
+        match self.on_rename() {
+            OnRename::Ask => {
+                done.ask = self.linking_notes(id, old_title, |_, _| true)?.len() as u32;
+            }
+            OnRename::Always => done.edits = self.rename_links(id, old_title)?,
+            OnRename::Never => {}
+        }
+        Ok(Some(done))
+    }
+
     /// Makes the notes and templates that link to `old_title` link to the title `id` has now.
     /// Empty when nothing is to change: the links still work, or can't hold the new title.
     pub fn rename_links(&mut self, id: &str, old_title: &str) -> Result<Vec<LinkEdit>> {
@@ -152,21 +198,19 @@ impl Vault {
         if meta.trashed || meta.template || old.is_empty() || old == links::key(&meta.title) {
             return Ok(vec![]);
         }
-        // The links still lead to another note with that title.
         // ponytail: reads every summary, as `find_daily`; add a title column if it gets slow
-        let still_there = (self.list_notes(&NoteFilter::default())?.iter())
-            .map(|s| &s.meta)
-            .any(|m| m.id != id && !m.template && links::key(&m.title) == old && seen(self, m));
-        if still_there {
-            return Ok(vec![]);
+        let mut notes = self.list_notes(&NoteFilter::default())?;
+        // First, so that the others make no difference below, not even in time.
+        notes.retain(|s| seen(self, &s.meta));
+        let has_title = |m: &NoteMeta| m.id != id && !m.template && links::key(&m.title) == old;
+        if notes.iter().any(|s| has_title(&s.meta)) {
+            return Ok(vec![]); // the links still lead there
         }
-        let mut found = self.index.holding(&old)?;
         // An older build's row may still hold the text of a note locked since.
-        found.retain(|(m, body)| {
-            !self.workspace.is_locked(&m.id)
-                && seen(self, m)
-                && links::link_to(body, &old).is_some()
-        });
+        notes.retain(|s| !self.workspace.is_locked(&s.meta.id));
+        let known: Vec<&str> = notes.iter().map(|s| s.meta.id.as_str()).collect();
+        let mut found = self.index.holding(&old, &known)?;
+        found.retain(|(_, body)| links::link_to(body, &old).is_some());
         Ok(found)
     }
 }

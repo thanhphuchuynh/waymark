@@ -320,6 +320,62 @@ fn a_change_the_index_missed_is_still_told() {
 }
 
 #[test]
+fn the_setting_decides() {
+    let (dir, mut v) = vault();
+    let target = note(&mut v, "Old", "");
+    let one = note(&mut v, "a", "[[Old]]");
+    let two = note(&mut v, "b", "[[Old]] and [[old]]");
+    v.set_title(&target, "New").unwrap();
+    assert_eq!(v.on_rename(), OnRename::Ask);
+    let ask = Renamed {
+        ask: 2,
+        edits: vec![],
+    };
+    assert_eq!(v.renamed(&target, "Old").unwrap(), Some(ask));
+
+    v.set_on_rename(OnRename::Never).unwrap();
+    assert_eq!(v.renamed(&target, "Old").unwrap(), Some(Renamed::default()));
+    assert_eq!(body(&mut v, &one), "[[Old]]");
+    assert_eq!(body(&mut v, &two), "[[Old]] and [[old]]");
+
+    v.set_on_rename(OnRename::Always).unwrap();
+    drop(v);
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.on_rename(), OnRename::Always);
+    let done = v.renamed(&target, "Old").unwrap().unwrap();
+    assert_eq!((done.ask, done.edits.len()), (0, 2));
+    assert_eq!(body(&mut v, &one), "[[New]]");
+    assert_eq!(body(&mut v, &two), "[[New]] and [[New]]");
+    assert_eq!(v.undo_rename_links(&done.edits).unwrap().len(), 2);
+
+    v.set_on_rename(OnRename::Ask).unwrap();
+    assert_eq!(v.on_rename(), OnRename::Ask);
+}
+
+#[test]
+fn nothing_to_ask_is_not_the_same_as_wait() {
+    let (_d, mut v) = vault();
+    let target = note(&mut v, "A", "");
+    v.set_title(&target, "B").unwrap();
+    assert_eq!(v.renamed(&target, "A").unwrap(), Some(Renamed::default()));
+
+    let src = note(&mut v, "b", "[[A]]");
+    for on in [OnRename::Always, OnRename::Never, OnRename::Ask] {
+        v.set_on_rename(on).unwrap();
+        for half in ["", "a [b]"] {
+            v.set_title(&target, half).unwrap();
+            assert_eq!(v.renamed(&target, "A").unwrap(), None, "{on:?} {half:?}");
+        }
+    }
+    assert_eq!(body(&mut v, &src), "[[A]]");
+    v.set_title(&target, "C").unwrap();
+    assert_eq!(v.renamed(&target, "A").unwrap().unwrap().ask, 1);
+    // Back to the first title: nothing is broken any more.
+    v.set_title(&target, "a").unwrap();
+    assert_eq!(v.renamed(&target, "A").unwrap(), Some(Renamed::default()));
+}
+
+#[test]
 fn many_links_change_quickly() {
     let (dir, mut v) = vault();
     let target = note(&mut v, "Old", "");

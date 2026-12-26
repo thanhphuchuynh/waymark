@@ -69,13 +69,16 @@ FROM notes n
 WHERE n.id IN (SELECT src FROM links WHERE target = ?1) AND n.id <> ?2 AND n.trashed = 0
 ORDER BY n.updated_at DESC, n.id DESC";
 
-/// The same, with the note itself and every live template: a template's links aren't in `links`.
+/// Of the ids in the list `?2`, the live notes that link to a title key, and every live template:
+/// a template's links aren't in `links`. It goes from those ids to their links (`CROSS JOIN` and
+/// `+` hold SQLite to that), so other notes that link make it no slower.
 const HOLDING: &str = "
 SELECT n.meta_json, CASE WHEN n.fts IS NULL
   THEN (SELECT body FROM notes_fts WHERE id = n.id)
   ELSE (SELECT body FROM notes_fts WHERE rowid = n.fts) END
-FROM notes n
-WHERE (n.id IN (SELECT src FROM links WHERE target = ?1) OR n.template IS 1) AND n.trashed = 0
+FROM json_each(?2) known CROSS JOIN notes n ON n.id = known.value
+WHERE n.trashed = 0
+  AND (n.template IS 1 OR EXISTS (SELECT 1 FROM links WHERE src = n.id AND +target = ?1))
 ORDER BY n.updated_at DESC, n.id DESC";
 
 /// The live notes whose body may hold a phrase: the search folds accents and punctuation.
@@ -488,10 +491,11 @@ impl Index {
         self.with_bodies(LINKING_TO, [target, not])
     }
 
-    /// The live notes linking to the title key `target`, and every live template whether it does
-    /// or not, each with its body.
-    pub(crate) fn holding(&self, target: &str) -> Result<Vec<(NoteMeta, String)>> {
-        self.with_bodies(HOLDING, [target])
+    /// Of the notes `known`, the live ones linking to the title key `target`, and every live
+    /// template whether it does or not, each with its body.
+    pub(crate) fn holding(&self, target: &str, known: &[&str]) -> Result<Vec<(NoteMeta, String)>> {
+        let known = serde_json::to_string(known).expect("ids json");
+        self.with_bodies(HOLDING, [target, &known])
     }
 
     fn with_bodies(&self, sql: &str, params: impl Params) -> Result<Vec<(NoteMeta, String)>> {
@@ -962,5 +966,35 @@ mod tests {
             .collect();
         assert!(fts.iter().any(|p| p.ends_with("0:=")), "{plan:?}");
         assert_eq!(fts.len(), 2, "{plan:?}");
+    }
+
+    /// An agent is told how many notes link: how long that takes mustn't tell of hidden ones.
+    #[test]
+    fn notes_that_may_not_be_told_of_cost_nothing() {
+        let (_d, index) = index();
+        for id in ["a", "b", "c"] {
+            put(&index, id, "[[x]]");
+        }
+        put(&index, "d", "[[y]]");
+        let found = index.holding("x", &["b", "d", "gone"]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].0.id.as_str(), found[0].1.as_str()),
+            ("b", "[[x]]")
+        );
+        let mut st = index
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {HOLDING}"))
+            .unwrap();
+        let plan: Vec<String> = st
+            .query_map(["x", "[]"], |r| r.get(3))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        // From the notes asked for to their links, never through all links to a title.
+        assert!(plan[0].starts_with("SCAN known "), "{plan:?}");
+        assert!(plan[1].starts_with("SEARCH n "), "{plan:?}");
+        assert!(plan.iter().any(|p| p.contains("links_src")), "{plan:?}");
+        assert!(!plan.iter().any(|p| p.contains("links_target")), "{plan:?}");
     }
 }

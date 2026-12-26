@@ -1724,10 +1724,12 @@ fn personal_flag_and_setting_sync() {
     let nb = t.a.create_notebook("Diary", None).unwrap();
     t.a.set_notebook_personal(&nb, true).unwrap();
     t.a.set_agents_see_personal(true).unwrap();
+    t.a.set_on_rename(OnRename::Never).unwrap();
     t.a.sync(&t.folder, &t.key, "A").unwrap();
     t.b.sync(&t.folder, &t.key, "B").unwrap();
     assert!(t.b.notebooks()[0].personal);
     assert!(t.b.agents_see_personal());
+    assert_eq!(t.b.on_rename(), OnRename::Never);
 }
 
 #[test]
