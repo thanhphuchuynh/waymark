@@ -515,6 +515,15 @@ impl Vault {
         )
     }
 
+    /// Whether the note can be read, if it is here at all. Not kept in memory, as `doc` does.
+    pub(crate) fn file_reads(&mut self, id: &str) -> bool {
+        self.notes.contains_key(id)
+            || matches!(
+                self.read_doc(id),
+                Ok(_) | Err(Error::NotFound(_) | Error::NoteLocked(_))
+            )
+    }
+
     /// The note, for the user: see `doc_as`.
     pub(crate) fn doc(&mut self, id: &str) -> Result<&mut NoteDoc> {
         self.doc_as(id, None)
@@ -1396,7 +1405,7 @@ impl Vault {
     }
 
     /// Tags that are on notes hidden from agents and on no other, trashed ones included.
-    pub(crate) fn hidden_only_tags(&self) -> Result<HashSet<String>> {
+    pub(crate) fn hidden_only_tags(&mut self) -> Result<HashSet<String>> {
         let (mut private, mut open) = (HashSet::new(), HashSet::new());
         for trashed in [false, true] {
             let f = NoteFilter {
@@ -1404,7 +1413,9 @@ impl Vault {
                 ..Default::default()
             };
             for s in self.list_notes(&f)? {
-                let side = match self.hidden_from_agents(&s.meta) {
+                // A note whose tags are all on others needs no reading.
+                let new = s.meta.tags.iter().any(|t| !open.contains(t));
+                let side = match new && self.hidden_in_lists(&s.meta) {
                     true => &mut private,
                     false => &mut open,
                 };

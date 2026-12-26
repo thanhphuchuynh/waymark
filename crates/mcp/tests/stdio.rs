@@ -152,11 +152,12 @@ fn a_damaged_note_stops_no_agent() {
     };
     session(dir.path(), &[note(1, "Plans"), note(2, "Other")]);
     let search = || call(1, "search_notes", json!({ "query": "rotate" }));
-    let files: Vec<_> = (std::fs::read_dir(dir.path().join("notes"))
+    let mut files: Vec<_> = (std::fs::read_dir(dir.path().join("notes"))
         .unwrap()
         .flatten())
     .map(|e| e.path())
     .collect();
+    files.sort(); // "Plans" first: ids begin with the time
     assert_eq!(files.len(), 2);
     std::fs::write(&files[0], b"").unwrap();
     let id = files[0].file_stem().unwrap().to_str().unwrap();
@@ -165,7 +166,7 @@ fn a_damaged_note_stops_no_agent() {
         &[
             call(1, "read_note", json!({ "id": id })),
             call(2, "update_note", json!({ "id": id, "body": "mine" })),
-            search(),
+            search(), // it may have become Personal elsewhere
             note(4, "Later"),
         ],
     );
@@ -173,7 +174,7 @@ fn a_damaged_note_stops_no_agent() {
         assert_eq!(r["result"]["isError"], true);
         assert!(text(r).contains("damaged"), "{r}");
     }
-    assert!(text(&out[2]).contains("Plans") && text(&out[2]).contains("Other"));
+    assert!(!text(&out[2]).contains("Plans") && text(&out[2]).contains("Other"));
     assert!(text(&out[3]).starts_with("Created note"));
     assert_eq!(std::fs::read(&files[0]).unwrap(), b"", "left as it was");
     // Without its row in the index it isn't listed, and the rest still is.

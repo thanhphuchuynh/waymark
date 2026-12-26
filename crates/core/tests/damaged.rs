@@ -1343,6 +1343,71 @@ fn an_agent_cannot_tell_a_damaged_personal_note_from_none() {
     }
 }
 
+/// It may have become Personal elsewhere, and only the change that waits here says so. Also right
+/// after a start, when nothing has read the file yet.
+#[test]
+fn agents_do_not_find_a_damaged_note() {
+    let mut t = devices(3);
+    let work = t.v[A].create_notebook("Work", None).unwrap();
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let ids = ["Plans", "Recipe"].map(|title| {
+        let id = t.add(A, title, "zanzibar");
+        t.put(A, &id, &work);
+        id
+    });
+    let [plans, recipe] = &ids;
+    let tags = MetaPatch {
+        tags: Some(vec!["surprise".into()]),
+        ..Default::default()
+    };
+    t.v[A].update_meta(plans, &tags).unwrap();
+    t.v[A].set_template(recipe, true).unwrap();
+    t.all();
+    t.v[A].write_snapshot_now(&t.folder, &t.key).unwrap();
+    ids.iter().for_each(|id| t.edit(B, id, "beach "));
+    t.sync(B);
+    t.sync(C);
+    let found = |t: &mut Devices, i: usize| {
+        let mut ask = |tool| agent(&mut t.v[i], tool, "query", "zanzibar");
+        [ask("search_notes"), ask("list_tags"), ask("list_templates")].join("\n")
+    };
+    let says = found(&mut t, C);
+    assert!(says.contains("[Work]") && says.contains("#surprise") && says.contains("- Recipe"));
+    // The folder has neither whole for now.
+    let sent = t.folder.root().join("devices").join(t.device_id(B));
+    (files(&sent).iter()).for_each(|f| std::fs::remove_file(f).unwrap());
+    for id in &ids {
+        t.damage(C, &loro(id), one_bit);
+        t.put(A, id, &diary);
+    }
+    t.sync(A);
+    for _ in 0..2 {
+        assert_eq!(t.sync(C).unreadable.len(), 2);
+        for start in [false, true] {
+            if start {
+                t.reopen(C);
+            }
+            let says = found(&mut t, C);
+            assert_eq!(says, "No notes match.\n\nNo templates.", "start: {start}");
+        }
+        // By its id it is as before, and nothing changes for an agent that may see Personal notes.
+        assert!(agent(&mut t.v[C], "read_note", "id", plans).contains("damaged"));
+        t.v[C].set_agents_see_personal(true).unwrap();
+        let says = found(&mut t, C);
+        assert!(says.contains("- Plans (id") && says.contains("- Recipe"));
+        assert!(says.contains("#surprise"), "{says}");
+        t.v[C].set_agents_see_personal(false).unwrap();
+    }
+    t.v[B].write_snapshot_now(&t.folder, &t.key).unwrap();
+    assert!(t.sync(C).unreadable.is_empty());
+    assert_eq!(found(&mut t, C), "No notes match.\n\nNo templates.");
+    t.put(A, plans, &work);
+    t.sync(A);
+    t.sync(C);
+    assert!(found(&mut t, C).contains("- Plans (id"), "found again");
+}
+
 /// Marked "Locked" in the Finder: it can be read, and neither changed nor removed.
 #[cfg(target_os = "macos")]
 struct Pinned(PathBuf);
