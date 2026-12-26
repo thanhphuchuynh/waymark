@@ -22,7 +22,7 @@ export default function SyncPanel(props: { onClose: () => void }) {
   const [note, setNote] = createSignal('')
   const [picked, setPicked] = createSignal<'folder' | 'server'>()
   const mode = () => picked() ?? (status()?.server ? 'server' : 'folder')
-  // A sign-in in flight may return a recovery key: closing the panel then would lose it.
+  // A sign-in or a new vault in flight may return a recovery key: closing the panel then would lose it.
   const [signingIn, setSigningIn] = createSignal(false)
   const showingKey = () => step().kind === 'recovery' || step().kind === 'serverKey'
   const close = () => { if (!signingIn()) props.onClose() }
@@ -49,9 +49,12 @@ export default function SyncPanel(props: { onClose: () => void }) {
   })
   const create = (folder: string) => act(async () => {
     if (pass() !== pass2()) throw new Error("The passphrases don't match.")
-    const key = await api.syncSetup(folder, pass())
-    setPass(''); setPass2('')
-    setStep({ kind: 'recovery', key })
+    setSigningIn(true)
+    try {
+      const key = await api.syncSetup(folder, pass())
+      setPass(''); setPass2('')
+      setStep({ kind: 'recovery', key })
+    } finally { setSigningIn(false) }
   })
   const unlock = (folder: string) => act(async () => {
     await api.syncUnlock(folder, pass())

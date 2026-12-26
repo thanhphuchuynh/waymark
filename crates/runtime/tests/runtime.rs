@@ -68,6 +68,7 @@ fn setup_then_unlock_on_a_second_device_syncs_a_note() {
     let id = ra.vault().lock().unwrap().create_note(None).unwrap().id;
     let recovery = ra.sync_setup(folder, "correct horse").unwrap();
     assert!(!recovery.is_empty());
+    ra.sync_now().unwrap();
     assert!(
         rec_a.0.lock().unwrap().contains(&"sync".to_string()),
         "a finished round is reported"
@@ -88,6 +89,7 @@ fn with_old_note(data: &Path, folder: &str) -> (Arc<Runtime>, String) {
     let id = rt.vault().lock().unwrap().create_note(None).unwrap().id;
     rt.vault().lock().unwrap().set_title(&id, "Old").unwrap();
     rt.sync_setup(folder, "correct horse").unwrap();
+    rt.sync_now().unwrap();
     (rt, id)
 }
 fn title(rt: &Runtime, id: &str) -> Option<String> {
@@ -106,6 +108,7 @@ fn a_new_folder_gets_every_note() {
     let (ra, id) = with_old_note(a.as_ref(), one);
     ra.sync_disconnect().unwrap();
     ra.sync_setup(two, "correct horse").unwrap();
+    ra.sync_tick(); // due at once, however short ago the last round was
     let (rb, _) = open(b.as_ref());
     rb.sync_unlock(two, "correct horse").unwrap();
     assert_eq!(title(&rb, &id).as_deref(), Some("Old"));
@@ -153,6 +156,7 @@ fn a_folder_another_device_filled_meanwhile_is_read_whole() {
     rb.sync_now().unwrap();
     rb.sync_disconnect().unwrap();
     rb.sync_setup(two, "correct horse").unwrap();
+    rb.sync_now().unwrap();
     ra.sync_unlock(two, "correct horse").unwrap();
     assert_eq!(title(&ra, &id).as_deref(), Some("From B"));
     rb.sync_now().unwrap();
@@ -173,10 +177,144 @@ fn a_new_folder_brings_what_only_the_other_device_received() {
     ra.sync_now().unwrap();
     ra.sync_disconnect().unwrap();
     ra.sync_setup(two, "correct horse").unwrap();
+    ra.sync_now().unwrap();
     rb.sync_disconnect().unwrap();
     assert_eq!(title(&rb, &id).as_deref(), Some("Old"));
     rb.sync_unlock(two, "correct horse").unwrap();
     assert_eq!(title(&rb, &id).as_deref(), Some("From C"));
+}
+
+/// The key opens what is in the folder: another device joins with it and gets the note.
+fn joins_with(key: &str, folder: &str, id: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let (rt, _) = open(d.path());
+    rt.sync_unlock(folder, key).unwrap();
+    assert_eq!(title(&rt, id).as_deref(), Some("Old"));
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let all = std::fs::read_dir(dir).unwrap().flatten();
+    all.map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The folder takes vault.json and nothing after it. The recovery key is shown only once, so it
+/// can't depend on the first round.
+#[cfg(unix)]
+#[test]
+fn a_first_round_that_fails_does_not_take_the_recovery_key_with_it() {
+    let dirs: [_; 2] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, _) = open(a.as_ref());
+    let id = ra.vault().lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &id, "Old");
+    // Not there yet, and it can't be made.
+    std::os::unix::fs::symlink("gone", dirs[1].path().join("devices")).unwrap();
+    let key = ra.sync_setup(one, "correct horse").unwrap();
+    assert_eq!(ra.sync_status().last_sync, None, "no round was waited for");
+    assert_eq!(ra.sync_status().folder.as_deref(), Some(one));
+    ra.sync_tick();
+    assert!(ra.sync_status().error.is_some(), "the person hears of it");
+    std::fs::remove_file(dirs[1].path().join("devices")).unwrap();
+    ra.sync_now().unwrap();
+    assert_eq!(ra.sync_status().error, None);
+    joins_with(&key, one, &id);
+}
+
+/// A vault.json whose key nobody saw must not stay behind.
+#[cfg(unix)]
+#[test]
+fn a_set_up_that_fails_can_be_done_again() {
+    let dirs: [_; 4] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, one, b, two] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    // This computer's side can't be written.
+    let (ra, _) = open(a.as_ref());
+    let id = ra.vault().lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &id, "Old");
+    let config = dirs[0].path().join("sync-config.json");
+    std::fs::create_dir(&config).unwrap();
+    assert!(ra.sync_setup(one, "correct horse").is_err());
+    assert_eq!(names(one.as_ref()), [""; 0]);
+    assert!(!ra.sync_inspect(one), "to set up, not to unlock");
+    std::fs::remove_dir(&config).unwrap();
+    let key = ra.sync_setup(one, "correct horse").unwrap();
+    ra.sync_now().unwrap();
+    joins_with(&key, one, &id);
+
+    // The folder can't be: a full disk, or a drive that is read only.
+    let (rb, _) = open(b.as_ref());
+    let refused = read_only(&[two.as_ref()], || rb.sync_setup(two, "correct horse"));
+    assert!(refused.is_err());
+    assert_eq!(rb.sync_status().folder, None);
+    assert_eq!(names(two.as_ref()), [""; 0]);
+    assert!(!dirs[2].path().join("sync-config.json").exists());
+    rb.sync_setup(two, "correct horse").unwrap();
+}
+
+/// Pressed twice, or another computer was quicker: one vault.json, and the key of that one.
+#[test]
+fn two_set_ups_at_once_make_one_vault() {
+    let dirs: [_; 2] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, one] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, _) = open(a.as_ref());
+    let keys: Vec<_> = std::thread::scope(|s| {
+        let set_up = || ra.sync_setup(one, "correct horse");
+        let both = [s.spawn(set_up), s.spawn(set_up)];
+        both.map(|t| t.join().unwrap())
+            .into_iter()
+            .flatten()
+            .collect()
+    });
+    assert_eq!(keys.len(), 1);
+    let json = std::fs::read(dirs[1].path().join("vault.json")).unwrap();
+    let vf: VaultFile = serde_json::from_slice(&json).unwrap();
+    vf.unlock_recovery(&keys[0]).unwrap();
+}
+
+/// The earlier folder stays the one synced with, now and at the next launch.
+#[cfg(unix)]
+#[test]
+fn a_set_up_that_fails_leaves_the_earlier_folder_in_use() {
+    let dirs: [_; 3] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, one, two] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, _) = with_old_note(a.as_ref(), one);
+    assert!(read_only(&[two.as_ref()], || ra.sync_setup(two, "correct horse")).is_err());
+    assert_eq!(ra.sync_status().folder.as_deref(), Some(one));
+    ra.sync_now().unwrap();
+    drop(ra);
+    let (ra, _) = open(a.as_ref());
+    assert_eq!(ra.sync_status().folder.as_deref(), Some(one));
+}
+
+/// Unplugged, moved or emptied: a round would make the folder again, without the vault.json
+/// that opens it, and then nobody could join it or set it up.
+#[test]
+fn a_round_does_not_fill_a_folder_without_its_vault_json() {
+    let dirs: [_; 2] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let folder = dirs[1].path().join("sync");
+    let one = folder.to_str().unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    let (ra, _) = open(dirs[0].path());
+    let id = ra.vault().lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &id, "Old");
+    let key = ra.sync_setup(one, "correct horse").unwrap();
+    let away = dirs[1].path().join("unplugged");
+    std::fs::rename(&folder, &away).unwrap();
+    assert!(ra.sync_now().is_err());
+    assert!(!folder.exists());
+    let error = ra.sync_status().error.unwrap();
+    assert!(error.starts_with("Sync folder not found"), "{error}");
+    std::fs::rename(&away, &folder).unwrap();
+    ra.sync_now().unwrap();
+    joins_with(&key, one, &id);
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(ra.sync_now().is_err());
+    assert_eq!(names(&folder), [""; 0]);
+    let key = ra.sync_setup(one, "correct horse").unwrap();
+    ra.sync_now().unwrap();
+    joins_with(&key, one, &id);
 }
 
 #[test]
@@ -542,6 +680,7 @@ fn a_note_that_cannot_be_removed_is_named_until_it_can_be() {
     let id = v.lock().unwrap().create_note(None).unwrap().id;
     set_title(&ra, &id, "Old plan");
     ra.sync_setup(folder, "correct horse").unwrap();
+    ra.sync_now().unwrap(); // the setup leaves the first round to the next tick
     rb.sync_unlock(folder, "correct horse").unwrap();
     assert_eq!(title(&rb, &id).as_deref(), Some("Old plan"));
     v.lock().unwrap().trash_note(&id).unwrap();

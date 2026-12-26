@@ -4,7 +4,7 @@ import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
-import type { NoteMeta } from './api'
+import { api, type NoteMeta } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { installFakeVault } from './test/fakeVault'
@@ -243,7 +243,7 @@ test('refused typing leaves a message that the reload does not replace', async (
   const view = await newNote()
   const id = [...vault.notes.keys()][0]
   vault.away.push(id)
-  vault.locks.refuse = true
+  vault.locks.refuse = 'the note is locked'
   view.dispatch({ changes: { from: 0, insert: 'secret' } })
   await screen.findByText(/recent typing was not kept/)
   await new Promise((r) => setTimeout(r, 50)) // the reload fails too
@@ -285,6 +285,107 @@ test('the version history closes, with its text, when its note locks away', asyn
   await emit('waymark://synced')
   await screen.findByPlaceholderText('Untitled')
   expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+})
+
+test('a locked note deleted for good elsewhere leaves nothing on the screen after a lock', async () => {
+  localStorage.setItem('waymark.vim', '1')
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  Vim.handleKey(getCM(view)!, 'y', 'user')
+  await waitFor(() => expect(vault.notes.get(id)!.body).toBe('secret'))
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  fireEvent.click(screen.getByLabelText('Open in split pane'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Version History…' }))
+  await within(await screen.findByRole('dialog', { name: 'Version History' })).findByText('secret')
+  // The deletion and the emptied Trash arrive in one round: it is never in the Trash here.
+  vault.notes.delete(id)
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  await emit('waymark://synced') // the lock, or the next look at it
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(screen.queryByRole('dialog', { name: 'Version History' })).toBeNull()
+  expect(document.body.textContent).not.toContain('secret')
+  expect(screen.queryByRole('button', { name: 'Version History…' })).toBeNull()
+  const other = await newNote()
+  Vim.handleKey(getCM(other)!, 'p', 'user')
+  expect(other.state.doc.toString()).toBe('')
+})
+
+test('a note deleted for good elsewhere while typed in gives one message', async () => {
+  render(() => <App />)
+  const view = await newNote()
+  const id = [...vault.notes.keys()][0]
+  view.dispatch({ changes: { from: 0, insert: 'secret' } })
+  await waitFor(() => expect(vault.notes.get(id)!.body).toBe('secret'))
+  vault.notes.get(id)!.meta = { ...vault.notes.get(id)!.meta, title: 'Diary', locked: true }
+  await emit('waymark://synced')
+  await screen.findByRole('button', { name: 'Remove Lock' })
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' })) // with the links
+  vault.notes.delete(id)
+  view.dispatch({ changes: { from: 0, insert: 'more ' } })
+  const said = "Couldn't save your last typing: the note was deleted for good."
+  await screen.findByText(said)
+  await emit('waymark://synced')
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  await new Promise((r) => setTimeout(r, 400)) // the links load a moment after a change
+  expect(screen.getAllByRole('alert').map((a) => a.firstChild!.textContent)).toEqual([said])
+  for (const word of ['secret', 'Diary', id]) expect(document.body.textContent).not.toContain(word)
+})
+
+test('typing in a note from the Trash that is deleted, its file stuck, says the same and stays to be copied', async () => {
+  seed('a', { title: 'Old one', trashed: true })
+  render(() => <App />)
+  fireEvent.click(screen.getByLabelText('Trash'))
+  fireEvent.click(await library().findByText('Old one'))
+  await screen.findByPlaceholderText('Untitled')
+  await new Promise((r) => setTimeout(r, 50))
+  vault.locks.refuse = 'invalid: This note was deleted for good on all devices'
+  editor().dispatch({ changes: { from: 0, insert: 'late words' } })
+  await screen.findByText("Couldn't save your last typing: the note was deleted for good.")
+  await new Promise((r) => setTimeout(r, 50))
+  expect(editor().state.doc.toString()).toContain('late words')
+})
+
+test('a note deleted for good elsewhere closes without a message, also before the lists say so', async () => {
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  const { listNotes } = api
+  let answer = () => {}
+  fireEvent.click(screen.getByRole('button', { name: 'Outline' }))
+  await screen.findByText('No notes link here yet')
+  vault.notes.delete(id)
+  // The live notes answer last, and late.
+  const slow = vi.spyOn(api, 'listNotes').mockImplementation(async (f) => {
+    if (!f.trashed) await new Promise<void>((r) => { answer = r })
+    return listNotes(f)
+  })
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 400))
+  expect(screen.queryByRole('alert')).toBeNull()
+  answer()
+  await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+  expect(screen.queryByRole('alert')).toBeNull()
+  slow.mockRestore()
+})
+
+test('a note not in the lists yet keeps its tab', async () => {
+  render(() => <App />)
+  await newNote()
+  const id = [...vault.notes.keys()][0]
+  // The lists were read before the note was made.
+  const { meta } = vault.notes.get(id)!
+  vault.notes.get(id)!.meta = { ...meta, trashed: undefined as unknown as boolean }
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  await emit('waymark://synced')
+  await new Promise((r) => setTimeout(r, 50))
+  expect(screen.getByRole('tab')).toBeTruthy()
 })
 
 test('typing in the open note does not ask for its mentions again', async () => {

@@ -21,6 +21,10 @@ test('setting up sync shows the recovery key once and needs confirmation before 
   expect(await screen.findByText(/don't match/)).toBeTruthy()
   fireEvent.input(screen.getByLabelText('Repeat passphrase'), { target: { value: 'correct horse' } })
   fireEvent.click(screen.getByText('Create encrypted vault'))
+  // Closing while the key is on its way would lose it.
+  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByRole('dialog'))
+  expect(closed).toBe(false)
   expect(await screen.findByText('ABCD-EFGH-JKMN-PQRS')).toBeTruthy()
   const done = screen.getByText('Done') as HTMLButtonElement
   expect(done.disabled).toBe(true)

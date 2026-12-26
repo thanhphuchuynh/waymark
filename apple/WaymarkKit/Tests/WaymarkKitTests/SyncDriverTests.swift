@@ -54,6 +54,24 @@ import Testing
     #expect(try noteFile(dir, id).contains("last words"))
 }
 
+@MainActor @Test func aSaveThatWorksTakesTheErrorAway() async throws {
+    let dir = tempVault()
+    let lib = await openLibrary(dir)
+    let b = Browser(library: lib)
+    await b.createNote()
+    let id = try #require(b.selectedNoteId)
+    // A folder where the note's new file is written first: the save fails.
+    let blocker = dir.appending(path: "notes/\(id).loro.tmp")
+    try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: true)
+    await b.edit(text: "typed")
+    await lib.saveNow()
+    #expect(lib.saveError != nil)
+    try FileManager.default.removeItem(at: blocker)
+    await lib.saveNow()
+    #expect(lib.saveError == nil)
+    #expect(try noteFile(dir, id).contains("typed"))
+}
+
 /// The note's file as the core wrote it (a Loro snapshot: the text is in it as UTF-8).
 func noteFile(_ dir: URL, _ id: String) throws -> String {
     let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)!
@@ -118,6 +136,27 @@ func syncedPair() async throws -> (Library, Library) {
     try await b.runNetwork { try $0.syncUnlock(folder: folder.path, secret: key) }
     await a.refresh(); await b.refresh()
     return (a, b)
+}
+
+/// The key of a new sync folder: at risk while on its way, then kept until it is said to be
+/// saved, also when the first round fails (here nothing but vault.json can be written).
+@MainActor @Test func aNewSyncFoldersKeyIsKeptUntilItIsSaved() async throws {
+    let folder = tempVault()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: folder.path + "/devices", withDestinationPath: "gone")
+    let lib = await openLibrary()
+    await #expect(throws: (any Error).self) { try await lib.setUpSync(folder: folder.path, passphrase: "short") }
+    #expect(!lib.recoveryKeyAtRisk)
+    let setUp = Task { try await lib.setUpSync(folder: folder.path, passphrase: "correct horse") }
+    for _ in 0..<1000 where !lib.recoveryKeyAtRisk { await Task.yield() }
+    #expect(lib.recoveryKeyAtRisk && lib.pendingRecoveryKey == nil)
+    try await setUp.value
+    let key = try #require(lib.pendingRecoveryKey)
+    #expect(lib.recoveryKeyAtRisk && lib.sync?.folder == folder.path && lib.lastError == nil)
+    for _ in 0..<300 where lib.sync?.error == nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(lib.sync?.error != nil && lib.pendingRecoveryKey == key)
+    lib.pendingRecoveryKey = nil
+    #expect(!lib.recoveryKeyAtRisk)
 }
 
 /// The phone editor's reload path, now that rounds bring other devices' text.

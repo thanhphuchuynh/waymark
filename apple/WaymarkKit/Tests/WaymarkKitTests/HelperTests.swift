@@ -97,6 +97,13 @@ let notes = [meta("1", book: "m"), meta("2", book: "m"), meta("3", book: "a"), m
     #expect(resolveDataDir(arguments: ["Waymark"], environment: [:]) == (URL(filePath: defaultDataDir()), true))
 }
 
+/// Trying the app on another folder leaves the person's Spotlight alone.
+@Test func onlyTheSharedNotesFolderReachesTheSystemsSpotlight() {
+    #expect(CoreSpotlightIndex(arguments: ["Waymark", "--data-dir", "/tmp/x"], environment: [:]) == nil)
+    #expect(CoreSpotlightIndex(arguments: ["Waymark"], environment: ["WAYMARK_DATA_DIR": "/tmp/y"]) == nil)
+    #expect(CoreSpotlightIndex(arguments: ["Waymark"], environment: [:]) != nil)
+}
+
 @Test func singleEditIsUTF16AndKeepsSurrogates() {
     #expect(singleEdit(from: "👋x", to: "👋y") == TextEdit(from: 2, to: 3, insert: "y"))
     #expect(singleEdit(from: "a👋", to: "a👍") == TextEdit(from: 1, to: 3, insert: "👍"))

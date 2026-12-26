@@ -357,19 +357,21 @@ impl WorkspaceDoc {
         })
     }
 
-    /// Every note that has a record or had one, with all that `Vault::carry` reads of it.
+    /// Every note that has a record or had one, with all that `Vault::carry` reads of it. Not those
+    /// deleted for good.
     pub(crate) fn records(&self) -> HashMap<String, [LoroValue; 3]> {
         let removed = self.doc.get_map("removed_locks");
         let ids = removed
             .keys()
             .map(|k| k.to_string())
             .chain(self.locked_ids());
-        ids.filter_map(|id| {
-            let record = self.record(&id)?.meta.get_deep_value();
-            let back = self.put_back_to(&id).into();
-            Some((id.clone(), [record, self.tombstones(&id), back]))
-        })
-        .collect()
+        ids.filter(|id| !self.is_purged(id))
+            .filter_map(|id| {
+                let record = self.record(&id)?.meta.get_deep_value();
+                let back = self.put_back_to(&id).into();
+                Some((id.clone(), [record, self.tombstones(&id), back]))
+            })
+            .collect()
     }
 
     /// The versions of the note at which it held the same metadata as its record: when it was locked,
@@ -439,6 +441,27 @@ impl WorkspaceDoc {
         (all.iter())
             .filter_map(|(k, v)| Some((of_lock(k)?, v.clone())))
             .collect()
+    }
+
+    /// Drops what `put_back` noted for notes that are deleted for good. True if there was anything.
+    pub(crate) fn drop_put_back(&mut self) -> bool {
+        let back = self.doc.get_map("put_back");
+        if back.is_empty() {
+            return false; // the usual case
+        }
+        let mut gens = HashSet::new();
+        for id in self.purged() {
+            gens.extend(self.removed_gens(&id));
+            gens.extend(self.record(&id).and_then(|r| r.lock_gen()));
+        }
+        let of_purged = |k: &String| k.split_once(':').is_some_and(|(g, _)| gens.contains(g));
+        let keys = back.keys().map(|k| k.to_string()).filter(of_purged);
+        let keys: Vec<String> = keys.collect();
+        for k in &keys {
+            back.delete(k).unwrap();
+        }
+        self.doc.commit();
+        !keys.is_empty()
     }
 
     /// The record's metadata: the source of truth while the note is locked.

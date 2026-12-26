@@ -20,6 +20,19 @@ fn leftover_tmp_file_does_not_hide_good_snapshot() {
 }
 
 #[test]
+fn deleting_a_note_takes_an_unfinished_write_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path()).unwrap();
+    s.write_note("n1", b"text").unwrap();
+    for id in ["n1", "n2"] {
+        std::fs::write(dir.path().join(format!("notes/{id}.loro.tmp")), b"te").unwrap();
+        s.delete_note(id).unwrap();
+    }
+    let left = std::fs::read_dir(dir.path().join("notes")).unwrap().count();
+    assert_eq!(left, 0);
+}
+
+#[test]
 fn missing_note_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let s = Store::open(dir.path()).unwrap();

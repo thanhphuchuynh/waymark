@@ -409,6 +409,27 @@ fn locking_scrubs_a_search_row_with_or_without_its_number() {
     }
 }
 
+/// A crash in the middle of a write leaves its temporary file, with the note's text.
+#[test]
+fn a_locked_note_leaves_no_unfinished_plain_write() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let id = v.create_note(None).unwrap().id;
+    v.apply_edit(&id, &ins("the zanzibar body")).unwrap();
+    v.flush().unwrap();
+    let tmp = dir.path().join(format!("notes/{id}.loro.tmp"));
+    std::fs::write(&tmp, "the zanzibar body").unwrap();
+    v.lock_note(&id).unwrap();
+    assert!(!tmp.exists(), "a lock");
+    // Remove Lock cut short while it wrote the plain note, which is still locked then.
+    drop(v);
+    std::fs::write(&tmp, "the zanzibar body").unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    assert!(!tmp.exists(), "the next open");
+    v.unlock(PW).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "the zanzibar body");
+}
+
 #[test]
 fn a_new_index_version_scrubs_what_the_old_one_held() {
     let (dir, v, id) = locked_note();
@@ -437,6 +458,77 @@ fn assert_gone(index: &Path, word: &str) {
         if let Ok(bytes) = std::fs::read(format!("{}{ext}", index.display())) {
             assert!(!has(&bytes, word.as_bytes()), "index{ext}");
         }
+    }
+}
+
+/// The search index once had several pages and has about one now: merging its segments then
+/// kept the words of deleted rows.
+#[test]
+fn locking_in_a_small_vault_leaves_no_words_in_the_index() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    let write = |v: &mut Vault, body: &str| {
+        let id = v.create_note(None).unwrap().id;
+        v.apply_edit(&id, &ins(body)).unwrap();
+        v.flush().unwrap();
+        id
+    };
+    for i in 0..3 {
+        write(&mut v, &format!("groceries{i} milk eggs"));
+    }
+    let long: Vec<String> = (0..3)
+        .map(|n| {
+            let words: Vec<_> = (0..1200).map(|i| format!("long{n}word{i}")).collect();
+            write(&mut v, &words.join(" "))
+        })
+        .collect();
+    for id in &long {
+        v.lock_note(id).unwrap();
+    }
+    let secrets = [
+        "hunter2password",
+        "resignation",
+        "zanzibar",
+        "quokka",
+        "xylophone",
+        "umbrella",
+    ];
+    for secret in secrets {
+        let id = write(&mut v, &format!("my {secret} stays here"));
+        v.lock_note(&id).unwrap();
+    }
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for word in secrets.into_iter().chain(["long0word", "long2word"]) {
+        assert_gone(&index, word);
+    }
+    // What isn't locked is still found.
+    let v = Vault::open(dir.path()).unwrap();
+    assert_eq!(v.search("groceries1").unwrap().len(), 1);
+}
+
+#[test]
+fn locking_every_note_leaves_no_words_in_the_index() {
+    let (dir, mut v) = vault();
+    v.set_up_lock(PW, None, None).unwrap();
+    // Different first letters: the index stores a word without what it shares with the last.
+    let word = |i: u8| format!("{}secret{i}", char::from(b'a' + i));
+    let ids: Vec<String> = (0..25)
+        .map(|i| {
+            let id = v.create_note(None).unwrap().id;
+            let filler: Vec<_> = (0..200).map(|n| format!("{}{n}", word(i))).collect();
+            v.apply_edit(&id, &ins(&filler.join(" "))).unwrap();
+            v.flush().unwrap();
+            id
+        })
+        .collect();
+    for id in &ids {
+        v.lock_note(id).unwrap();
+    }
+    drop(v);
+    let index = Store::open(dir.path()).unwrap().index_path();
+    for i in 0..25 {
+        assert_gone(&index, &word(i));
     }
 }
 

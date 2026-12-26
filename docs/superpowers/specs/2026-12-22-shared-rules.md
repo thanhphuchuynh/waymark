@@ -20,7 +20,11 @@ Constant for both: local-first, end-to-end encrypted sync, plain Markdown files,
 5. Reminders and due dates.
 6. Personal and locked notes.
 7. Backlinks and version history, templates, tables/diagrams/math, rename links.
-8. Later: Vim, Shortcuts actions (widgets need signing), Inkdrop/Obsidian import, export to PDF/HTML, study mode, AI assistant.
+8. Inkdrop/Obsidian import, daily journal, properties and views (approved 2026-12-24 and 2026-12-25).
+9. PDF highlights, whiteboards, web clipper.
+10. Readwise and Zotero, export to PDF/HTML, Vim, Shortcuts actions (widgets need signing), study mode.
+11. AI assistant, then Break Down (it needs the assistant, PDF highlights and whiteboards).
+12. Handwriting: iPhone and iPad work, once work on the iPhone app goes on.
 
 Each design's own build-order section orders work inside that feature; where it assumes another feature exists, that piece waits for it.
 
@@ -28,8 +32,8 @@ Each design's own build-order section orders work inside that feature; where it 
 
 All live in the note's Loro document (`meta` map unless noted) and sync with it:
 - Existing: `title`, `notebook_id`, `tags`, `status`, `pinned`, `trashed`, `created_at`, `updated_at`, `agent`.
-- Added by designs: `template` (templates), `source` (importers), `due` (due dates), `reminder` + `reminder_done` + `reminder_snooze` (reminders), `locked` (locked notes), the `media` map (transcripts, image text), `study_log` (study), the `peers` map (history).
-- **Locked notes:** every field above except the body, `media`, `study_log` and history is copied into the plain `locked_notes[id]` record while the note is locked (the personal/locked design's list is extended to all of them: `template`, `source`, `due` and the reminder entries included).
+- Added by designs: `template` (templates), `source` (importers), `due` (due dates), `reminder` + `reminder_done` + `reminder_snooze` (reminders), `locked` (locked notes), the `media` map (transcripts, image text), `study_log` (study), the `peers` map (history), the `props` map (properties and views; a change moves `updated_at` and isn't a version).
+- **Locked notes:** every field above except the body, `media`, `study_log` and history is copied into the plain `locked_notes[id]` record while the note is locked (the personal/locked design's list is extended to all of them: `template`, `source`, `due` and the reminder entries included). Exception: `props` (properties and views) is sealed with the body.
 - `updated_at` is the user-visible "edited" time: it moves only for changes to title, body, tags, status, notebook, due or reminder made by a person or agent. Reviews (`study_log`), recognised text (`media`), `peers` and import bookkeeping don't move it. Sync uses its own internal `changed_at` for every change (study design).
 - **Version history** lists body changes only; changes that touch only metadata, `media`, `study_log` or `peers` are not versions.
 
@@ -57,7 +61,7 @@ Any change an agent makes is an agent edit: the note gets the agent mark, the re
 - **Per device** (app preferences, not synced): appearance, editor font and width, Vim on/off, quick-capture shortcut, menu bar icon, Spotlight on/off, export folder location, transcription language, export window options, Touch ID on/off, AI providers and API keys (Keychain).
 - **Per vault** (workspace document, synced): daily note template, "Let agents see Personal notes", rename-links behaviour, study settings (desired retention, new cards per day, daily notification time), tag colours, notebooks (including Personal).
 
-Mac Settings tabs: General, Editor, Sync, Agents, Assistant, Recording, Study, Spotlight, Export. Tauri uses the same groups in its Settings screen.
+Mac Settings tabs: General, Editor, Sync, Agents, Assistant, Recording, Study, Spotlight, Export, Reading, Clipper. Tauri uses the same groups in its Settings screen.
 
 ## 7. Mac keyboard shortcuts
 
@@ -65,10 +69,14 @@ macOS reserves ⌥⌘D (show/hide the Dock), so no Waymark command uses it.
 - ⌘N new note (a template in the Templates view) · ⇧⌘N new window · ⌘T new tab · ⌘W close
 - ⌘1–3 headings · ⌘B ⌘I ⌘E ⌘K formatting and link · ⇧⌘L checkbox
 - ⌥⌘1–9 new note from template 1–9 · ⇧⌘D Today's Note
+- ⌘0 Journal (again: today) · ⌘[ / ⌘] previous / next day in the Journal
 - ⇧⌘R Remind Me… · ⇧⌥⌘D Due Date…
 - ⌥⌘R record · ⌃⌘L lock now · ⌥⌘Y version history
 - ⌥⌘T insert table · ⌥⌘L line up columns
 - ⇧⌘I import · ⇧⌘E export
+- ⌃⌘1/2/3 List / Table / Board view · ⌃⌘B new whiteboard (on a board: V H N T S R C F I W tools, ⇧1 fit, ⇧0 100%, ⌘G section, ⌘D duplicate)
+- PDF: ⌃⌘H highlight · ⌃⌘N make note (⌥⌃⌘N separate note) · ⌃⌘P highlights panel · ⌃⌘R reading note · ⇧⌘C copy quote with link
+- ⇧⌘K clip from URL · ⌥⌘P insert drawing · ⇧⌘J Break Down… · ⌥⌘N new assistant chat
 - ⌘J AI assistant · ⌃⌘S sidebar · ⌃⌥Space quick note (global)
 
 ## 8. iPhone

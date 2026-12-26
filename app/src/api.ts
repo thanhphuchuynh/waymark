@@ -199,6 +199,9 @@ export const api = {
   serverResetPassword: (url: string, user: string, recoveryKey: string, next: string, code: string | null) => invoke<void>('server_reset_password', { url, user, recoveryKey, new: next, code }),
 }
 
+/** The note was deleted for good, here or on another device. */
+export const isGone = (e: unknown) => String(e).includes('not found: note')
+
 /** A server account this computer can no longer use until the user signs in again. */
 export const isSignedOut = (s: SyncStatus) => !!s.server && (s.locked || !!s.error?.includes('signed out of the server'))
 

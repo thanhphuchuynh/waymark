@@ -589,8 +589,11 @@ impl Vault {
             state.version = STATE_VERSION;
         }
         if state.last_round_ms == 0 {
-            // From the first round on, the saved list of deleted notes counts (`keep_restored`).
-            self.save_workspace()?;
+            // From the first round on, the saved list of deleted notes counts (`keep_restored`). Not
+            // again: a try without a connection would have the mirror folder exported.
+            if !self.has_sync_history()? {
+                self.save_workspace()?;
+            }
             // Not by date alone: a locked note without its key goes out later, by its mark.
             self.index.mark_all_unsent()?;
         }
@@ -1151,7 +1154,7 @@ impl Vault {
     /// `carry` for the notes whose record isn't what it was `before`.
     fn carry_changed(&mut self, before: &HashMap<String, [LoroValue; 3]>) -> Result<()> {
         for (id, record) in self.workspace.records() {
-            if before.get(&id) == Some(&record) || self.workspace.is_purged(&id) {
+            if before.get(&id) == Some(&record) {
                 continue;
             }
             let locked = self.workspace.is_locked(&id);
@@ -1267,6 +1270,10 @@ impl Vault {
     /// Deletes here what was deleted for good, here or elsewhere. Every note gets its try; for
     /// the first that can't be removed it says why.
     pub(crate) fn purge_deleted(&mut self) -> Option<String> {
+        // This device may have noted something for the note before it heard of that.
+        if self.workspace.drop_put_back() {
+            let _ = self.save_workspace(); // else dropped again after the next open
+        }
         // Without files too: a row can be left of a note whose files went some other way.
         let rows = self.index.ids().unwrap_or_default().0;
         let rows: HashSet<String> = rows.into_iter().collect();
