@@ -14,6 +14,7 @@
   "license": "MIT OR Apache-2.0",
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.13.1",
     "@codemirror/language-data": "^6.5.2",
@@ -27,7 +28,9 @@
     "@tauri-apps/plugin-dialog": "~2",
     "codemirror": "^6.0.2",
     "dompurify": "^3.5.1",
+    "katex": "0.19.1",
     "marked": "^18.4.2",
+    "mermaid": "13.0.0",
     "solid-js": "^1.9.3"
   },
   "devDependencies": {
@@ -38,5 +41,10 @@
     "vite": "^8.0.16",
     "vite-plugin-solid": "^2.11.12",
     "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "katex@0.19.1": "patches/katex@0.19.1.patch"
+    }
   }
 }

@@ -83,6 +83,8 @@ public final class Library {
     @ObservationIgnored public var transcriber: any Transcriber = Transcribers.system
     /// The recording under way, if any.
     @ObservationIgnored public lazy var recorder = RecordingModel(library: self)
+    /// Draws the diagrams and formulas of notes.
+    @ObservationIgnored public private(set) lazy var renderer = Renderer()
     /// Goes up when recognised text may have changed: views reread it.
     public private(set) var mediaTextRevision = 0
     /// Recognises the text in images. The app calls `backfill()` once after opening the vault.
@@ -231,6 +233,7 @@ public final class Library {
             if !away.isEmpty {
                 // ponytail: every image, not just theirs; the cache refills as images show.
                 imageCache.removeAllObjects()
+                renderer.drop()
                 let open = openNotes.filter { away.contains($0.meta.id) }
                 audio.stop { hash in open.contains { $0.body.contains(hash) } }
                 if !lock.unlocked { audio.stopIfLocked() }
