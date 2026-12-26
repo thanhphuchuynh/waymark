@@ -174,6 +174,24 @@ describe('in the editor', () => {
     expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n| ‸ |')
   })
 
+  test('Shift-Enter does what Enter does: a line break would split the row', () => {
+    const v = editor('| a |\n|---|\n| 1‸ |')
+    press(v, 'Enter', { shiftKey: true })
+    expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n| ‸ |')
+    press(v, 'Enter', { shiftKey: true }) // an empty last row: out of the table
+    expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n\n‸')
+    press(v, 'Enter', { shiftKey: true }) // and outside it a line break
+    expect(shown(v)).toBe('| a |\n|---|\n| 1 |\n\n\n‸')
+  })
+
+  test('with Vim: Shift-Enter adds a row while inserting', () => {
+    let view: EditorView
+    view = editor('| a |\n|---|\n| 1‸ |', () => !!getCM(view)?.state.vim?.insertMode, vim())
+    Vim.handleKey(getCM(view)!, 'i', 'user')
+    press(view, 'Enter', { shiftKey: true })
+    expect(shown(view)).toBe('| a |\n|---|\n| 1 |\n| ‸ |')
+  })
+
   test('Shift-Tab in the first cell stays in the editor', () => {
     const v = editor('| a‸ |\n|---|')
     expect(press(v, 'Tab', { shiftKey: true })).toBe(true)

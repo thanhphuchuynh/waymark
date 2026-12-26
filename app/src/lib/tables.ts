@@ -639,7 +639,7 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
   destroy() { clearTimeout(this.timer) }
 })
 
-/** Tab, ⇧Tab and ↩ in a table, and lining it up. `insertMode`: false while Vim isn't inserting. */
+/** Tab, ⇧Tab, ↩ and ⇧↩ in a table, and lining it up. `insertMode`: false while Vim isn't inserting. */
 export function tableEditing(insertMode: () => boolean): Extension {
   // An open completion list has the keys.
   const key = (run: (view: EditorView) => boolean) => (view: EditorView) =>
@@ -648,6 +648,7 @@ export function tableEditing(insertMode: () => boolean): Extension {
     const { head } = view.state.selection.main
     return !view.compositionStarted && mayBeTable(view.state.doc, head) && tablesOf(view.state.doc.toString()).some((t) => around(t, head))
   }
+  const newRow = key((v) => runTable(v, 'newRow'))
   return [
     lineUpOnLeave,
     // Before Markdown's own ↩, which is high too: this goes first in the list of extensions.
@@ -655,7 +656,8 @@ export function tableEditing(insertMode: () => boolean): Extension {
       { key: 'Tab', run: key((v) => runTable(v, 'nextCell')) },
       // In the first cell there is nowhere to go, and ⇧Tab must not leave the editor.
       { key: 'Shift-Tab', run: key((v) => runTable(v, 'previousCell') || inTable(v)) },
-      { key: 'Enter', run: key((v) => runTable(v, 'newRow')) },
+      // ⇧↩ too: a line break would split the row.
+      { key: 'Enter', run: newRow, shift: newRow },
       { key: 'Alt-Enter', run: key((v) => inTable(v) && insertNewline(v)) },
     ])),
   ]
