@@ -373,6 +373,21 @@ private func container() throws -> URL {
     #expect(try done(model) == (0, []))
 }
 
+/// The vault takes pictures up to 20 MB.
+@Test func aPhotoTheVaultWouldRefuseGetsSmaller() throws {
+    let (width, height) = (9000, 2400)
+    var noise = Data(count: width * height * 4)
+    noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+    let provider = try #require(CGDataProvider(data: noise as CFData))
+    let image = try #require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                     provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+    let tiff = try #require(NSBitmapImageRep(cgImage: image).tiffRepresentation)
+    let jpeg = try #require(jpegIfNeeded(tiff))
+    let size = try picture(jpeg)
+    #expect(jpeg.count <= 20 << 20 && size.type == .jpeg && size.width == 4096 && size.height == 1092)
+}
+
 /// ImageIO makes a black picture of what is missing, and says it went well.
 @Test func aPhotoCutShortIsNoPhoto() throws {
     let url = try tempDir().appending(path: "a.heic")

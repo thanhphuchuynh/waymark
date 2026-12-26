@@ -12,15 +12,23 @@ public func fittedImageSize(_ size: CGSize, width: CGFloat) -> CGSize {
 
 /// HEIC, TIFF or BMP bytes as JPEG (the vault takes none of them); nil for anything else, which the core
 /// takes or refuses itself, and for a file cut short. The type comes from the content, not the name.
+/// At full size, but for one over the vault's 20 MB: better smaller than missing.
 // ponytail: a multi-page TIFF keeps only its first page.
 public func jpegIfNeeded(_ data: Data) -> Data? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
           [UTType.heic, .heif, .tiff, .bmp].contains(where: type.conforms(to:)), !isCutShort(data) else { return nil }
+    let full = jpeg(source)
+    return full.map { $0.count > 20 << 20 } == true ? jpeg(source, maxPixels: 4096) : full
+}
+
+private func jpeg(_ source: CGImageSource, maxPixels: Int? = nil) -> Data? {
     let out = NSMutableData()
     guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    var options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+    options[kCGImageDestinationImageMaxPixelSize] = maxPixels
     // Keeps the orientation and other metadata of the original.
-    CGImageDestinationAddImageFromSource(dest, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+    CGImageDestinationAddImageFromSource(dest, source, 0, options as CFDictionary)
     return CGImageDestinationFinalize(dest) ? out as Data : nil
 }
 
