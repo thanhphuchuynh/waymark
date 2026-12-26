@@ -564,11 +564,23 @@ impl Vault {
         self.refuse_deleted(id)?;
         let typed = self.dirty.remove(id);
         let saved = self.save_now(id, typed);
-        if typed && saved.is_err() {
-            // The typing isn't on disk: the next flush tries again, and says so if it can't.
+        if saved.is_err() && self.notes.contains_key(id) {
+            // What changed isn't on disk: the next flush tries again, and says so if it can't. No
+            // round sends it before that. Gone here after a restart, it would hold up all that
+            // other devices build on it.
             self.dirty.insert(id.to_string());
         }
         saved
+    }
+
+    /// `save` for what the person didn't change: a failure leaves nothing for the next flush.
+    pub(crate) fn save_again(&mut self, id: &str) -> Result<()> {
+        let unsaved = self.dirty.contains(id);
+        let saved = self.save(id);
+        if saved.is_err() && !unsaved {
+            self.dirty.remove(id);
+        }
+        saved.map(drop)
     }
 
     fn save_now(&mut self, id: &str, typed: bool) -> Result<NoteMeta> {
@@ -812,7 +824,14 @@ impl Vault {
         let id = new_id();
         self.notes
             .insert(id.clone(), NoteDoc::new(&id, notebook_id, self.clock().0));
-        self.save(&id)
+        self.save_new(&id)
+    }
+
+    /// A save cut short leaves no half-made note.
+    fn save_new(&mut self, id: &str) -> Result<NoteMeta> {
+        self.save(id).inspect_err(|_| {
+            let _ = self.purge_local(id);
+        })
     }
 
     /// Creates a note with all its content in one save, and records its `source` as imported.
@@ -832,10 +851,7 @@ impl Vault {
         let id = new_id();
         let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
-        // A save cut short leaves no half-made note.
-        let meta = self.save(&id).inspect_err(|_| {
-            let _ = self.purge_local(&id);
-        })?;
+        let meta = self.save_new(&id)?;
         // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);

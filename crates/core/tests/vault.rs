@@ -340,6 +340,25 @@ fn typing_survives_a_save_that_failed() {
     }
 }
 
+/// Nothing is left of a new note that couldn't be saved: it would turn up later, empty.
+#[cfg(unix)]
+#[test]
+fn a_new_note_that_cannot_be_saved_is_not_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let mode = |m| {
+        let may = std::fs::Permissions::from_mode(m);
+        std::fs::set_permissions(dir.path().join("notes"), may).unwrap();
+    };
+    mode(0o555);
+    let made = v.create_note(None);
+    mode(0o755);
+    assert!(made.is_err() && !v.has_unsaved());
+    v.flush().unwrap();
+    assert!(live(&v).is_empty());
+}
+
 #[test]
 fn lists_and_search_see_edits_not_yet_flushed() {
     let dir = tempfile::tempdir().unwrap();

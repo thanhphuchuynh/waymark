@@ -1338,6 +1338,70 @@ fn each_failed_try_to_put_a_note_right_leaves_nothing_behind() {
     }
 }
 
+/// Another program holds the note's file for a moment. The change is an error here: it must not go
+/// out alone, or this device lacks a change of its own that all later ones build on.
+#[test]
+fn a_change_that_could_not_be_saved_holds_up_no_later_one() {
+    for (what, then) in ["move", "trash", "tag"]
+        .iter()
+        .flat_map(|w| ["restart", "a change comes", "freed"].map(|t| (*w, t)))
+    {
+        let case = format!("{what}, {then}");
+        let mut t = devices(2);
+        let work = t.v[A].create_notebook("Work", None).unwrap();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.all();
+        let blocker = t.data(B).join(format!("notes/{plans}.loro.tmp"));
+        std::fs::create_dir(&blocker).unwrap();
+        let tag = MetaPatch {
+            tags: Some(vec!["trip".into()]),
+            ..Default::default()
+        };
+        let failed = match what {
+            "move" => t.v[B].update_meta(&plans, &to(&work)).is_err(),
+            "tag" => t.v[B].update_meta(&plans, &tag).is_err(),
+            _ => t.v[B].trash_note(&plans).is_err(),
+        };
+        assert!(failed && t.v[B].has_unsaved(), "{case}");
+        if then != "freed" {
+            assert!(t.try_sync(B).is_err(), "{case}: it isn't saved yet");
+        }
+        if then == "restart" {
+            t.reopen(B);
+        } else if then == "a change comes" {
+            t.edit(A, &plans, "comes ");
+            t.sync(A);
+            assert!(t.try_sync(B).is_err(), "{case}");
+        }
+        std::fs::remove_dir(&blocker).unwrap();
+        for n in 0..3 {
+            t.sync(A);
+            t.edit(A, &plans, &format!("{n} "));
+            t.sync(A);
+            t.sync(B);
+        }
+        t.sync(A);
+        for i in [A, B] {
+            let (m, body) = t.v[i].note(&plans).unwrap();
+            let case = format!("{case}, device {i}");
+            let comes = if then == "a change comes" {
+                "comes "
+            } else {
+                ""
+            };
+            assert_eq!(body, format!("2 1 0 {comes}zanzibar"), "{case}");
+            // Closed before it could be saved, the change is gone, as its error said.
+            let kept = then != "restart";
+            let has = match what {
+                "move" => m.notebook_id.as_ref() == Some(&work),
+                "tag" => m.tags == ["trip"],
+                _ => m.trashed,
+            };
+            assert_eq!(has, kept, "{case}");
+        }
+    }
+}
+
 /// A lock change here has the note go out in full again: nothing says any more what was sent.
 #[test]
 fn a_note_damaged_right_after_a_lock_change_is_put_right() {

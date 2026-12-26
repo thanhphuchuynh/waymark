@@ -253,11 +253,7 @@ impl Vault {
             ));
         }
         self.change_workspace(|w| w.set_locked_key_id(id, to))?;
-        let was_dirty = self.dirty.contains(id);
-        if let Err(e) = self.save(id) {
-            if was_dirty {
-                self.dirty.insert(id.to_string());
-            }
+        if let Err(e) = self.save_again(id) {
             self.change_workspace(|w| w.set_locked_key_id(id, from))?;
             return Err(e);
         }
@@ -297,7 +293,9 @@ impl Vault {
             changed |= match self.keeper(&under) {
                 Some(to) => self.move_note(&id, &under, &to).is_ok(),
                 None => {
-                    self.has_retired_media(&id) && self.doc(&id).is_ok() && self.save(&id).is_ok()
+                    self.has_retired_media(&id)
+                        && self.doc(&id).is_ok()
+                        && self.save_again(&id).is_ok()
                 }
             };
         }

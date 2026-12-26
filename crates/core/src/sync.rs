@@ -1420,15 +1420,15 @@ impl Vault {
 
     /// Saves what a round merged into the note. If that fails, the copy in memory goes too:
     /// the round fails, and the next one reads the same file again. It would find the text
-    /// already there, and take the file as read with nothing on disk. No typing goes with it:
-    /// a round starts with a `flush` that worked, and holds the vault until it ends.
+    /// already there, and take the file as read with nothing on disk. One with something of the
+    /// person's that isn't saved yet stays.
     fn save_received(&mut self, id: &str) -> Result<()> {
         self.carry(id);
-        let saved = self.save(id);
-        if saved.is_err() {
+        let saved = self.save_again(id);
+        if saved.is_err() && !self.dirty.contains(id) {
             self.notes.remove(id);
         }
-        saved.map(drop)
+        saved
     }
 
     /// True if some of it waits, as for the other imports of an entry.
