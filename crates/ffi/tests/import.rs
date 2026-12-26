@@ -66,6 +66,7 @@ fn options() -> ImportOptionsRecord {
         root_name: Some("From Apple Notes".into()),
         keep_dates: true,
         include_trashed: false,
+        notebook_id: None,
     }
 }
 
@@ -82,6 +83,8 @@ fn scan_and_import_one_through_ffi() {
         .unwrap();
     let id = found.scan.scan_id;
     assert_eq!((found.scan.count, found.accounts[0].note_count), (3, 3));
+    assert_eq!(found.scan.trashed, 0, "left out, as asked");
+    assert_eq!(found.scan.root_name, "From Apple Notes");
     let ours = format!("waymark-notes-{}-", std::process::id());
     let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
     let left = left.filter(|e| e.file_name().to_string_lossy().starts_with(&ours));
@@ -120,6 +123,56 @@ fn scan_and_import_one_through_ffi() {
         s.import_one(id, 1, opts, vec![]),
         Err(WaymarkError::NotFound { .. })
     ));
+    s.shutdown();
+}
+
+#[test]
+fn recently_deleted_is_walked_after_the_rest() {
+    let (container, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fill(&Builder::new(container.path()));
+    let s = session(vault.path());
+    let scanning = SCANNING.lock().unwrap_or_else(|p| p.into_inner());
+    let found = s.scan_apple_notes(container.path().to_string_lossy().into_owned(), true);
+    let scan = found.unwrap().scan;
+    drop(scanning);
+    assert_eq!((scan.count, scan.trashed), (3, 1));
+    let p = s.import_preview(scan.scan_id).unwrap();
+    assert_eq!((p.notes, p.trashed_available), (3, 1));
+    let opts = ImportOptionsRecord {
+        include_trashed: true,
+        ..options()
+    };
+    let made = s.import_one(scan.scan_id, 3, opts, vec![]).unwrap();
+    let WriteOutcomeRecord::Created { note_id, .. } = made else {
+        panic!("not created: {made:?}")
+    };
+    let note = s.note(note_id).unwrap().meta;
+    assert!(note.trashed && note.title == "Gone", "{note:?}");
+    s.shutdown();
+}
+
+#[test]
+fn a_folder_goes_into_a_notebook_and_leaves_a_log() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(folder.path().join("Plan.md"), "![](gone.png)").unwrap();
+    let s = session(vault.path());
+    let work = s.create_notebook("Work".into(), None).unwrap();
+    let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
+    let opts = ImportOptionsRecord {
+        root_name: None,
+        notebook_id: Some(work.clone()),
+        ..options()
+    };
+    let made = s.import_one(found.unwrap().scan_id, 0, opts, vec![]);
+    let made = made.unwrap();
+    let WriteOutcomeRecord::Created { note_id, issues } = made else {
+        panic!("not created: {made:?}")
+    };
+    assert_eq!(s.note(note_id).unwrap().meta.notebook_id, Some(work));
+    let log = s.save_import_log(1, issues).unwrap();
+    let log = s.note(log).unwrap();
+    assert!(log.meta.title.starts_with("Import log "));
+    assert!(log.body.contains("- Plan: Image not found: gone.png"));
     s.shutdown();
 }
 
