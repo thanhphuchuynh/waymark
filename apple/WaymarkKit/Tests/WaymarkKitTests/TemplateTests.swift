@@ -587,7 +587,7 @@ private func template(_ b: Browser, _ title: String, _ text: String = "") async 
 }
 
 @MainActor @Test func templatesNotesAreMadeOnceTheVaultIsOpen() async throws {
-    let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+    let lib = Library(defaults: suite())
     #expect(!lib.canMakeNotes)
     await lib.open(dataDir: tempVault(), keychain: false)
     #expect(lib.canMakeNotes)
