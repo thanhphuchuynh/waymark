@@ -680,6 +680,7 @@ fn a_note_that_cannot_be_removed_is_named_until_it_can_be() {
     let id = v.lock().unwrap().create_note(None).unwrap().id;
     set_title(&ra, &id, "Old plan");
     ra.sync_setup(folder, "correct horse").unwrap();
+    ra.sync_now().unwrap(); // the setup leaves the first round to the next tick
     rb.sync_unlock(folder, "correct horse").unwrap();
     assert_eq!(title(&rb, &id).as_deref(), Some("Old plan"));
     v.lock().unwrap().trash_note(&id).unwrap();
