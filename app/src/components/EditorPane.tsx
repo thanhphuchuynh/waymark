@@ -8,7 +8,7 @@ import { tags as t } from '@lezer/highlight'
 import { getCM, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, batch } from 'solid-js'
-import { api, type NoteMeta } from '../api'
+import { api, isGone, type NoteMeta } from '../api'
 import { editorLook, tabKeys } from '../lib/editorKeys'
 import { formatChange, type FormatKind } from '../lib/format'
 import { saves } from '../lib/saves'
@@ -166,7 +166,7 @@ export default function EditorPane(props: {
         const changes = v.state.changes({ from: spot.at, insert })
         v.dispatch({ changes, selection: v.state.selection.map(changes, 1) }) // a caret at that very place goes after them
       })
-      .catch((e) => props.onError?.(`The picture wasn't added: ${e}`))
+      .catch((e) => props.onError?.(`The picture wasn't added: ${isGone(e) ? 'the note was deleted for good.' : e}`))
       .finally(() => spots.delete(spot))
     return true
   }

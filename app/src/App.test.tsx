@@ -714,6 +714,25 @@ test('the cursor of a template goes into its cell of a table, also with Windows 
   }
 })
 
+test('behind a dialog too the cursor goes into the cell, with Windows line ends, and Tab goes on from there', async () => {
+  vault.daily.template = 't1'
+  seed('t1', { title: 'Sheet', template: true }, ['Intro', '', '| Day | What |', '| --- | --- |', '| {{cursor}} | x |', 'end'].join('\r\n'))
+  render(() => <App />)
+  await library().findByText('Sheet')
+  today()
+  pressKeys('Mod-,')
+  await waitFor(() => expect(editor()?.state.doc.toString()).toContain('|  | x |'))
+  await pause()
+  expect(dialogs()).toEqual(['Settings'])
+  const at = () => editor().state.doc.toString().slice(0, editor().state.selection.main.head).split('\n').pop()
+  expect(at()).toBe('| ')
+  esc()
+  await waitFor(() => expect(document.activeElement).toBe(editor().contentDOM))
+  editor().dispatch(editor().state.replaceSelection('Monday'))
+  fireEvent.keyDown(editor().contentDOM, { key: 'Tab', keyCode: 9 })
+  expect(at()).toMatch(/^\| Monday +\| x$/)
+})
+
 test("today's note from the daily template has the cursor in the text", async () => {
   vault.daily.template = 't1'
   seed('t1', { title: 'Daily', template: true }, 'Done: {{cursor}}\nNext:')
@@ -2810,6 +2829,93 @@ test('a picture still being stored when its note is left goes to the end of that
   answer.go()
   await waitFor(() => expect(editor().state.doc.toString()).toBe(`more text two\n${PICTURE}`))
   await waitFor(() => expect(vault.notes.get('b')!.body).toBe(`more text two\n${PICTURE}`))
+})
+
+test('a picture for a note with Windows line ends that was left goes to its end', async () => {
+  threeNotes()
+  vault.notes.get('a')!.body = 'one\r\ntwo\r\nend'
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow('addImage')
+  pasteImage()
+  await answer.asked()
+  editor().dispatch({ changes: { from: 7, insert: '!' } })
+  await openAll('Two')
+  answer.go()
+  await waitFor(() => expect(vault.notes.get('a')!.body).toBe(`one\r\ntwo!\r\nend\n${PICTURE}`))
+})
+
+test.each([['shown', false], ['left', true]])('a picture for a note that was deleted for good meanwhile, %s, is reported without its id', async (_, left) => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One')
+  const answer = slow('addImage')
+  pasteImage()
+  await answer.asked()
+  if (left) await openAll('Two')
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(tabs()).toEqual(left ? ['Two'] : []))
+  answer.go()
+  expect((await screen.findByRole('alert')).firstChild!.textContent).toBe("The picture wasn't added: the note was deleted for good.")
+})
+
+test.each(['deleted for good', 'put in the Trash'])('typing goes into no other note when the open one is %s elsewhere', async (how) => {
+  threeNotes()
+  render(() => <App />)
+  for (const from of [() => editor().contentDOM, title, () => panel().getByPlaceholderText('+ tag')]) {
+    seed('a', { title: 'One' }, 'text one')
+    await emit('waymark://synced')
+    await openAll('Two', 'One')
+    from().focus()
+    if (from() instanceof HTMLInputElement && from() !== title()) fireEvent.input(from(), { target: { value: 'mine' } })
+    if (how === 'put in the Trash') vault.notes.get('a')!.meta = { ...vault.notes.get('a')!.meta, trashed: true }
+    else vault.notes.delete('a')
+    await emit('waymark://synced')
+    await waitFor(() => expect(tabs()).toEqual(['Two']))
+    await pause()
+    nobody()
+  }
+  expect((panel().getByPlaceholderText('+ tag') as HTMLInputElement).value).toBe('')
+  expect(vault.notes.get('b')).toMatchObject({ body: 'text two', meta: { title: 'Two', tags: [] } })
+  if (how === 'put in the Trash') expect(vault.notes.get('a')!.meta.tags).toEqual(['mine'])
+  expect(screen.queryByRole('alert')).toBeNull()
+  // From then on, the keys that ask for it give the other note the keyboard.
+  pressKeys('Mod-1')
+  await typingIn('Left pane', 'text two')
+})
+
+test('going to the tab of a note that was just deleted for good elsewhere says nothing, and the tab closes', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('One', 'Two')
+  vault.notes.delete('a') // the lists don't know yet
+  pressKeys('Mod-[')
+  await pause()
+  pressKeys('Mod-1') // tries again
+  await pause()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await emit('waymark://synced')
+  await waitFor(() => expect(tabs()).toEqual(['Two']))
+  await pause()
+  expect(screen.queryByRole('alert')).toBeNull()
+  nobody()
+  expect(editor().state.doc.toString()).toBe('text two')
+})
+
+test('the reminder dialog of a note that is deleted for good elsewhere closes, and the keyboard goes to no other note', async () => {
+  threeNotes()
+  render(() => <App />)
+  await openAll('Two', 'One')
+  pressKeys('Mod-Shift-r')
+  within(await screen.findByRole('dialog', { name: 'Remind Me' })).getByLabelText('Message').focus()
+  vault.notes.delete('a')
+  await emit('waymark://synced')
+  await waitFor(() => expect(tabs()).toEqual(['Two']))
+  await pause()
+  expect(dialogs()).toEqual([])
+  nobody()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 test('a picture that can no longer be put into its note is reported', async () => {
