@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
-use crate::last_word::{COPIED, commit_copied, unjudged};
-use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
+use crate::last_word::{COPIED, commit_copied, last_words, unjudged};
+use crate::note::{META_KEYS, MetaFields, as_str, loro_err, token};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{Waits, locked_aad, pending_aad, plain_doc, read_workspace};
 use crate::{
@@ -1877,7 +1877,26 @@ impl Vault {
         if doc.meta().id != id || !doc.doc().oplog_vv().includes_vv(&had) {
             return Ok(false);
         }
-        let renewed = self.renew_lock_versions(id, &doc)?;
+        // Lock and Remove Lock name the version at which the note held the same metadata as the lock's
+        // record: `carry` tells by it what was changed late. If only a damaged file had that version,
+        // no device ever gets it.
+        let lost = last_words(&doc, &self.workspace, id, |_| false).missing;
+        if !lost.is_empty() && self.workspace_unsaved {
+            self.save_workspace()?; // others will wait for what the note says it knew
+        }
+        let renewed = match lost.is_empty() {
+            true => None, // the usual case
+            false => Some(self.renewed_version(id, &doc)?),
+        };
+        // What comes from the record is no change made here, though the row has it, too.
+        let doc = match locked || !lost.is_empty() {
+            true => doc,
+            false => {
+                self.notes.insert(id.into(), doc);
+                self.carry(id);
+                self.notes.remove(id).expect("just put there")
+            }
+        };
         let mut recovered = None;
         if locked {
             let Some(damaged) = self.store.read_locked(id)? else {
@@ -1890,17 +1909,23 @@ impl Vault {
             // First: the save rewrites the row. A locked note's has no text, and its fields are in
             // the workspace.
             if let Some((row, body)) = self.index.note(id)?.filter(|(m, _)| !m.locked) {
-                // Nothing is known of what was sent after a lock change, until the next round.
                 let then = match had.is_empty() {
                     true => NoteDoc::empty(),
                     false => doc.at(&had)?,
                 };
                 let mut was = then.meta();
                 let now = doc.meta();
-                if had.is_empty() && row.updated_at <= now.updated_at {
-                    // Older than what the store has: nothing says that it was changed here. Only a
-                    // Personal notebook is taken, as nobody can tell.
-                    was = row.clone();
+                // Nothing is known of what was sent after a lock change, until the next round.
+                if vv_of(state, &format!("note:{id}")).is_empty() {
+                    if row.updated_at <= now.updated_at {
+                        // Older than what the store has: nothing says that it was changed here.
+                        was = row.clone();
+                    } else if !lost.is_empty() {
+                        // The record had the fields until the lock was removed here.
+                        let then = self.workspace.at(lost.iter().map(|(_, at)| *at))?;
+                        was = then.record(id).map_or(was, |record| record.meta(id));
+                    }
+                    // A Personal notebook is taken all the same, as nobody can tell.
                     if self.is_private_book(row.notebook_id.as_deref()) {
                         was.notebook_id = now.notebook_id;
                     }
@@ -1916,79 +1941,47 @@ impl Vault {
             recovered.map_or(Ok(()), |new| self.purge_local(&new))?;
             return Err(e);
         }
-        if let Some((gens, version)) = renewed {
-            // Only now: no device ever gets a version that couldn't be saved, and the next try
-            // makes another one.
-            self.change_workspace(|w| {
-                w.set_lock_versions(id, &gens, &version);
-                w.doc().commit();
-            })?;
-        }
         self.unreadable.retain(|u| u != id);
+        if let Some(version) = renewed {
+            // Only now: no device ever gets a version that couldn't be saved. If the workspace
+            // can't be, that is tried again: the note is whole, so no other repair comes.
+            let gens: Vec<String> = lost.into_iter().map(|(lock_gen, _)| lock_gen).collect();
+            self.workspace.set_lock_versions(id, &gens, &version);
+            self.workspace.doc().commit();
+            self.save_workspace()?;
+            if self.carry(id) {
+                self.save_again(id)?; // with that version this device can judge
+            }
+        }
         Ok(true)
     }
 
-    /// Lock and Remove Lock name the version at which the note held the same metadata as the lock's
-    /// record: `carry` tells by it what was changed late. If only a damaged file had that version,
-    /// no device ever gets it. One of the note as it is here, `doc`, takes its place.
-    ///
-    /// Something late may be in `doc`, or in the removed record, already. Nobody can tell: a Personal
-    /// notebook goes first. For the rest a locked note's record stays; else the newer of the two.
-    ///
-    /// For removed locks the version is one that this writes into `doc`. It is returned, with their
-    /// generations: the caller names it once `doc` is saved.
-    pub(crate) fn renew_lock_versions(
-        &mut self,
-        id: &str,
-        doc: &NoteDoc,
-    ) -> Result<Option<(Vec<String>, String)>> {
-        let mut lost = self.workspace.lock_versions(id);
-        lost.retain(|(_, version)| !doc.has_version(version));
-        let Some(record) = self.workspace.record(id).filter(|_| !lost.is_empty()) else {
-            return Ok(None); // the usual case
-        };
-        let gens: Vec<String> = lost.into_iter().map(|(g, _)| g).collect();
-        let private = |m: &NoteMeta| self.is_private_book(m.notebook_id.as_deref());
-        // The move to make if a note in `place` was, or is late, in one of the `others`.
-        let personal = |place: &NoteMeta, others: &[&NoteMeta]| {
-            let first = (others.iter().find(|m| private(m))).filter(|_| !private(place))?;
-            Some(MetaPatch {
-                notebook_id: Some(first.notebook_id.clone()),
-                ..Default::default()
-            })
-        };
+    /// The version of the note as it is here, `doc`, that takes the place of lost ones: the caller
+    /// names it once `doc` is saved.
+    fn renewed_version(&self, id: &str, doc: &NoteDoc) -> Result<String> {
+        let seen = token(&self.workspace.doc().oplog_frontiers());
         let before = doc.at(&doc.doc().oplog_vv())?;
-        let (was, now) = (before.meta(), record.meta(id));
-        let at = was.updated_at.max(now.updated_at);
-        if self.workspace.is_locked(id) {
-            let patch = personal(&now, &[&was]);
-            let version = doc.version();
-            self.change_workspace(|w| {
-                if let Some((patch, record)) = patch.zip(w.locked_fields(id)) {
-                    record.patch_meta(&patch, at);
-                }
-                w.set_lock_versions(id, &gens, &version);
-                w.doc().commit();
-            })?;
-            return Ok(None);
-        }
-        // What Remove Lock did, once more.
         let fields = doc.fields();
-        record.copy_once(&fields);
-        for (k, v) in self.workspace.put_back_to(id) {
-            fields.meta.insert(&k, v).map_err(loro_err)?;
+        let removed = !self.workspace.is_locked(id);
+        let record = self.workspace.record(id).filter(|_| removed);
+        if let Some(record) = &record {
+            // What Remove Lock did, once more.
+            record.copy_once(&fields);
+            for (k, v) in self.workspace.put_back_to(id) {
+                fields.meta.insert(&k, v).map_err(loro_err)?;
+            }
         }
-        doc.doc().commit();
+        // As in `make_plain`: a version no other device has yet, and it says what this one knew.
+        fields.touch(fields.updated_at());
+        commit_copied(doc.doc(), &seen);
         let version = doc.version();
-        let copied = doc.meta();
-        if was.updated_at > now.updated_at {
+        // If the note was changed later than the record, its title and tags go on top. (Which of the
+        // other changes stays, `carry` sees.)
+        if record.is_some_and(|r| before.meta().updated_at > r.meta(id).updated_at) {
             before.fields().copy_once(&fields);
+            commit_copied(doc.doc(), &seen);
         }
-        if let Some(patch) = personal(&fields.meta(id), &[&copied, &was]) {
-            fields.patch_meta(&patch, at);
-        }
-        doc.doc().commit();
-        Ok(Some((gens, version)))
+        Ok(version)
     }
 
     /// Puts what was changed here and never went out into `doc`: Trash, notebook, tags, status and

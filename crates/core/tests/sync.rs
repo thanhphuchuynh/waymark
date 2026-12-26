@@ -5161,6 +5161,50 @@ fn removing_a_lock_nobody_can_judge_leaves_the_note_in_personal() {
     );
 }
 
+/// The Mac removes the lock and sets it again, and its key goes: the versions it named are still on
+/// their way, not lost. The iPad's Remove Lock must not take the note as it is there for one of them.
+#[test]
+fn a_pin_stays_though_the_lock_was_turned_elsewhere() {
+    let base = Books::new(true);
+    let mut t = base.t.copy(true);
+    t.turn_lock(MAC);
+    t.turn_lock(MAC);
+    t.v[MAC].lock_now().unwrap();
+    t.sync(MAC);
+    t.sync(PAD);
+    t.patch(PAD, &pinned(true));
+    t.turn_lock(PAD);
+    t.unlock(MAC);
+    let m = t.settled("the Mac unlocked");
+    assert_eq!((m.locked, m.pinned), (false, true));
+}
+
+/// Lock Note takes over what came late, here a move into a notebook that is Personal by now. If the
+/// lock then can't be saved, others get no more than what is on the Mac's disk.
+#[test]
+fn a_lock_that_could_not_be_saved_sends_nothing_unsaved() {
+    let base = Books::new(false);
+    let mut t = base.t.copy(true);
+    let id = t.id.clone();
+    t.move_to(PAD, &base.work);
+    t.turn_lock(PAD);
+    t.v[PAD].lock_now().unwrap();
+    t.turn_lock(MAC);
+    t.turn_lock(MAC);
+    t.sync(PAD);
+    t.sync(MAC);
+    t.v[MAC].set_notebook_personal(&base.work, true).unwrap();
+    let blocker = t.data(MAC).join("workspace.loro.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(t.v[MAC].lock_note(&id).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    t.sync(MAC);
+    t.reopen(MAC);
+    t.sync(PHONE);
+    let [mac, phone] = [MAC, PHONE].map(|i| t.v[i].note(&id).unwrap().0.notebook_id);
+    assert_eq!((mac.as_ref(), phone), (Some(&base.work), mac.clone()));
+}
+
 /// Both remove the lock in Work, and the Mac moves the note to Home. Once that is settled, it stays,
 /// also if Work becomes Personal later: the iPad's removal was none in Personal.
 #[test]
@@ -5246,9 +5290,12 @@ enum Step {
     /// Its changes after that count as later to Loro, not to a person.
     Busy(usize),
     Sync(usize),
+    /// The same, with its file of the note cut short before: what another device can't know of is
+    /// at most that it turned the lock.
+    Damage(usize),
 }
 
-fn story(seed: u64) -> Vec<Step> {
+fn story(seed: u64, damaged: bool) -> Vec<Step> {
     let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
     let mut rnd = move |n: usize| {
         x ^= x << 13;
@@ -5273,6 +5320,7 @@ fn story(seed: u64) -> Vec<Step> {
             12 if keys_drop => Step::Unlock(i),
             13 => Step::Restart(i),
             14 => Step::Busy(i),
+            15 if damaged => Step::Damage(i),
             _ => Step::Sync(i),
         };
         steps.push(step);
@@ -5294,8 +5342,10 @@ fn random_changes_around_locks_end_with_the_last_word() {
     // could find the note.
     for seed in (1..=16).chain([37, 122, 341, 860, 289, 1883, 2442]) {
         let base = &bases[(seed % 2) as usize];
-        let ok = play(base, &story(seed)).unwrap_or_else(|e| panic!("{seed}: {e}"));
-        judged += usize::from(ok);
+        for damaged in [false, true] {
+            let ok = play(base, &story(seed, damaged));
+            judged += usize::from(ok.unwrap_or_else(|e| panic!("{seed} {damaged}: {e}")));
+        }
     }
     assert!(judged > 8, "{judged}");
 }
@@ -5335,27 +5385,48 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
     // Whether each device locked the note since it last sent its text; if that lock is out without
     // it, no other device can tell what the lock knew of. It shows what was locked until then.
     let (mut locks, mut stuck) = ([false; 3], [false; 3]);
+    let mut unsent = [false; 3]; // a field changed in the plain note
     for (n, step) in steps.iter().enumerate() {
         let mut act = None;
+        use Step::*;
+        let (Move(i, _)
+        | Pin(i)
+        | Due(i)
+        | Turn(i)
+        | Unlock(i)
+        | Drop(i)
+        | Restart(i)
+        | Busy(i)
+        | Sync(i)
+        | Damage(i)) = *step;
+        // Nothing can be done with a damaged note, or with one whose text is still to come from
+        // where the lock was turned.
+        let not_yet = |v: &mut Vault| {
+            let none = matches!(v.note(&id), Err(waymark_core::Error::NotFound(_)));
+            stuck.contains(&true) && none || !v.unreadable().is_empty()
+        };
+        if matches!(step, Move(..) | Pin(_) | Due(_) | Turn(_)) && not_yet(&mut t.v[i]) {
+            continue;
+        }
         match *step {
-            Step::Move(i, to) => {
+            Move(i, to) => {
                 if t.listed(i).notebook_id.as_ref() == Some(books[to]) {
                     continue; // no change
                 }
                 t.move_to(i, books[to]);
                 act = Some((i, 0));
             }
-            Step::Pin(i) => {
+            Pin(i) => {
                 t.patch(i, &pinned(!t.listed(i).pinned));
                 act = Some((i, 1));
             }
-            Step::Due(i) => {
+            Due(i) => {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 let due = format!("2031-05-{:02}", n + 1);
                 t.v[i].set_due(&id, Some(&due), None).unwrap();
                 act = Some((i, 2));
             }
-            Step::Turn(i) => {
+            Turn(i) => {
                 let m = t.listed(i);
                 let is = shown(&m);
                 let right = |f: usize| last_words(&acts[f], &knows[i][f], true).contains(&is[f]);
@@ -5363,28 +5434,32 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
                     return Ok(false);
                 }
                 t.unlock(i);
+                key[i] = true;
+                if not_yet(&mut t.v[i]) {
+                    continue;
+                }
                 t.turn_lock(i);
-                (key[i], locked[i], locks[i]) = (true, true, !m.locked);
+                (locked[i], locks[i]) = (true, !m.locked);
                 if m.locked && t.listed(i).notebook_id.as_ref() == Some(&base.diary) {
                     act = Some((i, 0));
                 }
             }
-            Step::Unlock(i) => {
+            Unlock(i) => {
                 t.unlock(i);
                 key[i] = true;
             }
-            Step::Drop(i) => {
+            Drop(i) => {
                 t.v[i].lock_now().unwrap();
                 (key[i], timed) = (false, false);
             }
-            Step::Restart(i) => {
+            Restart(i) => {
                 t.v[i].flush().unwrap();
                 t.reopen(i);
                 if key[i] {
                     t.unlock(i);
                 }
             }
-            Step::Busy(i) => {
+            Busy(i) => {
                 for _ in 0..5 {
                     if t.v[i].note(&id).is_ok() {
                         t.edit(i, "typed ");
@@ -5392,12 +5467,27 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
                     t.v[i].create_notebook("more", None).unwrap();
                 }
             }
-            Step::Sync(i) => {
+            Sync(i) | Damage(i) => {
+                let damaged = matches!(step, Damage(_)) && key[i] && !unsent[i];
+                if damaged {
+                    t.v[i].flush().unwrap();
+                    let notes = t.data(i).join("notes");
+                    let name = [format!("{id}.loro"), format!("{id}.locked")];
+                    let path = name.map(|n| notes.join(n)).into_iter().find(|p| p.exists());
+                    let path = path.unwrap();
+                    let half = std::fs::metadata(&path).unwrap().len() / 2;
+                    let file = std::fs::File::options().write(true).open(path).unwrap();
+                    file.set_len(half).unwrap();
+                    t.reopen(i);
+                    t.unlock(i);
+                    assert!(t.v[i].note(&id).is_err()); // noticed when it is opened
+                }
                 t.sync(i);
                 folder_locked |= locked[i];
                 locked[i] = folder_locked;
                 locks[i] &= !key[i];
-                stuck[i] = locks[i];
+                stuck[i] = locks[i] || damaged; // the note goes out with the next round
+                unsent[i] &= locks[i];
                 let is = shown(&t.listed(i));
                 for f in 0..3 {
                     let own = knows[i][f].clone();
@@ -5423,6 +5513,7 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
             }
         }
         if let Some((i, f)) = act {
+            unsent[i] |= !matches!(step, Turn(_)) && !t.listed(i).locked;
             let to = shown(&t.listed(i))[f].clone();
             acts[f].push(Act {
                 private: to == base.diary,
@@ -5432,16 +5523,6 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
             });
             knows[i][f].insert(acts[f].len() - 1);
         }
-        use Step::*;
-        let (Move(i, _)
-        | Pin(i)
-        | Due(i)
-        | Turn(i)
-        | Unlock(i)
-        | Drop(i)
-        | Restart(i)
-        | Busy(i)
-        | Sync(i)) = *step;
         // Plain, agents read it. So a move into Personal that this device has heard of, if only by
         // the lock that came with it, holds there until someone moves the note out knowing of it.
         let told = &knows[i][0] | &heard[i][0];
@@ -5473,6 +5554,137 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
         }
     }
     Ok(true)
+}
+
+/// Stories in which a repair undid a change, one of each kind. Whether the note is locked at first,
+/// and the steps.
+#[test]
+fn a_repair_leaves_the_last_word() {
+    use Step::*;
+    let start = [Turn(0), Sync(0), Sync(1)];
+    let hidden = [Turn(0), Turn(1), Sync(1), Damage(0), Turn(1), Move(0, 2)];
+    let on_its_way = [Sync(2), Turn(1), Sync(1), Due(1), Turn(1), Drop(1)];
+    let anew = [Move(2, 2), Sync(1), Turn(2), Sync(2), Turn(2), Damage(2)];
+    let before = [Move(0, 1), Turn(1), Turn(1), Sync(0), Damage(1)];
+    let elsewhere = [Move(2, 2), Turn(0), Sync(0), Sync(2), Sync(1)];
+    let left = [Move(0, 2), Sync(0), Sync(1), Busy(1), Move(0, 0)];
+    let stories = [
+        // The lock removed in the note as put right, not as it was removed.
+        (
+            false,
+            [
+                &start[..],
+                &[Move(0, 2), Sync(0), Turn(1), Damage(1), Move(0, 0)],
+            ]
+            .concat(),
+        ),
+        // A lock before the one that is there now.
+        (false, [&start[..], &start[..], &before[..]].concat()),
+        // A version hidden by one that another device named.
+        (
+            false,
+            [&start[..], &hidden[..], &[Turn(0), Move(0, 1)]].concat(),
+        ),
+        // One not lost, but on its way.
+        (false, [&start[..], &on_its_way[..], &anew[..]].concat()),
+        // What a lost lock copied and nobody had changed there: a pin, a due date, a notebook.
+        (false, vec![Pin(1), Busy(0), Turn(0), Damage(0)]),
+        (
+            true,
+            vec![
+                Turn(0),
+                Sync(0),
+                Sync(2),
+                Due(0),
+                Busy(2),
+                Turn(2),
+                Damage(2),
+            ],
+        ),
+        (false, [&left[..], &[Turn(1), Damage(1)]].concat()),
+        // Another's move, only copied into the note that is damaged.
+        (true, [&elsewhere[..], &[Move(2, 0), Damage(1)]].concat()),
+    ];
+    // A pin set in the record, and in the note only as the repair copied it: who gets the note before
+    // the workspace waits. The second damages the repaired note, too, before it went out.
+    let twice = [
+        Turn(0),
+        Sync(0),
+        Sync(1),
+        Turn(1),
+        Sync(1),
+        Turn(1),
+        Damage(1),
+        Busy(1),
+    ];
+    // The note is where all had it, so a repair has nothing to copy: a move from elsewhere didn't
+    // know of the lock removed in Personal, or of the move into it, because it had that note.
+    let stories = stories.into_iter().chain([
+        (
+            true,
+            vec![
+                Turn(0),
+                Sync(0),
+                Turn(0),
+                Sync(0),
+                Sync(1),
+                Pin(1),
+                Turn(1),
+                Damage(1),
+            ],
+        ),
+        (true, [&twice[..], &[Damage(1)]].concat()),
+        (
+            false,
+            vec![
+                Move(1, 2),
+                Sync(1),
+                Turn(0),
+                Sync(0),
+                Turn(0),
+                Damage(0),
+                Move(1, 0),
+            ],
+        ),
+        (
+            false,
+            [
+                &[Turn(0), Move(0, 2)][..],
+                &[0, 2, 0, 0, 2, 0].map(Turn),
+                &[Damage(0)],
+            ]
+            .concat(),
+        ),
+        (
+            false,
+            [
+                &start[..],
+                &[
+                    Sync(2),
+                    Turn(1),
+                    Move(2, 2),
+                    Turn(2),
+                    Busy(1),
+                    Turn(1),
+                    Sync(1),
+                    Damage(2),
+                ],
+            ]
+            .concat(),
+        ),
+    ]);
+    let bases = [false, true].map(Books::new);
+    let mut wrong = vec![];
+    for (n, (locked, story)) in stories.enumerate() {
+        // Which of two changes made at once is Loro's last hangs on chance.
+        for _ in 0..3 {
+            match play(&bases[usize::from(locked)], &story) {
+                Ok(judged) => assert!(judged, "{n}"),
+                Err(e) => wrong.push(format!("{n}: {e}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Three devices, three phases of random changes. In each phase one device at most changes a field;

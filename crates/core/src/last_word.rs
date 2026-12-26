@@ -16,6 +16,10 @@
 //! If one of those versions isn't here, nothing is judged. But a plain note is what agents read, so
 //! until then a move into Personal that nobody is known to have undone holds, also one that only
 //! the copy of such a lock tells of.
+//!
+//! If only a damaged file had one, it never comes, and the repair of the note names another. What was
+//! changed before the lost lock and never went out is in that lock's copy alone. So where the copy
+//! differs from the note as it was put right, it counts as a change, made at its record's time.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -114,6 +118,11 @@ fn keep(all: &mut Vec<Write>, w: Write) {
     all.push(w);
 }
 
+/// Not the template flag: a locked note is no template, whoever made it one. See `take_late`.
+fn judged(key: &str) -> bool {
+    META_KEYS.contains(&key) && !["updated_at", "template"].contains(&key)
+}
+
 /// The changes of fields among `all` writes into a note's metadata, each device's in order: no
 /// copies.
 fn changes<'a>(all: &'a [&Write]) -> impl Iterator<Item = (usize, &'a Write)> {
@@ -123,10 +132,7 @@ fn changes<'a>(all: &'a [&Write]) -> impl Iterator<Item = (usize, &'a Write)> {
             let late = n.key.strip_prefix("late:") == Some(&w.key);
             late && n.copied.is_none() && n.id == w.id.inc(1)
         });
-        // Not the template flag: a locked note is no template, whoever made it one. See `take_late`.
-        let judged = !["updated_at", "template"].contains(&w.key.as_str());
-        let field = META_KEYS.contains(&w.key.as_str()) && judged;
-        field && w.copied.is_none() && !w.lock && !took
+        judged(&w.key) && w.copied.is_none() && !w.lock && !took
     };
     all.iter().copied().enumerate().filter(change)
 }
@@ -184,7 +190,7 @@ struct Change<'a> {
     key: &'a str,
     value: LoroValue,
     /// No change: Remove Lock, and the notebook it left the note in. Or a lock that came or went at a
-    /// version that isn't here, and the notebook its record had.
+    /// version that isn't here, and the notebook its record had then.
     removal: bool,
     /// `updated_at` as the change set it. None for a removal: any change goes before it.
     time: Option<i64>,
@@ -218,6 +224,9 @@ pub(crate) struct LastWords {
     pub(crate) fields: Vec<(&'static str, LoroValue)>,
     pub(crate) seen: String,
     pub(crate) unsure: bool,
+    /// The locks that came or went at a version that isn't here: the generation, and the change of
+    /// the workspace that names the version.
+    pub(crate) missing: Vec<(String, ID)>,
 }
 
 pub(crate) fn last_words(
@@ -277,7 +286,41 @@ pub(crate) fn last_words(
         known
     };
 
+    // If only a damaged file had a version, `repair_note` named another one for that lock. The earlier
+    // one says nothing from then on, for any device, also should it come after all.
+    let names = || all[RECORD].iter().copied().filter(|w| named(w).is_some());
+    let mut anew = vec![];
+    for n in names() {
+        let past = known(RECORD, n)[RECORD].clone();
+        let before = |o: &Write| (&o.map, &o.key) == (&n.map, &n.key) && past.includes_id(o.id);
+        if !names().any(before) {
+            continue;
+        }
+        let at = named(n).map(|at| ids(&at)).unwrap_or_default();
+        if let Some(has) = version(NOTE, &at) {
+            // The note as put right: for a removed lock, before the repair copied the record once more.
+            let copies = (at.as_single().filter(|_| n.map == removed))
+                .and_then(|id| docs[NOTE].get_change(id))
+                .filter(|c| c.message.as_deref().is_some_and(|m| m.starts_with(COPIED)));
+            let right = copies.and_then(|c| version(NOTE, &c.deps));
+            anew.push((n, past, right.unwrap_or_else(|| has.clone()), has));
+        }
+    }
+    let lock_gen = |w: &Write| w.key.trim_start_matches("base:").to_string();
+    // The note as it was put right after what this names was lost. Several if devices did it at once.
+    let put_right = |w: &Write| -> Vec<&VersionVector> {
+        let Some(at) = named(w).map(|at| ids(&at)) else {
+            return vec![];
+        };
+        (anew.iter())
+            .filter(|(n, past, ..)| past.includes_id(w.id) && lock_gen(n) == lock_gen(w))
+            .filter(|(.., has)| !at.iter().all(|id| has.includes_id(id)))
+            .map(|(_, _, right, _)| right)
+            .collect()
+    };
+
     let (mut made, mut marks, mut links, mut unsure) = (vec![], vec![], vec![], false);
+    let mut missing = vec![];
     for (place, other) in [(NOTE, RECORD), (RECORD, NOTE)] {
         for (i, w) in all[place].iter().copied().enumerate() {
             let mut link = |then| {
@@ -298,19 +341,41 @@ pub(crate) fn last_words(
                 let at = parse_version(&at).ok()?;
                 Some((version(other, &at)?, at))
             });
-            if named == Some(None) {
-                unsure = true; // not here yet
-                let known = known(place, w);
-                let then = |id| known[place].includes_id(id);
-                made.push(Change {
-                    place,
-                    key: "notebook_id",
-                    value: held(&all[place], "notebook_id", then),
-                    removal: true,
-                    time: None,
-                    write: w,
-                    known,
-                });
+            // One named anew links the two documents, but they didn't hold the same then: no lock
+            // changed.
+            let is_anew = anew.iter().any(|(n, ..)| n.id == w.id);
+            let right = put_right(w);
+            let lost = !right.is_empty();
+            if lost && is_anew {
+                continue; // damaged twice
+            }
+            if lost || named == Some(None) {
+                if !lost {
+                    missing.push((lock_gen(w), w.id)); // not here yet
+                }
+                // What was changed before a lost lock, and never went out, is in its record only.
+                let copy = lost && w.key.starts_with("base:");
+                let change = copy && w.copied.is_none();
+                let of = |k: &&str| *k == "notebook_id" || change && judged(k);
+                for key in META_KEYS.into_iter().filter(of) {
+                    let known = known(place, w);
+                    let then = |key| held(&all[place], key, |id| known[place].includes_id(id));
+                    let value = then(key);
+                    let had = |v: &&VersionVector| held(&all[NOTE], key, |id| v.includes_id(id));
+                    if copy && right.iter().any(|v| had(v) == value) {
+                        continue; // nothing was changed there
+                    }
+                    made.push(Change {
+                        place,
+                        key,
+                        value,
+                        removal: !change,
+                        time: then("updated_at").as_i64().copied().filter(|_| change),
+                        write: w,
+                        known,
+                    });
+                }
+                continue;
             }
             let named = named.flatten();
             if w.map == removed {
@@ -318,19 +383,21 @@ pub(crate) fn last_words(
                     link(left.clone());
                     let before = known(place, w);
                     let then = with(before.clone(), place, w)[place].clone();
-                    made.push(Change {
-                        place,
-                        key: "notebook_id",
-                        value: held(&all[NOTE], "notebook_id", |id| left.includes_id(id)),
-                        removal: true,
-                        time: None,
-                        write: w,
-                        known: [left.clone(), before[RECORD].clone()],
-                    });
-                    if here == NOTE && w.copied.is_none() {
-                        let known = [left.clone(), VersionVector::default()];
-                        let (key, held) = (None, left);
-                        marks.push(Mark { key, held, known });
+                    if !is_anew {
+                        made.push(Change {
+                            place,
+                            key: "notebook_id",
+                            value: held(&all[NOTE], "notebook_id", |id| left.includes_id(id)),
+                            removal: true,
+                            time: None,
+                            write: w,
+                            known: [left.clone(), before[RECORD].clone()],
+                        });
+                        if here == NOTE && w.copied.is_none() {
+                            let known = [left.clone(), VersionVector::default()];
+                            let (key, held) = (None, left);
+                            marks.push(Mark { key, held, known });
+                        }
                     }
                     let (place, with) = (NOTE, at);
                     links.push(Link { place, with, then });
@@ -343,7 +410,7 @@ pub(crate) fn last_words(
                         true => known[place].clone(),
                         false => locked_at,
                     };
-                    if w.copied.is_none() {
+                    if w.copied.is_none() && !is_anew {
                         marks.push(Mark { key, held, known });
                     }
                 }
@@ -384,6 +451,7 @@ pub(crate) fn last_words(
             });
         }
     }
+    unsure |= !missing.is_empty();
     let close = |known: &mut Known| {
         loop {
             let before = known.clone();
@@ -452,6 +520,7 @@ pub(crate) fn last_words(
         fields,
         seen,
         unsure,
+        missing,
     }
 }
 

@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use loro::{
-    Container, ContainerID, ContainerTrait, ContainerType, ExportMode, LoroDoc, LoroMap, LoroTree,
-    LoroValue, TreeID, TreeParentId, ValueOrContainer,
+    Container, ContainerID, ContainerTrait, ContainerType, ExportMode, ID, LoroDoc, LoroMap,
+    LoroTree, LoroValue, TreeID, TreeParentId, ValueOrContainer, VersionVector,
 };
 
 use crate::{
@@ -68,6 +68,17 @@ impl WorkspaceDoc {
             copy.doc.import(&waiting).map_err(loro_err)?;
         }
         Ok(copy)
+    }
+
+    /// The workspace with these changes, and those they were made knowing.
+    pub(crate) fn at(&self, changes: impl Iterator<Item = ID>) -> Result<WorkspaceDoc> {
+        let mut vv = VersionVector::default(); // one of them can have known of another
+        for known in changes.filter_map(|id| self.doc.frontiers_to_vv(&id.into())) {
+            vv.merge(&known);
+        }
+        let doc = (self.doc.fork_at(&self.doc.vv_to_frontiers(&vv))).map_err(loro_err)?;
+        let history = RefCell::default();
+        Ok(WorkspaceDoc { doc, history })
     }
 
     /// Notes deleted forever (Empty Trash): synced, so no device brings them back.
@@ -370,11 +381,6 @@ impl WorkspaceDoc {
     /// or, once that lock is removed, then. Several if devices locked it at the same time.
     /// Without those of older builds, which don't note it.
     pub(crate) fn same_at(&self, id: &str) -> Vec<String> {
-        self.lock_versions(id).into_iter().map(|(_, v)| v).collect()
-    }
-
-    /// `same_at`, each with the generation of its lock.
-    pub(crate) fn lock_versions(&self, id: &str) -> Vec<(String, String)> {
         let Some(record) = self.record(id) else {
             return vec![];
         };
@@ -382,17 +388,16 @@ impl WorkspaceDoc {
         let removed = self.tombstones(id);
         let mut gens = record.bases();
         gens.extend(field(&rec, "gen").and_then(as_str));
-        gens.into_iter()
+        gens.iter()
             .filter_map(|g| {
-                let version = field(&removed, &g)
+                field(&removed, g)
                     .or_else(|| field(&rec, &format!("base:{g}")))
-                    .and_then(as_str)?;
-                Some((g, version))
+                    .and_then(as_str)
             })
             .collect()
     }
 
-    /// Names another version for these locks of the note, where `lock_versions` finds it.
+    /// Names another version for these locks of the note, where `same_at` finds it.
     /// Uncommitted.
     pub(crate) fn set_lock_versions(&self, id: &str, gens: &[String], version: &str) {
         let removed = self.removed_gens(id);

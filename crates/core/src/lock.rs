@@ -531,7 +531,10 @@ impl Vault {
             self.save(id)?;
         }
         self.doc(id)?;
-        let (_, judged) = self.carry_late(id); // the last moment for what came late
+        let (took, judged) = self.carry_late(id); // the last moment for what came late
+        if took {
+            self.save(id)?; // should the lock fail
+        }
         let doc = &self.notes[id];
         let fields = doc.fields();
         let version = doc.version();
@@ -582,12 +585,20 @@ impl Vault {
         if !self.workspace.is_locked(id) {
             return self.meta_of(id);
         }
+        if self.dirty.contains(id) {
+            self.save(id)?;
+        }
+        let done = self.make_plain(id);
+        if done.is_err() {
+            // The note as it is on disk is read again: what was written into this one isn't saved.
+            self.notes.remove(id);
+        }
+        done
+    }
+
+    /// `remove_lock` of a note with nothing unsaved.
+    fn make_plain(&mut self, id: &str) -> Result<NoteMeta> {
         self.doc(id)?;
-        // A damaged file elsewhere may have had the version the lock names.
-        let doc = self.notes.remove(id).expect("just read");
-        let renewed = self.renew_lock_versions(id, &doc);
-        self.notes.insert(id.to_string(), doc);
-        renewed?;
         // As it is on disk: other devices wait for what the note says it knew.
         let seen = self.workspace.doc().oplog_frontiers();
         let (_, judged) = self.carry_late(id); // the last moment for what came late
