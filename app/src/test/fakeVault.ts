@@ -1,7 +1,7 @@
 // In-memory stand-in for the Rust Vault, served through Tauri's IPC mock.
 // Mirrors the behaviors the UI relies on; the real Vault is covered by Rust tests.
 import { mockIPC } from '@tauri-apps/api/mocks'
-import type { NoteFilter, NoteMeta, Notebook, TextChange } from '../api'
+import type { NoteFilter, NoteMeta, Notebook, TextChange, UnsavedKey } from '../api'
 import { DEFAULTS, type SettingsPatch } from '../lib/settings'
 
 type Book = { id: string; name: string; parent: string | null }
@@ -21,7 +21,7 @@ export function installFakeVault() {
   const settings = { value: structuredClone(DEFAULTS), notice: null as string | null, refuse: false }
   const takeNotice = () => { const n = settings.notice; settings.notice = null; return n }
   let seq = 0
-  const sync = { pickedFolder: '' as string | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
+  const sync = { pickedFolder: '' as string | null, unsavedKey: null as UnsavedKey | null, existing: false, mirror: null as string | null, saveError: null as string | null, forgetError: null as string | null, unreadable: [] as string[], devices: [] as { id: string; name: string; lastSeen: number; thisDevice: boolean }[], calls: [] as { cmd: string; args: any }[], status: { server: null as string | null, user: null as string | null, folder: null as string | null, locked: false, lastSync: null as number | null, error: null as string | null } }
   const now = () => Date.now() + seq
   const desc = (id: string): string[] => [id, ...books.filter((b) => b.parent === id).flatMap((b) => desc(b.id))]
   const tree = (parent: string | null): Notebook[] =>
@@ -172,6 +172,8 @@ export function installFakeVault() {
         if (a.password !== 'correct horse battery') throw 'wrong username or password'
         sync.status = { ...sync.status, folder: null, server: a.url, user: a.user, locked: false, error: null, lastSync: Date.now() }
         return a.setupCode ? 'WXYZ-2345-6789-ABCD' : null
+      case 'unsaved_recovery_key': return sync.unsavedKey
+      case 'recovery_key_saved': if (a.key === sync.unsavedKey?.key) sync.unsavedKey = null; return null
       case 'server_devices': return sync.devices
       case 'server_revoke_device': sync.devices = sync.devices.filter((d) => d.id !== a.id); return null
       case 'server_change_password': if (a.old !== 'correct horse battery') throw 'the current password is wrong'; return null

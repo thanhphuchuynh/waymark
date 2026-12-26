@@ -39,8 +39,10 @@ test('set-up needs a matching Verify and shows the new recovery key once', async
   expect(set().disabled).toBe(true)
   type('Verify', 'password1')
   await waitFor(() => expect(set().disabled).toBe(false))
+  set().focus()
   fireEvent.click(set())
   await screen.findByText('ABCD-EFGH')
+  expect(document.activeElement).toBe(document.body) // a second Return doesn't press Done
   expect(called('set_up_lock')).toEqual([{ password: 'password1', hint: null, vaultRecoveryKey: null }])
   fireEvent.click(screen.getByText('Done'))
   await screen.findByText('Lock Now')

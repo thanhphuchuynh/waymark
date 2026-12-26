@@ -3,19 +3,29 @@ import WaymarkKit
 
 struct RootView: View {
     @State private var browser = Browser(library: library)
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage("settingsTab") private var settingsTab = SettingsTab.general.rawValue
 
     var body: some View {
-        switch library.phase {
-        case .opening:
-            ProgressView("Opening your notes…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .firstLaunch:
-            FirstLaunchView(browser: browser)
-        case .vaultInUse:
-            VaultInUseView()
-        case .failed(let message):
-            FailedView(message: message)
-        case .ready:
-            MainView(browser: browser)
+        Group {
+            switch library.phase {
+            case .opening:
+                ProgressView("Opening your notes…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .firstLaunch:
+                FirstLaunchView(browser: browser)
+            case .vaultInUse:
+                VaultInUseView()
+            case .failed(let message):
+                FailedView(message: message)
+            case .ready:
+                MainView(browser: browser)
+            }
+        }
+        // Settings › Sync shows it: also at a start after Waymark ended before it was saved.
+        .onChange(of: library.pendingRecoveryKey, initial: true) { _, key in
+            guard key != nil else { return }
+            settingsTab = SettingsTab.sync.rawValue
+            openSettings()
         }
     }
 }

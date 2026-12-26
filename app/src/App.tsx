@@ -209,7 +209,8 @@ export default function App() {
       if (metas()[id]?.locked) forgetText()
       // Before its tabs: a dialog that closes gives the keyboard back, and what is typed must not go into the next note.
       if (historyOf() === id) setHistoryOf(undefined)
-      if (reminding()?.id === id) setReminding(undefined)
+      // The reminder can be that of a note behind the open one, which would get the keyboard.
+      if (reminding()?.id === id) { setReminding(undefined); letGo() }
       saves.forget([id])
       closeEverywhere(id)
       setBodies((all) => Object.fromEntries(Object.entries(all).filter(([other]) => other !== id)))
@@ -523,6 +524,7 @@ export default function App() {
   }
   onMount(() => {
     api.recoveryKeyShown(false).catch(() => {}) // a reload took it off the screen
+    api.unsavedRecoveryKey().then((key) => { if (key) openSettings('sync') }).catch(() => {})
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('keydown', onKeyLate)
     window.addEventListener('beforeinput', onUndo, true)
