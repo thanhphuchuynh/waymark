@@ -582,6 +582,8 @@ mod inkdrop {
         url: String,
         /// The files asked for, in order.
         files: Arc<Mutex<Vec<String>>>,
+        /// It answers nothing any more, from a file answered with 503 on.
+        quit: Arc<AtomicBool>,
         /// Dropping it closes the server.
         _rt: tokio::runtime::Runtime,
     }
@@ -598,6 +600,8 @@ mod inkdrop {
             let url = format!("http://{}", listener.local_addr().unwrap());
             let files: Arc<Mutex<Vec<String>>> = Arc::default();
             let log = files.clone();
+            let quit: Arc<AtomicBool> = Arc::default();
+            let has_quit = quit.clone();
             let password = format!("Basic {}", BASE64_STANDARD.encode("mia:secret"));
             let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
                 let sent = req.headers().get(header::AUTHORIZATION);
@@ -609,6 +613,9 @@ mod inkdrop {
                     false => axum::Json(json!([])).into_response(),
                 };
                 let answer = match path {
+                    _ if has_quit.load(Ordering::SeqCst) => {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
                     _ if !right => StatusCode::UNAUTHORIZED.into_response(),
                     "/" => axum::Json(json!({"version": "5.11.0", "ok": true})).into_response(),
                     "/books" => first(json!([
@@ -622,7 +629,10 @@ mod inkdrop {
                     _ => {
                         let id = path.strip_prefix("/file:").unwrap();
                         log.lock().unwrap().push(id.into());
-                        file(id)
+                        let answer = file(id);
+                        let quits = answer.status() == StatusCode::SERVICE_UNAVAILABLE;
+                        has_quit.store(quits, Ordering::SeqCst);
+                        answer
                     }
                 };
                 async { answer }
@@ -631,6 +641,7 @@ mod inkdrop {
             Inkdrop {
                 url,
                 files,
+                quit,
                 _rt: rt,
             }
         }
@@ -785,7 +796,9 @@ mod inkdrop {
         drop(server);
         for _ in 0..2 {
             let stopped = write(&rt, id, 1).unwrap_err().to_string();
-            assert_eq!(stopped, "invalid: Inkdrop stopped answering");
+            let why = "invalid: At “b”: Inkdrop stopped answering. \
+                       Check Inkdrop, then import again to go on";
+            assert_eq!(stopped, why);
             assert_eq!((count(&rt), images(d.path())), (1, 1));
         }
         rt.imports().drop_scan(id);
@@ -985,8 +998,13 @@ mod inkdrop {
         assert_eq!(server.asked(), ["a", "a", "a"]);
     }
 
-    const TEN: &str = "invalid: Inkdrop couldn't give 10 images in a row. \
-                       Check Inkdrop, or import again to go on without them";
+    /// Why an import stops at this note.
+    fn ten(title: &str) -> String {
+        format!(
+            "invalid: At “{title}”: Inkdrop couldn't give 10 images in a row. \
+             Check Inkdrop, or import again to go on without them"
+        )
+    }
 
     /// `n` notes with an image each, `0` to `n - 1`.
     fn one_each(n: usize) -> Vec<Value> {
@@ -1002,19 +1020,136 @@ mod inkdrop {
     fn ten_files_in_a_row_that_dont_come_stop_the_import() {
         let d = dir();
         let rt = open(d.path());
-        let server = Inkdrop::new(one_each(25), missing);
+        let server = Inkdrop::new(one_each(25), |_: &str| fails());
         let id = server.scan(&rt).scan_id;
-        assert_eq!(write(&rt, id, 0).unwrap_err().to_string(), TEN);
+        assert_eq!(write(&rt, id, 0).unwrap_err().to_string(), ten("00"));
         assert_eq!(count(&rt), 0, "a note was made without its image");
-        assert_eq!(server.asked(), files(0..10));
+        let asked = || {
+            let mut asked = server.asked();
+            asked.dedup(); // each one twice
+            asked
+        };
+        assert_eq!(asked(), files(0..10));
         // Going on lists these files without asking for them, and counts from the start.
         for i in 0..10 {
             let (_, issues) = created(write(&rt, id, i).unwrap());
-            assert_eq!(issues, [format!("Image not found: file:{i}")]);
+            let lost = format!("Image not imported: file:{i} (Inkdrop can't read it)");
+            assert_eq!(issues, [lost]);
         }
-        assert_eq!(write(&rt, id, 10).unwrap_err().to_string(), TEN);
-        assert_eq!(server.asked(), files(10..20));
+        assert_eq!(write(&rt, id, 10).unwrap_err().to_string(), ten("10"));
+        assert_eq!(asked(), files(10..20));
         assert_eq!(count(&rt), 10);
+    }
+
+    /// Whoever has heard that Inkdrop gives none and imports again needn't hear it every ten
+    /// notes, where Inkdrop says itself that it doesn't have them.
+    #[test]
+    fn images_inkdrop_doesnt_have_stop_one_import() {
+        let d = dir();
+        let rt = open(d.path());
+        let server = Inkdrop::new(one_each(45), missing);
+        let at = AtomicUsize::new(0);
+        assert_eq!(run(&rt, &server, &at), Some(ten("00")));
+        assert_eq!((count(&rt), server.asked()), (0, files(0..10)));
+        assert_eq!(run(&rt, &server, &at), None);
+        assert_eq!((count(&rt), server.asked()), (45, files(0..45)));
+    }
+
+    /// A note that is given up doesn't give up those after it: Inkdrop may give theirs next time.
+    #[test]
+    fn a_note_that_is_given_up_costs_the_others_nothing() {
+        let d = dir();
+        let rt = open(d.path());
+        // Quits twice at the first note, then answers but gives nothing, then is well again.
+        let turn = Arc::new(AtomicUsize::new(0));
+        let now = turn.clone();
+        let mut notes = one_each(5);
+        notes[0] = note("00", "![](inkdrop://file:0) ![](inkdrop://file:x)");
+        let server = Inkdrop::new(notes, move |id: &str| match now.load(Ordering::SeqCst) {
+            0 | 1 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            2 if id == "x" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            2 => fails(),
+            _ => any_png(id),
+        });
+        for n in 0..2 {
+            turn.store(n, Ordering::SeqCst);
+            server.quit.store(false, Ordering::SeqCst);
+            assert!(run(&rt, &server, &AtomicUsize::new(0)).is_some());
+            assert_eq!(count(&rt), 0);
+        }
+        turn.store(2, Ordering::SeqCst);
+        server.quit.store(false, Ordering::SeqCst);
+        let id = server.scan(&rt).scan_id;
+        let (_, issues) = created(write(&rt, id, 0).unwrap());
+        let lost = |f| format!("Image not imported: file:{f} (Inkdrop can't read it)");
+        assert_eq!(issues, ["0", "x"].map(lost));
+        server.quit.store(false, Ordering::SeqCst);
+        let stopped = write(&rt, id, 1).unwrap_err().to_string();
+        assert!(stopped.starts_with("invalid: At “01”: Inkdrop gives no images."));
+        turn.store(3, Ordering::SeqCst);
+        assert_eq!(run(&rt, &server, &AtomicUsize::new(0)), None);
+        assert_eq!((count(&rt), without(&rt)), (5, vec!["00".to_string()]));
+    }
+
+    /// There has to be something to look for in Inkdrop.
+    #[test]
+    fn a_stop_names_the_note() {
+        for (title, name) in [("Kyoto", "“Kyoto”"), (" ", "a note without a title")] {
+            let d = dir();
+            let rt = open(d.path());
+            let link = "![](inkdrop://file:a)";
+            let notes = vec![
+                note("a", ""),
+                with(note("b", link), json!({"title": title})),
+            ];
+            let server = Inkdrop::new(notes, |_: &str| fails());
+            let why = format!(
+                "invalid: At {name}: Inkdrop gives no images. \
+                 Check Inkdrop, or import again to go on without them"
+            );
+            assert_eq!(run(&rt, &server, &AtomicUsize::new(0)), Some(why));
+        }
+    }
+
+    /// Inkdrop is started again before each import, and one picture of note 03 takes it down each
+    /// time. That note comes without what doesn't come after two stops, and the others follow.
+    #[test]
+    fn a_file_that_takes_inkdrop_down_stops_only_two_imports() {
+        let down = || StatusCode::SERVICE_UNAVAILABLE.into_response();
+        // The last one: what is lost with the stop counts as passed, also in the notes after it.
+        type Case = (fn() -> Response, usize, usize, &'static [&'static str]);
+        let cases: [Case; 3] = [
+            (down, 1, 4, &["03"]),
+            (down, 2, 4, &["03"]),
+            (fails, 6, 3, &["03", "04", "05", "06", "07"]),
+        ];
+        for (after, pictures, imports, lost) in cases {
+            let d = dir();
+            let rt = open(d.path());
+            let mut notes = one_each(12);
+            let more = (1..pictures).map(|n| format!(" ![](inkdrop://file:more{n})"));
+            let links: String = ["![](inkdrop://file:bad)".to_string()]
+                .into_iter()
+                .chain(more)
+                .collect();
+            notes[3] = note("03", &links);
+            let is_down = Arc::new(AtomicBool::new(false));
+            let broken = is_down.clone();
+            let server = Inkdrop::new(notes, move |id: &str| {
+                match broken.fetch_or(id == "bad", Ordering::SeqCst) || id == "bad" {
+                    true => after(),
+                    false => any_png(id),
+                }
+            });
+            let took = (1..50).find(|_| {
+                server.quit.store(false, Ordering::SeqCst);
+                is_down.store(false, Ordering::SeqCst);
+                run(&rt, &server, &AtomicUsize::new(0)).is_none()
+            });
+            let name = format!("{pictures} pictures, {:?}", after().status());
+            assert_eq!((took, count(&rt)), (Some(imports), 12), "{name}");
+            assert_eq!(without(&rt), lost, "{name}");
+        }
     }
 
     /// An imported note never gets its images later, so none may be made while all of them fail.
@@ -1032,7 +1167,7 @@ mod inkdrop {
         });
         let id = server.scan(&rt).scan_id;
         let stopped = rt.imports().fetch_image(id, 0, 0).unwrap_err();
-        assert_eq!(stopped.to_string(), TEN);
+        assert_eq!(stopped.to_string(), ten("00"));
         assert_eq!(count(&rt), 0);
         rt.imports().drop_scan(id);
         broken.store(false, Ordering::SeqCst);
@@ -1466,15 +1601,15 @@ mod inkdrop {
             .map(|n| format!("![](inkdrop://file:{n})"))
             .collect();
         let notes = || vec![note("a", &links)];
-        let server = Inkdrop::new(notes(), missing);
+        let server = Inkdrop::new(notes(), |_: &str| fails());
         for _ in 0..2 {
             let id = server.scan(&rt).scan_id;
-            assert_eq!(write(&rt, id, 0).unwrap_err().to_string(), TEN);
+            assert_eq!(write(&rt, id, 0).unwrap_err().to_string(), ten("a"));
             rt.imports().drop_scan(id);
         }
         assert_eq!(count(&rt), 0);
         // Asked for again each time: Inkdrop may have found them meanwhile.
-        assert_eq!(server.asked().len(), 10 + 20);
+        assert_eq!(server.asked().len(), 2 * (10 + 20));
         let better = Inkdrop::new(notes(), |id: &str| match id {
             "0" => any_png(id),
             _ => missing(id),

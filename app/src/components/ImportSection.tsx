@@ -48,6 +48,8 @@ const inPlainWords = (text: string, choosing = false) => text
       : ['2', '3'].includes(code) ? `The ${what} isn't there any more.` : `The ${what} can't be read.`
   })
   .replace(/(^|\()invalid: /, '$1')
+  // A stop of Inkdrop's says itself how to go on.
+  .replace(/(import again .*\.) Import again .*/, '$1')
 
 /** Closing the window: ends the import that runs, with its log. Rust waits 5 seconds for the whole of closing. */
 export const stopImport = () => Promise.race([endRun(), new Promise<void>((ok) => { setTimeout(ok, 4000) })])

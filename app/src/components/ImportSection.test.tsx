@@ -456,6 +456,20 @@ test("the system's own words are for the log", async () => {
   expect(rows()[0]).toBe("Import stopped The note can't be saved. Import again to go on: notes already here are skipped.")
 })
 
+test('a stop of Inkdrop says once how to go on, and the log says all', async () => {
+  const goOn = 'Import again to go on: notes already here are skipped.'
+  for (const why of ['Inkdrop gives no images. Check Inkdrop, or import again to go on without them', 'Inkdrop stopped answering. Check Inkdrop, then import again to go on']) {
+    vault.imports.one = () => { throw `At “Kyoto”: ${why}` }
+    show()
+    await chooseFolder()
+    press('Import 3 Notes')
+    await screen.findByText('Imported 0 new notes')
+    expect(screen.getByRole('listitem').textContent).toBe(`Import stopped At “Kyoto”: ${why}.`)
+    expect(calls('import_log').slice(-1)[0].issues[0].message).toBe(`At “Kyoto”: ${why}. ${goOn}`)
+    cleanup()
+  }
+})
+
 test('a folder that can\'t be read says so, until something else is chosen', async () => {
   vault.sync.pickedFolder = '/notes'
   show()
