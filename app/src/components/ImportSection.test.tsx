@@ -2,13 +2,13 @@
 import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { ImportIssue } from '../api'
+import { api, type ImportIssue } from '../api'
 import { installFakeVault } from '../test/fakeVault'
-import ImportSection from './ImportSection'
+import ImportSection, { stopImport } from './ImportSection'
 
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(() => { localStorage.clear(); vault = installFakeVault() })
-afterEach(() => { cleanup(); clearMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { vi.useRealTimers(); cleanup(); clearMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 const show = () => {
   const seen = { block: [] as unknown[], opened: vi.fn() }
@@ -27,6 +27,7 @@ const pick = (source: string) => fireEvent.click(screen.getByRole('radio', { nam
 const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement
 const type = (label: string, value: string) => fireEvent.input(field(label), { target: { value } })
 const issues = (n: number): ImportIssue[] => Array.from({ length: n }, (_, i) => ({ noteTitle: `Note ${i}`, message: 'Image not found: a.png', noteId: `i${i}` }))
+const isBefore = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 /** A call that answers when told to. */
 const held = <T,>() => { let answer!: (v: T) => void; const promise = new Promise<T>((a) => { answer = a }); return { promise, answer } }
 
@@ -102,13 +103,13 @@ test('single files are imported at once', async () => {
 /** They have no id: those that are here would come a second time. */
 test('single files that stop are not to be imported again', async () => {
   vault.sync.pickedFiles = ['/a.md']
-  vault.imports.one = () => { throw 'io: No space left on device' }
+  vault.imports.one = () => { throw 'the folder Disk is no longer there' }
   show()
   pick('Markdown files')
   press('Choose Files…')
   await screen.findByText('Imported 0 new notes')
   expect(screen.getByText('Import stopped').parentElement!.textContent)
-    .toBe("Import stopped io: No space left on device. The rest of these files weren't imported.")
+    .toBe("Import stopped the folder Disk is no longer there. The rest of these files weren't imported.")
 })
 
 test('nothing happens when no folder is chosen', async () => {
@@ -129,9 +130,78 @@ test('cancel stops before the next note', async () => {
   press('Import 3 Notes')
   await screen.findByRole('progressbar')
   press('Cancel')
+  expect(button('Cancelling…').disabled).toBe(true)
   first.answer({ kind: 'created', noteId: 'n0', issues: [] })
   await screen.findByText('Imported 1 new note')
+  expect(screen.getByText("Cancelled. The rest wasn't imported.")).toBeTruthy()
   expect(calls('import_one')).toHaveLength(1)
+  // The next one isn't.
+  await pressWhenReady('Done')
+  await chooseFolder()
+  press('Import 3 Notes')
+  await screen.findByText('Imported 3 new notes')
+  expect(screen.queryByText(/Cancelled/)).toBeNull()
+})
+
+test('a cancel that comes after the last note left nothing out', async () => {
+  show()
+  await chooseFolder()
+  const last = held()
+  vault.imports.one = (i) => (i < 2 ? { kind: 'alreadyImported' } : last.promise)
+  press('Import 3 Notes')
+  await screen.findByText('2 of 3 notes')
+  press('Cancel')
+  last.answer({ kind: 'alreadyImported' })
+  await screen.findByText('Imported 0 new notes')
+  expect(screen.queryByText(/Cancelled/)).toBeNull()
+})
+
+/** `waymark://quit` waits for it, and Rust waits 5 seconds for that. */
+test('closing leaves a note that hangs, and still writes the log', async () => {
+  vault.imports.one = (i) => (i ? new Promise(() => {}) : { kind: 'created', noteId: 'n0', issues: issues(1) })
+  show()
+  await stopImport() // nothing runs
+  await chooseFolder()
+  press('Import 3 Notes')
+  await screen.findByText('1 of 3 notes')
+  vi.useFakeTimers()
+  let over = false
+  void stopImport().then(() => { over = true })
+  await vi.advanceTimersByTimeAsync(1900)
+  expect([over, calls('import_log').length]).toEqual([false, 0]) // it may only be slow
+  await vi.advanceTimersByTimeAsync(200)
+  expect(over).toBe(true)
+  expect(calls('import_log')).toEqual([{ created: 1, issues: [
+    { noteTitle: 'Import stopped', message: 'Waymark was closing. Import again to go on: notes already here are skipped.', noteId: null }, issues(1)[0],
+  ] }])
+  expect(calls('import_one')).toHaveLength(2)
+})
+
+test('closing waits 4 seconds at most, also for the log', async () => {
+  Object.assign(vault.imports.scan, { version: '5.11.0', issues: issues(1) })
+  vault.imports.image = () => new Promise(() => {}) // Inkdrop hangs
+  vi.spyOn(api, 'importLog').mockReturnValue(new Promise(() => {})) // and so does the disk
+  show()
+  await connect()
+  await pressWhenReady('Import 3 Notes')
+  await waitFor(() => expect(calls('import_image')).toHaveLength(1))
+  vi.useFakeTimers()
+  let over = false
+  void stopImport().then(() => { over = true })
+  await vi.advanceTimersByTimeAsync(10)
+  expect(api.importLog).toHaveBeenCalledTimes(1) // an image isn't waited for
+  await vi.advanceTimersByTimeAsync(3900)
+  expect(over).toBe(false)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(over).toBe(true)
+})
+
+test('closing while notes are only read waits for nothing', async () => {
+  vault.imports.wait = new Promise(() => {})
+  show()
+  await connect()
+  await stopImport()
+  expect(calls('import_log')).toEqual([])
 })
 
 test("cancel doesn't wait for an image under way", async () => {
@@ -147,6 +217,7 @@ test("cancel doesn't wait for an image under way", async () => {
 })
 
 test('a stopped import says how to go on', async () => {
+  vault.imports.scan.issues = issues(1)
   show()
   await chooseFolder()
   const make = vault.imports.one
@@ -156,7 +227,9 @@ test('a stopped import says how to go on', async () => {
   expect(screen.getByText('Import stopped').parentElement!.textContent)
     .toBe('Import stopped the folder notes is no longer there. Import again to go on: notes already here are skipped.')
   expect(calls('import_one')).toHaveLength(2)
-  expect(calls('import_log')[0]).toMatchObject({ created: 1, issues: [{ noteTitle: 'Import stopped' }] })
+  // First, also in the log: others can be many.
+  expect(screen.getAllByRole('listitem')[0].textContent).toMatch(/^Import stopped/)
+  expect(calls('import_log')[0]).toMatchObject({ created: 1, issues: [{ noteTitle: 'Import stopped' }, issues(1)[0]] })
   await waitFor(() => expect(calls('import_drop')).toEqual([{ scanId: 7 }]))
 })
 
@@ -210,11 +283,13 @@ test('the trash of Inkdrop is only walked when asked', async () => {
   await screen.findByText('Imported 3 new notes')
   expect(calls('import_one').map((c) => [c.index, c.options.includeTrashed])).toEqual([[0, false], [1, false], [2, false]])
   await pressWhenReady('Done')
+  vault.imports.found.alreadyImported = 1
   await connect()
   const box = await screen.findByLabelText<HTMLInputElement>("Include notes in Inkdrop's Trash (2)")
   expect(box.checked).toBe(false)
   fireEvent.click(box)
-  press('Import 5 Notes')
+  expect(screen.getByText(/Already imported/).parentElement!.textContent).toContain('Only the 4 new notes are added.')
+  press('Import 4 Notes')
   await screen.findByText('Imported 5 new notes')
   expect(calls('import_one').slice(3).map((c) => [c.index, c.options.includeTrashed])).toEqual([0, 1, 2, 3, 4].map((i) => [i, true]))
   // Asked for once, not from now on.
@@ -223,32 +298,66 @@ test('the trash of Inkdrop is only walked when asked', async () => {
   expect((await screen.findByLabelText<HTMLInputElement>("Include notes in Inkdrop's Trash (2)")).checked).toBe(false)
 })
 
-test('an SVG of Inkdrop is drawn, and what the web view can\'t draw is left to be listed', async () => {
-  const text = (s: string) => new TextEncoder().encode(s).buffer
-  const files = [text('<svg xmlns="http://www.w3.org/2000/svg"/>'), text('\0\0\0\x18ftypheic'), new ArrayBuffer(0), text('<svg broken')]
-  vault.imports.scan.version = '5.11.0'
-  vault.imports.scan.count = 1
-  vault.imports.found.notes = 1
-  vault.imports.attachments = files.length
-  vault.imports.image = (n) => files[n]
+const text = (s: string) => new TextEncoder().encode(s).buffer
+/** A web view that gives every image this size. Returns what is drawn. */
+const stubImage = (naturalWidth: number, naturalHeight: number) => {
   const drawn = vi.fn()
   vi.stubGlobal('Image', class {
-    naturalWidth = 300; naturalHeight = 150; onload!: () => void; onerror!: () => void
+    naturalWidth = naturalWidth; naturalHeight = naturalHeight; onload!: () => void; onerror!: () => void
     set src(url: string) { setTimeout(() => (url.includes('broken') ? this.onerror() : this.onload())) }
   })
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: drawn } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done, kind) {
     done({ arrayBuffer: async () => text(`${kind} ${this.width}x${this.height}`) } as Blob)
   })
+  return drawn
+}
+/** An import of one note of Inkdrop's with these files: what `import_one` got for them. */
+const importFiles = async (files: ArrayBuffer[]) => {
+  vault.imports.scan = { ...vault.imports.scan, version: '5.11.0', count: 1 }
+  vault.imports.found.notes = 1
+  vault.imports.attachments = files.length
+  vault.imports.image = (n) => files[n]
   show()
   await connect()
   await pressWhenReady('Import 1 Note')
   await screen.findByText('Imported 1 new note')
+  return calls('import_one')[0].images as (Uint8Array | null)[]
+}
+
+test('an SVG of Inkdrop is drawn, and what the web view can\'t draw is left to be listed', async () => {
+  const drawn = stubImage(300, 150)
+  const images = await importFiles([text('<svg xmlns="http://www.w3.org/2000/svg"/>'), text('\0\0\0\x18ftypheic'), new ArrayBuffer(0), text('<svg broken')])
   expect(calls('import_image')).toEqual([0, 1, 2, 3].map((attachment) => ({ scanId: 7, index: 0, attachment })))
-  const { images } = calls('import_one')[0]
-  expect(new TextDecoder().decode(images[0])).toBe('image/png 600x300')
+  expect(new TextDecoder().decode(images[0]!)).toBe('image/png 600x300')
   expect(images.slice(1)).toEqual([null, null, null])
-  expect(drawn).toHaveBeenCalledTimes(1)
+  expect(drawn.mock.calls.map((c) => c.slice(1))).toEqual([[0, 0, 600, 300]]) // all of it
+})
+
+// Without a size of its own the web view gives an SVG 300 pixels: too few to read a large drawing.
+test.each<[string, number, number, string | null]>([
+  ['width="100%" viewBox="0 0 1234 567"', 300, 137, '2468x1134'],
+  ['viewBox="0, 0, 1200, 800"', 300, 200, '2400x1600'],
+  ['width="auto" height="" viewBox=" 0 0 1200 800 "', 300, 200, '2400x1600'],
+  ['width="300" height="150"', 300, 150, '600x300'],
+  // An icon says how large it is, whatever its own units are.
+  ['width="24" height="24" viewBox="0 0 1024 1024"', 24, 24, '48x48'],
+  ['height="1.5em" viewBox="0 0 1024 1024"', 24, 24, '48x48'],
+  ['width="8000" height="4000"', 8000, 4000, '8192x4096'],
+  ['viewBox="0 0 1 1"', 150, 150, '300x300'],
+  ['viewBox="0 0 1e9 1e9"', 150, 150, '8192x8192'],
+  ['viewBox="0 0 200000 100000"', 300, 150, '8192x4096'],
+  // The web view draws one with a wrong viewBox as if it had none.
+  ['viewBox="none"', 300, 150, '600x300'],
+  ['viewBox="0 0 1000"', 300, 150, '600x300'],
+  ['viewBox="0 0 1000 -5"', 300, 150, '600x300'],
+  ['viewBox="0 0 1e999 5"', 300, 150, '600x300'],
+  // It draws nothing of this one.
+  ['viewBox="0 0 0 0"', 300, 150, null],
+])('an SVG with %s is large enough to read', async (attributes, width, height, size) => {
+  stubImage(width, height)
+  const [png] = await importFiles([text(`<svg xmlns="http://www.w3.org/2000/svg" ${attributes}><path d="M0 0"/></svg>`)])
+  expect(png && new TextDecoder().decode(png)).toBe(size && `image/png ${size}`)
 })
 
 test('things to check are listed and logged', async () => {
@@ -260,6 +369,7 @@ test('things to check are listed and logged', async () => {
   expect(screen.getByText('250 things to check')).toBeTruthy()
   expect(screen.getAllByRole('listitem')).toHaveLength(200)
   expect(screen.getByText('and 50 more in the import log')).toBeTruthy()
+  expect(isBefore(button('Show Import Log'), screen.getAllByRole('listitem')[0])).toBe(true)
   expect(calls('import_log')).toHaveLength(1)
   expect(calls('import_log')[0].created).toBe(2)
   expect(calls('import_log')[0].issues).toHaveLength(250)
@@ -268,6 +378,103 @@ test('things to check are listed and logged', async () => {
   await pressWhenReady('Show Import Log')
   expect(opened).toHaveBeenLastCalledWith('log')
   expect(calls('import_log')).toHaveLength(1)
+})
+
+test('the preview lists 200 things to check, under its buttons', async () => {
+  vault.imports.scan.issues = issues(5000)
+  show()
+  await chooseFolder()
+  expect(screen.getByText('5,000 things to check')).toBeTruthy()
+  expect(screen.getAllByRole('listitem')).toHaveLength(200)
+  expect(screen.getByText('and 4,800 more')).toBeTruthy()
+  expect(isBefore(button('Import 3 Notes'), screen.getAllByRole('listitem')[0])).toBe(true)
+})
+
+test("the system's own words are for the log", async () => {
+  const gone = "The file isn't there any more."
+  const unread = "The file can't be read."
+  const cases = [
+    ['File not read: No such file or directory (os error 2)', gone],
+    ['File not read: Das System kann den Pfad nicht finden. (os error 3)', gone],
+    ['File not read: Permission denied (os error 13)', unread],
+    ['Folder not read: Permission denied (os error 13)', "The folder can't be read."],
+    ['Folder not read: it is more than 64 folders deep', 'Folder not read: it is more than 64 folders deep'],
+    ['Image not imported: a.png (it is a symbolic link)', 'Image not imported: a.png (it is a symbolic link)'],
+    ['Image not imported: a.heic (invalid: only PNG, JPEG, GIF and WebP images can be added)', 'Image not imported: a.heic (only PNG, JPEG, GIF and WebP images can be added)'],
+    ['invalid: the note is too large', 'the note is too large'],
+  ]
+  vault.imports.scan.issues = cases.map(([message]) => ({ noteTitle: 'x', message, noteId: null }))
+  const full = 'io: No space left on device (os error 28)'
+  vault.imports.one = () => { throw full }
+  show()
+  await chooseFolder()
+  const rows = () => screen.getAllByRole('listitem').map((l) => l.textContent)
+  expect(rows()).toEqual(cases.map(([, shown]) => `x ${shown}`))
+  press('Import 3 Notes')
+  await screen.findByText('Imported 0 new notes')
+  expect(rows()[0]).toBe('Import stopped The disk is full. Import again to go on: notes already here are skipped.')
+  expect(calls('import_log')[0].issues.map((i: ImportIssue) => i.message)).toEqual([`${full}. Import again to go on: notes already here are skipped.`, ...cases.map(([m]) => m)])
+
+  vault.imports.one = () => { throw 'io: Permission denied (os error 13)' }
+  vault.imports.logError = full
+  await pressWhenReady('Done')
+  await chooseFolder()
+  press('Import 3 Notes')
+  expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save the import log: The disk is full.")
+  expect(rows()[0]).toBe("Import stopped The note can't be saved. Import again to go on: notes already here are skipped.")
+})
+
+test('a folder that can\'t be read says so, until something else is chosen', async () => {
+  vault.sync.pickedFolder = '/notes'
+  show()
+  pick('Markdown files')
+  for (const [refused, said] of [['io: No such file or directory (os error 2)', "The folder isn't there any more."], ['io: Access is denied. (os error 5)', "The folder can't be read."]]) {
+    vault.imports.refuse = refused
+    await pressWhenReady('Choose Folder…')
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(said))
+  }
+  pick('Obsidian vault')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('reading is announced, until it is over', async () => {
+  const reading = held<void>()
+  vault.imports.wait = reading.promise
+  show()
+  await connect()
+  await waitFor(() => expect(screen.getAllByRole('status').map((e) => e.textContent)).toContain('Reading your notes…'))
+  reading.answer()
+  await screen.findByRole('button', { name: 'Import 3 Notes' })
+  expect(screen.queryByText('Reading your notes…')).toBeNull()
+})
+
+test('the preview names recordings and possible doubles', async () => {
+  Object.assign(vault.imports.found, { recordings: 1, possibleDuplicates: 2 })
+  show()
+  await chooseFolder()
+  expect(screen.getByText('Also 1 recording.')).toBeTruthy()
+  expect(screen.getByText('2 notes may duplicate notes already in Waymark (same title and date).')).toBeTruthy()
+})
+
+test('an import whose preview fails is let go by the next', async () => {
+  vi.spyOn(api, 'importPreview').mockRejectedValueOnce('sqlite: disk I/O error')
+  vault.sync.pickedFolder = '/notes'
+  show()
+  pick('Markdown files')
+  press('Choose Folder…')
+  await screen.findByRole('alert')
+  expect(calls('import_drop')).toEqual([])
+  vault.imports.scan = { ...vault.imports.scan, scanId: 8 }
+  await chooseFolder()
+  expect(calls('import_drop')).toEqual([{ scanId: 7 }])
+})
+
+test('an import that can\'t be let go is still done', async () => {
+  vi.spyOn(api, 'importDrop').mockRejectedValue('gone')
+  show()
+  await chooseFolder()
+  press('Import 3 Notes')
+  await screen.findByText('Imported 3 new notes')
 })
 
 test('without a log everything is on screen', async () => {

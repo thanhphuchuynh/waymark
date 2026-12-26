@@ -271,6 +271,31 @@ test('closing sends the held typing, then reports back', async () => {
   await waitFor(() => expect(vault.sync.calls.find((c) => c.cmd === 'quit_ready')?.args).toEqual({ lost: null }))
 })
 
+test('closing during an import writes its log first', async () => {
+  vault.sync.pickedFolder = '/notes'
+  let answer!: (made: unknown) => void
+  const look = (i: number) => ({ kind: 'created', noteId: `n${i}`, issues: [{ noteTitle: `Note ${i}`, message: 'Tag not found: x', noteId: `n${i}` }] })
+  vault.imports.one = (i) => (i < 2 ? look(i) : new Promise((r) => { answer = r }))
+  render(() => <App />)
+  await screen.findByText(/No notes yet/)
+  await screen.findByText('Local only')
+  await palette('Import Notes…')
+  fireEvent.click(await screen.findByRole('radio', { name: 'Markdown files' }))
+  fireEvent.click(screen.getByText('Choose Folder…'))
+  const start = await screen.findByText<HTMLButtonElement>('Import 3 Notes')
+  await waitFor(() => expect(start.disabled).toBe(false))
+  fireEvent.click(start)
+  await screen.findByText('2 of 3 notes')
+  await emit('waymark://quit')
+  await new Promise((r) => setTimeout(r, 20))
+  expect(calls('quit_ready')).toEqual([])
+  answer(look(2))
+  await waitFor(() => expect(calls('quit_ready').map((c) => c.args)).toEqual([{ lost: null }]))
+  const cmds = vault.sync.calls.map((c) => c.cmd)
+  expect(cmds.indexOf('import_log')).toBeLessThan(cmds.indexOf('quit_ready'))
+  expect(calls('import_log').map((c) => [c.args.created, c.args.issues.length])).toEqual([[3, 3]])
+})
+
 const newNote = async () => {
   fireEvent.keyDown(window, { key: 'n', metaKey: true })
   await screen.findByPlaceholderText('Untitled')

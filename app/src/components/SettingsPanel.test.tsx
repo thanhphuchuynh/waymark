@@ -434,7 +434,7 @@ test('Settings stays open while notes are imported', async () => {
   await screen.findByRole('progressbar')
   await wait(20)
   stuck(seen)
-  expect(asks()).toBe(false) // closing the window is no loss: the next import goes on
+  expect(asks()).toBe(false) // closing the window stops it and writes its log
   last.answer({ kind: 'created', noteId: 'n1', issues: [{ noteTitle: 'Plan', message: 'Image not found: a.png', noteId: 'n1' }] })
   await screen.findByText(/^Imported 3 new notes/)
   await waitFor(() => expect(button('Close').disabled).toBe(false))

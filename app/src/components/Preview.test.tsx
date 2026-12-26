@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error type error without @types/node package
+import { readFileSync } from 'node:fs'
 import { cleanup, render } from '@solidjs/testing-library'
 import { batch, createSignal } from 'solid-js'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -22,6 +24,15 @@ test("a locked note's image can't be dragged out or saved from the menu", () => 
   expect(fire(el, 'dragstart')).toBe(true)
   expect(fire(el, 'contextmenu')).toBe(true)
   expect(el.closest('.preview')!.classList.contains('locked')).toBe(true)
+})
+
+test('a large image is not wider than the preview, and keeps its shape', () => {
+  const style = document.head.appendChild(Object.assign(document.createElement('style'), { textContent: readFileSync('src/theme.css', 'utf8') }))
+  try {
+    const { container } = render(() => <Preview source={'![a](wm-img://abc)\n\n<img src="wm-img://abc" width="3000" height="2000">'} locked={false} onWikilink={() => {}} />)
+    const [plain, sized] = [...container.querySelectorAll('img')].map((el) => getComputedStyle(el))
+    expect([plain.maxWidth, sized.maxWidth, sized.height]).toEqual(['100%', '100%', 'auto'])
+  } finally { style.remove() }
 })
 
 test("an unlocked note's image is left alone", () => {
