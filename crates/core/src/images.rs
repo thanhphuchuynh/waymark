@@ -457,7 +457,8 @@ impl Vault {
         // ponytail: a reference to a file that exists nowhere keeps this on; match by key if
         // unused images pile up.
         let here: HashSet<String> = self.locked_media_ids().into_iter().collect();
-        let keep_all = !self.listed_media().is_subset(&here);
+        // Nor can anyone tell what a damaged note uses.
+        let keep_all = !self.listed_media().is_subset(&here) || !self.unreadable.is_empty();
         let mut gone = vec![];
         for (ext, _) in KINDS {
             let Ok(rd) = fs::read_dir(self.store.root().join("images")) else {

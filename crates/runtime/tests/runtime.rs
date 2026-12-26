@@ -808,3 +808,33 @@ fn mirror_drops_notes_once_their_notebook_is_personal() {
         "the Personal notebook's notes left the mirror"
     );
 }
+
+/// Every app shows this text as it is.
+#[test]
+fn the_status_names_a_note_that_cannot_be_read() {
+    let dirs: [_; 3] = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [a, b, f] = dirs.each_ref().map(|d| d.path().to_str().unwrap());
+    let (ra, old) = with_old_note(a.as_ref(), f);
+    ra.sync_disconnect().unwrap();
+    let plans = ra.vault().lock().unwrap().create_note(None).unwrap().id;
+    set_title(&ra, &plans, "Plans"); // never sent
+    ra.vault().lock().unwrap().flush().unwrap();
+    drop(ra);
+    std::fs::write(Path::new(a).join(format!("notes/{plans}.loro")), b"").unwrap();
+    let (rb, _) = open(b.as_ref());
+    rb.sync_unlock(f, "correct horse").unwrap();
+    set_title(&rb, &old, "New");
+    rb.sync_now().unwrap();
+
+    let (ra, _) = open(a.as_ref());
+    ra.sync_unlock(f, "correct horse").unwrap();
+    for _ in 0..2 {
+        ra.sync_now().unwrap();
+        assert_eq!(
+            ra.sync_status().error.as_deref(),
+            Some("Couldn't read the note “Plans” on this computer. The rest is synced.")
+        );
+    }
+    assert!(ra.sync_status().last_sync.is_some());
+    assert_eq!(title(&ra, &old).as_deref(), Some("New"));
+}

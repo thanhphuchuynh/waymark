@@ -11,7 +11,7 @@ use crate::images::{references, store_media};
 use crate::note::{TEXT_KEYS, as_str};
 use crate::store::pending_gen;
 use crate::sync::landed;
-use crate::vault::{index_note, locked_aad};
+use crate::vault::{index_note, locked_aad, pending_aad};
 use crate::{Error, NoteMeta, PendingKind, Result, Vault, WorkspaceDoc};
 
 /// Locked notes lock again after this long without use.
@@ -389,6 +389,37 @@ impl Vault {
         !self.unlocked.is_empty()
     }
 
+    /// Whether every lock password's key is held: then a sealed file that none opens is damaged.
+    pub(crate) fn holds_every_key(&self) -> bool {
+        let live = self.workspace.lock_keys().into_iter().map(|(id, _)| id);
+        let retired = (self.workspace.retired_lock_keys().into_iter()).map(|(id, _)| id);
+        (live.chain(retired)).all(|id| self.unlocked.contains_key(&id))
+    }
+
+    /// Seals the damaged files kept of a note that is locked now, as they can still show text:
+    /// with its lock key, or the vault key until that is held.
+    pub(crate) fn seal_damaged(&self, id: &str, vault_key: Option<&Key>) -> Result<()> {
+        for path in self.store.damaged_files(id, "loro").iter().rev() {
+            let sealed = self.seal_piece(id, vault_key, &std::fs::read(path)?)?;
+            self.store.keep_damaged(id, "locked", &sealed)?;
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn seal_piece(
+        &self,
+        id: &str,
+        vault_key: Option<&Key>,
+        b: &[u8],
+    ) -> Result<Vec<u8>> {
+        match (self.locked_key(id), vault_key) {
+            (Ok(key), _) => Ok(seal(key, &locked_aad(id), b)),
+            (Err(_), Some(key)) => Ok(seal(key, &pending_aad(id), b)),
+            (Err(e), None) => Err(e),
+        }
+    }
+
     /// Locked notes no held key opens: the apps show these as locked.
     pub fn locked_away(&self) -> Vec<String> {
         let held = |id: &String| {
@@ -502,6 +533,7 @@ impl Vault {
         // Locked now. What's left is redone at the next open if it fails here: the plain file
         // goes, and a row still holding text is rewritten and scrubbed.
         let _ = self.store.delete_note(id);
+        let _ = self.seal_damaged(id, None);
         let _ = self.index.mark_unsent(id); // the sealed copy goes out next round
         // The plain files go once this note's row no longer names them.
         let _ = self.index_locked(id).and_then(|_| {

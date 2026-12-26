@@ -187,6 +187,7 @@ export const isSignedOut = (s: SyncStatus) => !!s.server && (s.locked || !!s.err
 /** A server account's status, worded as in the Mac app. */
 export function serverLine(s: SyncStatus, now = Date.now()) {
   if (isSignedOut(s)) return 'Signed out — sign in again'
+  if (s.error?.startsWith("Couldn't read the note")) return s.error // the round worked, but for that
   if (s.error) return `Sync failed · ${s.error}`
   const secs = (now - (s.lastSync ?? 0)) / 1000
   const when = !s.lastSync ? 'never' : secs < 60 ? 'just now' : secs < 3600 ? `${Math.floor(secs / 60)} min ago` : new Date(s.lastSync).toLocaleString()

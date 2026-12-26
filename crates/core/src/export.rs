@@ -140,6 +140,27 @@ impl Vault {
         // Oldest first, so of two same-titled notes the older keeps the plain name on every run.
         notes.sort_by(|a, b| (a.meta.created_at, &a.meta.id).cmp(&(b.meta.created_at, &b.meta.id)));
         let res: Result<()> = (|| {
+            // A damaged note keeps the file an earlier export wrote of it, and so the name.
+            for s in notes.iter().filter(|s| !s.meta.locked) {
+                self.unread(&s.meta.id);
+            }
+            for id in &self.unreadable {
+                let meta = self.index.note(id)?.map(|(meta, _)| meta);
+                if meta.is_some_and(|m| m.locked || m.trashed || self.is_private(&m)) {
+                    continue;
+                }
+                let start = format!("---\nid: {id}\n");
+                let found = before.iter().filter(|p| p.ends_with(".md")).find_map(|p| {
+                    let text = fs::read_to_string(dest.join(p)).ok()?;
+                    text.starts_with(&start).then_some((p, text))
+                });
+                if let Some((rel, text)) = found {
+                    used.insert(rel.to_lowercase());
+                    let media = |p: &&String| !p.ends_with(".md") && text.contains(p.as_str());
+                    written.extend(before.iter().filter(media).chain([rel]).cloned());
+                }
+            }
+            notes.retain(|s| !self.unreadable.contains(&s.meta.id));
             for s in notes {
                 if s.meta.locked {
                     continue;

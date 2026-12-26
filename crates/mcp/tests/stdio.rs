@@ -141,3 +141,43 @@ fn edits_are_recorded_under_the_clients_name() {
     let mut v = waymark_core::Vault::open(dir.path()).unwrap();
     assert_eq!(v.agent_edits(&id).unwrap()[0].agent, "Claude Code");
 }
+
+#[test]
+fn a_damaged_note_stops_no_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let call = |id: i64, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    let note = |id, title: &str| {
+        let args = json!({ "title": title, "body": "rotate keys" });
+        call(id, "create_note", args)
+    };
+    session(dir.path(), &[note(1, "Plans"), note(2, "Other")]);
+    let search = || call(1, "search_notes", json!({ "query": "rotate" }));
+    let files: Vec<_> = (std::fs::read_dir(dir.path().join("notes"))
+        .unwrap()
+        .flatten())
+    .map(|e| e.path())
+    .collect();
+    assert_eq!(files.len(), 2);
+    std::fs::write(&files[0], b"").unwrap();
+    let id = files[0].file_stem().unwrap().to_str().unwrap();
+    let out = session(
+        dir.path(),
+        &[
+            call(1, "read_note", json!({ "id": id })),
+            call(2, "update_note", json!({ "id": id, "body": "mine" })),
+            search(),
+            note(4, "Later"),
+        ],
+    );
+    for r in &out[..2] {
+        assert_eq!(r["result"]["isError"], true);
+        assert!(text(r).contains("damaged"), "{r}");
+    }
+    assert!(text(&out[2]).contains("Plans") && text(&out[2]).contains("Other"));
+    assert!(text(&out[3]).starts_with("Created note"));
+    assert_eq!(std::fs::read(&files[0]).unwrap(), b"", "left as it was");
+    // Without its row in the index it isn't listed, and the rest still is.
+    std::fs::remove_file(dir.path().join("index.sqlite")).unwrap();
+    let found = session(dir.path(), &[search()]);
+    assert!(text(&found[0]).contains("Later"), "{found:?}");
+}

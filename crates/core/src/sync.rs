@@ -16,9 +16,10 @@ use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
 use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
 use crate::store::{pending_gen, write_atomic};
-use crate::vault::{Waits, locked_aad, pending_aad, read_workspace};
+use crate::vault::{Waits, locked_aad, pending_aad, plain_doc, read_workspace};
 use crate::{
-    Error, NoteDoc, PendingKind, Result, StoreError, SyncStore, TextChange, Vault, new_id, now_ms,
+    Error, NewNote, NoteDoc, PendingKind, Result, StoreError, SyncStore, TextChange, Vault, new_id,
+    now_ms,
 };
 
 /// A device writes a full snapshot every this many of its own change files, then prunes what it covers.
@@ -196,6 +197,9 @@ pub struct SyncReport {
     pub received: usize,
     /// Files that could not be opened this round (still uploading, damaged, or another key).
     pub skipped: usize,
+    /// Notes whose file here can't be read and couldn't be put right (see `Vault::repair`), by
+    /// title, or by id if that isn't known.
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -410,6 +414,19 @@ fn updates_since(doc: &LoroDoc, sent: &VersionVector) -> Option<Vec<u8>> {
     doc.export(ExportMode::updates(sent)).ok()
 }
 
+/// Whether these are updates as Loro wrote them: damage to a note's file can be sealed with it.
+fn decodes(updates: &[u8]) -> bool {
+    LoroDoc::decode_import_blob_meta(updates, true).is_ok()
+}
+
+/// What a store has of some notes, by the file it is in: none has to be read twice.
+#[derive(Default)]
+pub(crate) struct Stored {
+    ids: BTreeSet<String>,
+    /// Entries for those notes, `lgen:` ones left out.
+    files: BTreeMap<String, Vec<(String, Vec<u8>)>>,
+}
+
 /// Imports `updates`. What builds on a change that isn't here yet stays out of the document:
 /// Loro keeps it in memory only, and adds it when that change comes. See `landed`.
 fn import(doc: &LoroDoc, updates: &[u8]) -> Result<()> {
@@ -451,6 +468,7 @@ impl Vault {
     /// sync history doesn't belong to.
     pub fn reset_sync_identity(&mut self, device_id: &str) -> Result<()> {
         self.snapshots_read.clear();
+        self.stored = Stored::default();
         self.store.write_sync_state(&SyncState {
             device_id: device_id.into(),
             ..Default::default()
@@ -463,6 +481,7 @@ impl Vault {
     /// it on.
     pub fn enter_sync_folder(&mut self) -> Result<()> {
         self.snapshots_read.clear(); // those were another folder's
+        self.stored = Stored::default();
         if let Some(mut state) = self.store.read_sync_state()? {
             state.seq += 1;
             state.gaps = BTreeSet::from([state.seq]); // older ones were the other folder's
@@ -480,6 +499,11 @@ impl Vault {
     pub fn move_sync(&mut self, from: &dyn SyncStore, to: &dyn SyncStore, key: &Key) -> Result<()> {
         self.flush()?;
         self.snapshots_read.clear(); // those were another store's
+        // For the snapshot below, which reads every note too: `from` may have a damaged one whole.
+        for id in self.store.note_ids()? {
+            self.unread(&id);
+        }
+        self.read_stored(from, key)?;
         let mut state = self.own_sync_state()?;
         let dir = format!("devices/{}", state.device_id);
         for name in from.list(&dir)?.into_iter().chain(["state".to_string()]) {
@@ -647,7 +671,7 @@ impl Vault {
         // 2. Receive: each other device's files strictly in order; stop at the first that won't open.
         let mut snapshots_read = state.read_snapshots;
         if state.read_snapshots {
-            self.import_snapshots(store, key, &me, &mut state)?;
+            self.import_snapshots(store, key, &me, &mut state, &mut report)?;
             report.received += 1;
             state.read_snapshots = false;
             self.store.write_sync_state(&state)?;
@@ -677,7 +701,7 @@ impl Vault {
                             });
                         if pruned && !snapshots_read {
                             snapshots_read = true;
-                            if self.import_snapshots(store, key, &me, &mut state)? {
+                            if self.import_snapshots(store, key, &me, &mut state, &mut report)? {
                                 report.received += 1;
                                 next = state.read_upto.get(&dev).copied().unwrap_or(0) + 1;
                                 continue;
@@ -703,6 +727,8 @@ impl Vault {
                 next += 1;
             }
         }
+        // Not fatal: what is left is in the report, and tried again in the next round.
+        report.received += self.repair(store, key, &state).unwrap_or(0);
         self.fold_pending(Some(key))?;
         if !self.awaits_changes()? {
             state.waiting_from.clear();
@@ -749,11 +775,12 @@ impl Vault {
         // that sent it has it for sure. Last, and no reason to fail the round: one that can't be
         // read is tried again in the next, and holds up nothing else.
         if self.awaits_changes()? && !snapshots_read {
-            match self.read_for_waiting(store, key, &me, state) {
+            match self.read_for_waiting(store, key, &me, state, &mut report) {
                 Ok(brought) => report.received += usize::from(brought),
                 Err(_) => report.skipped += 1,
             }
         }
+        report.unreadable = self.unreadable_names()?;
         Ok((report, images))
     }
 
@@ -763,8 +790,9 @@ impl Vault {
         key: &Key,
         me: &str,
         mut state: SyncState,
+        report: &mut SyncReport,
     ) -> Result<bool> {
-        let helped = self.import_snapshots(store, key, me, &mut state)?;
+        let helped = self.import_snapshots(store, key, me, &mut state, report)?;
         self.fold_pending(Some(key))?;
         let landed = !self.awaits_changes()?;
         if landed {
@@ -839,8 +867,17 @@ impl Vault {
             let is_locked = locked.contains(id);
             let lnote = format!("lnote:{id}");
             if is_locked && let Some(sealed) = self.store.read_locked(id)? {
-                entries.push(lgen_entry(id, self.workspace.locked_gen(id)));
-                entries.push((lnote.clone(), sealed));
+                if self.locked_key(id).is_ok() && self.open_held(id, &sealed).is_none() {
+                    self.unread(id); // damaged, it is one of those below
+                } else if open(key, &pending_aad(id), &sealed).is_ok()
+                    && !self.unreadable.contains(id)
+                {
+                    self.unreadable.push(id.clone()); // so is one that `seal_piece` sealed
+                }
+                if !self.unreadable.contains(id) {
+                    entries.push(lgen_entry(id, self.workspace.locked_gen(id)));
+                    entries.push((lnote.clone(), sealed));
+                }
             }
             for (kind, path, bytes) in self.store.pending(id)? {
                 match kind {
@@ -850,11 +887,43 @@ impl Vault {
                     }
                     PendingKind::Plain if !is_locked => {}
                     PendingKind::Plain => {
-                        if let Ok(u) = open(key, &pending_aad(id), &bytes) {
+                        if let Ok(u) = open(key, &pending_aad(id), &bytes)
+                            && decodes(&u)
+                        {
                             entries.push((format!("note:{id}"), u));
                         }
                     }
                 }
+            }
+        }
+        // What the store has of a note that can't be read here goes on: the snapshot that has it
+        // may be the one this takes the place of.
+        if !self.unreadable.is_empty() {
+            self.read_stored(store, key)?;
+        }
+        for id in &self.unreadable {
+            let lnote = format!("lnote:{id}");
+            let is_locked = locked.contains(id);
+            if is_locked && self.locked_key(id).is_err() {
+                // As it is there, once each: put together it can't be now.
+                let all = self.stored.files.values().flatten();
+                let sealed: BTreeSet<_> = all.filter(|(k, _)| *k == lnote).collect();
+                for entry in sealed {
+                    entries.push(lgen_entry(id, None));
+                    entries.push(entry.clone());
+                }
+                continue;
+            }
+            let doc = self.stored_note(id);
+            if doc.meta().id != *id {
+                continue;
+            }
+            if is_locked {
+                let sealed = seal(self.locked_key(id)?, &locked_aad(id), &doc.snapshot());
+                entries.push(lgen_entry(id, self.workspace.locked_gen(id)));
+                entries.push((lnote, sealed));
+            } else {
+                entries.push((format!("note:{id}"), doc.snapshot()));
             }
         }
         let name = format!("{me}-{}", file_name(state.seq));
@@ -881,6 +950,7 @@ impl Vault {
         key: &Key,
         me: &str,
         state: &mut SyncState,
+        report: &mut SyncReport,
     ) -> Result<bool> {
         let mut helped = false;
         let names = store.list("snapshots")?;
@@ -896,6 +966,7 @@ impl Vault {
                 Err(e) => return Err(e.into()),
             };
             let Ok(entries) = open(key, rel.as_bytes(), &sealed).and_then(|p| decode(&p)) else {
+                report.skipped += 1;
                 continue;
             };
             let Some((_, cov)) = entries.iter().find(|(k, _)| k == "covered") else {
@@ -1115,8 +1186,24 @@ impl Vault {
             if self.workspace.is_purged(id) {
                 continue;
             }
-            waits |= if k.starts_with("lnote:") {
-                let lock_gen = gens.get(id).map(String::as_str).filter(|g| !g.is_empty());
+            let sealed = k.starts_with("lnote:");
+            let lock_gen = gens.get(id).map(String::as_str).filter(|g| !g.is_empty());
+            let whole = match sealed {
+                true => self.open_held(id, bytes).is_none_or(|u| decodes(&u)),
+                false => decodes(bytes),
+            };
+            // A damaged change, or one for a note that is damaged here: kept, and stops nothing.
+            if !whole || self.unread(id) {
+                match sealed {
+                    true => {
+                        (self.store).add_pending_gen(id, PendingKind::Sealed, bytes, lock_gen)?
+                    }
+                    false => self.keep_plain(id, bytes, key)?,
+                }
+                waits |= whole; // it goes in once the note is put right
+                continue;
+            }
+            waits |= if sealed {
                 self.import_sealed(k, id, bytes, lock_gen, key, state)?
             } else if self.workspace.is_locked(id) {
                 self.import_plain_for_locked(id, bytes, key)?
@@ -1130,7 +1217,7 @@ impl Vault {
                     // need this: the fold merges them once they may go plain.
                     self.import_with_pending(id, bytes, key)?
                 } else {
-                    self.import_plain(k, id, bytes, key)?
+                    self.import_plain(id, bytes, key)?
                 }
             };
         }
@@ -1281,7 +1368,7 @@ impl Vault {
     }
 
     /// True if some of it waits, as for the other imports of an entry.
-    fn import_plain(&mut self, k: &str, id: &str, bytes: &[u8], key: &Key) -> Result<bool> {
+    fn import_plain(&mut self, id: &str, bytes: &[u8], key: &Key) -> Result<bool> {
         let changed = match self.doc(id) {
             Ok(doc) => {
                 let before = doc.doc().oplog_vv();
@@ -1291,17 +1378,12 @@ impl Vault {
             }
             Err(Error::NotFound(_)) => {
                 let doc = NoteDoc::from_updates(bytes)?;
-                let found = doc.meta().id;
                 // Another device's edit of a note whose first file isn't here yet has no id.
-                if found != id && (!found.is_empty() || landed(doc.doc(), bytes)) {
-                    return Err(Error::Invalid(format!(
-                        "change file entry {k} holds another note"
-                    )));
-                }
-                if found == id {
+                let found = doc.meta().id == id;
+                if found {
                     self.notes.insert(id.to_string(), doc);
                 }
-                found == id
+                found
             }
             Err(e) => return Err(e),
         };
@@ -1417,14 +1499,15 @@ impl Vault {
         path: &Path,
         bytes: &[u8],
     ) -> Option<Vec<u8>> {
-        match kind {
+        let content = match kind {
             PendingKind::Plain => open(key?, &pending_aad(id), bytes).ok(),
             PendingKind::Sealed => {
                 let may = self.workspace.is_locked(id)
                     || (self.workspace).lock_removed(id, pending_gen(path).as_deref());
                 may.then(|| self.open_held(id, bytes)).flatten()
             }
-        }
+        };
+        content.filter(|u| decodes(u)) // damaged before it was sealed: as if it didn't open
     }
 
     fn has_plain_note(&self, id: &str) -> bool {
@@ -1521,18 +1604,13 @@ impl Vault {
         for part in merged.iter().map(|(_, u)| u.as_slice()).chain([updates]) {
             self.import_note(&doc, part)?;
         }
-        let waits = !landed(doc.doc(), updates);
+        let found = doc.meta().id == id;
+        let waits = !found || !landed(doc.doc(), updates);
         if waits {
             self.keep_plain(id, updates, key)?;
         }
-        let found = doc.meta().id;
-        if found.is_empty() && waits {
+        if !found {
             return Ok(true); // the note itself isn't here yet
-        }
-        if found != id {
-            return Err(Error::Invalid(format!(
-                "change file entry note:{id} holds another note"
-            )));
         }
         self.notes.insert(id.to_string(), doc);
         self.save_received(id)?; // the plain file first: what it merged goes only after
@@ -1549,14 +1627,34 @@ impl Vault {
     /// A locked note's plain `.loro` (here from before the lock was known) leaves the device:
     /// with the key merged into the sealed note, without it kept pending under the vault key.
     /// Either way the next snapshot takes this device's plain copy out of the folder.
+    ///
+    /// A damaged file keeps the note's place either way, until `repair` has all that it had: a note
+    /// that starts anew from what comes next could lack some of it, and nobody would know.
     fn convert_plain_copies(&mut self, key: &Key, state: &mut SyncState) -> Result<()> {
+        for id in self.store.sealed_ids()? {
+            if !self.workspace.is_locked(&id) && self.sealed_damage(&id)? {
+                self.sealed_to_pending(&id)?;
+            }
+        }
         for id in self.workspace.locked_ids() {
+            let _ = self.seal_damaged(&id, Some(key)); // tried again each round
             let Ok(plain) = self.store.read_note(&id) else {
                 continue;
             };
             // A plain document opened before the record came is no longer this note's state.
             self.notes.remove(&id);
-            if self.locked_key(&id).is_ok() {
+            let doc = plain_doc(&id, &plain);
+            if doc.is_err() {
+                let sealed = self.seal_piece(&id, Some(key), &plain)?;
+                self.unreadable.retain(|u| *u != id);
+                if self.store.read_locked(&id)?.is_some() {
+                    self.store.keep_damaged(&id, "locked", &sealed)?;
+                } else {
+                    self.store.write_locked(&id, &sealed)?;
+                    self.unreadable.push(id.clone());
+                }
+                self.store.delete_note(&id)?;
+            } else if self.locked_key(&id).is_ok() && !self.unread(&id) {
                 // Saved sealed even with nothing new: the sealed file may not exist yet, and the
                 // save deletes the plain one.
                 if !self.merge_locked(&id, &plain)? {
@@ -1565,7 +1663,7 @@ impl Vault {
             } else {
                 // What this device changed before it knew of the lock is in here, and it may be the
                 // only one to have both without the lock key.
-                if let Ok(doc) = NoteDoc::from_snapshot(&plain) {
+                if let Ok(doc) = doc {
                     self.notes.insert(id.clone(), doc);
                     let carried = self.carry(&id);
                     self.notes.remove(&id);
@@ -1582,10 +1680,182 @@ impl Vault {
         Ok(())
     }
 
+    /// Reads from the store what it has of the notes in `unreadable`, besides what was read before.
+    fn read_stored(&mut self, store: &dyn SyncStore, key: &Key) -> Result<()> {
+        if self.unreadable.is_empty() {
+            self.stored = Stored::default();
+            return Ok(());
+        }
+        let known = |id| self.stored.ids.contains(id);
+        if !self.unreadable.iter().all(known) {
+            self.stored = Stored {
+                ids: self.unreadable.iter().cloned().collect(),
+                files: BTreeMap::new(),
+            };
+        }
+        let mut dirs = vec!["snapshots".to_string()];
+        dirs.extend(store.devices()?.iter().map(|dev| format!("devices/{dev}")));
+        for dir in dirs {
+            for name in store.list(&dir)? {
+                let rel = format!("{dir}/{name}");
+                if self.stored.files.contains_key(&rel) {
+                    continue;
+                }
+                let sealed = match store.read(&rel) {
+                    Ok(sealed) => sealed,
+                    Err(StoreError::NotFound) => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                // One that won't open may still be on its way: read again next time.
+                if let Ok(mut found) = open(key, rel.as_bytes(), &sealed).and_then(|p| decode(&p)) {
+                    found
+                        .retain(|(k, _)| note_id(k).is_some_and(|id| self.stored.ids.contains(id)));
+                    self.stored.files.insert(rel, found);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The note as far as the store has it (see `read_stored`).
+    fn stored_note(&self, id: &str) -> NoteDoc {
+        let doc = NoteDoc::empty();
+        let locked = self.workspace.is_locked(id);
+        for (k, bytes) in self.stored.files.values().flatten() {
+            if note_id(k) != Some(id) {
+                continue;
+            }
+            // What was sealed only goes into a locked note.
+            let updates = match k.starts_with("lnote:") {
+                true if locked => self.open_held(id, bytes),
+                true => None,
+                false => Some(bytes.clone()),
+            };
+            if let Some(u) = updates.filter(|u| decodes(u)) {
+                let _ = self.import_note(&doc, &u);
+            }
+        }
+        doc
+    }
+
+    /// Puts right the notes whose file here is damaged, from what the store has of them. Returns
+    /// how many.
+    fn repair(&mut self, store: &dyn SyncStore, key: &Key, state: &SyncState) -> Result<usize> {
+        // Tried again first: put back from a backup, a note is no longer one of them. One that
+        // can't be read for another reason (`Io`) may be whole, and is left alone.
+        let mut damaged = self.unreadable.clone();
+        damaged.retain(|id| matches!(self.doc(id), Err(Error::Invalid(_))));
+        self.read_stored(store, key)?;
+        let mut done = 0;
+        for id in damaged {
+            // One that fails (a full disk) stops no other.
+            done += usize::from(self.repair_note(&id, state).unwrap_or(false));
+        }
+        Ok(done)
+    }
+
+    /// Only a copy that is whole, with all that was here when this device last synced, takes the
+    /// place of a damaged file: less would pass for the note. The damaged one is kept.
+    fn repair_note(&mut self, id: &str, state: &SyncState) -> Result<bool> {
+        let locked = self.workspace.is_locked(id);
+        let mut had = vv_of(state, &format!("note:{id}"));
+        had.merge(&vv_of(state, &format!("lnote:{id}")));
+        let doc = self.stored_note(id);
+        if doc.meta().id != id || !doc.doc().oplog_vv().includes_vv(&had) {
+            return Ok(false);
+        }
+        if locked {
+            let Some(damaged) = self.store.read_locked(id)? else {
+                return Ok(false);
+            };
+            self.store.keep_damaged(id, "locked", &damaged)?;
+        } else {
+            let damaged = self.store.read_note(id)?;
+            self.store.keep_damaged(id, "loro", &damaged)?;
+            self.recover_typing(id, &doc, &had)?;
+        }
+        self.notes.insert(id.into(), doc);
+        self.index.mark_unsent(id)?; // it may have more now than what went out
+        self.save_received(id)?;
+        self.unreadable.retain(|u| u != id);
+        Ok(true)
+    }
+
+    /// Typing that never went out was in the damaged file, but the index has the text too. It
+    /// becomes a note of its own: merged into `doc`, a row that is behind could undo changes.
+    /// `had`: what this device had sent or received.
+    fn recover_typing(&mut self, id: &str, doc: &NoteDoc, had: &VersionVector) -> Result<()> {
+        let Some((meta, body)) = self.index.note(id)?.filter(|(m, _)| !m.locked) else {
+            return Ok(()); // a locked note's text isn't there
+        };
+        let then = (doc.doc())
+            .fork_at(&doc.doc().vv_to_frontiers(had))
+            .map_err(loro_err)?;
+        let known: Vec<String> = [doc.doc(), &then]
+            .iter()
+            .flat_map(|d| ["title", "body"].map(|t| d.get_text(t).to_string()))
+            .collect();
+        let known: BTreeSet<&str> = known.iter().flat_map(|t| t.lines()).collect();
+        let typed = |l: &str| !l.trim().is_empty() && !known.contains(l);
+        if !typed(&meta.title) && !body.lines().any(typed) {
+            return Ok(());
+        }
+        let notebook_id = match meta.notebook_id {
+            // One that isn't here counts as Personal.
+            Some(nb) if !self.workspace.exists(&nb) => Some(self.personal_home()?),
+            nb => nb,
+        };
+        let now = now_ms();
+        self.create_complete_note(&NewNote {
+            title: format!("{} (recovered)", meta.title).trim().into(),
+            body,
+            notebook_id,
+            tags: meta.tags,
+            status: meta.status,
+            trashed: meta.trashed,
+            created_at: Some(meta.created_at),
+            updated_at: Some(now),
+            ..Default::default()
+        })?;
+        Ok(())
+    }
+
+    /// The notes in `unreadable` by the title the lists show, or by id.
+    fn unreadable_names(&self) -> Result<Vec<String>> {
+        let name = |id: &String| {
+            let meta = match self.locked_meta(id) {
+                Some(m) => Some(m),
+                None => self.index.note(id)?.map(|(m, _)| m),
+            };
+            Ok(match meta {
+                Some(m) if m.title.trim().is_empty() => "Untitled".into(),
+                Some(m) => m.title,
+                None => id.clone(),
+            })
+        };
+        self.unreadable.iter().map(name).collect()
+    }
+
+    /// Whether the note has a sealed file that is known to be damaged, and no plain one.
+    fn sealed_damage(&self, id: &str) -> Result<bool> {
+        Ok(match self.store.read_locked(id)? {
+            Some(_) if self.store.read_note(id).is_ok() => false,
+            Some(sealed) => match self.open_held(id, &sealed) {
+                Some(u) => !decodes(&u),
+                None => self.is_unlocked() && self.holds_every_key(),
+            },
+            None => false,
+        })
+    }
+
     /// A note's sealed file, once its record is gone, becomes a pending entry: it may hold edits
     /// the plain note lacks, or be all there is of the note, and needs its key to be read.
     pub(crate) fn sealed_to_pending(&self, id: &str) -> Result<()> {
         if let Some(sealed) = self.store.read_locked(id)? {
+            if self.sealed_damage(id)? {
+                self.store.write_note(id, &sealed)?; // see `convert_plain_copies`
+                return self.store.delete_locked(id);
+            }
             // The record is gone, so its lock was removed: any removed generation says so.
             let lock_gen = self.workspace.removed_gens(id).pop();
             self.store
@@ -1624,6 +1894,12 @@ impl Vault {
                 continue;
             }
             self.waits.remove(&id);
+            if self.unread(&id) {
+                if key.is_some() {
+                    self.waits.insert(id, now); // until the note is put right
+                }
+                continue;
+            }
             let mut parts = vec![];
             for (kind, path, bytes) in self.store.pending(&id)? {
                 if let Some(u) = self.pending_content(&id, key, kind, &path, &bytes) {

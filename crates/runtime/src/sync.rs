@@ -434,6 +434,28 @@ impl SyncCtl {
     }
 }
 
+/// What a round that worked couldn't read, for the sync status.
+fn problem(r: &SyncReport) -> Option<String> {
+    let files =
+        (r.skipped > 0).then(|| format!("{} synced file(s) could not be read yet", r.skipped));
+    let names: Vec<String> = (r.unreadable.iter().take(3))
+        .map(|name| format!("“{name}”"))
+        .collect();
+    let (notes, names) = match r.unreadable.len() {
+        0 => return files,
+        1 => ("note", names.concat()),
+        n @ 2..=3 => (
+            "notes",
+            format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
+        ),
+        n => ("notes", format!("{} and {} more", names.join(", "), n - 3)),
+    };
+    let rest = files.unwrap_or_else(|| "The rest is synced".into());
+    Some(format!(
+        "Couldn't read the {notes} {names} on this computer. {rest}."
+    ))
+}
+
 impl Runtime {
     /// Runs one round now. Tells the listener when other devices' changes arrived.
     pub fn sync_now(&self) -> Res<SyncReport> {
@@ -451,8 +473,7 @@ impl Runtime {
             match &result {
                 Ok(r) => {
                     st.last_sync = Some(started);
-                    st.error = (r.skipped > 0)
-                        .then(|| format!("{} synced file(s) could not be read yet", r.skipped));
+                    st.error = problem(r);
                 }
                 Err(e) => st.error = Some(e.clone()),
             }
@@ -1182,5 +1203,38 @@ impl Runtime {
     #[doc(hidden)]
     pub fn server_events_started(&self) -> usize {
         self.sync.events_started.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_problem_is_said_in_one_line() {
+        let say = |names: &[&str], skipped| {
+            problem(&SyncReport {
+                unreadable: names.iter().map(|n| n.to_string()).collect(),
+                skipped,
+                ..Default::default()
+            })
+            .unwrap_or_default()
+        };
+        assert_eq!(say(&[], 0), "");
+        assert_eq!(say(&[], 2), "2 synced file(s) could not be read yet");
+        let one = "Couldn't read the note “A” on this computer.";
+        assert_eq!(say(&["A"], 0), format!("{one} The rest is synced."));
+        assert_eq!(
+            say(&["A"], 2),
+            format!("{one} 2 synced file(s) could not be read yet.")
+        );
+        for (names, text) in [
+            (&["A", "B"][..], "“A” and “B”"),
+            (&["A", "B", "C"], "“A”, “B” and “C”"),
+            (&["A", "B", "C", "D", "E"], "“A”, “B”, “C” and 2 more"),
+        ] {
+            let all = format!("Couldn't read the notes {text} on this computer.");
+            assert_eq!(say(names, 0), format!("{all} The rest is synced."));
+        }
     }
 }

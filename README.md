@@ -305,6 +305,8 @@ The automated tests can't type with a composing keyboard or judge colours. After
 | Sync passphrase-derived key | your OS keychain (only once sync is set up) |
 | Sync folder | wherever you chose; it holds only encrypted files |
 
+If a note's file gets damaged (by a full disk or another program), your other notes still sync. Waymark brings the note back from your sync folder or server if a whole copy is there, and keeps the damaged file beside it, ending in `.damaged`. Typing that had never synced comes back as a separate note: for "Plans" it's called "Plans (recovered)". Until the note is back, the sync status names it.
+
 ## Develop
 
 You need Rust (stable), Node 22+, pnpm 9, and on Linux the [Tauri system libraries](https://v2.tauri.app/start/prerequisites/).

@@ -4,6 +4,7 @@ import { clearMocks } from '@tauri-apps/api/mocks'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { serverLine } from './api'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import { installFakeVault } from './test/fakeVault'
@@ -199,6 +200,13 @@ test('notes that could not be read are reported when the app opens', async () =>
   vault.sync.unreadable = ['0198-bad']
   render(() => <App />)
   expect(await screen.findByText(/1 note couldn't be read/)).toBeTruthy()
+})
+
+test('a damaged note is not called a failed sync', () => {
+  const status = { folder: null, server: 'https://notes.example.com', user: 'ana', locked: false, lastSync: 1, error: '' }
+  const damaged = "Couldn't read the note “Plans” on this computer. The rest is synced."
+  expect(serverLine({ ...status, error: damaged })).toBe(damaged)
+  expect(serverLine({ ...status, error: 'disk full' })).toBe('Sync failed · disk full')
 })
 
 test('a note no held key opens shows the placeholder and its text is gone', async () => {

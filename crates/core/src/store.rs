@@ -135,6 +135,45 @@ impl Store {
         }
     }
 
+    /// The note's damaged files, kept beside its own as `<id>.<ext>.damaged`, `….damaged-2` and
+    /// so on: a name nothing else reads.
+    pub(crate) fn damaged_files(&self, id: &str, ext: &str) -> Vec<PathBuf> {
+        (1..)
+            .map(|n| self.damaged_path(id, ext, n))
+            .take_while(|p| p.exists())
+            .collect()
+    }
+
+    fn damaged_path(&self, id: &str, ext: &str, n: usize) -> PathBuf {
+        let nr = if n == 1 {
+            String::new()
+        } else {
+            format!("-{n}")
+        };
+        (self.root.join("notes")).join(format!("{id}.{ext}.damaged{nr}"))
+    }
+
+    /// Keeps `bytes`, once.
+    pub(crate) fn keep_damaged(&self, id: &str, ext: &str, bytes: &[u8]) -> Result<()> {
+        check_id(id)?;
+        let kept = self.damaged_files(id, ext);
+        if kept.iter().any(|p| fs::read(p).is_ok_and(|b| b == bytes)) {
+            return Ok(());
+        }
+        write_atomic(&self.damaged_path(id, ext, kept.len() + 1), bytes)
+    }
+
+    pub(crate) fn delete_damaged(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        for ext in ["loro", "locked"] {
+            // The last first: cut short, the numbers have no gap.
+            for path in self.damaged_files(id, ext).iter().rev() {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+
     fn pending_dir(&self, id: &str) -> PathBuf {
         self.root.join("pending").join(id)
     }
@@ -271,7 +310,11 @@ impl Store {
         let mut ids = vec![];
         for entry in fs::read_dir(self.root.join("notes"))? {
             let name = entry?.file_name();
-            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(ext)) {
+            // Not a sync tool's second copy (`<id> 2.loro`): no note has such an id.
+            if let Some(id) = (name.to_str())
+                .and_then(|n| n.strip_suffix(ext))
+                .filter(|id| check_id(id).is_ok())
+            {
                 ids.push(id.to_string());
             }
         }
