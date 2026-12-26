@@ -1,6 +1,6 @@
 //! The Markdown of a note on its way in: finds its links and pictures, for the source to resolve.
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::{AttachmentKind, ImportAttachment};
@@ -17,8 +17,8 @@ pub(super) struct Reference<'a> {
     pub original: &'a str,
 }
 
-/// The longest link looked for. Without an end, each bracket of an endless line would be
-/// followed to the end of it.
+/// The longest link, or pair of code marks, looked for. Without an end, each mark of an endless
+/// line would be followed to the end of it.
 const MAX_LINK: usize = 4096;
 
 pub(super) enum Becomes {
@@ -31,7 +31,7 @@ pub(super) enum Becomes {
 
 /// Byte ranges of fenced blocks and inline code.
 // ponytail: indented code blocks and code spans across lines aren't recognised.
-fn code_ranges(text: &str) -> Vec<Range<usize>> {
+pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
     let mut fence: Option<(u8, usize, usize)> = None; // char, length, start
     let mut at = 0;
@@ -59,10 +59,11 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
                         continue;
                     }
                     let mut j = i + n;
-                    while j < b.len() && ticks(j) != n {
+                    let end = b.len().min(i + MAX_LINK);
+                    while j < end && ticks(j) != n {
                         j += ticks(j).max(1);
                     }
-                    if j < b.len() {
+                    if j < end {
                         out.push(at + i..at + j + n);
                         i = j + n;
                     } else {
@@ -79,28 +80,45 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// The destination of a Markdown link starting right after `(`, and the bytes used up to `)`.
-fn destination(s: &str) -> Option<(&str, usize)> {
-    let mut depth = 0;
-    for (i, c) in s.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            ')' => {
-                let mut d = s[..i].trim();
-                if let Some(angled) = d.strip_prefix('<') {
-                    d = angled.split('>').next().unwrap_or(angled);
-                } else if d.ends_with(['"', '\''])
-                    && let Some(at) = d.find(" \"").or_else(|| d.find(" '"))
-                {
-                    d = d[..at].trim_end();
-                }
-                return Some((d, i + 1));
+/// The code range that holds `at`.
+pub(super) fn code_at(code: &[Range<usize>], at: usize) -> Option<&Range<usize>> {
+    let next = code.partition_point(|r| r.end <= at);
+    code.get(next).filter(|r| r.start <= at)
+}
+
+/// Every `[` and `(` that closes on its line, and where. Found in one go: with a search from
+/// each bracket, a line full of them would be read over and over.
+fn brackets(text: &str) -> Vec<(usize, usize)> {
+    let (mut out, mut square, mut round) = (vec![], vec![], vec![]);
+    for (at, b) in text.bytes().enumerate() {
+        match b {
+            b'[' => square.push(at),
+            b'(' => round.push(at),
+            b']' => out.extend(square.pop().map(|open| (open, at))),
+            b')' => out.extend(round.pop().map(|open| (open, at))),
+            b'\n' => {
+                square.clear();
+                round.clear();
             }
             _ => {}
         }
     }
-    None
+    out.sort_unstable();
+    out
+}
+
+/// The destination in what stands between the `(` and `)` of a Markdown link.
+fn destination(s: &str) -> &str {
+    let d = s.trim();
+    if let Some(angled) = d.strip_prefix('<') {
+        return angled.split('>').next().unwrap_or(angled);
+    }
+    if d.ends_with(['"', '\''])
+        && let Some(at) = d.find(" \"").or_else(|| d.find(" '"))
+    {
+        return d[..at].trim_end();
+    }
+    d
 }
 
 /// `[label]: destination` lines, by lowercased label.
@@ -110,6 +128,9 @@ fn definition(line: &str) -> Option<(String, &str)> {
         return None;
     }
     let (label, rest) = t.strip_prefix('[')?.split_once("]:")?;
+    if label.starts_with('^') {
+        return None; // a footnote: its text may be a picture
+    }
     let rest = rest.trim();
     let dest = match rest.strip_prefix('<') {
         Some(angled) => angled.split('>').next()?,
@@ -138,29 +159,95 @@ pub(super) fn label(s: &str) -> Option<&str> {
     Some(&s[1..close])
 }
 
-/// A link's label, its destination and the bytes used.
-type Link<'a> = (Cow<'a, str>, Cow<'a, str>, usize);
-
-/// `[label](dest)`, `[label][ref]`, `[label][]` or `[label]` at the start of `s`.
-fn link<'a>(s: &'a str, defs: &Definitions<'a>) -> Option<Link<'a>> {
-    let label = label(s)?;
-    let close = label.len() + 1;
-    let after = &s[close + 1..];
-    if let Some(inline) = after.strip_prefix('(') {
-        let (dest, n) = destination(inline)?;
-        return Some((label.into(), dest.into(), close + 2 + n));
-    }
-    let (name, used) = match after.strip_prefix('[').and_then(|a| a.split_once(']')) {
-        Some(("", _)) => (label, close + 3),
-        Some((name, _)) => (name, close + 3 + name.len()),
-        None => (label, close + 1),
-    };
-    let dest = *defs.get(&name.to_lowercase())?;
-    Some((label.into(), dest.into(), used))
+struct Link<'a> {
+    label: Cow<'a, str>,
+    target: Cow<'a, str>,
+    /// Where its words are, which may hold pictures. Empty, at its end, where none can.
+    words: Range<usize>,
+    end: usize,
 }
 
-/// The `alt` and `src` of an `<img …>` tag at the start of `s`.
-fn img_tag(s: &str) -> Option<Link<'static>> {
+/// A text, for finding the links in it.
+struct Links<'a> {
+    text: &'a str,
+    brackets: Vec<(usize, usize)>,
+    defs: Definitions<'a>,
+}
+
+impl<'a> Links<'a> {
+    /// Where the bracket at `open` closes.
+    fn close(&self, open: usize) -> Option<usize> {
+        let n = self.brackets.binary_search_by_key(&open, |b| b.0).ok()?;
+        Some(self.brackets[n].1)
+    }
+
+    /// What stands in the `[[…]]` at `at`.
+    fn wiki(&self, at: usize) -> Option<Range<usize>> {
+        let inner = at + 2..self.close(at + 1)?;
+        (self.text[at..].starts_with("[[") && self.close(at)? == inner.end + 1).then_some(inner)
+    }
+
+    /// `[label](dest)`, `[label][ref]`, `[label][]` or `[label]` at `at`.
+    fn link(&self, at: usize) -> Option<Link<'a>> {
+        let words = at + 1..self.close(at)?;
+        let after = words.end + 1;
+        let (target, end) = if self.text[after..].starts_with('(') {
+            let close = self.close(after)?;
+            (destination(&self.text[after + 1..close]), close + 1)
+        } else {
+            // `after` may also be another bracket, or the end.
+            let named = self.text[after..].starts_with('[');
+            let close = self.close(after).filter(|_| named);
+            let name = close.map_or(words.clone(), |close| after + 1..close);
+            let name = if name.is_empty() { words.clone() } else { name };
+            if self.defs.is_empty() {
+                return None;
+            }
+            let target = *self.defs.get(&self.text[name].to_lowercase())?;
+            (target, close.map_or(after, |close| close + 1))
+        };
+        Some(Link {
+            label: self.text[words.clone()].into(),
+            target: target.into(),
+            words,
+            end,
+        })
+    }
+
+    /// The embed or picture at `at`.
+    fn embed(&self, at: usize) -> Option<Link<'a>> {
+        let rest = &self.text[at..];
+        if rest.starts_with("![[") {
+            let inner = self.wiki(at + 1)?;
+            let end = inner.end + 2;
+            // In a table the `|` is written `\|`.
+            let (target, label) = match self.text[inner.clone()].split_once('|') {
+                Some((target, label)) => (target.strip_suffix('\\').unwrap_or(target), label),
+                None => (&self.text[inner], ""),
+            };
+            return Some(Link {
+                label: label.into(),
+                target: target.trim().into(),
+                words: end..end,
+                end,
+            });
+        }
+        if rest.starts_with("![") {
+            return self.link(at + 1);
+        }
+        let (alt, src, used) = img_tag(&rest[..rest.floor_char_boundary(MAX_LINK)])?;
+        let end = at + used;
+        Some(Link {
+            label: alt.into(),
+            target: src.into(),
+            words: end..end,
+            end,
+        })
+    }
+}
+
+/// The `alt` and `src` of an `<img …>` tag at the start of `s`, and the bytes used.
+fn img_tag(s: &str) -> Option<(String, String, usize)> {
     let space = |c: char| c.is_ascii_whitespace() || c == '/';
     if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s[4..].starts_with(space) {
         return None;
@@ -170,10 +257,13 @@ fn img_tag(s: &str) -> Option<Link<'static>> {
     loop {
         rest = rest.trim_start_matches(space);
         if let Some(after) = rest.strip_prefix('>') {
-            return Some((alt.into(), src?, s.len() - after.len()));
+            return Some((alt, src?, s.len() - after.len()));
         }
         let end = rest.find(|c| space(c) || c == '=' || c == '>')?;
         let name = &rest[..end];
+        if name.contains('<') {
+            return None; // the next tag already: this one has no end
+        }
         rest = rest[end..].trim_start();
         let Some(value) = rest.strip_prefix('=') else {
             continue;
@@ -181,11 +271,11 @@ fn img_tag(s: &str) -> Option<Link<'static>> {
         let value = value.trim_start();
         let (value, after) = match value.chars().next()? {
             q @ ('"' | '\'') => value[1..].split_once(q)?,
-            _ => value.split_at(value.find(|c: char| c.is_ascii_whitespace() || c == '>')?),
+            _ => value.split_at(value.find(|c: char| c.is_ascii_whitespace() || "<>".contains(c))?),
         };
         let value = value.replace("&amp;", "&");
         if name.eq_ignore_ascii_case("src") {
-            src = Some(value.into());
+            src = Some(value);
         } else if name.eq_ignore_ascii_case("alt") {
             alt = value;
         }
@@ -193,27 +283,22 @@ fn img_tag(s: &str) -> Option<Link<'static>> {
     }
 }
 
-/// The first line of `s`: links don't span lines.
-fn line(s: &str) -> &str {
-    &s[..s.find('\n').unwrap_or(s.len())]
-}
-
-/// The embed or picture at the start of `s`.
-fn embed<'a>(s: &'a str, defs: &Definitions<'a>) -> Option<Link<'a>> {
-    let line = line(s);
-    if let Some(rest) = line.strip_prefix("![[") {
-        let inner = &rest[..rest.find("]]")?];
-        let (target, label) = inner.split_once('|').unwrap_or((inner, ""));
-        return Some((label.into(), target.trim().into(), inner.len() + 5));
-    }
-    img_tag(s).or_else(|| {
-        let (label, dest, used) = link(line.strip_prefix('!')?, defs)?;
-        Some((label, dest, used + 1))
-    })
-}
-
 pub(crate) fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || "_-/".contains(c) || ('\u{300}'..='\u{36f}').contains(&c)
+}
+
+/// Where what starts at `at` ends, if a `#` in it is never a tag: `[[…]]` or an HTML tag.
+fn no_tags(links: &Links, at: usize) -> Option<usize> {
+    let rest = &links.text[at..];
+    if rest.starts_with("[[") {
+        return Some(links.wiki(at)?.end + 2);
+    }
+    let html = rest.strip_prefix('<')?;
+    if !html.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') {
+        return None;
+    }
+    let end = html[..html.floor_char_boundary(MAX_LINK)].find('>')?;
+    (!html[..end].contains('\n')).then_some(at + 1 + end)
 }
 
 /// Every link, embed and `<img>` outside code goes to `resolve`; `[[x]]` without `!` doesn't.
@@ -224,28 +309,42 @@ pub(super) fn rewrite(
     resolve: &mut dyn FnMut(Reference) -> Becomes,
 ) -> (String, Vec<ImportAttachment>) {
     let code = code_ranges(text);
-    let code_at = |at: usize| {
-        let next = code.partition_point(|r| r.end <= at);
-        code.get(next).filter(|r| r.start <= at)
-    };
     let mut defs = Definitions::new();
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        if code_at(at).is_none()
+        if code_at(&code, at).is_none()
             && let Some((label, dest)) = definition(line)
         {
             defs.entry(label).or_insert(dest);
         }
         at += line.len();
     }
+    let links = Links {
+        text,
+        brackets: brackets(text),
+        defs,
+    };
+    let mut seen: HashSet<String> = tags.iter().flat_map(|t| t.iter().cloned()).collect();
     let (mut body, mut attachments) = (String::new(), vec![]);
     let mut i = 0;
     let mut prev = ' ';
+    // Of the links that stay, what follows their words: `](…)`.
+    let mut tails: Vec<Range<usize>> = vec![];
+    // Up to where a `#` is part of a link, and a `[` part of one that is an attachment already.
+    let (mut untagged, mut taken) = (0, 0);
     while i < text.len() {
-        if let Some(r) = code_at(i) {
+        if let Some(r) = code_at(&code, i) {
             body.push_str(&text[i..r.end]);
             i = r.end;
             prev = '`';
+            continue;
+        }
+        if let Some(tail) = tails.pop_if(|t| t.start <= i) {
+            if i < tail.end {
+                body.push_str(&text[i..tail.end]);
+                i = tail.end;
+                prev = char::from(text.as_bytes()[i - 1]);
+            }
             continue;
         }
         let rest = &text[i..];
@@ -260,24 +359,26 @@ pub(super) fn rewrite(
                 continue;
             }
         }
-        let near = &rest[..rest.floor_char_boundary(MAX_LINK)];
         let found = match c {
-            '!' | '<' if prev != '\\' => embed(near, &defs),
+            '!' | '<' if prev != '\\' => links.embed(i),
             // Not `![`, `[[`, the `[ref]` of `[text][ref]` or an escaped bracket.
-            '[' if !matches!(prev, '!' | '[' | ']' | '\\') && !rest.starts_with("[[") => {
-                link(line(near), &defs)
+            '[' if i >= taken
+                && !matches!(prev, '!' | '[' | ']' | '\\')
+                && !rest.starts_with("[[") =>
+            {
+                links.link(i)
             }
             _ => None,
         };
-        if let Some((label, target, used)) = found {
-            let embed = c != '[';
+        if let Some(link) = found.filter(|l| l.end - i <= MAX_LINK) {
+            let (embed, label) = (c != '[', &link.label);
             let becomes = resolve(Reference {
                 embed,
-                label: &label,
-                target: &target,
-                original: &rest[..used],
+                label,
+                target: &link.target,
+                original: &text[i..link.end],
             });
-            let text = match becomes {
+            let new = match becomes {
                 Becomes::Unchanged => None,
                 Becomes::Text(text) => Some(text),
                 Becomes::Attachment(mut a) => {
@@ -297,6 +398,7 @@ pub(super) fn rewrite(
                     let marker = format!("\u{FFFC}{}\u{FFFC}", attachments.len());
                     attachments.push(a);
                     if stays {
+                        taken = link.words.end;
                         None
                     } else if embed || label.is_empty() {
                         Some(marker)
@@ -306,20 +408,34 @@ pub(super) fn rewrite(
                     }
                 }
             };
-            if let Some(text) = text {
-                body.push_str(&text);
-                i += used;
+            if let Some(new) = new {
+                body.push_str(&new);
+                i = link.end;
                 prev = ')';
                 continue;
             }
+            // It stays: only its words are looked at.
+            body.push_str(&text[i..link.words.start]);
+            i = link.words.start;
+            prev = char::from(text.as_bytes()[i - 1]);
+            untagged = untagged.max(link.end);
+            tails.push(link.words.end..link.end);
+            continue;
+        }
+        if i >= untagged
+            && let Some(end) = no_tags(&links, i)
+        {
+            untagged = end;
         }
         if c == '#'
+            && i >= untagged
             && prev.is_whitespace()
             && let Some(tags) = tags.as_deref_mut()
         {
             let tag: String = rest[1..].chars().take_while(|&c| is_tag_char(c)).collect();
-            if tag.chars().any(char::is_alphabetic) && !tags.contains(&tag) {
-                tags.push(tag);
+            let tag = tag.trim_matches('/');
+            if tag.chars().any(char::is_alphabetic) && seen.insert(tag.into()) {
+                tags.push(tag.into());
             }
         }
         body.push(c);

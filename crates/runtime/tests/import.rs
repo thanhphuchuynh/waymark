@@ -152,6 +152,32 @@ fn a_folder_that_goes_away_stops_the_import() {
     }
 }
 
+/// Moved to another disk, with a link left where it was. Its files are outside the folder now.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_became_a_link_stops_the_import() {
+    let (d, top) = (dir(), dir());
+    let rt = open(d.path());
+    let (folder, away) = (top.path().join("Notes"), top.path().join("away"));
+    fs::create_dir(&folder).unwrap();
+    note(&folder, "a");
+    note(&folder, "b");
+    let id = rt.imports().scan_folder(&folder).unwrap().scan_id;
+    created(write(&rt, id, 0).unwrap());
+    fs::rename(&folder, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &folder).unwrap();
+    let stopped = write(&rt, id, 1).unwrap_err().to_string();
+    assert!(
+        stopped.ends_with("the folder Notes is no longer there"),
+        "{stopped}"
+    );
+    assert_eq!((count(&rt), images(d.path())), (1, 1));
+
+    let again = rt.imports().scan_folder(&folder).unwrap();
+    assert_eq!(write_all(&rt, &again), 1);
+    assert_eq!((count(&rt), images(d.path())), (2, 2));
+}
+
 fn created(w: Written) -> (String, Vec<String>) {
     let Written::Created { note_id, issues } = w else {
         panic!("not created: {w:?}")
