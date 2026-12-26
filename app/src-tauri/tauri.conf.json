@@ -17,11 +17,12 @@
         "height": 800,
         "minWidth": 900,
         "minHeight": 600,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "browserAcceleratorKeys": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; form-action 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: wm-img: http://wm-img.localhost; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; form-action 'none'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: wm-img: http://wm-img.localhost; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

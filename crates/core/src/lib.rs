@@ -35,7 +35,7 @@ pub use query::{DueFilter, Query, RemindFilter, parse_query};
 pub use reminder::*;
 pub use rename::*;
 pub use review::{AgentMetaChange, DiffKind, DiffLine, UndoCheck, diff_lines};
-pub use store::{PendingKind, Store};
+pub use store::{PendingKind, Store, write_atomic};
 pub use sync::{DeviceInfo, ImageWork, SNAPSHOT_EVERY, SyncReport, SyncState};
 pub use sync_store::{FolderStore, StoreError, SyncStore};
 pub use templates::*;

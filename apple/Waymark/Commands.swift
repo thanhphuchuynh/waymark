@@ -85,6 +85,9 @@ struct WaymarkCommands: Commands {
                 Button("Code") { editor?.run { wrap($0, selection: $1, marker: "`") } }.keyboardShortcut("e")
                 Button("Link") { editor?.run { makeLink($0, selection: $1) } }.keyboardShortcut("k")
                 Button("Checkbox") { editor?.run { toggleTask($0, selection: $1) } }.keyboardShortcut("l", modifiers: [.command, .shift])
+                Divider()
+                Button("Insert Table") { editor?.table(.insertTable) }.keyboardShortcut("t", modifiers: [.command, .option])
+                Menu("Table") { TableItems { editor?.table($0) } }.disabled(editor?.inTable != true)
             }
             .disabled(editor?.textView == nil)
         }
@@ -109,6 +112,35 @@ struct WaymarkCommands: Commands {
     private func settings(_ tab: SettingsTab) {
         settingsTab = tab.rawValue
         openSettings()
+    }
+}
+
+/// The Table menu, in the menu bar and in the text's context menu.
+struct TableItems: View {
+    /// The others are off.
+    var can = Set(TableAction.allCases)
+    let run: (TableAction) -> Void
+
+    var body: some View {
+        item("Add Row Above", .rowAbove)
+        item("Add Row Below", .rowBelow).keyboardShortcut(.downArrow, modifiers: [.command, .option])
+        item("Add Column Left", .columnLeft)
+        item("Add Column Right", .columnRight).keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+        Divider()
+        Menu("Align Column") {
+            item("Left", .alignLeft)
+            item("Center", .alignCenter)
+            item("Right", .alignRight)
+        }
+        Divider()
+        item("Delete Row", .deleteRow)
+        item("Delete Column", .deleteColumn)
+        Divider()
+        item("Line Up Columns", .lineUp).keyboardShortcut("l", modifiers: [.command, .option])
+    }
+
+    private func item(_ title: String, _ action: TableAction) -> some View {
+        Button(title) { run(action) }.disabled(!can.contains(action))
     }
 }
 

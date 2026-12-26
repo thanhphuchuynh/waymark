@@ -19,7 +19,7 @@ private func lockingPair() async throws -> (Library, Library) {
 
 /// A locked note open on the phone, its key held, that the Mac then deletes for good.
 @MainActor
-private func purgedElsewhere(history: Bool) async throws -> (Library, Browser, String, HistoryModel?) {
+private func purgedElsewhere(history: Bool, before: (Library, Browser, String) -> Void = { _, _, _ in }) async throws -> (Library, Browser, String, HistoryModel?) {
     let (phone, mac) = try await lockingPair()
     let b = Browser(library: phone)
     await b.createNote()
@@ -36,6 +36,7 @@ private func purgedElsewhere(history: Bool) async throws -> (Library, Browser, S
         #expect(model?.text == "secret words")
     }
     #expect(b.openNote?.body == "secret words")
+    before(phone, b, id)
     await phone.syncRound()
     await mac.syncRound()
     try await mac.run { _ = try $0.trashNote(id: id); _ = try $0.emptyTrash() }
@@ -54,6 +55,25 @@ private func purgedElsewhere(history: Bool) async throws -> (Library, Browser, S
     #expect(b.history == nil)
     #expect(model?.text == "" && model?.lines.isEmpty == true && model?.versions.isEmpty == true)
     #expect(b.openNote == nil && b.latestText(for: id) == nil && b.links.isEmpty)
+}
+
+/// As at a lock: its editor is there a moment longer than the first drop, and may still ask for a picture.
+@MainActor @Test func goneLockedNoteLeavesNoPictures() async throws {
+    let key = Renderer.Key(kind: .inline, source: "x^2", dark: false)
+    var caller: CheckedContinuation<Renderer.Outcome?, Never>?, stillOpen = false
+    let editor = Task { await withCheckedContinuation { caller = $0 } }
+    while caller == nil { await Task.yield() }
+    let (phone, b, _, _) = try await purgedElsewhere(history: false) { phone, b, id in
+        phone.renderer.timeout = .seconds(60)   // the Mac may be busy
+        phone.onRefresh = {
+            guard let asking = caller, !phone.allNotes.contains(where: { $0.meta.id == id }) else { return }
+            (caller, stillOpen) = (nil, b.openNote != nil)
+            phone.renderer.ask(key, asking)
+        }
+    }
+    #expect(await editor.value == nil)
+    #expect(stillOpen && b.openNote == nil)
+    #expect(phone.renderer.cached(key) == nil && phone.renderer.drawn == 0)
 }
 
 @MainActor @Test func goneLockedNoteLeavesNoOpenText() async throws {

@@ -9,6 +9,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 ## Features
 
 - **Editor:** CodeMirror 6 with Markdown highlighting, live preview, Vim mode, `[[note links]]`, and split panes with tabs.
+- **[Tables, diagrams and math](#tables-diagrams-and-math):** tables with keys for editing them, Mermaid diagrams and KaTeX formulas, drawn on your device.
 - **Organising:** nested notebooks, tags, statuses (Active / On hold / Completed / Dropped), pins and Trash.
 - **Search:** `tag:ops status:active book:Work "exact phrase" -draft`, plus a ⌘K / Ctrl+K palette.
 - **Links and history:** see [which notes link to a note](#links-between-notes), and bring back an [earlier version](#version-history) of its text. Not in the iPhone app yet.
@@ -86,6 +87,40 @@ Record into a note on the Mac (⌥⌘R or the **Record** button in the toolbar) 
 - You can't add an audio file by dropping it into a note.
 - Search doesn't highlight the matched words on an image.
 - While recording, Waymark also keeps an uncompressed copy for crash recovery, about 350 MB an hour, deleted when you stop.
+
+## Tables, diagrams and math
+
+Your note stays plain Markdown, and everything is drawn on your device, with no network. **The iPhone app shows tables, diagrams and formulas as text for now.**
+
+**What you write.** A table: cells between pipes, with a row of dashes under the header. A diagram: a code block named `mermaid`. A formula: `$a^2$` in a line, or `$$…$$` on lines of its own. A diagram or `$$` formula is drawn once it is closed.
+
+**Dollar signs.** A formula's `$` stand at the edges of words, with no space just inside. So `$5 and $10` stays text, and so does `$HOME/$USER`. Put the whole expression between them: `$10^6$`, not `10$^6$`. To keep something as text, put it in backticks.
+
+**On the Mac** they are drawn in the editor. Click one (or move into it with the arrows) to see and edit its source; a link in a cell needs a second click. A diagram shows **Show source** above it, and is redrawn shortly after you stop typing. A broken diagram or `$$` formula shows its source with the error under it; a broken `$…$` turns red.
+
+**On Windows and Linux** tables, diagrams and formulas are drawn in **Preview**. The source editor stays text, but has the table keys and commands.
+
+**Editing a table.** **Tab** and **⇧Tab** go to the next and previous cell; Tab in the last cell adds a row. **↩** or **⇧↩** adds a row below. ↩ in an empty last row removes it and leaves the table. ⌥↩ (Alt+Enter) is a plain line break. In Vim mode the keys work while inserting. When you leave a table you changed, its columns are lined up; ⌘Z takes that back.
+
+- **Mac:** **Format › Insert Table** (⌥⌘T) makes three columns, a header and two empty rows. **Format › Table**, also on right-click in the row you're in, has Add Row Above, Add Row Below (⌥⌘↓), Add Column Left, Add Column Right (⌥⌘→), Align Column, Delete Row, Delete Column and Line Up Columns (⌥⌘L).
+- **Windows and Linux:** in the Ctrl+K palette: **Insert Table**, **Add Table Row Above** / **Below**, **Add Table Column Left** / **Right**, **Align Table Column Left** / **Center** / **Right**, **Delete Table Row** / **Column** and **Line Up Columns**.
+
+### Known limits of tables, diagrams and math
+
+- A table inside a list or a quote stays text (Preview draws it, but the table keys don't work there). Over 200 rows, a table is never drawn as a grid on the Mac, and never lined up; on the Mac, one with too many columns for the window shows its source.
+- In the Mac grid, formulas stay as text and images and recordings show as "[image]" and "[recording]". Cells beyond the header's columns show on the Mac; Preview leaves them out.
+- Two devices changing one table before they sync can leave it broken, or put a figure in the wrong cell: when one of them deletes a row or a column or sets a column's alignment, or when the table has no pipes at the ends of its lines or only single dashes under the header. For example, one device deletes a column while the other changes 100 to 1000 in it: the 105 in the next column can become 1005, and nothing looks broken. What one device writes in a row that the other deletes ends up behind the row above. If that was the first row, the whole table shows as plain text until you take those words out of the line of dashes. Look over such a table after a sync. A short row may get one extra empty cell.
+- A table you typed can stay ragged until you next edit it (after Replace All or a sync, for example). One with an unusual line break (⌃↩ on the Mac) is never rewritten.
+- A diagram is a picture: its links can't be clicked, and it can't hold images. Mermaid's math and hand-drawn plugins and icon packs aren't included. One that takes over 5 seconds isn't drawn, and several slow ones hold up the next note's. On the Mac, one with so much in it that the app would stand still whenever it shows isn't drawn either, such as a Sankey diagram with thousands of links.
+- Some text still reads as a formula, such as `$HOME/$_` or `giá $5, tức 120k$`: use backticks.
+- VoiceOver on the Mac reads the Markdown, not the grid. The note list shows a table's pipes. With Quick Note in front, **Format › Table** is on or off according to the note behind it.
+- Windows and Linux: a very wide `$…$` is cut off, hundreds of formulas make typing in Preview lag, and Tab with the `[[` list open in a cell leaves the editor.
+
+### Check tables, diagrams and math by hand
+
+- **Mac:** with the network off, look at each kind of block, closed and open, light and dark, at each line width, and resize the window by its edge. Click into each, see the caret over an open table, drag-select across a table and a diagram, and use ⌘F on a word in a closed table. Type Vietnamese or Japanese in a cell, with Tab and ↩ in the input method's list, also with macOS's inline predictions on. Fill a new table with Tab and ↩ only, leave it, and press ⌘Z. Try each menu item from the menu bar and by right-click. Try a wide table, a table beside an image, a note ending in a table, and an agent's edit in a table (Keep). Try ⌘B and ⌥⌘T in Quick Note in front of a note, and switch between two windows. Type in a long note with many tables and diagrams.
+- **Windows and Linux:** with the network off, open Preview on a note with each kind of block: everything is drawn (this hasn't been tried in the Windows or Linux web views yet). Try the table keys and palette commands. On Linux, type with Telex, and press Tab or Enter right after a word.
+- **Locked notes:** lock a note whose diagram holds a word found nowhere else, then lock all (**Lock Now**) and search the data folder and the app's cache and web data folders for that word. Nothing should turn up. Unlock: the diagram is drawn again.
 
 ## Reminders and due dates
 
@@ -219,7 +254,7 @@ A note from a Personal template stays in Personal when no notebook is selected. 
 
 **Today's Note.** ⇧⌘D (Ctrl+Shift+D on Windows and Linux), also in the New Note menu, the Mac's File menu and menu bar icon, and the Ctrl+K palette. It opens the note whose title is today's date (`2026-12-25`), in any notebook; if there are several, the one created last. Trashed notes and templates don't count. If there is none, it makes one: on the Mac in the selected notebook, otherwise Inbox (always Inbox from the menu bar icon); on Windows and Linux in Unfiled.
 
-**Daily template.** Choose which template today's note is made from: **Settings › General › Daily note template** on the Mac; **Daily note template** under **Templates** in the Windows and Linux sidebar. The choice syncs. The default is **Blank**. If the chosen template goes to Trash or stops being a template, the picker says **Blank (template missing)** and today's note is blank. A Personal daily template keeps today's note in Personal unless a notebook is selected, even when the note comes out blank; so does a chosen template that has been deleted for good.
+**Daily template.** Choose which template today's note is made from: **Settings › General › Daily note template**. The choice syncs. The default is **Blank**. If the chosen template goes to Trash or stops being a template, the picker says **Blank (template missing)** and today's note is blank. A Personal daily template keeps today's note in Personal unless a notebook is selected, even when the note comes out blank; so does a chosen template that has been deleted for good.
 
 **Where templates don't show.** They have their own list, **Templates**. They are left out of All Notes, Inbox, notebooks, tags, statuses, "Edited by agents" and their counts, search, `[[` suggestions and links, backlinks and mentions, export, Spotlight and the menu bar's recent notes. Trashed ones are in Trash. To search them, search in the **Templates** list on the Mac, or add `template:yes` to a search in All Notes or the Ctrl+K palette.
 
@@ -247,7 +282,7 @@ A note from a Personal template stays in Personal when no notebook is selected. 
 
 The sidebar has a **Personal** section with its own notebooks, for everyday notes you want kept away from work. A notebook is Personal with everything inside it, and so are its notes. Make one with **New Notebook** in that section, or, on a computer, drag a notebook or note in or out (the Windows and Linux app also has a **Move to Personal** button on a notebook). Inbox stays a work space. All Notes and search in the app include Personal notes.
 
-- **Agents** don't see Personal: they can't list, search, read, change or delete those notes, or create one there, and tags used only there aren't listed. A note whose notebook is missing is treated as Personal. The sidebar says "Agents can't see Personal". To change that, turn on **Let agents see Personal notes** (Mac: **Settings › Agents**; Windows and Linux: **Privacy**). It's off by default and syncs to your other devices, and locked notes stay hidden either way.
+- **Agents** don't see Personal: they can't list, search, read, change or delete those notes, or create one there, and tags used only there aren't listed. A note whose notebook is missing is treated as Personal. The sidebar says "Agents can't see Personal". To change that, turn on **Let agents see Personal notes** (**Settings › Agents**). It's off by default and syncs to your other devices, and locked notes stay hidden either way.
 - **Export**, one-off or a mirrored folder, always skips Personal, whatever the setting says. A mirrored folder drops a note you've just moved into Personal about 10 seconds after you stop editing, or when you quit.
 - A notebook you move from Personal to the top level of the sidebar stays Personal. A trashed Personal note whose notebook is gone is restored into a notebook called "Personal".
 
@@ -259,7 +294,7 @@ Personal notes are **not encrypted** on your disk, and they appear in Spotlight.
 
 **Update Waymark on every device before you lock anything.** An older version doesn't know about locked notes and would keep the plain one. Waymark refuses to lock while a device in your sync is out of date ("Update Waymark on <names> before locking notes"), or while it can't read the device list (the sync folder or server is out of reach). A device that isn't on the list (it has never synced) can't be checked.
 
-**Password, hint and recovery key.** The first lock asks for a lock password of at least 8 characters and an optional hint. With sync set up, you can enter your recovery key so it also opens locked notes; "I don't have it", or no sync, gives you a new lock recovery key, shown only once: save it somewhere safe. **Waymark can't open locked notes without the lock password or the recovery key.** Change the password in **Settings** (Mac: **General**; Windows and Linux: **Privacy**); the recovery key stays the same, and the hint is cleared.
+**Password, hint and recovery key.** The first lock asks for a lock password of at least 8 characters and an optional hint. With sync set up, you can enter your recovery key so it also opens locked notes; "I don't have it", or no sync, gives you a new lock recovery key, shown only once: save it somewhere safe. **Waymark can't open locked notes without the lock password or the recovery key.** Change the password in **Settings › General**; the recovery key stays the same, and the hint is cleared.
 
 **Touch ID and Face ID.** Turn on **Use Touch ID** (Mac) or **Use Face ID** (iPhone) to unlock without typing. The lock password always works. The Windows and Linux app has the password only.
 
@@ -290,8 +325,85 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 
 - **Mac:** drag a note and a notebook into and out of Personal; use **New Notebook** in the Personal section and the **Settings › Agents** switch; go through the set-password and unlock sheets; unlock with Touch ID; check that Quick Look and Share are not offered for a locked note; press **Lock Now**; with a note unlocked, check that sleep, display sleep and screen lock each lock it.
 - **iPhone:** make a notebook in Personal; set a lock password; lock, unlock with Face ID and remove a lock; with a locked note open, open the app switcher and check it is covered; leave the app and check the note has locked (and that "Not everything was saved" appears only if something couldn't be saved).
-- **Windows and Linux (Tauri app):** drag a notebook into and out of Personal and use **Move to Personal**; in **Privacy**, try the agents switch, set a lock password and **Lock Now**; lock, unlock and remove a lock on a note; type something, then close the window (the close button or Alt+F4; Waymark defines no Ctrl+Q): it should ask only if something couldn't be saved. If you run it on a Mac, check Cmd+Q does the same.
+- **Windows and Linux (Tauri app):** drag a notebook into and out of Personal and use **Move to Personal**; in **Settings › Agents**, try the Personal switch; in **Settings › General**, set a lock password and press **Lock Now**; lock, unlock and remove a lock on a note; type something, then close the window (the close button or Alt+F4; Waymark defines no Ctrl+Q): it should ask only if something couldn't be saved. If you run it on a Mac, check Cmd+Q does the same.
 - **Two devices:** lock a note on one, sync, and check the other shows it locked and opens it with the same password; set a lock password on two devices before they sync, then **Merge**.
+
+## Settings, shortcuts and layout (Windows and Linux)
+
+**Settings** opens with Ctrl+, or the gear button at the bottom of the left bar. Changes apply at once; there is no Save button. Esc or × closes it.
+
+| Section | What is there |
+|---|---|
+| General | Accent colour, the password for [locked notes](#locked-notes), the daily note template |
+| Editor | Font size, line width, tab size, spaces or tabs, line numbers, spell checking, Vim mode |
+| Keyboard | Every shortcut and the Vim help |
+| Sync | Sync setup and devices |
+| Agents | Whether agents see [Personal](#personal) notes, and the text that connects an agent |
+| Export | Export once, or keep a folder mirrored |
+| About | The version, and addresses to copy |
+
+**Shortcuts.** Ctrl+/ shows them all. With Vim mode on, some Ctrl keys belong to Vim while you are in the editor: see [Vim mode](docs/vim.md).
+
+**Resizing.** Drag the border beside the sidebar, between the two panes or beside the info panel. Double-click a border to put it back. Without a mouse, move to a border with Tab, then use the arrow keys, or press Enter to put it back.
+
+**Hiding.** Ctrl+B hides or shows the sidebar, Ctrl+Alt+I the info panel. Something that needs a hidden panel, such as a button in the left bar or **Due Date…**, shows it again.
+
+**Narrow windows.** When there isn't room for everything, the info panel is hidden first, then the sidebar. They come back when you widen the window. If you ask for a panel there is no room for, the other one gives way.
+
+**Tab in the editor.** With Vim mode on, this is what Tab does while you are inserting.
+
+- While suggestions are showing, Tab takes one.
+- In a table, Tab and Shift+Tab go to the next and previous cell.
+- In a list, Tab puts the item, and everything under it, one level in. Shift+Tab moves it out.
+- Elsewhere, Tab indents and Shift+Tab takes an indent away.
+- To leave the editor with the keyboard, press **Esc, then Tab** within 2 seconds. An Esc that only closes the suggestions doesn't count.
+
+### Known limits of settings and layout
+
+- There is no light theme yet.
+- Shortcuts can't be changed.
+- There is no spell checking on Linux.
+- Settings stay on this computer: they don't sync. The lock password, the daily note template and **Let agents see Personal notes** are kept with your notes, so those three do.
+- Ctrl+F searches the Markdown source, not the preview.
+- A link in the preview has no right-click menu. To copy its text, select it and press Ctrl+C. Its address is in the source.
+- In a list numbered 100 or higher that is indented with tabs or 4 spaces, Shift+Tab can turn the next item into plain text in the preview.
+- With Vim, `:e` opens only the note with exactly that title (capitals don't matter).
+
+### Check by hand on Windows and Linux
+
+No automated test opens a real window. Check on Windows 11 and on Linux (X11 and Wayland):
+
+**Window and layout**
+
+- Drag each border fast, out of the window and over its edge, let go there, and come back (WebView2 and WebKitGTK must keep hearing the drag). Do the same at 150% display scale.
+- Press Alt+Tab in the middle of a drag.
+- Make the window 900×600 with two panes, then wider again.
+- In a small window, open **Settings › General**, type `1234` as password and again to verify, then press **Set**: the message at the end can be seen.
+- With Narrator or NVDA, and with Orca: each border says its name and value and the arrow keys reach it; Settings is announced; nothing behind it is read.
+
+**Keys and typing**
+
+- On US, German, French and Polish keyboards, `{ } [ ] \ @` typed with AltGr appear in the editor. Ctrl+Alt+I, Ctrl+/, Ctrl+[ and Ctrl+1 work; they may be missed only where AltGr types that sign, or the system reports Ctrl+Alt as AltGr.
+- Ctrl+P, Ctrl+F, Ctrl+N, Ctrl+Shift+R and Ctrl+S, in and out of the editor, with Vim on and off: the web view opens no print, find or save window or new window of its own, and doesn't reload. F5 and Ctrl+R don't reload on Windows.
+- With Settings open, press Ctrl+Z: the note behind stays as it was.
+- In the title, press Ctrl+Z more often than there is to undo: the text stays as it was.
+- Type half a new notebook name, then press Ctrl+B (on Linux above all): the name is not lost.
+- With Vim: `"+y` and `"+p` work with another app; Esc then Tab leaves the editor and Shift+Tab comes back; Ctrl+X cuts while inserting; see how far Ctrl+F, Ctrl+D, Ctrl+E and Ctrl+Y scroll.
+- With an input method (Vietnamese Telex, Japanese), press Tab in a list and in a table. On Linux with ibus, a Tab that ends a Vietnamese word may need a second press; also try Esc then Tab.
+- Spell checking works on Windows.
+
+**Closing, menus and dropped files**
+
+- While a recovery key is on the screen, close the window, also from the taskbar with the window minimised: Waymark asks first.
+- On Linux, right-click selected text, a picture and empty space: a menu comes for the first two only.
+- Drop a file from the file manager on the window, on Settings, on the preview and on the editor: Waymark is never replaced by the file, and a picture dropped on the editor is added to the note.
+
+**settings.json**
+
+- Edit it in Notepad while Waymark is closed; then break it; then make it read-only. On Windows also try it held open by another program.
+- Change the font size several times quickly, then compare the file with the window.
+- Start Waymark a second time while it is open: the open window comes forward.
+- Update from v0.1.0 with Vim on: it is still on.
 
 ## Use it from Claude Code (or any MCP client)
 
@@ -357,6 +469,9 @@ The automated tests can't type with a composing keyboard or judge colours. After
 | Notes, search index, images | macOS `~/Library/Application Support/app.waymark.desktop/vault`, Windows `%APPDATA%\app.waymark.desktop\vault`, Linux `~/.local/share/app.waymark.desktop/vault` |
 | Sync passphrase-derived key | your OS keychain (only once sync is set up) |
 | Sync folder | wherever you chose; it holds only encrypted files |
+| Settings (Windows and Linux) | `settings.json`, in the `vault` folder above |
+
+**`settings.json`** holds this computer's editor, colour and layout settings. You can edit it while Waymark is closed; an edit made while it is open is used from the next start. A value that isn't allowed, such as a font size of 24, becomes its default, and the rest stays. If the file isn't valid JSON, Waymark uses the default settings, keeps your file as `settings.json.broken` (replacing an earlier one) and tells you. If the file is read-only, Waymark says it couldn't save, and your changes last until you close it.
 
 **Empty Trash** deletes notes for good on all your devices. If a device can't remove a note's file (another program holds it, or its permissions forbid it), the note stays in the Trash there and can't be edited or restored. Waymark names it when you sync or empty the Trash, and tries again each time and at every start.
 

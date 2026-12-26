@@ -12,6 +12,7 @@ Thanks for helping. Bug reports, fixes, docs and design feedback are all welcome
 
 - `cargo test --workspace` and `cd app && pnpm test` pass.
 - `cargo clippy --workspace --all-targets -- -D warnings` is clean.
+- After changing `app/src/apple`, `app/src/lib/render{Math,Mermaid}.ts` or the Mermaid or KaTeX version, run `apple/scripts/build-render-js.sh` and commit what it builds.
 - **New behaviour comes with a test.** Bugs get a test that fails before the fix.
 - Keep PRs small and focused. One change per PR is easiest to review.
 - **Anything touching sync, crypto or the on-disk format:** explain the upgrade path in the PR description. People's notes depend on it.

@@ -93,29 +93,43 @@ private func version(_ token: String, at: Int64?, device: String? = nil, agent: 
     await a.selectNote(id)
     await a.edit(text: "old\nmore")
     await lib.refresh()
-    for _ in 0..<50 where h.text != "old\nmore" { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(h.text == "old\nmore")
+    try await eventually { h.text == "old\nmore" }
 }
 
 /// Each load restarts the lock's idle time, so other notes' changes must not cause one.
 @MainActor @Test func historyIsAskedOnlyWhenItsNoteChanged() async throws {
     let (lib, b, id, _) = try await historySetup()
+    await lib.refresh()   // the lists have the setup's edit before the history opens
     let h = try await history(b)
     let a = Browser(library: lib)
     await a.createNote(); let other = try #require(a.selectedNoteId)
-    func asks(_ event: () async -> Void) async throws -> Int {
-        try await Task.sleep(for: .milliseconds(150))
-        let asked = h.loads
-        await event()
-        try await Task.sleep(for: .milliseconds(150))
-        return h.loads - asked
+    var asked = h.loads
+    /// No load: `showOlder` (nothing older here) returns after any load queued before it.
+    func none() async {
+        await h.showOlder()
+        #expect(h.loads == asked)
     }
-    #expect(try await asks { await a.edit(text: "elsewhere"); await lib.refresh() } == 0)
-    #expect(try await asks { lib.listener.noteChanged(id: other, source: .agent) } == 0)
-    #expect(try await asks { await a.selectNote(id); await a.edit(text: "old\nmore"); await lib.refresh() } == 1)
-    #expect(try await asks { lib.listener.noteChanged(id: id, source: .sync) } == 1)
-    #expect(try await asks { lib.listener.notesChanged() } == 1)
-    #expect(h.text == "old\nmore")
+    func one() async throws {
+        try await eventually { h.loads > asked }
+        await h.showOlder()
+        #expect(h.loads == asked + 1)
+        asked = h.loads
+    }
+    await a.edit(text: "elsewhere")
+    await lib.refresh()
+    await none()
+    // A new title in the lists shows the event was handled.
+    try await lib.run { _ = try $0.setTitle(id: other, title: "Agent's") }
+    lib.listener.noteChanged(id: other, source: .agent)
+    try await eventually { lib.allNotes.contains { $0.meta.title == "Agent's" } }
+    await none()
+    await a.selectNote(id); await a.edit(text: "old\nmore"); await lib.refresh()
+    try await one()
+    lib.listener.noteChanged(id: id, source: .sync)
+    try await one()
+    lib.listener.notesChanged()
+    try await one()
+    try await eventually { h.text == "old\nmore" }
 }
 
 @Test func historyChosenVersionThatGrewIsFollowed() {

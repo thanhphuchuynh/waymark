@@ -12,6 +12,11 @@ body { background: var(--bg); color: var(--text); font: 13px/1.45 Inter, system-
 button, input, select { font: inherit; color: inherit; }
 button { background: none; border: 0; cursor: pointer; padding: 0; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Takes no width; 9 px across to grab, mostly right of the border: the preview's scroll bar is on the left. */
+.resizer { position: relative; z-index: 1; flex-shrink: 0; width: 9px; margin: 0 -8px 0 -1px; cursor: col-resize; touch-action: none; }
+.resizer::after { content: ''; position: absolute; inset: 0 6px 0 0; }
+.resizer[data-dragging]::after, .resizer:focus::after { background: var(--accent); }
+.resizer:focus { outline: 2px solid transparent; } /* shows in high contrast, where the line doesn't */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .icon-btn { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .icon-btn:hover { background: var(--bg-hover); color: var(--text); }
@@ -23,7 +28,8 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .row[aria-current='true'] { background: var(--bg-sel); color: var(--text-strong); }
 .row-wrap > .acts { display: none; gap: 2px; }
 .row-wrap:hover .acts, .row-wrap:focus-within .acts { display: flex; }
-.preview { padding: 22px 26px; overflow: auto; line-height: 1.6; color: var(--text-2); font-size: 14px; }
+/* A note's own HTML stays in here (contain), also what is placed over the whole window. */
+.preview { padding: 22px 26px; overflow: auto; contain: paint; line-height: 1.6; color: var(--text-2); font-size: 14px; }
 .preview h1, .preview h2, .preview h3 { color: var(--text-strong); letter-spacing: -0.01em; }
 .preview h1 { font-size: 24px; margin: 0 0 14px; }
 .preview code { font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--bg-sel); color: var(--teal); }
@@ -31,16 +37,24 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .preview pre code { padding: 0; background: none; color: var(--text-2); }
 .preview a { color: var(--blue); }
 .preview.locked img { -webkit-user-drag: none; }
-.preview table { border-collapse: collapse; }
-.preview th, .preview td { border: 1px solid var(--line-strong); padding: 4px 10px; }
+/* A wide table scrolls inside its own box. */
+.preview table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow-x: auto; }
+.preview th, .preview td { border: 1px solid var(--line-strong); padding: 4px 10px; text-align: left; }
+.preview th { background: var(--bg-raise); }
+.preview [align='center'] { text-align: center; }
+.preview [align='right'] { text-align: right; }
+.preview img.diagram { display: block; max-width: 100%; height: auto; margin: 1em 0; }
+/* What a formula draws stays in its own box: it can't lie over other text. */
+.preview .math-inline { display: inline-block; max-width: 100%; overflow: clip; overflow-clip-margin: 2px; }
+.preview .math-tall { max-height: 20em; overflow: hidden; vertical-align: bottom; }
+.preview .math-block { max-height: 40em; overflow: auto; position: relative; }
+.preview .math-block .katex-display { padding: 4px 0; }
+.preview .math-inline.math-error code { color: #ff453a; }
+.preview .draw-error { color: #ff453a; font-size: 12px; margin: -0.5em 0 1em; }
 .preview input[type='checkbox'] { accent-color: var(--accent); }
 .preview li:has(> input[type='checkbox']) { list-style: none; margin-left: -20px; }
-.sidebar { width: 260px; }
-.info-panel { width: 232px; }
-@media (max-width: 1180px) {
-  .sidebar { width: 210px; }
-  .info-panel { width: 184px; }
-}
+.sidebar { width: var(--sidebar-w); }
+.info-panel { width: var(--info-w); }
 .links-row { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 9px; background: var(--bg-raise); }
 .links-row.mention { border-style: dashed; background: none; }
 .links-card { display: flex; flex-direction: column; gap: 3px; text-align: left; line-height: 1.5; overflow-wrap: anywhere; }

@@ -359,9 +359,10 @@ public final class Browser {
                 let n = try await library.run { try $0.note(id: id) }
                 (from, base) = (n.body, n.version)
             }
-            guard let e = singleEdit(from: from ?? "", to: text) else { sent[id] = text; return }
+            let edits = smallEdits(from: from ?? "", to: text)
+            if edits.isEmpty { sent[id] = text; return }
             let base = base
-            let v = try await library.run { try $0.applyEdit(id: id, edits: [e], baseVersion: base) }
+            let v = try await library.run { try $0.applyEdit(id: id, edits: edits, baseVersion: base) }
             versions[id] = v
             sent[id] = text
             failedSaves.remove(id)
@@ -442,10 +443,16 @@ public final class Browser {
             if let id = self.selectedNoteId, self.isAway(id) {
                 (self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, false, nil)
                 if !self.unsaved(id) { self.openNote = nil }
+                // Again: until now the editor could still ask for its pictures.
+                self.library.renderer.drop()
             }
             self.library.keepUnsavedError()
         }
     }
+
+    /// Whether the text of note `id`, open here, can still be read. Its editor is there a moment longer
+    /// than its key, or much longer with typing that couldn't be saved.
+    public func isReadable(_ id: String) -> Bool { openNote?.meta.id == id && !isAway(id) }
 
     /// Quick Look, Open in Preview, drag-out and Share write or hand over plain copies: only
     /// for an open note that isn't locked.
@@ -607,6 +614,8 @@ public final class Browser {
                 (self.sent[id], self.typed[id], self.versions[id]) = (nil, nil, nil)
                 guard self.selectedNoteId == id else { continue }
                 (self.openNote, self.agentReview, self.pendingReload, self.showingChanges, self.panel) = (nil, nil, nil, false, nil)
+                // Again, as at a lock: until now the editor could still ask for its pictures.
+                if self.deleted[id] == true { self.library.renderer.drop() }
             }
             self.library.keepUnsavedError()
         }
