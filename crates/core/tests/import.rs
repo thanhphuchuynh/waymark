@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use loro::{ExportMode, LoroDoc};
 use waymark_core::import::*;
 use waymark_core::{MediaKind, NewNote, NoteDoc, NoteFilter, NoteMeta, Notebook, Status, Vault};
 
@@ -645,6 +646,47 @@ fn a_note_deleted_for_good_stays_away() {
     }
 }
 
+/// v0.1.0 kept a source id as it came: `Café` from a Mac is one character longer than elsewhere.
+#[test]
+fn ids_kept_by_v0_1_0_stay_known() {
+    let (mac, typed) = ("folder:Cafe\u{301}/a.md", "folder:Café/a.md");
+    // The folder's name in one form, the file's in the other.
+    let (mixed, plain) = ("folder:Café/e\u{301}.md", "folder:Café/é.md");
+    let (d, mut v) = vault();
+    v.create_notebook("Any", None).unwrap();
+    drop(v);
+    // Of notes that were deleted for good: the set is all that knows them.
+    let file = d.path().join("workspace.loro");
+    let old = LoroDoc::from_snapshot(&fs::read(&file).unwrap()).unwrap();
+    for id in [mac, mixed] {
+        old.get_map("imported_sources").insert(id, true).unwrap();
+    }
+    fs::write(&file, old.export(ExportMode::Snapshot).unwrap()).unwrap();
+
+    let mut v = Vault::open(d.path()).unwrap();
+    let items = [mac, typed, mixed, plain].map(|id| item(id, "a", &[]));
+    assert_eq!(preview(&mut v, &items, 0).unwrap().already_imported, 4);
+    for i in items {
+        let o = write(&mut v, i);
+        assert!(matches!(o, WriteOutcome::AlreadyImported), "{o:?}");
+    }
+    assert_eq!(count(&v), 0);
+}
+
+#[test]
+fn other_sources_ids_stay_as_they_are() {
+    let (_d, mut v) = vault();
+    let ids = [
+        "applenotes:x-coredata://8A1B/ICNote/p12",
+        "inkdrop:note:4E5hXHtrB",
+    ];
+    for id in ids {
+        created(write(&mut v, item(id, "N", &[])));
+        assert!(v.was_imported(id));
+    }
+    assert!(v.imported_sources().iter().eq(ids));
+}
+
 #[test]
 fn a_missing_file_keeps_its_link() {
     let gone = att(AttachmentKind::Image, "gone.png", None);
@@ -924,12 +966,14 @@ fn loose_items_repeat_and_go_to_the_given_notebook() {
 fn possible_duplicates_for_every_source() {
     let (_d, mut v) = vault();
     let day = 24 * 3600 * 1000;
-    v.create_complete_note(&NewNote {
-        title: "Plan".into(),
-        created_at: Some(10 * day),
-        ..Default::default()
-    })
-    .unwrap();
+    for title in ["Plan", "Café"] {
+        v.create_complete_note(&NewNote {
+            title: title.into(),
+            created_at: Some(10 * day),
+            ..Default::default()
+        })
+        .unwrap();
+    }
     let at = |source: &str, title: &str, created: i64| ImportItem {
         created_at: Some(created),
         ..item(source, title, &[])
@@ -938,9 +982,10 @@ fn possible_duplicates_for_every_source() {
         at("inkdrop:1", "Plan", 10 * day + 5000),
         at("inkdrop:2", "Plan", 11 * day),
         at("inkdrop:3", "Other", 10 * day),
+        at("inkdrop:4", "Cafe\u{301}", 10 * day), // as a Mac names its file
     ];
     let p = preview(&mut v, &items, 0).unwrap();
-    assert_eq!((p.notes, p.possible_duplicates), (3, 1));
+    assert_eq!((p.notes, p.possible_duplicates), (4, 2));
 }
 
 #[test]

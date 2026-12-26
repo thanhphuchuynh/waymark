@@ -899,13 +899,12 @@ impl Vault {
     }
 
     /// Adds the source of every note here to the imported ones. A note holds its own, so those
-    /// that a crash kept out of the saved set aren't imported a second time.
+    /// that a crash kept out of the saved set aren't imported a second time. And v0.1.0's ids get
+    /// the form they are looked for in.
     pub fn heal_imported_sources(&mut self) -> Result<()> {
-        for source in self.index.sources()? {
-            if !self.workspace.was_imported(&source) {
-                self.workspace.mark_imported(&source);
-                self.sources_unsaved = true;
-            }
+        let known = self.workspace.imported_sources();
+        for source in self.index.sources()?.iter().chain(&known) {
+            self.sources_unsaved |= self.workspace.mark_imported(source);
         }
         Ok(())
     }

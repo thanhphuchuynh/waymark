@@ -141,7 +141,7 @@ pub fn preview(
     let existing: BTreeSet<(String, i64)> = vault
         .list_notes(&NoteFilter::default())?
         .into_iter()
-        .map(|s| (s.meta.title, day(s.meta.created_at)))
+        .map(|s| (links::key(&s.meta.title), day(s.meta.created_at)))
         .collect();
     let mut p = ImportPreview {
         skipped_locked,
@@ -174,7 +174,7 @@ pub fn preview(
         }
         if !seen
             && i.created_at
-                .is_some_and(|c| existing.contains(&(i.title.clone(), day(c))))
+                .is_some_and(|c| existing.contains(&(links::key(&i.title), day(c))))
         {
             p.possible_duplicates += 1;
         }

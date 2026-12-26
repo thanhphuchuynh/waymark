@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::text::{Becomes, Reference, code_at, code_ranges, rewrite};
 use super::{AttachmentKind, Found, ImportAttachment, ImportIssue, ImportItem, issue};
 use crate::links::{self, key};
+use crate::workspace::nfc;
 use crate::{Error, Result};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -729,9 +730,10 @@ fn read_folder(dir: &Path, limits: &Limits) -> Result<Found> {
     let path = |file: usize| dir.join(&files.paths[file]);
     let folder = dir.canonicalize()?;
     let mut notes = read_notes(&files, path, Some(&folder), limits, &mut issues)?;
+    let mut ids = HashSet::new();
     for n in &mut notes {
         let rel = &files.paths[n.file];
-        n.item.source = format!("{kind}:{folder_name}/{rel}");
+        n.item.source = source_id(&mut ids, format!("{kind}:{folder_name}/{rel}"));
         let folders = split(rel).0.split('/').filter(|p| !p.is_empty());
         n.item.folder_path = folders.map(String::from).collect();
     }
@@ -760,6 +762,15 @@ fn read_folder(dir: &Path, limits: &Limits) -> Result<Found> {
         commit_message,
         ..Default::default()
     })
+}
+
+/// `id`, but for the second of two files whose names differ in nothing but their Unicode form, as
+/// Linux and Windows allow: those are two notes, while one name in both forms is one source.
+fn source_id(ids: &mut HashSet<String>, mut id: String) -> String {
+    while !ids.insert(nfc(&id)) {
+        id.push(' ');
+    }
+    id
 }
 
 /// Reads files somebody picked, whatever their extension. They have no source id, so they can
@@ -805,6 +816,18 @@ fn plain_files(dir: &Path) -> Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_differ_in_form_only_are_two_notes() {
+        let ids = || {
+            let mut seen = HashSet::new();
+            ["e\u{301}.md", "e.md", "é.md"].map(|id| source_id(&mut seen, id.into()))
+        };
+        let marked = ids().map(|id| nfc(&id));
+        assert_eq!(HashSet::from(marked.clone()).len(), 3, "{marked:?}");
+        assert_eq!(marked[0], "é.md");
+        assert_eq!(ids().map(|id| nfc(&id)), marked, "another run");
+    }
 
     fn files(paths: &[&str]) -> Files {
         Files::new("Notes", paths.iter().map(|p| p.to_string()).collect())

@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use unicode_normalization::UnicodeNormalization;
 use waymark_core::import::*;
 use waymark_core::{NewNote, OnRename, Vault};
 
@@ -546,6 +547,44 @@ fn a_vault_imported_as_a_folder_doesnt_come_twice() {
     assert!(v.imported_sources().iter().eq(ids));
     for other in ["inkdrop:Notes/a.md", "obsidian:Work/a.md", "Notes/a.md", ""] {
         assert!(!v.was_imported(other), "{other}");
+    }
+}
+
+/// A Mac gives `ú` as two characters or as one, by the way that led to the folder; other systems
+/// give it as it was typed.
+#[test]
+fn a_vault_comes_in_once_in_either_form_of_its_accents() {
+    let forms: [fn(&str) -> String; 2] = [|s| s.nfc().collect(), |s| s.nfd().collect()];
+    let accents_in = [
+        ("Kho ghi chú", "sub/a.md"),
+        ("Notes", "Übersicht/a.md"),
+        ("Notes", "sub/Café.md"),
+        ("Kho ghi chú", "Übersicht/Café.md"),
+    ];
+    for (name, file) in accents_in {
+        for (first, second) in [(0, 1), (1, 0)] {
+            // On two computers, then by two ways to the one folder (Linux makes it two).
+            for one_disk in [false, true] {
+                let tops = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+                let d = tempfile::tempdir().unwrap();
+                let mut v = Vault::open(d.path()).unwrap();
+                let mut import = |form: usize| {
+                    let dir = tops[if one_disk { 0 } else { form }].path();
+                    let dir = dir.join(forms[form](name));
+                    put(&dir, &forms[form](file), "a");
+                    let items = read_markdown_folder(&dir).unwrap().items;
+                    let p = preview(&mut v, &items, 0).unwrap();
+                    let mut s = ImportSession::new(&mut v, ImportOptions::default()).unwrap();
+                    let written = items.into_iter().map(|i| s.write(&mut v, i).unwrap());
+                    let made = written.filter(|w| matches!(w, WriteOutcome::Created(_)));
+                    (p.already_imported, p.possible_duplicates, made.count())
+                };
+                let what = format!("{name}/{file}, {first} first, one disk: {one_disk}");
+                assert_eq!(import(first), (0, 0, 1), "{what}");
+                assert_eq!(import(second), (1, 0, 0), "{what}");
+                assert_eq!(v.imported_sources().len(), 1, "{what}");
+            }
+        }
     }
 }
 
