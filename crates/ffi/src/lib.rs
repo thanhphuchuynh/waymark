@@ -1407,7 +1407,9 @@ impl Session {
         Ok(self.v().renamed(&id, &old_title)?.map(Into::into))
     }
 
-    /// Makes the notes that link to `old_title` link to the title `id` has now.
+    /// Makes the notes that link to `old_title` link to the title `id` has now. Empty when none
+    /// was changed: the links still work, a link can't hold the new title, or no note that has
+    /// them can be read. `renamed` tells which; on its `None` keep `old_title`.
     pub fn rename_links(&self, id: String, old_title: String) -> Res<Vec<LinkEdit>> {
         Ok(self
             .v()

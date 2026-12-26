@@ -73,6 +73,22 @@ fn retitle(
     (changes, undo)
 }
 
+/// The text between the titles of the links to `old` or `new`, piece by piece: joined, an
+/// emptied link would look like a changed one.
+fn between_titles<'a>(body: &'a str, old: &str, new: &str) -> Vec<&'a str> {
+    let (mut pieces, mut read) = (vec![], 0);
+    for link in links::wiki_links(body) {
+        let title = link.start + 2..link.end - 2;
+        let key = links::key(&body[title.clone()]);
+        if key == old || key == new {
+            pieces.push(&body[read..title.start]);
+            read = title.end;
+        }
+    }
+    pieces.push(&body[read..]);
+    pieces
+}
+
 /// Takes `e` back in `doc`, unless one of its links was deleted, moved or changed since: that
 /// would leave the old title behind as stray text. Done on a copy, looked at and then merged:
 /// a second run could end differently, as chance orders two texts put in at one place.
@@ -84,9 +100,9 @@ fn take_back(doc: &NoteDoc, e: &LinkEdit, now: i64) -> Result<()> {
     let mut copy = doc.fork(&doc.version())?;
     copy.apply_changes_at(&e.undo, Some(&e.version), now)?;
     let (body, undone) = (doc.body(), copy.body());
-    let count = |body: &str, key: &str| links::links_to(body, key).count();
-    if count(&undone, &old) != count(&body, &old) + e.undo.len()
-        || count(&undone, &new) + e.undo.len() != count(&body, &new)
+    let count = |body: &str| links::links_to(body, &old).count();
+    if count(&undone) != count(&body) + e.undo.len()
+        || between_titles(&undone, &old, &new) != between_titles(&body, &old, &new)
     {
         return Err(gone());
     }

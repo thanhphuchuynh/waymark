@@ -278,26 +278,30 @@ fn undo_leaves_a_note_whose_link_is_gone() {
 /// right or stays as it is.
 #[test]
 fn undo_breaks_no_link_typed_in_front_of_a_changed_title() {
-    let (dir, mut v) = vault();
-    let target = note(&mut v, "Old", "");
-    drop(v);
-    written(&dir, 60, "see [[Old]] now");
-    let mut v = Vault::open(dir.path()).unwrap();
-    let edits = rename(&mut v, &target, "New");
-    assert_eq!(edits.len(), 60);
-    for e in &edits {
-        let typed = TextChange {
-            from: 6,
-            to: 6,
-            insert: "Other]] and [[".into(),
-        };
-        v.apply_edit(&e.id, &[typed]).unwrap();
-    }
-    let undone = v.undo_rename_links(&edits).unwrap();
-    for e in &edits {
-        let title = ["New", "Old"][undone.contains(&e.id) as usize];
-        let want = format!("see [[Other]] and [[{title}]] now");
-        assert_eq!(body(&mut v, &e.id), want);
+    // With the second, one link more leads to Old and one fewer to New also when it goes wrong.
+    for typed in ["Other]] and [[", "]] and [["] {
+        let (dir, mut v) = vault();
+        let target = note(&mut v, "Old", "");
+        drop(v);
+        written(&dir, 60, "see [[Old]] now");
+        let mut v = Vault::open(dir.path()).unwrap();
+        let edits = rename(&mut v, &target, "New");
+        assert_eq!(edits.len(), 60);
+        for e in &edits {
+            let change = TextChange {
+                from: 6,
+                to: 6,
+                insert: typed.into(),
+            };
+            v.apply_edit(&e.id, &[change]).unwrap();
+        }
+        let undone = v.undo_rename_links(&edits).unwrap();
+        assert!(!undone.is_empty());
+        for e in &edits {
+            let title = ["New", "Old"][undone.contains(&e.id) as usize];
+            let want = format!("see [[{typed}{title}]] now");
+            assert_eq!(body(&mut v, &e.id), want);
+        }
     }
 }
 
