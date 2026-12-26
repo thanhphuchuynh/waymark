@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
-import { redo, undo, undoDepth } from '@codemirror/commands'
+import { indentMore, redo, undo, undoDepth } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
-import { EditorState, Transaction, type Extension } from '@codemirror/state'
+import { EditorState, Text, Transaction, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
-import { afterEach, beforeAll, describe, expect, test } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import blocks from '../test/cases/blocks.json'
 import cases from '../test/cases/table-commands.json'
 import { Mirrored, runTable, tableEdit, tableEditing, type TableAction, type TableEdit } from './tables'
@@ -162,6 +162,10 @@ describe('in the editor', () => {
     expect(shown(v)).toBe('| a | b |\n|---|---|\n| 1 | 2 |\n| ‸ |  |')
     press(v, 'Tab', { shiftKey: true })
     expect(shown(v)).toBe('| a | b |\n|---|---|\n| 1 | 2‸ |\n|  |  |')
+  })
+
+  test('Tab works on and under a delimiter row that looks like a list item', () => {
+    for (const marked of ['a|b\n- | -‸\n1', 'a|b\n- | -\n1‸']) expect(press(editor(marked), 'Tab'), marked).toBe(true)
   })
 
   test('Enter adds a row, before Markdown gets it', () => {
@@ -363,6 +367,40 @@ describe('in the editor', () => {
     Vim.handleKey(cm, 'G', 'user')
     await tick()
     expect(doc(view)).toBe('| a   |\n| --- |\n| b   |\n\ntext')
+  })
+
+  // Counted, not timed, so that a busy machine changes nothing.
+  test.each(['- item', '- a | b', 'words', 'a | b', '|1|2|'])('indenting 500 lines at once reads each a few times: %s', async (line) => {
+    const v = editor('|a|b|\n|-|-|\n' + (line + '\n').repeat(500) + '\ntext')
+    v.dispatch({ selection: { anchor: 0, head: doc(v).length - 6 } })
+    const read = vi.spyOn(Text.prototype, 'line')
+    indentMore(v)
+    move(v, doc(v).length)
+    await tick()
+    const lines = read.mock.calls.length
+    read.mockRestore()
+    expect(lines).toBeLessThan(20 * 500)
+  })
+
+  test('leaving 100 changed paragraphs reads the note a few times, not once for each', async () => {
+    const v = editor('a | b\n\n'.repeat(100) + 'text')
+    v.dispatch({ selection: { anchor: 0, head: doc(v).length - 5 } })
+    indentMore(v)
+    move(v, doc(v).length)
+    const looks = vi.spyOn(RegExp.prototype, 'exec')
+    await tick()
+    const count = looks.mock.calls.length
+    looks.mockRestore()
+    expect(count).toBeLessThan(100 * 200)
+  })
+
+  test('indenting a table and the lines around it lines it up', async () => {
+    const v = editor('text\n|a|b|\n- | -\n|1|2|\n|3|4|\n---\n\ntext')
+    v.dispatch({ selection: { anchor: 0, head: 32 } })
+    indentMore(v)
+    move(v, doc(v).length)
+    await tick()
+    expect(doc(v)).toBe('  text\n| a   | b   |\n| --- | --- |\n| 1   | 2   |\n| 3   | 4   |\n  ---\n\ntext')
   })
 
   const under = '|a|b|\n|-|-|\n|1|2|\n'

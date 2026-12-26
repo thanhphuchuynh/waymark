@@ -499,13 +499,19 @@ export function tableEdit(text: string, from: number, to: number, action: TableA
   }
 }
 
-/** Whether the caret's paragraph could hold a table: a key in ordinary text never reads the whole note. */
-function mayBeTable(doc: Text, pos: number): boolean {
+/** Whether a line ends the table above it. A delimiter row can look like a list item: `- | -`. */
+const endsTable = (line: string) => /^[ \t]*$/.test(line) || (OTHER_BLOCK.test(line) && !DELIMITER.test(line))
+
+/** Whether the caret's line could be in a table: a key in ordinary text never reads the whole note.
+ * `above`: the answer for a line further up, so that a change of many lines reads each of them once. */
+function mayBeTable(doc: Text, pos: number, above?: { line: number; table: boolean }): boolean {
   const at = doc.lineAt(pos).number
-  for (let n = Math.min(at + 1, doc.lines); n > 0; n--) {
-    const line = doc.line(n).text
-    if (/\||:-|-:/.test(line)) return true
-    if (n <= at && /^[ \t]*$/.test(line)) return false
+  const marked = (n: number) => /\||:-|-:/.test(doc.line(n).text)
+  for (let n = at; n > 0; n--) {
+    if (n === above?.line) return above.table
+    if (endsTable(doc.line(n).text)) return false
+    // A header may have no pipe of its own, only the delimiter row under it.
+    if (marked(n) || (n === at && n < doc.lines && marked(n + 1))) return true
   }
   return false
 }
@@ -550,6 +556,7 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
       if (quiet(tr)) takenBack = true
       else if (counts(tr)) {
         const { doc } = tr.state
+        let above: { line: number; table: boolean } | undefined
         tr.changes.iterChangedRanges((fromA, toA, from, to) => {
           // Line breaks or blanks added or removed beside a table leave it as it was.
           if (touched(tr.startState.doc, fromA, toA) === touched(doc, from, to)) return
@@ -557,9 +564,14 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
           // or list right under a table was no row of it.
           const left = from > 0 && isBlank(doc.lineAt(from).text) && !OTHER_BLOCK.test(tr.startState.doc.lineAt(fromA).text)
           const p = left ? from - 1 : from
-          if (!mayBeTable(doc, p)) return
           const line = doc.lineAt(p)
-          const same = (m: Mark) => m.at >= line.from && m.at <= line.to
+          const last = above
+          above = { line: line.number, table: mayBeTable(doc, p, above) }
+          if (!above.table) return
+          // A row right under another changed line is in the same table: the mark there moves down here.
+          const joined = last?.table && last.line === line.number - 1 && !OTHER_BLOCK.test(line.text)
+          const top = joined ? doc.line(last.line) : line
+          const same = (m: Mark) => m.at >= top.from && m.at <= line.to
           const depth = Math.min(undoDepth(tr.startState), ...this.marks.filter(same).map((m) => m.depth))
           this.marks = [...this.marks.filter((m) => !same(m)), { at: p, depth }]
         })
@@ -610,15 +622,15 @@ const lineUpOnLeave = ViewPlugin.fromClass(class {
     const left = this.left()
     this.marks = this.marks.filter((m) => !left.includes(m))
     const text = this.view.state.doc.toString()
-    const changes = new Map<number, Change>() // two marks in one table give the same changes
-    for (const m of left) for (const c of lineUp(text, m.at)?.changes ?? []) changes.set(c.from, c)
-    if (!changes.size) return
+    const changes = tablesOf(text).filter((t) => left.some((m) => around(t, m.at)))
+      .flatMap((t) => lineUp(text, t.from)?.changes ?? [])
+    if (!changes.length) return
     // Vim records what changes while it inserts, for `.`: this isn't typing, so it looks away as it does while replaying.
     const macro = Vim.getVimGlobalState_().macroModeState
     const playing = macro.isPlaying
     macro.isPlaying = true
     try {
-      this.view.dispatch({ changes: [...changes.values()], annotations: isolateHistory.of('full') })
+      this.view.dispatch({ changes, annotations: isolateHistory.of('full') })
     } finally {
       macro.isPlaying = playing
     }
