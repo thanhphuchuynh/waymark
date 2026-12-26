@@ -401,7 +401,7 @@ impl NoteDoc {
             .collect()
     }
 
-    fn fork(&self, version: &str) -> Result<NoteDoc> {
+    pub(crate) fn fork(&self, version: &str) -> Result<NoteDoc> {
         let doc = self
             .doc
             .fork_at(&parse_version(version)?)

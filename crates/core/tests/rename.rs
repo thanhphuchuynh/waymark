@@ -43,6 +43,16 @@ fn rename(v: &mut Vault, id: &str, new: &str) -> Vec<LinkEdit> {
     v.rename_links(id, &old).unwrap()
 }
 
+/// `n` notes put straight into a closed vault's folder: each save would wait for the disk.
+fn written(dir: &tempfile::TempDir, n: usize, body: &str) {
+    for i in 0..n {
+        let mut doc = NoteDoc::new(&format!("note{i}"), None, T);
+        doc.set_body(body, T);
+        let file = dir.path().join(format!("notes/note{i}.loro"));
+        std::fs::write(file, doc.snapshot()).unwrap();
+    }
+}
+
 fn ids(edits: &[LinkEdit]) -> Vec<&str> {
     let mut ids: Vec<&str> = edits.iter().map(|e| e.id.as_str()).collect();
     ids.sort();
@@ -264,6 +274,57 @@ fn undo_leaves_a_note_whose_link_is_gone() {
     assert_eq!(body(&mut v, &kept), "[[Old]]");
 }
 
+/// Which of two texts typed at one place comes first is chance: every note either goes back
+/// right or stays as it is.
+#[test]
+fn undo_breaks_no_link_typed_in_front_of_a_changed_title() {
+    let (dir, mut v) = vault();
+    let target = note(&mut v, "Old", "");
+    drop(v);
+    written(&dir, 60, "see [[Old]] now");
+    let mut v = Vault::open(dir.path()).unwrap();
+    let edits = rename(&mut v, &target, "New");
+    assert_eq!(edits.len(), 60);
+    for e in &edits {
+        let typed = TextChange {
+            from: 6,
+            to: 6,
+            insert: "Other]] and [[".into(),
+        };
+        v.apply_edit(&e.id, &[typed]).unwrap();
+    }
+    let undone = v.undo_rename_links(&edits).unwrap();
+    for e in &edits {
+        let title = ["New", "Old"][undone.contains(&e.id) as usize];
+        let want = format!("see [[Other]] and [[{title}]] now");
+        assert_eq!(body(&mut v, &e.id), want);
+    }
+}
+
+#[test]
+fn an_update_and_its_undo_are_two_versions() {
+    let (_d, mut v) = vault();
+    v.set_device_name("Mac A");
+    v.set_now_for_tests(Some(T));
+    let target = note(&mut v, "Old", "");
+    let src = note(&mut v, "a", "[[Old]]");
+    v.set_now_for_tests(Some(T + 10_000));
+    let edits = rename(&mut v, &target, "New");
+    v.set_now_for_tests(Some(T + 15_000));
+    v.undo_rename_links(&edits).unwrap();
+    let all = v.history(&src, None).unwrap();
+    let seen: Vec<_> = (all.iter())
+        .map(|x| (x.at.unwrap() - T, x.device.as_deref(), x.added, x.removed))
+        .collect();
+    let mac = Some("Mac A");
+    assert_eq!(
+        seen,
+        [(15_000, mac, 1, 1), (10_000, mac, 1, 1), (0, mac, 1, 0)]
+    );
+    let new = v.version_text(&src, &all[1].version).unwrap();
+    assert_eq!(new, "[[New]]");
+}
+
 #[test]
 fn undo_skips_notes_trashed_or_deleted_since() {
     let (_d, mut v) = vault();
@@ -380,13 +441,7 @@ fn many_links_change_quickly() {
     let (dir, mut v) = vault();
     let target = note(&mut v, "Old", "");
     drop(v);
-    // Straight into the folder: 300 saves wait for the disk each.
-    for i in 0..300 {
-        let mut doc = NoteDoc::new(&format!("note{i}"), None, T);
-        doc.set_body("see [[Old]]", T);
-        let file = dir.path().join(format!("notes/note{i}.loro"));
-        std::fs::write(file, doc.snapshot()).unwrap();
-    }
+    written(&dir, 300, "see [[Old]]");
     let mut v = Vault::open(dir.path()).unwrap();
     let start = Instant::now();
     let edits = rename(&mut v, &target, "New");

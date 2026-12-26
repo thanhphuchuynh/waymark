@@ -1,9 +1,13 @@
 //! After a rename: the `[[old title]]` links in other notes get the new title, and Undo.
 use std::ops::Range;
 
+use loro::ExportMode;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, NoteDoc, NoteFilter, NoteMeta, Result, TextChange, Vault, links, note::Author};
+use crate::{
+    Error, NoteDoc, NoteFilter, NoteMeta, Result, TextChange, Vault, links,
+    note::{Author, loro_err},
+};
 
 /// What a rename changed in one note, for `undo_rename_links`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -69,22 +73,29 @@ fn retitle(
     (changes, undo)
 }
 
-/// Whether `e.undo` still finds every link it is for in `doc`. Tried on a copy: a link that was
-/// deleted, moved or changed since would leave the old title behind as stray text.
-fn finds_its_links(doc: &NoteDoc, e: &LinkEdit, now: i64) -> Result<bool> {
-    let Some(old) = e.undo.first().map(|c| links::key(&c.insert)) else {
-        return Ok(false);
-    };
-    let body = doc.body();
-    if body == doc.version_text(&e.version)? {
-        return Ok(true);
-    }
-    let mut copy = NoteDoc::from_snapshot(&doc.snapshot())?;
+/// Takes `e` back in `doc`, unless one of its links was deleted, moved or changed since: that
+/// would leave the old title behind as stray text. Done on a copy, looked at and then merged:
+/// a second run could end differently, as chance orders two texts put in at one place.
+fn take_back(doc: &NoteDoc, e: &LinkEdit, now: i64) -> Result<()> {
+    let gone = || Error::Invalid("a changed link is gone".into());
+    let old = links::key(&e.undo.first().ok_or_else(gone)?.insert);
+    let new = links::key(&e.title);
+    doc.version_text(&e.version)?; // refuses one this note doesn't have
+    let mut copy = doc.fork(&doc.version())?;
     copy.apply_changes_at(&e.undo, Some(&e.version), now)?;
-    let (undone, new) = (copy.body(), links::key(&e.title));
+    let (body, undone) = (doc.body(), copy.body());
     let count = |body: &str, key: &str| links::links_to(body, key).count();
-    Ok(count(&undone, &old) == count(&body, &old) + e.undo.len()
-        && count(&undone, &new) + e.undo.len() == count(&body, &new))
+    if count(&undone, &old) != count(&body, &old) + e.undo.len()
+        || count(&undone, &new) + e.undo.len() != count(&body, &new)
+    {
+        return Err(gone());
+    }
+    let here = doc.doc().oplog_vv();
+    let undo = copy.doc().export(ExportMode::updates(&here));
+    doc.doc()
+        .import(&undo.map_err(loro_err)?)
+        .map_err(loro_err)?;
+    Ok(())
 }
 
 impl Vault {
@@ -153,12 +164,7 @@ impl Vault {
             if self.workspace.is_locked(&e.id) || !self.meta_of(&e.id).is_ok_and(|m| !m.trashed) {
                 continue;
             }
-            let changed = self.edit_links(&e.id, |doc, now| {
-                if !finds_its_links(doc, e, now)? {
-                    return Err(Error::Invalid("a changed link is gone".into()));
-                }
-                doc.apply_changes_at(&e.undo, Some(&e.version), now)
-            });
+            let changed = self.edit_links(&e.id, |doc, now| take_back(doc, e, now));
             if changed.is_ok() {
                 undone.push(e.id.clone());
             }
