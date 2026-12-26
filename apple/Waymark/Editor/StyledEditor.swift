@@ -29,7 +29,7 @@ final class EditorController {
     func run(_ make: (String, NSRange) -> TextCommand?) {
         guard let tv = focused, tv.isEditable,
               let c = make(tv.string, tv.selectedRange()) else { return }
-        applyCommand(c, in: tv)
+        undoStep(in: tv) { applyCommand(c, in: tv) }
     }
 
     /// A table command from the menu bar, for the same text. Beeps when it isn't possible at the caret.

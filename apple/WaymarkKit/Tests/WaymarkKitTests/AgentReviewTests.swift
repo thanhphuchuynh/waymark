@@ -42,7 +42,8 @@ func agentSetup() async throws -> (Library, Browser, String, String) {
     let (_, b, _, _) = try await agentSetup()
     let r = try #require(b.agentReview)
     #expect(r.agent == "Claude Code" && r.lines == [1] && r.undo == .ready)
-    #expect(agentLine(r, now: Date(timeIntervalSince1970: Double(r.at) / 1000 + 240)) == "Claude Code changed 1 line · 4 min ago")
+    // Not minutes later: just before midnight that is another day, and the line says which.
+    #expect(agentLine(r, now: Date(timeIntervalSince1970: Double(r.at) / 1000 + 30)) == "Claude Code changed 1 line · just now")
 }
 
 @MainActor @Test func typingDoesNotClearTheMarker() async throws {
