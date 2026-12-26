@@ -22,7 +22,7 @@ public func tableCommand(_ text: String, selection: NSRange, _ action: TableActi
         } else if cell >= t.cells(i).count {
             let missing = n - t.cells(i).count
             var line = lines[i]
-            while line.last?.isWhitespace == true { line.removeLast() }
+            while line.unicodeScalars.last?.properties.isWhitespace == true { line.unicodeScalars.removeLast() }
             if !hasTrailingPipe(line) { line += " |" }
             lines[i] = line + String(repeating: "  |", count: missing)
         }
@@ -181,9 +181,9 @@ private func insertTable(_ text: String, _ selection: NSRange) -> TextCommand? {
     var start = 0, end = 0, contentsEnd = 0
     s.getLineStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: NSMaxRange(selection), length: 0))
     func isBlank(at pos: Int) -> Bool {
-        s.substring(with: s.lineRange(for: NSRange(location: pos, length: 0))).allSatisfy(\.isWhitespace)
+        isBlankText(s.substring(with: s.lineRange(for: NSRange(location: pos, length: 0))))
     }
-    let blank = s.substring(with: NSRange(location: start, length: contentsEnd - start)).allSatisfy(\.isWhitespace)
+    let blank = isBlankText(s.substring(with: NSRange(location: start, length: contentsEnd - start)))
     let at = blank ? NSRange(location: start, length: contentsEnd - start) : NSRange(location: contentsEnd, length: 0)
     let before = !blank ? eol + eol : start > 0 && !isBlank(at: start - 1) ? eol : ""
     let after = end > contentsEnd && end < s.length && !isBlank(at: end) ? eol : ""
@@ -253,7 +253,7 @@ private struct TableLines {
         let cells = tableCells(line, NSRange(location: 0, length: line.length))
         // A short row keeps the caret in its missing column if the space for that is there.
         let missing = cell >= cells.count && cells.count < table.aligns.count
-            && hasTrailingPipe(new[row]) && new[row].last?.isWhitespace == true
+            && hasTrailingPipe(new[row]) && new[row].unicodeScalars.last?.properties.isWhitespace == true
         let x = missing || cells.isEmpty ? line.length : NSMaxRange(cells[min(cell, cells.count - 1)])
         let caret = NSRange(location: lineStarts(after, from: range.location, count: row + 1)[row] + x, length: 0)
         return TextCommand(e?.range ?? NSRange(location: caret.location, length: 0), e?.insert ?? "", caret)
@@ -297,14 +297,18 @@ private func pipes(_ line: NSString) -> [Int] {
     return out
 }
 
+/// By its Unicode scalars, here and below: a pipe or a space with a combining mark after it is one Character,
+/// neither pipe nor blank, and the mark would be lost with it.
+private func isBlankText(_ s: String) -> Bool { s.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
+
 private func hasLeadingPipe(_ line: NSString) -> Bool {
-    (line as String).drop(while: \.isWhitespace).first == "|"
+    (line as String).unicodeScalars.drop(while: \.properties.isWhitespace).first == "|"
 }
 
 private func hasTrailingPipe(_ line: String) -> Bool {
     let s = line as NSString
     guard let last = pipes(s).last else { return false }
-    return s.substring(from: last + 1).allSatisfy(\.isWhitespace)
+    return isBlankText(s.substring(from: last + 1))
 }
 
 /// Which cell of a line the position `x` in it is in. -1 before a leading pipe.

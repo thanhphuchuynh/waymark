@@ -31,7 +31,8 @@ test('lining up changes only spaces, dashes, colons and missing pipes', () => {
   for (const c of cases.filter((c) => c.action === 'lineUp' && c.after !== null)) {
     const { text, at } = split(c.before)
     for (const change of tableEdit(text, at, at, 'lineUp')!.changes) {
-      expect(text.slice(change.from, change.to) + change.insert, c.name).toMatch(/^[ \t\-:|\p{White_Space}]*$/u)
+      // A combining mark goes with the pipe or the space before it: they are one character.
+      expect(text.slice(change.from, change.to) + change.insert, c.name).toMatch(/^([ \t\-:|\p{White_Space}][\p{M}\u200d]?)*$/u)
     }
   }
 })

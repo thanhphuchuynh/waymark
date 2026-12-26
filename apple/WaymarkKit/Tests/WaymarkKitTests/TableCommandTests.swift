@@ -114,7 +114,7 @@ private func shown(_ text: String, _ selection: NSRange) -> String {
 
 @Test func commandsKeepGeneratedTables() {
     var random = Seeded(state: 42)
-    let cells = ["", "", "a", "bee", "日本", "🙂", "x \\| y", "`c \\| d`", "- y", "# h", "> q", "```", "a\\", "**b**", "1. x", "---", ":-:"]
+    let cells = ["", "", "\u{301}", "\u{E31}a", "a", "bee", "日本", "🙂", "x \\| y", "`c \\| d`", "- y", "# h", "> q", "```", "a\\", "**b**", "1. x", "---", ":-:"]
     var tables = 0
     for round in 0..<600 {
         let eol = round % 3 == 0 ? "\r\n" : "\n"
@@ -130,7 +130,8 @@ private func shown(_ text: String, _ selection: NSRange) -> String {
         }
         let head = ["", "text\n\n", "# t\n"].randomElement(using: &random)!
         let tail = ["", "\n", "\n\nafter", "\n# h"].randomElement(using: &random)!
-        let text = (head + lines.joined(separator: "\n") + tail).replacingOccurrences(of: "\n", with: eol)
+        // Literal: a line break with a combining mark after it isn't found otherwise.
+        let text = (head + lines.joined(separator: "\n") + tail).replacingOccurrences(of: "\n", with: eol, options: .literal)
         guard grids(text).count == 1, let block = noteBlocks(text).first else { continue }
         tables += 1
         for action in TableAction.allCases {
@@ -141,7 +142,7 @@ private func shown(_ text: String, _ selection: NSRange) -> String {
             let after = apply(text, c)
             checkKept(text, after, action, "\(action) at \(at)")
             #expect(c.selection.location <= (after as NSString).length)
-            if eol == "\r\n" { #expect(!after.replacingOccurrences(of: "\r\n", with: "").contains("\n")) }
+            if eol == "\r\n" { #expect(!after.replacingOccurrences(of: "\r\n", with: "", options: .literal).utf16.contains(10)) }
             if action == .lineUp {
                 #expect(lineUp(after, tableAt: c.selection.location, keeping: c.selection) == nil,
                         "lines up twice: \(after.debugDescription)")
