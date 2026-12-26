@@ -166,7 +166,8 @@ pub fn preview(
     Ok(p)
 }
 
-/// The result of an import as a note in Inbox, or in Personal when it names a private note.
+/// The result of an import as a note in Inbox, or in Personal unless all it names is known to be
+/// open: agents read what is in Inbox.
 pub fn write_log(vault: &mut Vault, created: usize, issues: &[ImportIssue]) -> Result<NoteMeta> {
     const MAX_LINES: usize = 2000;
     let (now, zone) = vault.clock();
@@ -185,16 +186,25 @@ pub fn write_log(vault: &mut Vault, created: usize, issues: &[ImportIssue]) -> R
     if issues.len() > MAX_LINES {
         body += &format!("\nand {} more\n", issues.len() - MAX_LINES);
     }
-    let named: HashSet<&String> = issues.iter().filter_map(|i| i.note_id.as_ref()).collect();
-    let mut private = false;
+    let mut open = HashSet::new();
+    let mut any_private = !vault.personal_books().is_empty();
     for trashed in [false, true] {
         let all = NoteFilter {
             trashed,
             ..Default::default()
         };
-        private |= (vault.list_notes(&all)?.iter())
-            .any(|s| named.contains(&s.meta.id) && vault.is_private(&s.meta));
+        for s in vault.list_notes(&all)? {
+            if vault.is_private(&s.meta) {
+                any_private = true;
+            } else if !s.meta.locked {
+                open.insert(s.meta.id);
+            }
+        }
     }
+    // Without an id it is a file that was skipped, or a note that wasn't made: it may have been
+    // meant for Personal, if there is one.
+    let private = (issues.iter().map(|i| i.note_id.as_ref()))
+        .any(|id| id.map_or(any_private, |id| !open.contains(id)));
     let notebook_id = match private {
         true => Some(vault.personal_home()?),
         false => None,
@@ -250,7 +260,9 @@ impl ImportSession {
                         None => &tree,
                     };
                     let same = |b: &&Notebook| links::key(&b.name) == links::key(name);
-                    let id = match siblings.iter().find(same) {
+                    // The exact name first, then the Personal one: agents may read the other.
+                    let rank = |b: &&Notebook| (b.name != *name, !b.personal);
+                    let id = match siblings.iter().filter(same).min_by_key(rank) {
                         Some(b) => b.id.clone(),
                         None => vault.create_notebook(name, parent.as_deref())?,
                     };
@@ -260,7 +272,13 @@ impl ImportSession {
             };
             parent = Some(id);
         }
-        Ok(parent)
+        // Deleted meanwhile: the notes that follow were going there too.
+        match parent {
+            Some(id) if !vault.workspace.exists(&id) => {
+                Err(Error::NotFound(format!("notebook {id}")))
+            }
+            parent => Ok(parent),
+        }
     }
 
     /// `Err` stops the import: the disk is full, say. This note wasn't made, and the next run
