@@ -52,7 +52,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: apple/scripts/build-core.sh
-      - run: swift test --package-path apple/WaymarkKit
+      # One at a time: several tests wait a fixed time, and beside each other they are slow now and then.
+      - run: swift test --no-parallel --package-path apple/WaymarkKit
       - run: brew install xcodegen
       - run: xcodegen --spec apple/project.yml
       - run: xcodebuild -project apple/Waymark.xcodeproj -scheme Waymark -derivedDataPath apple/build/dd build
