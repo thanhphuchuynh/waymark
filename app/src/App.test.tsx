@@ -2983,3 +2983,122 @@ test.each<[string, () => unknown, () => HTMLElement]>([
     await pause()
   }
 })
+
+/** The bar under a pane's title: what it says and its buttons. */
+const linkBar = (pane = 'Left pane') => {
+  const el = screen.queryByRole('region', { name: pane })?.querySelector<HTMLElement>('.rename-bar')
+  return el ? { text: el.querySelector('span')!.textContent, buttons: within(el).queryAllByRole('button').map((b) => b.textContent), press: (name: string) => fireEvent.click(within(el).getByRole('button', { name })) } : undefined
+}
+const titleIn = (pane: string) => within(screen.getByRole('region', { name: pane })).getByLabelText('Title') as HTMLInputElement
+const textIn = (pane: string) => EditorView.findFromDOM(screen.getByRole('region', { name: pane }).querySelector<HTMLElement>('.cm-editor')!)!
+/** Types a title, letter by letter, and stays in it. */
+const typeTitle = (field: HTMLInputElement, text: string) => {
+  field.focus()
+  for (let i = 1; i <= text.length; i++) fireEvent.input(field, { target: { value: text.slice(0, i) } })
+}
+
+test('after a rename the pane asks about the links to the old title, once the title is left', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  // The window lost the focus, not the title.
+  fireEvent.blur(title())
+  await pause()
+  expect(linkBar()).toBeUndefined()
+  expect(calls('renamed')).toHaveLength(0)
+  editor().focus()
+  await waitFor(() => expect(linkBar()).toMatchObject({ text: '1 note links to “Old”.', buttons: ['Update Links', 'Not Now'] }))
+  expect(calls('renamed').map((c) => c.args)).toEqual([{ id: 'a', oldTitle: 'Old' }])
+  expect(screen.getByRole('region', { name: 'Left pane' }).querySelector('.rename-bar')!.getAttribute('role')).toBe('status')
+  // By the keyboard: the button goes, and the note has the keyboard again.
+  within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Not Now' }).focus()
+  linkBar()!.press('Not Now')
+  expect(linkBar()).toBeUndefined()
+  expect(document.activeElement).toBe(editor().contentDOM)
+  title().focus()
+  editor().focus()
+  await pause()
+  expect(calls('renamed')).toHaveLength(1)
+  expect(vault.notes.get('b')!.body).toBe('see [[Old]] now')
+})
+
+test('Update Links takes the typing in the other pane first, and shows both there; Undo keeps it', async () => {
+  localStorage.setItem('waymark.mode.p2', 'source')
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] and then [[Old]]')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  pressKeys('\\')
+  await screen.findByRole('region', { name: 'Right pane' })
+  await openAll('Plan')
+  await waitFor(() => expect(textIn('Right pane').state.doc.toString()).toContain('see'))
+  typeTitle(titleIn('Left pane'), 'New')
+  const right = textIn('Right pane')
+  right.focus()
+  await waitFor(() => expect(linkBar()?.text).toBe('1 note links to “Old”.'))
+  expect(linkBar('Right pane')).toBeUndefined()
+  vault.sync.calls.length = 0
+  const at = right.state.doc.toString().indexOf(' and')
+  right.dispatch({ changes: { from: at, insert: ', typed' }, selection: { anchor: at + 7 }, userEvent: 'input.type' })
+  linkBar()!.press('Update Links')
+  await waitFor(() => expect(right.state.doc.toString()).toBe('see [[New]], typed and then [[New]]'))
+  expect(vault.sync.calls.map((c) => c.cmd).filter((c) => ['apply_edit', 'rename_links'].includes(c))).toEqual(['apply_edit', 'rename_links'])
+  expect(vault.notes.get('b')!.body).toBe('see [[New]], typed and then [[New]]')
+  expect(right.state.selection.main.head).toBe('see [[New]], typed'.length)
+  expect(document.activeElement).toBe(right.contentDOM)
+  expect(linkBar()).toMatchObject({ text: 'Updated 2 links', buttons: ['Undo'] })
+  linkBar()!.press('Undo')
+  expect(linkBar()).toBeUndefined()
+  await waitFor(() => expect(right.state.doc.toString()).toBe('see [[Old]], typed and then [[Old]]'))
+  expect(right.state.selection.main.head).toBe('see [[Old]], typed'.length)
+})
+
+test('with another note opened at once, the question is there, names both titles, and goes left with its pane', async () => {
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  seed('c', { title: 'Safe', locked: true })
+  render(() => <App />)
+  await openAll('Plan')
+  pressKeys('\\')
+  await screen.findByRole('region', { name: 'Right pane' })
+  await openAll('Old')
+  await waitFor(() => expect(titleIn('Right pane').value).toBe('Old'))
+  typeTitle(titleIn('Right pane'), 'New')
+  await openAll('Plan')
+  await waitFor(() => expect(linkBar('Right pane')?.text).toBe("1 note links to “Old”, now “New”. Locked notes aren't checked."))
+  expect(titleIn('Right pane').value).toBe('Plan')
+  expect(linkBar()).toBeUndefined()
+  pressKeys('\\')
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Right pane' })).toBeNull())
+  expect(linkBar()?.text).toContain('now “New”')
+  // By the keyboard: the button goes, and the note has the keyboard again.
+  within(document.querySelector<HTMLElement>('.rename-bar')!).getByRole('button', { name: 'Update Links' }).focus()
+  linkBar()!.press('Update Links')
+  await waitFor(() => expect(linkBar()?.text).toBe('Updated 1 link'))
+  expect(document.activeElement).toBe(editor().contentDOM)
+})
+
+test('Always update changes the links also when the app closes with the cursor in the title', async () => {
+  vault.rename.on = 'always'
+  seed('a', { title: 'Old' })
+  seed('b', { title: 'Plan' }, 'see [[Old]] now')
+  render(() => <App />)
+  await openAll('Old')
+  await waitFor(() => expect(title().value).toBe('Old'))
+  typeTitle(title(), 'New')
+  await emit('waymark://quit')
+  await waitFor(() => expect(calls('quit_ready').map((c) => c.args)).toEqual([{ lost: null }]))
+  expect(vault.notes.get('b')!.body).toBe('see [[New]] now')
+  expect(calls('rename_links')).toHaveLength(0)
+  expect(linkBar()).toMatchObject({ text: 'Updated 1 link', buttons: ['Undo'] })
+})
+
+test('⌘K: When renaming a note… opens its setting', async () => {
+  render(() => <App />)
+  await palette('When renaming a note…')
+  expect(await within(await screen.findByRole('dialog', { name: 'Settings' })).findByLabelText('When renaming a note')).toBeTruthy()
+})

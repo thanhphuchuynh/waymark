@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import { api } from '../api'
 import { loadSettings, updateSettings } from '../lib/settings'
 import { installFakeVault } from '../test/fakeVault'
-import EditorPane, { PANE_EVENT } from './EditorPane'
+import EditorPane, { PANE_EVENT, RELOAD_EVENT } from './EditorPane'
 
 beforeAll(() => {
   const rect = () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON() {} }) as DOMRect
@@ -241,5 +241,64 @@ describe('until the note is loaded', () => {
     go()
     await waitFor(() => expect(view.hasFocus).toBe(true))
     expect(title.readOnly).toBe(false)
+  })
+})
+
+describe('the note is read again, as after Update Links', () => {
+  const reload = (id: string) => window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } }))
+  /** Links to a renamed note change in the vault. */
+  const relink = (from: string, to: string) => { const n = vault.notes.get('one')!; n.body = n.body.split(`[[${from}]]`).join(`[[${to}]]`) }
+  /** Holds the answer to the next load back until `go()`. */
+  const slowly = () => {
+    let go = () => {}
+    const real = api.note, gate = new Promise<void>((r) => { go = r })
+    vi.spyOn(api, 'note').mockImplementationOnce(async (id) => { const n = await real(id); await gate; return n })
+    return () => go()
+  }
+  const wait = (ms = 20) => new Promise((r) => setTimeout(r, ms))
+  const at = (view: EditorView) => { const { head } = view.state.selection.main; const t = view.state.doc.toString(); return `${t.slice(0, head)}|${t.slice(head)}` }
+
+  test('the cursor stays by its words between two links', async () => {
+    seed('one', '[[Old]]\nask [[Old]] about it then [[Old]] too\n[[Old]]')
+    const { view } = await open('one')
+    view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf(' then') } })
+    for (const [from, to] of [['Old', 'A longer title'], ['A longer title', 'K']]) {
+      relink(from, to)
+      reload('one')
+      await waitFor(() => expect(at(view)).toBe(`[[${to}]]\nask [[${to}]] about it| then [[${to}]] too\n[[${to}]]`))
+    }
+  })
+
+  test('a table that is being typed in lines up when it is left', async () => {
+    seed('one', 'see [[Old]]\n\n| note    | kg |\n|---------|----|\n| [[Old]] | 1  |\n| tea     | 2  |\n\nand [[Old]]')
+    const { view } = await open('one')
+    const cell = view.state.doc.toString().indexOf('1 ') + 1
+    view.dispatch({ changes: { from: cell, insert: '00' }, selection: { anchor: cell + 2 }, userEvent: 'input.type' })
+    await waitFor(() => expect(vault.notes.get('one')!.body).toContain('100'))
+    relink('Old', 'A longer title')
+    reload('one')
+    await waitFor(() => expect(at(view)).toContain('| [[A longer title]] | 100|  |\n'))
+    view.dispatch({ selection: { anchor: 0 } })
+    await waitFor(() => expect(view.state.doc.toString()).toContain('| [[A longer title]] | 100 |\n| tea                | 2   |\n'))
+  })
+
+  test.each([['at once', 0], ['a moment later', 20]])('what is typed %s, before the answer, stays: in the text and in the title', async (_, ms) => {
+    seed('one', 'see [[Old]] now')
+    const { view } = await open('one')
+    relink('Old', 'New')
+    const go = slowly(), title = screen.getByLabelText('Title') as HTMLInputElement
+    reload('one')
+    if (ms) await wait(ms)
+    view.dispatch({ changes: { from: view.state.doc.length, insert: ', typed' }, userEvent: 'input.type' })
+    title.focus()
+    fireEvent.input(title, { target: { value: 'one more' } })
+    await wait()
+    go()
+    await wait()
+    expect(title.value).toBe('one more')
+    await waitFor(() => expect(view.state.doc.toString()).toBe('see [[New]] now, typed'))
+    view.dispatch({ changes: { from: view.state.doc.length, insert: '!' }, userEvent: 'input.type' })
+    await waitFor(() => expect(vault.notes.get('one')).toMatchObject({ body: 'see [[New]] now, typed!', meta: { title: 'one more' } }))
+    expect(view.state.doc.toString()).toBe('see [[New]] now, typed!')
   })
 })

@@ -71,6 +71,24 @@ test('Keyboard shows the list of shortcuts', () => {
   expect(scroller.hasAttribute('tabindex')).toBe(false)
 })
 
+test('what happens to the links when a note is renamed is kept in the vault', async () => {
+  vault.rename.on = 'never'
+  show('editor')
+  const select = screen.getByLabelText('When renaming a note') as unknown as HTMLSelectElement
+  await waitFor(() => expect(select.value).toBe('never'))
+  expect([...select.options].map((o) => o.textContent)).toEqual(['Ask', 'Always update', 'Never'])
+  expect(document.getElementById(select.getAttribute('aria-describedby')!)?.textContent).toBe('Changes [[links]] to it in your other notes. Locked notes stay as they are.')
+  fireEvent.change(select, { target: { value: 'always' } })
+  await waitFor(() => expect(vault.rename.on).toBe('always'))
+  expect(vault.sync.calls.find((c) => c.cmd === 'set_on_rename')!.args).toEqual({ on: 'always' })
+  expect(saves()).toEqual([])
+  // Not saved: it says so, and shows what is.
+  vi.spyOn(api, 'setOnRename').mockRejectedValue('disk full')
+  fireEvent.change(select, { target: { value: 'ask' } })
+  expect((await screen.findByRole('alert')).textContent).toBe('disk full')
+  await waitFor(() => expect(select.value).toBe('always'))
+})
+
 test('editor settings apply at once', async () => {
   show('editor')
   const size = field('Font size')

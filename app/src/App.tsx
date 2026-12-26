@@ -7,6 +7,7 @@ import Palette from './components/Palette'
 import SettingsPanel, { type Section } from './components/SettingsPanel'
 import ShortcutsPanel from './components/ShortcutsPanel'
 import LockedNote from './components/LockedNote'
+import RenameBar from './components/RenameBar'
 import LinksSection from './components/LinksSection'
 import HistoryDialog from './components/HistoryDialog'
 import Resizer from './components/Resizer'
@@ -15,6 +16,7 @@ import { listen } from '@tauri-apps/api/event'
 import Sidebar, { type SideMode } from './components/Sidebar'
 import { fitLayout, PANE_MIN, PANEL_MIN, type Panel } from './lib/layout'
 import { reminderGroups } from './lib/reminders'
+import { createRename, renameLine } from './lib/rename'
 import { saves } from './lib/saves'
 import { DEFAULTS, dismissNotice, type Layout, settings, settingsNotice, updateSettings } from './lib/settings'
 import { keysOf, matchShortcut, SHORTCUTS, type ShortcutId } from './lib/shortcuts'
@@ -227,7 +229,7 @@ export default function App() {
   // Before another note is the open one: a half-typed tag belongs to the old one, and typing must not go on there.
   const letGo = () => (document.activeElement as HTMLElement | null)?.blur()
   /** What is half typed in this side panel is kept, as when clicking elsewhere. */
-  const leave = (panel: '.sidebar' | '.info-panel') => { if (document.activeElement?.closest(panel)) letGo() }
+  const leave = (panel: '.sidebar' | '.info-panel' | '.rename-bar') => { if (document.activeElement?.closest(panel)) letGo() }
   // How many notes are being made: the next one gets the keyboard, and until then no other does.
   let making = 0
   /** Nobody has the keyboard, and it isn't kept for the palette, a dialog or a note being made. */
@@ -423,6 +425,22 @@ export default function App() {
     if (exact) open(exact.meta.id)
   }
 
+  // The links to a note renamed here. The notes that link to it have another text once they are changed.
+  const rename = createRename({
+    changed: (ids) => {
+      ids.forEach((id) => window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id } })))
+      refreshAll()
+    },
+    fail: failOpen,
+  })
+  /** Its bar is in the pane where the title was typed, or in the left one once that is gone. */
+  const renameBar = (where: PaneId) => {
+    const b = rename.bar()
+    return b && (pane(b.pane as PaneId) ? b.pane : 'p1') === where ? b : undefined
+  }
+  /** The button that was pressed goes: the keyboard is the note's again. */
+  const pressed = (run: () => unknown) => { leave('.rename-bar'); run(); keepKeyboard() }
+
   // As the core compares titles (links.rs).
   const titleKey = (t: string) => t.trim().normalize('NFC').toLowerCase()
   /** `:e` opens only the note with that very title: what is typed next goes into it. Of two, the pinned one, else the last changed. */
@@ -549,7 +567,11 @@ export default function App() {
     panes().forEach((p) => p.active && !away().has(p.active) && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
   // Closing: send what is still held here, which the Rust side can't see.
-  const offQuit = listen('waymark://quit', async () => api.quitReady(await saves.flushAllReporting())).catch(() => () => {})
+  const offQuit = listen('waymark://quit', async () => {
+    const lost = await saves.flushAllReporting()
+    await rename.finish()
+    api.quitReady(lost ?? await saves.flushAllReporting())
+  }).catch(() => () => {})
   const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); show(e.payload) }).catch(() => () => {})
   const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
@@ -676,6 +698,11 @@ export default function App() {
                   onVimMode={(m) => { if (focused() === p().id) setVimMode(m) }}
                   template={!!metas()[noteId]?.template} takeStart={takeStart}
                   onNewFromThis={metas()[noteId]?.trashed ? undefined : () => { setFocused(p().id); newFrom(noteId) }}
+                  onTitleTyped={(before) => rename.typed(noteId, before)} onTitleLeft={() => rename.left(noteId, p().id)}
+                  bar={<Show when={renameBar(p().id)}>{(b) => (
+                    <RenameBar bar={b()} line={renameLine(b(), noteId, titleOf(b().id), locked().size > 0)}
+                      onUpdate={() => pressed(rename.update)} onNotNow={() => pressed(rename.dismiss)} onUndo={() => pressed(rename.undo)} />
+                  )}</Show>}
                   onSplit={p().id === 'p1' ? split : undefined} onError={failOpen} />
                 </Show>
               )}
@@ -746,6 +773,7 @@ export default function App() {
           { label: 'Privacy', run: () => openSettings() },
           ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
           { label: 'Export to Markdown…', run: () => openSettings('export') },
+          { label: 'When renaming a note…', run: () => openSettings('editor') },
           ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),
         ]} />
       </Show>

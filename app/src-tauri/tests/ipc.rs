@@ -594,6 +594,61 @@ fn link_and_history_commands_take_camel_case_args() {
 }
 
 #[test]
+fn rename_commands_take_camel_case_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, w) = app(dir.path());
+    let agent = |tool: &str, args: Value| {
+        waymark_core::agent::call_app(dir.path(), "test-agent", tool, &args)
+            .unwrap()
+            .unwrap()
+    };
+    let note = |id: &str| invoke(&w, "note", json!({ "id": id }));
+    let title = |id: &str, t: &str| invoke(&w, "set_title", json!({ "id": id, "title": t }));
+    let id = invoke(&w, "create_note", json!({ "notebookId": null }))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    title(&id, "Old");
+    let src = agent("create_note", json!({ "title": "Source" }))
+        .trim_start_matches("Created note ")
+        .to_string();
+    agent(
+        "update_note",
+        json!({ "id": src, "body": "see [[old]] and [[Old]]" }),
+    );
+    title(&id, "New");
+
+    assert_eq!(invoke(&w, "on_rename", json!({})), "ask");
+    let old = json!({ "id": id, "oldTitle": "Old" });
+    let asked = invoke(&w, "renamed", old.clone());
+    assert_eq!(asked, json!({ "ask": 1, "edits": [] }));
+    let edits = invoke(&w, "rename_links", old.clone());
+    assert_eq!(edits[0]["id"], src.as_str());
+    assert_eq!(edits[0]["title"], "New");
+    assert_eq!(
+        edits[0]["undo"][1],
+        json!({ "from": 18, "to": 21, "insert": "Old" })
+    );
+    assert_eq!(note(&src)["body"], "see [[New]] and [[New]]");
+    assert_eq!(note(&src)["meta"]["agent"], true, "nobody looked at it");
+
+    let undone = invoke(&w, "undo_rename_links", json!({ "edits": edits }));
+    assert_eq!(undone, json!([src]));
+    assert_eq!(note(&src)["body"], "see [[old]] and [[Old]]");
+    assert_eq!(note(&src)["meta"]["agent"], true, "nor at this");
+
+    // A link can't hold this title.
+    title(&id, "a ]] b");
+    assert_eq!(invoke(&w, "renamed", old.clone()), Value::Null);
+    title(&id, "New");
+    invoke(&w, "set_on_rename", json!({ "on": "always" }));
+    assert_eq!(invoke(&w, "on_rename", json!({})), "always");
+    let done = invoke(&w, "renamed", old);
+    assert_eq!(done["ask"], 0);
+    assert_eq!(done["edits"][0]["undo"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn template_commands_take_camel_case_args() {
     let dir = tempfile::tempdir().unwrap();
     let (_app, w) = app(dir.path());

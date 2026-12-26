@@ -16,5 +16,26 @@ export function toTextChanges(changes: ChangeSet, body = ''): TextChange[] {
   return out
 }
 
+const LINK = /\[\[[^\]\n]+\]\]/g
+/** What makes `body` of `old`, for an editor: one change, or one for each `[[link]]` when only links differ, as after
+ * Update Links. A cursor between two of them, or an edited table, keeps its place then. */
+export function changesBetween(old: string, body: string): TextChange[] {
+  if (old === body) return []
+  const words = old.split(LINK), links = old.match(LINK) ?? [], now = body.match(LINK) ?? []
+  if (links.length && JSON.stringify(words) === JSON.stringify(body.split(LINK))) {
+    let at = 0
+    return links.flatMap((link, i) => {
+      const from = at + words[i].length + 2
+      at = from + link.length - 2
+      return link === now[i] ? [] : [{ from, to: at - 2, insert: now[i].slice(2, -2) }]
+    })
+  }
+  let a = 0
+  while (a < old.length && a < body.length && old[a] === body[a]) a++
+  let b = 0
+  while (b < old.length - a && b < body.length - a && old[old.length - 1 - b] === body[body.length - 1 - b]) b++
+  return [{ from: a, to: old.length - b, insert: body.slice(a, body.length - b) }]
+}
+
 export const applyChanges = (body: string, changes: TextChange[]) =>
   changes.reduceRight((t, c) => t.slice(0, c.from) + c.insert + t.slice(c.to), body)

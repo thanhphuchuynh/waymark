@@ -1,7 +1,7 @@
 // In-memory stand-in for the Rust Vault, served through Tauri's IPC mock.
 // Mirrors the behaviors the UI relies on; the real Vault is covered by Rust tests.
 import { mockIPC } from '@tauri-apps/api/mocks'
-import type { NoteFilter, NoteMeta, Notebook, TextChange } from '../api'
+import type { LinkEdit, NoteFilter, NoteMeta, Notebook, OnRename, TextChange } from '../api'
 import { DEFAULTS, type SettingsPatch } from '../lib/settings'
 
 type Book = { id: string; name: string; parent: string | null }
@@ -17,6 +17,7 @@ export function installFakeVault() {
   /** Notes whose file can't be removed: Empty Trash fails, but deletes the others. */
   const stuck = new Set<string>()
   const daily = { template: null as string | null }
+  const rename = { on: 'ask' as OnRename }
   // `notice` is answered once, by whichever settings call comes next.
   const settings = { value: structuredClone(DEFAULTS), notice: null as string | null, refuse: false }
   const takeNotice = () => { const n = settings.notice; settings.notice = null; return n }
@@ -44,6 +45,20 @@ export function installFakeVault() {
     const id = add(name, notebookId, text.split('{{cursor}}').join(''), { tags: t.meta.tags, status: t.meta.status })
     return { id, cursor: at < 0 ? null : at, created: true }
   }
+  const splice = (body: string, changes: TextChange[]) => [...changes].reverse().reduce((t, c) => t.slice(0, c.from) + c.insert + t.slice(c.to), body)
+  /** The live notes that link to `old`, once note `id` has another title. */
+  const linking = (id: string, old: string) => old && get(id).meta.title !== old ? [...notes.values()].filter((n) => !n.meta.trashed && !n.meta.locked && n.body.includes(`[[${old}]]`)) : []
+  const renameLinks = (id: string, old: string): LinkEdit[] => linking(id, old).map((n) => {
+    const { title } = get(id).meta, undo: TextChange[] = []
+    const words = n.body.split(`[[${old}]]`)
+    n.body = words.join(`[[${title}]]`)
+    words.slice(0, -1).reduce((at, w) => {
+      undo.push({ from: at + w.length + 2, to: at + w.length + 2 + title.length, insert: old })
+      return at + w.length + title.length + 4
+    }, 0)
+    n.meta = { ...n.meta, updatedAt: now() }
+    return { id: n.meta.id, title, version: String(seq), undo }
+  })
   const touch = (id: string) => { get(id).meta = { ...get(id).meta, updatedAt: now() } ; return get(id).meta }
 
   mockIPC((cmd, a: any) => {
@@ -83,7 +98,7 @@ export function installFakeVault() {
       case 'apply_edit': {
         const n = get(a.id)
         if (locks.refuse) throw locks.refuse
-        for (const c of [...(a.changes as TextChange[])].reverse()) n.body = n.body.slice(0, c.from) + c.insert + n.body.slice(c.to)
+        n.body = splice(n.body, a.changes)
         return { meta: touch(a.id), version: String(seq), held: away.includes(a.id) }
       }
       case 'set_title': get(a.id).meta = { ...get(a.id).meta, title: a.title }; return touch(a.id)
@@ -125,6 +140,13 @@ export function installFakeVault() {
       case 'unlinked_mentions': get(a.id); return []
       case 'link_mention': return false
       case 'history': return a.before ? [] : ['v1', ...(older.has(a.id) ? ['v0'] : [])].map((version) => ({ version, at: get(a.id).meta.updatedAt, device: null, agent: null, import: null, added: 0, removed: 0 }))
+      case 'on_rename': return rename.on
+      case 'set_on_rename': rename.on = a.on; return null
+      case 'renamed':
+        if (get(a.id).meta.title.includes(']]')) return null
+        return { ask: rename.on === 'ask' ? linking(a.id, a.oldTitle).length : 0, edits: rename.on === 'always' ? renameLinks(a.id, a.oldTitle) : [] }
+      case 'rename_links': return renameLinks(a.id, a.oldTitle)
+      case 'undo_rename_links': return (a.edits as LinkEdit[]).map((e) => { get(e.id).body = splice(get(e.id).body, e.undo); return touch(e.id).id })
       case 'version_text': return a.version === 'v0' ? older.get(a.id) : get(a.id).body
       case 'version_changes': return get(a.id).body.split('\n').map((text) => ({ kind: 'same', text }))
       case 'restore_version': get(a.id).body = older.get(a.id)!; return touch(a.id)
@@ -179,5 +201,5 @@ export function installFakeVault() {
       default: throw new Error(`unmocked command ${cmd}`)
     }
   }, { shouldMockEvents: true })
-  return { notes, books, sync, away, locks, older, daily, settings, stuck }
+  return { notes, books, sync, away, locks, older, daily, rename, settings, stuck }
 }
