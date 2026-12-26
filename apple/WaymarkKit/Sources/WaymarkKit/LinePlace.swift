@@ -13,7 +13,7 @@ import AppKit
         // Before all else, and no line is asked for that isn't in sight: layout there changes the heights that
         // TextKit estimates, and with them what is in sight.
         guard let first = tv.line(at: seen.minY + 1), let top = tv.top(of: first.location) else { return nil }
-        let end = tv.line(at: seen.maxY).map(NSMaxRange) ?? .max
+        let end = tv.end(from: first.location, above: seen.maxY)
         for at in [offset, caret?.location, caret.map(NSMaxRange)].compactMap({ $0 }) {
             guard first.location <= at, at <= end, let y = tv.top(of: at), seen.minY <= y || at == offset, y < seen.maxY else { continue }
             (line, self.y) = (at, max(0, y - seen.minY))
@@ -77,6 +77,20 @@ extension NSTextView {
               let line = f.textLineFragments.last(where: { f.layoutFragmentFrame.minY + $0.typographicBounds.minY <= y }) ?? f.textLineFragments.first else { return nil }
         let start = content.offset(from: content.documentRange.location, to: f.rangeInElement.location)
         return NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+    }
+
+    /// The end of the paragraph at a height of the view, counted from the line at `offset` on; `.max` below the text.
+    /// Not with `line(at:)`: when an undo has just made the text much shorter, TextKit looks for such a height forever.
+    func end(from offset: Int, above y: CGFloat) -> Int {
+        guard let layout = textLayoutManager, let content = layout.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: offset) else { return .max }
+        var end = Int.max
+        layout.enumerateTextLayoutFragments(from: start, options: .ensuresLayout) { f in
+            guard f.layoutFragmentFrame.maxY + textContainerOrigin.y > y else { return true }
+            end = content.offset(from: content.documentRange.location, to: f.rangeInElement.endLocation)
+            return false
+        }
+        return end
     }
 
     /// Lays out the text from the line at `offset` on, as far as `height`, line under line. By itself TextKit lays out
