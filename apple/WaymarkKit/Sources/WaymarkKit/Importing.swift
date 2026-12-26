@@ -93,7 +93,9 @@ extension Library {
 extension ImportIssue {
     /// Why the import had to end early, and how to go on. It goes first: a long list hides its end.
     static func stop(_ reason: String, goOn: String) -> ImportIssue {
-        ImportIssue(noteTitle: "Import stopped", message: reason + (reason.hasSuffix(".") ? " " : ". ") + goOn, noteId: nil)
+        // Inkdrop's stops say that themselves.
+        let rest = reason.contains("import again ") ? "" : " " + goOn
+        return ImportIssue(noteTitle: "Import stopped", message: reason + (reason.hasSuffix(".") ? "" : ".") + rest, noteId: nil)
     }
     static func cancelled(_ rest: String = "The rest wasn't imported.") -> ImportIssue {
         ImportIssue(noteTitle: "Cancelled", message: rest, noteId: nil)

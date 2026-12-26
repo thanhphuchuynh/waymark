@@ -255,6 +255,9 @@ private func container() throws -> URL {
         ("Image not found: gone.png", "Image not found: gone.png"),
     ] { #expect(plain(theirs) == ours) }
     #expect(ImportIssue(noteTitle: "", message: "", noteId: nil).title == "Untitled")
+    // Inkdrop's stops say themselves how to go on.
+    let inkdrop = "At “Trips”: Inkdrop gives no images. Check Inkdrop, or import again to go on without them"
+    #expect(ImportIssue.stop(inkdrop, goOn: "Import again to go on: notes already here are skipped.").words == inkdrop + ".")
     #expect(plain("Io: No such file or directory (os error 2)", choosing: true) == "The folder isn't there any more.")
 }
 
