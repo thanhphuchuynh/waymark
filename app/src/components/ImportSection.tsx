@@ -1,6 +1,6 @@
 import { open } from '@tauri-apps/plugin-dialog'
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch } from 'solid-js'
-import { api, type ImportIssue, type ImportOptions, type ImportPreview, type ImportScan } from '../api'
+import { api, type Imported, type ImportIssue, type ImportOptions, type ImportPreview, type ImportScan } from '../api'
 import { Btn, CopyText, Field } from './ServerSync'
 import { type Block, createAct } from './SyncPanel'
 
@@ -9,7 +9,7 @@ type Step =
   | { kind: 'source' }
   | { kind: 'preview'; scan: ImportScan; found: ImportPreview }
   | { kind: 'running'; done: number; total: number }
-  | { kind: 'done'; created: number; already: number; issues: ImportIssue[]; logId?: string }
+  | { kind: 'done'; created: number; already: number; cut: boolean; issues: ImportIssue[]; logId?: string }
 
 const SOURCES: [Source, string][] = [['inkdrop', 'Inkdrop'], ['obsidian', 'Obsidian vault'], ['markdown', 'Markdown files']]
 const muted = { margin: 0, color: 'var(--text-2)' } as const
@@ -17,23 +17,46 @@ const line = { display: 'flex', gap: '8px', 'align-items': 'center' } as const
 const count = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`
 
 /** An SVG of Inkdrop as a PNG, which the vault can keep. Null for one the web view can't draw, and for HEIC: the
- * import lists those. Twice its size, so that its text stays sharp. */
+ * import lists those. Twice its size, so that its text stays sharp. One without a size gets that of its viewBox: the
+ * web view gives it 300 pixels. */
 const drawn = async (bytes: ArrayBuffer) => {
   const svg = new TextDecoder().decode(bytes)
   if (!svg.trimStart().startsWith('<')) return null
   try {
     const img = new Image()
     await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` })
-    const canvas = Object.assign(document.createElement('canvas'), { width: img.naturalWidth * 2, height: img.naturalHeight * 2 })
+    const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+    const [, , across, down] = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number)
+    if (across === 0 || down === 0) return null // nothing of it shows
+    const sized = ['width', 'height'].some((a) => /^\s*[\d.]+[^%]*$/.test(root.getAttribute(a) ?? ''))
+    const boxed = !sized && down > 0 && across > img.naturalWidth && across < Infinity
+    const [w, h] = boxed ? [across, down] : [img.naturalWidth, img.naturalHeight]
+    const scale = Math.min(2, 8192 / Math.max(w, h))
+    const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(w * scale), height: Math.round(h * scale) })
     canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
     const png = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'))
     return png && new Uint8Array(await png.arrayBuffer())
   } catch { return null }
 }
 
-const Issues = (p: { list: ImportIssue[]; logId?: string; onOpen: (id: string) => void }) => {
-  // Without a log there is no other place to see the rest.
-  const shown = () => (p.logId ? p.list.slice(0, 200) : p.list)
+/** The system's own words are for the import log. */
+const inPlainWords = (text: string, choosing = false) => text
+  .replace(/^(io|File not read|Folder not read): .*?\(os error (\d+)\)\.?/, (_, from, code) => {
+    const what = choosing || from === 'Folder not read' ? 'folder' : 'file'
+    return ['28', '39', '112'].includes(code) ? 'The disk is full.' // 39 and 112: Windows
+      : from === 'io' && !choosing ? "The note can't be saved."
+      : ['2', '3'].includes(code) ? `The ${what} isn't there any more.` : `The ${what} can't be read.`
+  })
+  .replace(/(^|\()invalid: /, '$1')
+
+/** Closing the window: ends the import that runs, with its log. Rust waits 5 seconds for the whole of closing. */
+export const stopImport = () => Promise.race([endRun(), new Promise<void>((ok) => { setTimeout(ok, 4000) })])
+const nothingRuns = async () => {}
+let endRun: () => Promise<void> = nothingRuns
+
+/** `all`: without a log there is no other place to see the rest. */
+const Issues = (p: { list: ImportIssue[]; all?: boolean; logId?: string; onOpen: (id: string) => void }) => {
+  const shown = () => (p.all ? p.list : p.list.slice(0, 200))
   return (
     <Show when={p.list.length}>
       <div>
@@ -41,12 +64,12 @@ const Issues = (p: { list: ImportIssue[]; logId?: string; onOpen: (id: string) =
         <ul style={{ margin: '6px 0 0', padding: 0, 'list-style': 'none' }}>
           <For each={shown()}>{(i) => (
             <li style={{ ...line, 'align-items': 'baseline', padding: '6px 0', 'border-top': '1px solid var(--line)' }}>
-              <span style={{ flex: 1, 'min-width': 0, 'overflow-wrap': 'anywhere', color: 'var(--text-2)' }}><b style={{ color: 'var(--text-strong)', 'font-weight': 600 }}>{i.noteTitle || 'Untitled'}</b> {i.message}</span>
+              <span style={{ flex: 1, 'min-width': 0, 'overflow-wrap': 'anywhere', color: 'var(--text-2)' }}><b style={{ color: 'var(--text-strong)', 'font-weight': 600 }}>{i.noteTitle || 'Untitled'}</b> {inPlainWords(i.message)}</span>
               <Show when={i.noteId}>{(id) => <button aria-label={`Open ${i.noteTitle || 'Untitled'}`} onClick={() => p.onOpen(id())} style={{ color: 'var(--blue)' }}>Open</button>}</Show>
             </li>
           )}</For>
         </ul>
-        <Show when={p.list.length > shown().length}><p style={muted}>and {(p.list.length - shown().length).toLocaleString()} more in the import log</p></Show>
+        <Show when={p.list.length > shown().length}><p style={muted}>and {(p.list.length - shown().length).toLocaleString()} more{p.logId ? ' in the import log' : ''}</p></Show>
       </div>
     </Show>
   )
@@ -90,6 +113,7 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
   const pick = (to: Source) => { setSource(to); setPassword(''); restart() }
 
   const read = async (scanning: Promise<ImportScan>) => {
+    void drop() // of one whose preview failed
     setNote('Reading your notes…')
     try {
       const scan = await scanning
@@ -115,7 +139,7 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
   }
   const chooseFolder = (title: string) => act(async () => {
     const folder = await open({ directory: true, title })
-    if (typeof folder === 'string') await preview(api.importFolder(folder))
+    if (typeof folder === 'string') await preview(api.importFolder(folder).catch((e) => { throw inPlainWords(String(e), true) }))
   })
   const chooseFiles = () => act(async () => {
     const files = await open({ multiple: true, title: 'Choose Markdown files', filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }] })
@@ -143,12 +167,18 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
     const issues = [...scan.issues]
     let created = 0
     let already = 0
+    let cut = false
+    let over!: () => void
+    const ended = new Promise<void>((ok) => { over = ok })
+    // The disk may hang. An image isn't waited for at all.
+    let leave = (_: string) => {}
+    endRun = () => { cancel(); setTimeout(() => leave('Waymark was closing'), 2000); return ended }
     setStep({ kind: 'running', done: 0, total })
     try {
       for (let i = 0; i < total; i++) {
         const images = scan.version ? await fetchImages(scan.scanId, i) : []
-        if (cancelled()) break
-        const w = await api.importOne(scan.scanId, i, options, images)
+        if (cancelled()) { cut = true; break }
+        const w = await new Promise<Imported>((ok, no) => { leave = no; api.importOne(scan.scanId, i, options, images).then(ok, no) })
         if (w.kind === 'created') { created++; issues.push(...w.issues) }
         else if (w.kind === 'failed') issues.push(w.issue)
         else already++
@@ -158,10 +188,12 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
       // First: a long list hides its end.
       issues.unshift({ noteTitle: 'Import stopped', message: `${String(e).replace(/^Error: /, '')}. ${goOn}`, noteId: null })
     }
-    await drop()
+    void drop()
     // Before the list is on screen: Open closes it.
-    const log = issues.length ? await api.importLog(created, issues).catch((e) => { setError(`Couldn't save the import log: ${e}`) }) : undefined
-    setStep({ kind: 'done', created, already, issues, logId: log?.id })
+    const log = issues.length ? await api.importLog(created, issues).catch((e) => { setError(`Couldn't save the import log: ${inPlainWords(String(e))}`) }) : undefined
+    setStep({ kind: 'done', created, already, cut, issues, logId: log?.id })
+    endRun = nothingRuns
+    over()
   }
 
   return (
@@ -206,9 +238,8 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
           </Match>
           <Match when={at('preview')}>{(p) => {
             const already = () => p().found.alreadyImported
-            const fresh = () => p().found.notes - already()
-            // ponytail: how many in the trash are here already isn't known, so with those the button can say too many.
-            const wanted = () => fresh() + (withTrash() ? p().scan.trashed : 0)
+            // ponytail: how many in the trash are here already isn't known, so with those it can be too many.
+            const wanted = () => p().found.notes - already() + (withTrash() ? p().scan.trashed : 0)
             return (
               <>
                 <Show when={p().scan.version}><p style={{ margin: 0, color: 'var(--teal)' }}>Connected to Inkdrop {p().scan.version} · {count(p().scan.count, 'note')} found</p></Show>
@@ -230,14 +261,14 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
                   <label style={line}><input type="checkbox" checked={withTrash()} onChange={(e) => setWithTrash(e.currentTarget.checked)} />Include notes in Inkdrop's Trash ({p().scan.trashed.toLocaleString()})</label>
                 </Show>
                 <Show when={already()}>
-                  <p style={muted}><b>Already imported {already().toLocaleString()} of these.</b> {fresh() ? `Only the ${count(fresh(), 'new note')} ${fresh() === 1 ? 'is' : 'are'} added.` : 'There are no new ones.'} Notes you changed in Waymark are never overwritten.</p>
+                  <p style={muted}><b>Already imported {already().toLocaleString()} of these.</b> {wanted() ? `Only the ${count(wanted(), 'new note')} ${wanted() === 1 ? 'is' : 'are'} added.` : 'There are no new ones.'} Notes you changed in Waymark are never overwritten.</p>
                 </Show>
                 <Show when={p().found.possibleDuplicates}><p style={muted}>{count(p().found.possibleDuplicates, 'note')} may duplicate notes already in Waymark (same title and date).</p></Show>
-                <Issues list={p().scan.issues} onOpen={props.onOpen} />
                 <div style={line}>
                   <Btn disabled={busy()} onClick={restart}>Back</Btn>
                   <Btn primary disabled={busy() || !wanted()} onClick={() => act(() => run(p().scan, { rootName: atTop() ? null : p().scan.rootName, keepDates: keepDates(), includeTrashed: withTrash() }))}>Import {count(wanted(), 'Note')}</Btn>
                 </div>
+                <Issues list={p().scan.issues} onOpen={props.onOpen} />
               </>
             )
           }}</Match>
@@ -251,12 +282,13 @@ export default function ImportSection(props: { onBlock: (why: Block) => void; on
           <Match when={at('done')}>{(s) => (
             <>
               <h3 style={{ margin: 0, 'font-size': '15px' }}>{title()}</h3>
+              <Show when={s().cut}><p style={muted}>Cancelled. The rest wasn't imported.</p></Show>
               <Show when={s().already}><p style={muted}>The other {s().already.toLocaleString()} {s().already === 1 ? 'was' : 'were'} already here.</p></Show>
-              <Issues list={s().issues} logId={s().logId} onOpen={props.onOpen} />
               <div style={line}>
                 <Show when={s().logId}>{(id) => <Btn onClick={() => props.onOpen(id())}>Show Import Log</Btn>}</Show>
                 <Btn primary onClick={restart}>Done</Btn>
               </div>
+              <Issues list={s().issues} all={!s().logId} logId={s().logId} onOpen={props.onOpen} />
             </>
           )}</Match>
         </Switch>

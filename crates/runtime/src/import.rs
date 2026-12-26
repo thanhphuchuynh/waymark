@@ -303,8 +303,14 @@ impl Imports {
             } else if first_lost.elapsed() >= self.no_image_for {
                 "gave no images for a minute".into()
             } else if let Some((_, next)) = ahead.find(|(i, id)| {
-                !remote.files.contains_key(*id) && !lock(&self.vault).was_imported(&i.source)
+                let lost = |f| matches!(f, &Fetched::Lost { convertible, .. } if !convertible);
+                !remote.files.get(*id).is_some_and(lost)
+                    && !lock(&self.vault).was_imported(&i.source)
             }) {
+                if remote.files.contains_key(next) {
+                    remote.lost_in_a_row.clear(); // this one came: they aren't in a row
+                    break;
+                }
                 self.ask(remote, next)?;
                 asked.push(next);
                 continue;

@@ -1105,6 +1105,26 @@ mod inkdrop {
         assert_eq!(server.asked(), ["0", "0", "1", "0", "0", "2"]);
     }
 
+    /// Nine that are lost, one that came, one more that is lost: not ten in a row, also when the
+    /// one between them is known from a note before.
+    #[test]
+    fn one_that_came_is_between_those_in_a_row() {
+        // The second is only for the app to convert, but Inkdrop did give it.
+        for good in [super::png("9"), heic()] {
+            let d = dir();
+            let rt = open(d.path());
+            let server = Inkdrop::new(one_each(11), move |id: &str| match id {
+                "9" => attached("9", &good),
+                _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            });
+            let id = server.scan(&rt).scan_id;
+            for i in 0..11 {
+                created(write(&rt, id, i).unwrap());
+            }
+            assert_eq!(count(&rt), 11);
+        }
+    }
+
     #[test]
     fn an_image_that_comes_starts_the_count_anew() {
         let d = dir();

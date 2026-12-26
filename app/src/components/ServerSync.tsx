@@ -19,7 +19,7 @@ export const Btn = (p: { onClick: () => void; children: JSX.Element; primary?: b
 /** What came of a press. It stands at the end of a section, which can be out of sight: it is scrolled to when it comes. */
 export const Message = (p: { text: string; error?: boolean }) => (
   <Show when={p.text}>
-    <p role={p.error ? 'alert' : undefined} style={{ margin: 0, color: p.error ? 'var(--coral)' : 'var(--teal)' }}
+    <p role={p.error ? 'alert' : 'status'} style={{ margin: 0, color: p.error ? 'var(--coral)' : 'var(--teal)' }}
       // Once it is on the page. jsdom can't scroll.
       ref={(el) => queueMicrotask(() => el.scrollIntoView?.({ block: 'nearest' }))}>{p.text}</p>
   </Show>

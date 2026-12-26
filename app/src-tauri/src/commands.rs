@@ -452,6 +452,16 @@ pub fn import_folder(rt: State<Rt>, path: PathBuf) -> Res<ScanInfo> {
 
 #[tauri::command(async)]
 pub fn import_files(rt: State<Rt>, paths: Vec<PathBuf>) -> Res<ScanInfo> {
+    // What the dialog offers: the page can't have any other file read.
+    let is_text = |p: &PathBuf| {
+        let ext = p.extension().unwrap_or_default();
+        ["md", "markdown", "txt"]
+            .iter()
+            .any(|t| ext.eq_ignore_ascii_case(t))
+    };
+    if !paths.iter().all(is_text) {
+        return Err("Only .md, .markdown and .txt files can be imported".into());
+    }
     rt.imports().scan_files(&paths).map_err(import_error)
 }
 

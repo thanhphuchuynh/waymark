@@ -1065,6 +1065,20 @@ fn import_commands_take_camel_case_args() {
     let files = invoke(&w, "import_files", json!({ "paths": [plan] }));
     assert_eq!(files["count"], 1);
 
+    // No other command reads a file by its path: it takes what the dialog offers, and no more.
+    for name in ["B.MD", "c.Markdown", "d.txt"] {
+        std::fs::write(work.join(name), "text").unwrap();
+        let scan = invoke(&w, "import_files", json!({ "paths": [work.join(name)] }));
+        assert_eq!(scan["count"], 1, "{name}");
+    }
+    for name in ["id_rsa", "notes.pdf", ".md", "x.md.bak"] {
+        std::fs::write(work.join(name), "secret").unwrap();
+        let paths = json!({ "paths": [plan, work.join(name)] });
+        let refused = try_invoke(&w, "import_files", paths).unwrap_err();
+        let why = "Only .md, .markdown and .txt files can be imported";
+        assert_eq!(refused, format!("String({why:?})"), "{name}");
+    }
+
     // Not sent anywhere: the address isn't on this computer.
     let (user, password) = ("me-7f3a", "hunter2-9c1d");
     let account =

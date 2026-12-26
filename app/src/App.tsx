@@ -5,6 +5,7 @@ import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
 import SettingsPanel, { type Section } from './components/SettingsPanel'
+import { stopImport } from './components/ImportSection'
 import ShortcutsPanel from './components/ShortcutsPanel'
 import LockedNote from './components/LockedNote'
 import LinksSection from './components/LinksSection'
@@ -550,8 +551,11 @@ export default function App() {
     await refreshLock() // first: a note just locked must not be reloaded
     panes().forEach((p) => p.active && !away().has(p.active) && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
-  // Closing: send what is still held here, which the Rust side can't see.
-  const offQuit = listen('waymark://quit', async () => api.quitReady(await saves.flushAllReporting())).catch(() => () => {})
+  // Closing: send what is still held here, which the Rust side can't see. At once, and an import that runs ends with it.
+  const offQuit = listen('waymark://quit', async () => {
+    const [lost] = await Promise.all([saves.flushAllReporting(), stopImport()])
+    await api.quitReady(lost)
+  }).catch(() => () => {})
   const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); show(e.payload) }).catch(() => () => {})
   const onFocus = () => { if ((sync()?.folder || sync()?.server) && !sync()?.locked) api.syncNow().then(refetchSync).catch(refetchSync) }
   window.addEventListener('focus', onFocus)
