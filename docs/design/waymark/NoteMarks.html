@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="kit.css"><style>
+:root{--y:#ffe066aa;--g:#8ce99a99;--b:#74c0fc88;--p:#faa2c188;--v:#d0bfff99}
+.dark,.tw{--y:#ffe0663d;--g:#8ce99a38;--b:#74c0fc3d;--p:#faa2c140;--v:#d0bfff40}
+.hy,.hg,.hb,.hp,.hv{border-radius:3px;padding:1px 0}.hy{background:var(--y)}.hg{background:var(--g)}.hb{background:var(--b)}.hp{background:var(--p)}.hv{background:var(--v)}
+.li{position:relative;padding-left:22px;margin:3px 0}.li>.fo{position:absolute;left:-3px;top:0;width:22px;height:1.5em;display:flex;align-items:center;justify-content:center;color:var(--muted);border-radius:5px}
+.li>.fo:hover{background:var(--sel)}.li>.fo svg{transition:transform .12s}.li.shut>.fo svg{transform:rotate(-90deg)}.li.shut>.kids,.hs.shut>.kids{display:none}
+.li>.fo::after,.hs>h2 .fo::after{content:"";position:absolute;inset:-4px}
+.li>.dt{position:absolute;left:6px;top:0;color:var(--mark)}.more{display:none;margin-left:7px;padding:0 7px;border-radius:9px;background:var(--sel);color:var(--muted);font-size:11.5px}.shut>.ln .more,.shut>h2 .more{display:inline-block}
+.kids{padding-top:2px}.kids p{margin:0 0 7px}.kids .kids{padding-left:16px}
+.hs{position:relative}.hs>h2{position:relative}.hs>h2 .fo{position:absolute;left:-22px;top:3px;width:20px;height:20px;display:flex;align-items:center;justify-content:center;color:var(--faint);border-radius:5px}.hs.shut>h2 .fo svg{transform:rotate(-90deg)}
+.cm{border-bottom:2px solid #d39b00;cursor:pointer;color:inherit;font:inherit}.cm:hover,.cm.on{background:var(--y)}
+.wrap{display:flex;flex:1;min-height:0;position:relative}.wrap .tx{flex:1;min-width:0;overflow:auto;padding-left:38px!important;padding-bottom:20px}.side{width:212px;flex-shrink:0;position:relative}
+.card{position:absolute;left:0;right:30px;border:1px solid var(--line);border-radius:10px;background:var(--menu);padding:9px 11px;font-size:12.5px;line-height:1.4;box-shadow:0 2px 8px #0001}.card.on{border-color:#d39b00;box-shadow:0 6px 20px #0003}.card small{display:flex;align-items:center;color:var(--muted);font-size:11px;margin-bottom:3px}.card small span{margin-left:auto}
+.tocs{position:absolute;right:8px;top:44px;z-index:2;display:flex;flex-direction:column;gap:9px;align-items:flex-end;padding:6px 2px}.tocs i{display:block;height:2px;width:17px;border-radius:2px;background:var(--faint)}.tocs i.s{width:11px}.tocs i.on{background:var(--ink)}
+.toc{position:absolute;right:8px;top:34px;width:218px;z-index:3}.toc .mi{height:26px}.toc .mi.on{font-weight:600}
+.bar{position:absolute;z-index:3;display:flex;align-items:center;gap:4px;padding:5px 7px;border-radius:10px;background:var(--menu);border:1px solid var(--line);box-shadow:0 12px 34px #0004;font-size:12.5px;white-space:nowrap}.bar button{min-height:26px;padding:0 8px;border-radius:6px}.bar button:hover{background:var(--sel)}.bar .d{width:26px;padding:0;display:flex;align-items:center;justify-content:center}.bar .d i{width:16px;height:16px;border-radius:50%;border:1px solid #0002}.bar u{width:1px;height:18px;background:var(--line)}
+.selt{background:#0a63d640}.tb{border-collapse:collapse;font-size:13px}.tb td,.tb th{padding:7px 14px 7px 0;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}.tb th{font-weight:600;color:var(--muted);font-size:12px}
+@media(prefers-reduced-motion:reduce){.li>.fo svg{transition:none}}
+</style></head><body><script src="kit.js"></script><script>
+{ // a block: the kit has names of its own
+const S = { y: '#e8b400', g: '#2fb344', b: '#2f86d6', p: '#e64980', v: '#7950f2' }, N = { y: 'Yellow', g: 'Green', b: 'Blue', p: 'Pink', v: 'Purple' };
+const m = (t) => `<span class="m">${t}</span>`;
+const hl = (t, c = 'y', raw) => `${raw ? m('==' + ({ g: '🟢', b: '🔵', p: '🔴', v: '🟣' }[c] || '')) : ''}<span class="h${c}">${t}</span>${raw ? m('==') : ''}`;
+const cm = (t, on) => `<button class="cm ${on ? 'on' : ''}" aria-label="${t}, has a comment">${t}</button>`;
+const tri = (l) => `<button class="fo" aria-label="Fold or unfold ${l}">${I('down', 13)}</button>`;
+const li = (w, t, kids, shut) => `<div class="li ${shut ? 'shut' : ''}">${kids ? tri(w) : '<span class="dt">•</span>'}<div class="ln"><b>${w}:</b> ${t}${kids ? `<button class="more" aria-label="Unfold ${w}">${((n) => n + (n > 1 ? ' lines' : ' line'))((kids.match(/<p|class="ln"/g) || []).length)}</button>` : ''}</div>${kids ? `<div class="kids">${kids}</div>` : ''}</div>`;
+const sec = (t, inner, o = {}) => `<section class="hs ${o.shut ? 'shut' : ''}" ${o.id ? `data-h="${o.id}"` : ''}><h2>${tri(t)}${m('## ')}${t} <button class="more" aria-label="Unfold ${t}">${o.n} ${o.n > 1 ? 'lines' : 'line'}</button></h2><div class="kids">${inner}</div></section>`;
+const words = (o = {}) => li('higher education', 'giáo dục đại học', '<p>More people go into higher education than twenty years ago.</p><p>go into / complete higher education</p>', 1)
+ + li('student loan', 'khoản vay sinh viên', '<p>She is still paying off her student loan.</p>', 1)
+ + li('curriculum', 'chương trình học', `<p>Correct: The curriculum is very important when a person chooses what to study. A suitable curriculum can make the learning process easier.</p><p>Band 6:</p><div class="kids"><p>The curriculum ${o.b6 || hl('is very important', 'g', o.raw)} when someone ${hl('chooses a course', 'b', o.raw)}. A suitable curriculum can make it easier for students to learn.</p></div><p>Band 7:</p><div class="kids"><p>The curriculum ${o.b7 || cm('plays a key role', o.on)} when learners decide what to study. If it matches their needs and goals, the learning process becomes much smoother and more effective.</p></div>`, o.shut)
+ + [['extracurricular activities', 'hoạt động ngoại khóa'], ['exam-oriented', 'nặng về thi cử'], ['lifelong learning', 'học tập suốt đời'], ['drop out of school', 'bỏ học']].map(([a, b]) => li(a, b)).join('');
+const text = (o = {}) => `<div class="tx"><h1>${m('# ')}Ngày 1 - Education</h1><p>Khung trả lời: <b>Trả lời → Lý do → Ví dụ</b> (khoảng 1 phút mỗi câu)</p>${sec('Từ vựng (10 từ)', words(o), { id: 0, shut: o.sh0, n: 21 })}${o.rest === 0 ? '' : sec('Câu hỏi Part 1', '<p>Do you work or are you a student?</p><p>What do you like about your studies?</p>', { id: 1, shut: o.sh1, n: 2 }) + sec('Bài mẫu Part 2', '<p>Describe a subject you enjoyed at school.</p><p>You should say what it was, and why you liked it.</p>', { id: 2, shut: o.sh1, n: 2 }) + sec('Ôn lại', '<p>Mai: ôn 10 từ này trước khi học Ngày 2.</p>', { id: 3, shut: o.sh1, n: 1 })}</div>`;
+const card = (top, body, on, foot = '') => `<div class="card ${on ? 'on' : ''}" style="top:${top}px"><small>You<span>Just now</span></small>${body}${foot}</div>`;
+const C1 = 'plays a key role = is very important = đóng vai trò then chốt';
+const HS = ['Từ vựng (10 từ)', 'Câu hỏi Part 1', 'Bài mẫu Part 2', 'Ôn lại'];
+const ticks = `<button class="tocs" aria-label="Outline">${HS.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</button>`;
+const toc = `<div class="pop toc" hidden>${HS.map((t, i) => `<button class="mi ${i ? '' : 'on'}" data-go="${i}">${t}</button>`).join('')}</div>`;
+const M = (o) => mac({ path: 'IELTS › Ngày 1 - Education', w: o.w || 980, h: o.h || 620, on: 'English practice', main: `<div class="wrap">${o.x}</div>`, over: o.over });
+const dots = Object.keys(S).map((k) => `<button class="d" aria-label="${N[k]}"><i style="background:${S[k]}"></i></button>`).join('');
+const selbar = (st) => `<span class="bar" style="${st}">${dots}<u></u><button>Comment</button><button>Make Card</button></span>`;
+const edit = (body) => `<div style="display:flex;gap:6px;margin-top:8px"><span style="flex:1"></span><button class="mb">Cancel</button><button class="mb p">Save</button></div>`;
+const row = (a, b, c) => `<tr><td class="mono" style="white-space:nowrap">${a}</td><td>${b}</td><td style="color:var(--muted)">${c}</td></tr>`;
+
+board('Fold, highlight, comment, outline', 'Four things for notes one studies from. The first window works: click the triangles, the underlined words and the lines at the right edge.', `
+<h2 class="sec">Together</h2><div class="shots">
+${wide('1 · A study note on the Mac', 'Two words are folded, one is open. The comment stands beside its words. The lines at the right are the headings.', M({ w: 1180, h: 700, x: text({ on: 0 }) + `<div class="side" data-side>${card(0, C1)}${ticks}${toc}</div>` }))}
+</div>
+<h2 class="sec">Fold</h2><div class="shots">
+${wide('2 · Everything folded', 'View › Fold All, ⌥⌘←. Any heading, and any list item with lines under it, can be folded. Nothing is added to the text.', M({ w: 760, h: 400, x: text({ sh1: 1, shut: 1 }) }))}
+${wide('3 · What folding does', 'Folding is a view of the note, so it stays on this device.', `<div class="mw" style="width:470px;padding:14px 18px;display:block"><table class="tb"><tr><th>When</th><th>Then</th></tr>${[['You reopen the note', 'It is folded as you left it'], ['Search or a link leads into folded text', 'That part unfolds'], ['You select across a fold and copy or delete', 'The hidden lines go along'], ['Another device or an agent changes hidden lines', 'The fold stays, with a dot beside the number'], ['You print or export', 'Everything is there'], ['You press Return at a folded item', 'A new item comes after the hidden lines']].map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table></div>`)}
+</div>
+<h2 class="sec">Highlight</h2><div class="shots">
+${wide('4 · Select, then pick a colour', 'The same five colours as in PDFs. ⇧⌘H gives the last one used. A second press takes it away.', M({ w: 800, h: 500, x: text({ rest: 0, b7: '<span class="selt">plays a key role</span>', b6: 'is very important' }).replace('<span class="selt">', `<span style="position:relative">${selbar('left:-40px;bottom:24px')}</span><span class="selt">`) }))}
+${wide('5 · In the text', 'Plain Markdown. On the Mac the marks show while the cursor is in the words.', `<div class="mw" style="width:560px;padding:14px 18px;display:block"><table class="tb"><tr><th>Typed</th><th>Shown</th><th>Elsewhere</th></tr>${row('==key role==', hl('key role'), 'Obsidian shows it too')}${row('==🟢key role==', hl('key role', 'g'), 'Yellow, with a dot')}${row('==🔵key role==', hl('key role', 'b'), 'As above')}${row('==🔴key role==', hl('key role', 'p'), 'As above')}${row('==🟣key role==', hl('key role', 'v'), 'As above')}</table><p style="margin:12px 0 0;color:var(--muted)">Inside code, == stays ==. There is no coloured text: Markdown has none, and a highlight says the same.</p></div>`)}
+</div>
+<h2 class="sec">Comment</h2><div class="shots">
+${wide('6 · Writing one', 'Select, then Comment, or ⌥⌘M. The words get an underline. Nothing goes into the text.', M({ w: 1040, h: 560, x: text({ rest: 0, on: 1 }) + `<div class="side"><div class="card on" style="top:296px"><small>New comment</small><div style="min-height:52px;border-radius:7px;background:var(--field);padding:6px 8px">${C1}</div>${edit()}</div></div>` }))}
+${wide('7 · A narrow window', 'No room beside the text: a click on the words opens the comment there.', M({ w: 700, h: 560, x: text({ rest: 0, on: 1 }).replace('<button class="cm on"', `<span style="position:relative"><span class="card on" style="display:block;left:0;right:auto;width:250px;top:auto;bottom:24px;z-index:3">${'<small>You<span>Just now</span></small>' + C1}<span style="display:flex;gap:6px;margin-top:8px"><span class="mb">Edit</span><span class="mb x">Delete</span></span></span></span><button class="cm on"`) }))}
+${wide('8 · When the words are gone', 'The comment isn’t lost with them. It waits at the top of the margin until you delete it or put it on other words.', `<div class="mw" style="width:330px;padding:16px;display:block"><div class="card" style="position:static"><small>You<span>Yesterday</span></small><s style="color:var(--muted)">plays a key role</s><br>${C1}<span style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap"><button class="mb">Put on Selected Words</button><button class="mb x">Delete</button></span></div></div>`)}
+</div>
+<h2 class="sec">Study cards</h2><div class="shots">
+${wide('9 · A comment on the back', 'Make Card turns “curriculum: chương trình học” into a card. Lines under it and their comments show with the answer.', `<div class="mw" style="width:560px;flex-direction:column;align-items:center;padding:26px 30px;gap:12px;text-align:center"><span style="color:var(--muted)">Ngày 1 - Education · 3 of 10</span><b style="font-size:24px">curriculum</b><hr style="width:100%;border:0;border-top:1px solid var(--line)"><span style="font-size:18px">chương trình học</span><div style="text-align:left;color:var(--muted)">Band 7: The curriculum <span style="border-bottom:2px solid #d39b00;color:var(--ink)">plays a key role</span> when learners decide what to study.</div><div class="card" style="position:static;width:100%;text-align:left">${C1}</div><div style="display:flex;gap:8px;margin-top:6px"><button class="mb">Again</button><button class="mb">Hard</button><button class="mb p">Good</button><button class="mb">Easy</button></div></div>`)}
+</div>
+<h2 class="sec">Windows and Linux</h2><div class="shots">
+${wide('10 · The same note', 'The outline is in the side panel already. Folding, colours and comments are new. Comments sit in a third tab. This editor always shows the marks.', desk({ st: 'width:1100px;height:560px', rail: 'Notes', tab: 'Ngày 1 - Education', side: '<h4>Notebooks</h4>' + ['Work', 'IELTS', 'English practice'].map((t) => `<button class="tn ${t === 'IELTS' ? 'on' : ''}">${I('book', 14)}${t}</button>`).join(''), main: `<div class="ed" style="padding-left:38px;overflow:auto">${text({ rest: 0, raw: 1 }).replace(/<b>(.*?)<\/b>/g, `${m('**')}<b>$1</b>${m('**')}`).replace('class="tx"', 'style="font-size:13px"')}</div>`, info: ['Comments', `<div class="cd" style="border-color:#d39b00"><b>plays a key role</b><br>${C1}<br><span class="lb">Just now</span></div><span class="lb">1 comment in this note</span>`] }).replace('Outline</button></div>', 'Outline</button><button class="on">Comments</button></div>'))}
+</div>
+<h2 class="sec">iPhone, later</h2><div class="shots">
+${phone('11 · Reading', 'Tap a triangle to fold. Underlined words have a comment.', noteNav('IELTS') + body(text({ rest: 0 })) + bottom(`<span class="c">2 folded · 1 comment</span><span class="r">${I('list', 21)}</span>`))}
+${phone('12 · A comment', 'A tap on the words opens it from below.', noteNav('IELTS') + body(text({ rest: 0, on: 1 })) + sheet(270, `<div style="padding:14px 20px"><small style="color:var(--muted)">plays a key role</small><p style="margin:8px 0 16px;font-size:17px">${C1}</p></div>${`<div class="g" style="margin-top:0"><div class="gc"><button class="rw b">Edit</button><button class="rw x">Delete</button></div></div>`}`))}
+${phone('13 · Outline', 'The list button at the bottom. A tap goes there.', noteNav('IELTS') + body(text({ rest: 0 })) + sheet(330, `<div class="g"><h3 class="on">Outline</h3><div class="gc">${HS.map((t, i) => `<button class="rw"><span class="t">${t}</span>${i ? '' : I('check', 17, 'var(--blue)')}</button>`).join('')}</div></div>`))}
+</div>`);
+
+// The boards respond: folding everywhere; comments and the outline in the first window.
+const side = document.querySelector('[data-side]'), win = side.closest('.wrap'), tx = win.querySelector('.tx'), c = side.querySelector('.card'), w = win.querySelector('.cm'), pop = side.querySelector('.toc');
+const place = () => { const z = win.getBoundingClientRect().width / win.offsetWidth || 1; const y = (w.getBoundingClientRect().top - win.getBoundingClientRect().top) / z; c.hidden = !w.offsetParent || y < 0 || y > win.offsetHeight - 40; c.style.top = Math.min(y - 8, win.offsetHeight - 110) + 'px'; };
+tx.addEventListener('scroll', place); new ResizeObserver(place).observe(tx); place();
+document.addEventListener('click', (e) => {
+  const f = e.target.closest('.fo,.more'); if (f) { f.closest('.li,.hs').classList.toggle('shut'); place(); return; }
+  if (e.target === w || c.contains(e.target)) { [w, c].forEach((x) => x.classList.add('on')); return; }
+  [w, c].forEach((x) => x.classList.remove('on'));
+  if (e.target.closest('.tocs')) { pop.hidden = !pop.hidden; return; }
+  const go = e.target.closest('[data-go]');
+  if (go) { const s = win.querySelector(`[data-h="${go.dataset.go}"]`); s.classList.remove('shut'); tx.scrollTop = s.offsetTop - tx.offsetTop; pop.querySelectorAll('.mi').forEach((x) => x.classList.toggle('on', x === go)); side.querySelectorAll('.tocs i').forEach((x, i) => x.classList.toggle('on', i === +go.dataset.go)); }
+  pop.hidden = true;
+});
+}
+</script></body></html>
