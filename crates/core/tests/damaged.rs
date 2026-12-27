@@ -1534,6 +1534,46 @@ fn a_lock_that_could_not_be_removed_holds_up_no_later_change() {
     }
 }
 
+/// The app died in a round that had written A's late pin into the locked note, but not into its
+/// record. Remove Lock makes up for that and fails: the pin still has to be on disk, as the next
+/// round finds nothing new in A's file.
+#[test]
+fn what_a_failed_remove_lock_took_over_is_on_disk() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.unlock(B);
+    t.v[B].lock_note(&plans).unwrap();
+    let pin = MetaPatch {
+        pinned: Some(true),
+        ..Default::default()
+    };
+    t.v[A].update_meta(&plans, &pin).unwrap();
+    t.sync(A);
+    let unwritten = ["workspace.loro", "sync.json"].map(|f| t.data(B).join(f));
+    let before = unwritten.each_ref().map(|f| std::fs::read(f).unwrap());
+    let sent = t.sent(B);
+    t.sync(B);
+    for (f, bytes) in unwritten.iter().zip(before) {
+        std::fs::write(f, bytes).unwrap();
+    }
+    for f in t.sent(B).iter().filter(|f| !sent.contains(f)) {
+        std::fs::remove_file(f).unwrap();
+    }
+    t.reopen(B);
+    t.unlock(B);
+    let blocker = t.data(B).join(format!("notes/{plans}.loro.tmp"));
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(t.v[B].remove_lock(&plans).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    t.sync(B);
+    t.reopen(B);
+    t.unlock(B);
+    t.sync(B);
+    assert!(t.v[B].note(&plans).unwrap().0.pinned);
+}
+
 /// A lock change here has the note go out in full again: nothing says any more what was sent.
 #[test]
 fn a_note_damaged_right_after_a_lock_change_is_put_right() {
@@ -2246,6 +2286,32 @@ fn a_change_that_only_a_lost_lock_has_stays() {
                 t.all();
             }
         }
+    }
+}
+
+/// C names the note, not knowing that A locked it and removed the lock again. A's file was the only
+/// one that had that. Put right, the note has what the lock copied, and C's title on top.
+#[test]
+fn a_title_given_beside_a_lost_lock_stays() {
+    let mut t = devices(3);
+    t.set_up_lock();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.v[A].lock_note(&plans).unwrap();
+    for i in [B, A, B] {
+        t.sync(i);
+    }
+    t.v[A].remove_lock(&plans).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    t.v[C].set_title(&plans, "Later").unwrap();
+    t.sync(C);
+    t.damage(A, &loro(&plans), one_bit);
+    t.unlock(A);
+    t.sync(A);
+    t.all();
+    t.all();
+    for i in [A, B, C] {
+        assert_eq!(titles(&t.v[i]), ["Later"], "device {i}");
     }
 }
 

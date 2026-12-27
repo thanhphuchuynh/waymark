@@ -210,10 +210,12 @@ struct Mark<'a> {
     known: Known,
 }
 
-/// Whoever has the version `with` of the place `place` also knew `then` of the other.
+/// Whoever has the version `with` of the place `place` also knew `then` of the other, whose last
+/// changes are `last`.
 struct Link {
     place: usize,
     with: Frontiers,
+    last: Frontiers,
     then: VersionVector,
 }
 
@@ -291,12 +293,13 @@ pub(crate) fn last_words(
 
     // If only a damaged file had a version, `repair_note` named another one for that lock. The earlier
     // one says nothing from then on, for any device, also should it come after all.
-    let names = || all[RECORD].iter().copied().filter(|w| named(w).is_some());
+    let names = all[RECORD].iter().copied().filter(|w| named(w).is_some());
+    let names: Vec<&Write> = names.collect();
     let mut anew = vec![];
-    for n in names() {
+    for n in names.iter().copied() {
         let past = known(RECORD, n)[RECORD].clone();
-        let before = |o: &Write| (&o.map, &o.key) == (&n.map, &n.key) && past.includes_id(o.id);
-        if !names().any(before) {
+        let before = |o: &&Write| (&o.map, &o.key) == (&n.map, &n.key) && past.includes_id(o.id);
+        if !names.iter().any(before) {
             continue;
         }
         let at = named(n).map(|at| ids(&at)).unwrap_or_default();
@@ -310,31 +313,34 @@ pub(crate) fn last_words(
         }
     }
     let lock_gen = |w: &Write| w.key.trim_start_matches("base:").to_string();
-    // The note as it was put right after what this names was lost. Several if devices did it at once.
-    let put_right = |w: &Write| -> Vec<&VersionVector> {
-        let Some(at) = named(w).map(|at| ids(&at)) else {
-            return vec![];
-        };
-        (anew.iter())
-            .filter(|(n, past, ..)| past.includes_id(w.id) && lock_gen(n) == lock_gen(w))
-            .filter(|(.., has)| !at.iter().all(|id| has.includes_id(id)))
-            .map(|(_, _, right, _)| right)
-            .collect()
+    // The note as it was put right after what this names was lost.
+    let put_right = |w: &Write| {
+        let at = ids(&named(w)?);
+        let mut anew = anew.iter().filter(|(n, past, _, has)| {
+            let of = past.includes_id(w.id) && lock_gen(n) == lock_gen(w);
+            of && !at.iter().all(|id| has.includes_id(id))
+        });
+        anew.next().map(|(_, _, right, _)| right)
     };
 
     let (mut made, mut marks, mut links, mut unsure) = (vec![], vec![], vec![], false);
     let mut missing = vec![];
     for (place, other) in [(NOTE, RECORD), (RECORD, NOTE)] {
         for (i, w) in all[place].iter().copied().enumerate() {
-            let mut link = |then| {
-                let with = w.id.into();
-                links.push(Link { place, with, then });
+            let mut link = |last: &Frontiers, then| {
+                let (with, last) = (w.id.into(), last.clone());
+                links.push(Link {
+                    place,
+                    with,
+                    last,
+                    then,
+                });
             };
             let first = i == 0 || all[place][i - 1].change != w.change;
             if let Some(seen) = w.copied.as_deref().filter(|_| first) {
                 for id in ids(seen).iter() {
                     match version(other, &id.into()) {
-                        Some(saw) => link(saw),
+                        Some(saw) => link(&id.into(), saw),
                         // Judged without it, this would later look as if it had been known.
                         None => unsure = true,
                     }
@@ -348,10 +354,7 @@ pub(crate) fn last_words(
             // changed.
             let is_anew = anew.iter().any(|(n, ..)| n.id == w.id);
             let right = put_right(w);
-            let lost = !right.is_empty();
-            if lost && is_anew {
-                continue; // damaged twice
-            }
+            let lost = right.is_some();
             if lost || named == Some(None) {
                 if !lost {
                     missing.push((lock_gen(w), w.id)); // not here yet
@@ -364,8 +367,8 @@ pub(crate) fn last_words(
                     let known = known(place, w);
                     let then = |key| held(&all[place], key, |id| known[place].includes_id(id));
                     let value = then(key);
-                    let had = |v: &&VersionVector| held(&all[NOTE], key, |id| v.includes_id(id));
-                    if copy && right.iter().any(|v| had(v) == value) {
+                    let had = |v: &VersionVector| held(&all[NOTE], key, |id| v.includes_id(id));
+                    if copy && right.is_some_and(|v| had(v) == value) {
                         continue; // nothing was changed there
                     }
                     made.push(Change {
@@ -383,7 +386,7 @@ pub(crate) fn last_words(
             let named = named.flatten();
             if w.map == removed {
                 if let Some((left, at)) = named {
-                    link(left.clone());
+                    link(&at, left.clone());
                     let before = known(place, w);
                     let then = with(before.clone(), place, w)[place].clone();
                     if !is_anew {
@@ -402,12 +405,16 @@ pub(crate) fn last_words(
                             marks.push(Mark { key, held, known });
                         }
                     }
-                    let (place, with) = (NOTE, at);
-                    links.push(Link { place, with, then });
+                    links.push(Link {
+                        place: NOTE,
+                        with: at,
+                        last: w.id.into(),
+                        then,
+                    });
                 }
             } else if w.key.starts_with("base:") {
-                if let Some((locked_at, _)) = named {
-                    link(locked_at.clone());
+                if let Some((locked_at, at)) = named {
+                    link(&at, locked_at.clone());
                     let (key, known) = (None, with(known(place, w), place, w));
                     let held = match here == place {
                         true => known[place].clone(),
@@ -424,8 +431,10 @@ pub(crate) fn last_words(
                     let same = |o: &&&Write| o.key == key && o.value == w.value;
                     let mut saw = all[other].iter().filter(same).peekable();
                     unsure |= saw.peek().is_none();
-                    for saw in saw {
-                        link(version(other, &saw.id.into()).unwrap_or_default());
+                    for saw in saw.map(|o| Frontiers::from(o.id)) {
+                        if let Some(then) = version(other, &saw) {
+                            link(&saw, then);
+                        }
                     }
                 }
                 // Taken away, it says nothing: that is before what the lock's end writes.
@@ -455,15 +464,19 @@ pub(crate) fn last_words(
         }
     }
     unsure |= !missing.is_empty();
+    let has_all =
+        |known: &VersionVector, ids: &Frontiers| ids.iter().all(|id| known.includes_id(id));
     let close = |known: &mut Known| {
         loop {
-            let before = known.clone();
+            let mut news = false;
             for l in &links {
-                if l.with.iter().all(|id| known[l.place].includes_id(id)) {
+                // Merging takes a while with many devices, and mostly brings nothing.
+                if has_all(&known[l.place], &l.with) && !has_all(&known[1 - l.place], &l.last) {
                     known[1 - l.place].merge(&l.then);
+                    news = true;
                 }
             }
-            if *known == before {
+            if !news {
                 break;
             }
         }

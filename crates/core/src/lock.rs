@@ -607,7 +607,10 @@ impl Vault {
         self.doc(id)?;
         // As it is on disk: other devices wait for what the note says it knew.
         let seen = self.workspace.doc().oplog_frontiers();
-        let (_, judged) = self.carry_late(id); // the last moment for what came late
+        let (took, judged) = self.carry_late(id); // the last moment for what came late
+        if took {
+            self.save_workspace()?; // should this fail, no round sends what isn't on disk
+        }
         let record = self.workspace.locked_fields(id).expect("locked");
         let doc = &self.notes[id];
         let same_at = self.workspace.same_at(id);

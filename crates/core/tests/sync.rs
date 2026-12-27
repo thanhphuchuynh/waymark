@@ -5478,7 +5478,7 @@ fn random_changes_around_locks_end_with_the_last_word() {
             judged += usize::from(ok.unwrap_or_else(|e| panic!("{seed} {damaged}: {e}")));
         }
     }
-    assert!(judged > 8, "{judged}");
+    assert!(judged > 40, "{judged}");
 }
 
 /// False: not judged. Before a note's first lock two changes made at once are Loro's to order, by
