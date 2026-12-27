@@ -1,6 +1,6 @@
 # Fold, highlight, comment, outline: design
 
-Status: approved 2026-12-28 (the mockup [NoteMarks.html](../../design/waymark/NoteMarks.html))
+Status: approved 2026-12-28 (the mockup [NoteMarks.html](../../design/waymark/NoteMarks.html)), corrected the same day with the [plan](../plans/2026-12-28-note-marks-plan.md)
 Shared rules: `2026-12-22-shared-rules.md` applies and wins where this document differs. It amended §2, §3, §4 and §7 there.
 
 ## Why
@@ -26,9 +26,9 @@ Anti-goals: folding never changes a note and hidden text is never lost unseen. A
 
 ## Fold
 
-- **What folds.** A heading: everything down to the next heading of the same or a higher level. A list item: the lines under it that are indented deeper, with blank lines between them. Headings and items inside code blocks don't count. The first line stays; what is hidden is shown as "4 lines" after it.
+- **What folds.** A heading: everything down to the next heading of the same or a higher level. A list item: the lines under it that are indented deeper, with blank lines between them. Headings and items inside code blocks don't count. The first line stays; what is hidden is shown as "4 lines" after it, counting lines with text. Blank lines at the end stay visible.
 - **How.** A triangle left of the line: always there when folded, else while the pointer is over the line. A click on "4 lines" unfolds. View menu: Fold / Unfold ⌥⌘., Fold All ⌥⌘←, Unfold All ⇧⌥⌘← (⌥⌘→ adds a column to a table). Fold All folds every heading but the note's first line, and every item. Windows and Linux: Ctrl+Alt+. and Ctrl+Alt+[ / ].
-- **The cursor never stands in hidden text.** Arrow keys step over a fold. If the cursor is inside when it is folded, it goes to the end of the first line. Return at the end of a folded line makes a new line after the hidden ones. Delete that would join hidden text to a visible line unfolds first.
+- **The cursor never stands in hidden text.** Arrow keys step over a fold. If the cursor is inside when it is folded, it goes to the end of the first line. Return at the end of a folded line makes a new line after the hidden ones. Delete that would join hidden text to a visible line unfolds first; so does deleting the first line alone, as Vim's `dd` does.
 - **Selecting** across a fold takes the hidden lines along: copy, cut, delete and drag treat them as selected.
 - **It unfolds** when Find, search, a link to a line, a task in the journal, a comment, undo or redo leads inside.
 - **Changes from elsewhere** (another device, an agent, restoring a version) inside a fold leave it folded, with a dot beside the number until it is opened. An agent's lines are listed in the review panel as always.
@@ -39,27 +39,27 @@ Anti-goals: folding never changes a note and hidden text is never lost unseen. A
 
 - **In the text:** `==words==` is yellow. A 🟢, 🔵, 🔴 or 🟣 right after the opening marks makes it green, blue, pink or purple. The colours are those of PDF highlights.
 - **The rule, the same in every app:** the words don't begin or end with a space and stay on one line; the character before the opening `==` and the one after the closing `==` is no letter, digit or `=`. So `a == b`, `a==b` and a line of `=====` stay text. Nothing is marked inside code, formulas and link addresses. Bold, links and the like may stand inside, and a highlight may stand inside them.
-- **Making one:** select, then a colour in the small bar over the selection, or ⇧⌘H for the last colour used on this device. A selection that ends inside a word grows to the whole word. Over several lines each line gets its own marks, after its bullet, number, box or `#`; blank lines, code blocks and table rows' `|` stay as they are. With the cursor or selection inside a highlight, another colour changes it, the same colour or ⇧⌘H takes it away.
+- **Making one:** select, then a colour in the small bar over the selection, or ⇧⌘H for the last colour used on this device. A selection that ends inside a word grows to the whole word, and one that cuts through bold text, code, a formula or a link takes all of it. Without a selection the word at the cursor is taken. In languages without spaces a word is all up to the next sign. A task's date at either end stays outside the marks, so it still counts. Words with `==` in them can't be highlighted, and the app says so instead of writing marks that don't show. Over several lines each line gets its own marks, after its bullet, number, box or `#`; blank lines, code blocks and table rows' `|` stay as they are. With the cursor or selection inside a highlight, another colour changes it, the same colour or ⇧⌘H takes it away.
 - **The bar** comes when a mouse selection of text ends: five dots, Comment, and Make Card once study mode is built. Not for a selection by keyboard, not while a word is being composed, not in a template bar or Find. Typing, scrolling or Esc closes it. The same commands are in the Format menu and the context menu.
-- **Shown:** a background in the colour, the text in its own. On the Mac the marks show while the cursor is in the words, as bold does; the Windows and Linux editor always shows them, its preview never. Colour isn't the only sign: VoiceOver reads "green highlight".
-- **Elsewhere:** exported HTML and PDF use `<mark>`. Markdown export and the export folder keep the text. Titles and previews in lists leave out the marks and dots. Search finds the words as without them.
+- **Shown:** a background in the colour, the text in its own. On the Mac the marks show while the cursor is in the words, as a formula's source does (bold keeps its marks, faded); the Windows and Linux editor always shows them, its preview never. Colour isn't the only sign: VoiceOver reads "green highlight".
+- **Elsewhere:** exported HTML and PDF use `<mark>`. Markdown export and the export folder keep the text. Previews in lists leave out the marks and dots; titles are plain text, and what is typed there stays. Search finds the words as without them.
 
 ## Comment
 
 - **Writing:** select words in one or more lines, then Comment in the bar, or ⌥⌘M. A field opens beside them; ⌘Return or Save keeps it, Esc or Cancel drops it (asking when more than a line was typed). At most 10,000 characters, and 10,000 characters of words. Comments may overlap.
 - **Shown:** the words get an amber underline, which no link or spelling mark uses.
-  - *Room beside the text* (240 pt or more in the Mac window): cards at the height of their words, pushed down so that none cover another. A click on the words or the card lights up both.
+  - *Room beside the text* (240 pt or more in the Mac window; a note with comments moves its text left to make it, if that is enough): cards at the height of their words, pushed down so that none cover another. A click on the words or the card lights up both.
   - *No room:* a click on the words opens the card there. ⌥⌘M with the cursor in commented words does the same from the keyboard.
   - *Windows and Linux:* a third tab, Comments, in the side panel, in the order of the text. A click goes to the words.
   - In folded text the number of lines is followed by "1 comment".
-- **A card:** when it was last changed, the text (plain, addresses can be clicked), Edit, Delete. Deleting can be undone with ⌘Z until the note is closed.
-- **When the words change,** the comment stays on what is left of them, and on what is typed between them.
-- **When they are all gone,** it isn't lost: it waits at the top of the margin or tab with the old words struck through, and Put on Selected Words or Delete. If the exact words stand in the note once and only once, after an undo, a cut and paste within the note or a restored version, it is shown there again. That is worked out each time and writes nothing.
+- **A card:** when it was last changed, the text (plain, addresses can be clicked), Edit, Delete. Deleting can be undone with ⌘Z until the note is closed or locked. Writing and editing one can't.
+- **When the words change,** the comment stays on what is left of them, and on what is typed between them. When an undo brings back what was missing, it is whole again. After an agent rewrote the sentence, a piece of it can be all that is left.
+- **When they are all gone,** it isn't lost: it waits at the top of the margin or tab with the old words struck through, and Put on Selected Words or Delete. It is shown again where the exact words come back in the same place, as after an undo. It is also shown where they stand once and only once in the note, after a cut and paste within the note or a restored version, but only if they stood nowhere else when it was written: else a comment on one of two equal words would go to the other. That is worked out each time and writes nothing.
 - **Moves with the note,** not with the text: pasting commented words into another note leaves the comment behind, waiting.
 
 ### Where it lives
 
-- In the note's document, a map `comments`: `<id>` → a map with `start` and `end` (encoded cursors on the first and the last character), `quote` (the words when it was written or last put somewhere), `text`, `created_at`, `changed_at`, and `deleted: true` for a deleted one. A deleted entry keeps no text or quote. Two devices editing one comment: the later one wins as a whole.
+- In the note's document, a map `comments`: `<id>` → one value with `start` and `end` (encoded cursors on the first and the last character), `quote` (the words when it was written or last put somewhere), `text`, `created_at`, `changed_at`, `once` (the words stood nowhere else), and `deleted: true` for a deleted one. A deleted entry keeps no text or quote; the note's history still has them, as it has deleted text. Two devices editing one comment: the later one wins as a whole.
 - A comment moves the note's edited time. It is not a version and restoring a version leaves comments alone.
 - An older Waymark keeps the map and shows nothing of it. A cursor or field this version can't read is skipped and kept.
 - Not copied: into a note made from a template.
@@ -67,8 +67,8 @@ Anti-goals: folding never changes a note and hidden text is never lost unseen. A
 ### Who sees it
 
 - **Locked note:** sealed with the note's body, in the same document. Nothing of it in the index, lists or messages while locked, or in the index at all.
-- **Search in the app** finds a note by its comments and says "in a comment". Personal and Trash as for the text.
-- **Agents:** `read_note` adds a section `## Comments` after the text, each with its words; it is no part of the body, as with transcripts. What an agent may not read, it gets no comments of. No tool writes them.
+- **Search in the app** finds a note by its comments and says "Found in a comment". Personal and Trash as for the text.
+- **Agents:** `read_note` adds a section `## Comments` after the text, each with its words, and a line that says it is no part of the note; if an agent sends it back with the text, it is cut off. What an agent may not read, it gets no comments of. No tool writes them.
 - **AI assistant:** as agents.
 - **Export folder:** no comments. **One-off export:** a switch "Comments", off at first; on, they stand at the end as a list with the words quoted. This waits for the export design's window.
 - **Spotlight:** no.
@@ -90,7 +90,7 @@ As in the mockup: tap a triangle, colours and Comment in the edit menu, a sheet 
 ## Risks
 
 - **Folding on the Mac** hides paragraphs from TextKit 2, whose guessed heights caused the freeze and the jumping of issue #1. The plan starts that part with a measured trial and its own way back; it begins only when that fix is in `main`.
-- **Cursors** on deleted letters need the note's history. The first task proves them over delete, undo, restore, sync in both orders, locking and a reload.
+- **Cursors** on deleted letters need the note's history. Tried for the plan over delete, undo, restore, sync in both orders and a reload: they follow edits, but not an undo of the first letter or of all words. The quote does that part (plan, ruling 9).
 
 ## Order
 
