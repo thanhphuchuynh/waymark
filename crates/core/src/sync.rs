@@ -1,6 +1,7 @@
 //! Sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
 //! and imports everyone else's. Loro merges; files never conflict because each
 //! device writes only its own directory.
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
-use crate::last_word::{COPIED, commit_copied, last_words, unjudged};
+use crate::last_word::{COPIED, History, commit_copied, last_words, unjudged};
 use crate::note::{META_KEYS, MetaFields, as_str, loro_err, token};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{Waits, locked_aad, pending_aad, plain_doc, read_workspace};
@@ -377,6 +378,27 @@ pub(crate) fn writes(doc: &LoroDoc, from: &VersionVector, mut each: impl FnMut(W
             }
         }
     }
+}
+
+/// Whether each move into `notebook` that `here` has was known to one that left it: two devices can
+/// take a note there, and one of them out again.
+fn left(
+    doc: &LoroDoc,
+    history: &RefCell<History>,
+    map: &ContainerID,
+    here: &VersionVector,
+    notebook: &LoroValue,
+) -> bool {
+    let mut history = history.borrow_mut();
+    history.read(doc);
+    let mut writes = history.of(map);
+    writes.retain(|w| w.key == "notebook_id");
+    let away = writes.iter().filter(|w| w.value != *notebook);
+    let knew: Vec<_> = (away.filter_map(|w| doc.frontiers_to_vv(&w.known))).collect();
+    writes.retain(|w| w.value == *notebook && w.copied.is_none() && !w.lock);
+    (writes.iter())
+        .filter(|w| here.includes_id(w.id))
+        .all(|w| knew.iter().any(|k| k.includes_id(w.id)))
 }
 
 /// Change-file body: repeated `[u32 key len][key][u32 len][Loro updates]`.
@@ -1186,7 +1208,8 @@ impl Vault {
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
             let before = self.workspace.doc().oplog_vv();
-            let mut back = self.import_fields(self.workspace.doc(), bytes)?;
+            let (ws, history) = (self.workspace.doc(), &self.workspace.history);
+            let mut back = self.import_fields(ws, history, bytes)?;
             // Always: what is noted for a removed record has to follow what still changes in it.
             for record in self.workspace.locked_twice() {
                 let fields = self.under_copies(self.workspace.doc(), &record)?;
@@ -1333,7 +1356,12 @@ impl Vault {
     /// `import`, for a document with notes' metadata. Of two changes made at once Loro keeps one,
     /// and a private note must not come out by that. Returns the notebooks to write again, with the
     /// map they are in.
-    fn import_fields(&self, doc: &LoroDoc, updates: &[u8]) -> Result<Vec<Field>> {
+    fn import_fields(
+        &self,
+        doc: &LoroDoc,
+        history: &RefCell<History>,
+        updates: &[u8],
+    ) -> Result<Vec<Field>> {
         let (before, heads) = (doc.oplog_vv(), doc.oplog_frontiers());
         import(doc, updates)?;
         let now = doc.oplog_frontiers();
@@ -1360,7 +1388,7 @@ impl Vault {
             if self.is_private_place(&w.value) {
                 back.push((id, w.key, w.value)); // what is here won, and that can't have known
             } else if let Some(had) = at(&heads)?.filter(|nb| self.is_private_place(nb))
-                && at(&w.known)?.as_ref() != Some(&had)
+                && (at(&w.known)?.as_ref() != Some(&had) || !left(doc, history, &id, &before, &had))
             {
                 back.push((id, w.key, had));
             }
@@ -1411,7 +1439,7 @@ impl Vault {
 
     /// `import` for the note's own document. True if it changed more than the updates did.
     fn import_note(&self, doc: &NoteDoc, updates: &[u8]) -> Result<bool> {
-        let back = self.import_fields(doc.doc(), updates)?;
+        let back = self.import_fields(doc.doc(), &doc.history, updates)?;
         let back = unjudged(doc.doc(), &doc.history, back);
         for (meta, k, value) in &back {
             let meta = doc.doc().get_map(meta.clone());

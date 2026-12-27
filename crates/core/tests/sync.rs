@@ -4866,6 +4866,37 @@ fn a_move_out_of_personal_that_did_not_know_of_the_move_in_loses() {
     }
 }
 
+/// The phone takes a note that was never locked into Personal and out again. That undoes its own
+/// move, not the iPad's into the same notebook, which it doesn't know of. Whoever gets both shows
+/// the note in Personal at once, whichever comes first, and the Mac's lock keeps it there.
+#[test]
+fn a_move_out_of_personal_undoes_only_the_move_in_it_knew_of() {
+    let base = Books::new(false);
+    for sends in [[PHONE, PAD], [PAD, PHONE]] {
+        for (first, locks) in [(PAD, true), (PAD, false), (PHONE, true)] {
+            let case = format!("{sends:?}, the Mac reads {first} first, locks: {locks}");
+            let mut t = base.t.copy(true);
+            t.move_to(PHONE, &base.diary);
+            t.move_to(PHONE, &base.work);
+            t.move_to(PAD, &base.diary);
+            for i in sends {
+                t.sync(i);
+            }
+            let folder = t.reading(first);
+            t.v[MAC].sync(&folder, &t.key, "device").unwrap();
+            for i in [sends[1], MAC] {
+                let nb = t.listed(i).notebook_id;
+                assert_eq!(nb.as_ref(), Some(&base.diary), "{case}: device {i}");
+            }
+            if locks {
+                t.turn_lock(MAC);
+            }
+            let nb = t.settled(&case).notebook_id;
+            assert_eq!(nb.as_ref(), Some(&base.diary), "{case}: in the end");
+        }
+    }
+}
+
 /// Whichever side moves the note into Personal, whichever is earlier, whoever syncs first.
 #[test]
 fn a_move_into_personal_wins_over_one_that_did_not_know_of_it() {
@@ -5451,7 +5482,7 @@ fn random_changes_around_locks_end_with_the_last_word() {
 }
 
 /// False: not judged. Before a note's first lock two changes made at once are Loro's to order, by
-/// what it counts, and a lock keeps what showed then.
+/// what it counts, and a lock keeps what showed then. Only a move into Personal has to show.
 fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
     let mut t = base.t.copy(true);
     let id = t.id.clone();
@@ -5531,6 +5562,10 @@ fn play(base: &Books, steps: &[Step]) -> Result<bool, String> {
                 let is = shown(&m);
                 let right = |f: usize| last_words(&acts[f], &knows[i][f], true).contains(&is[f]);
                 if !locked[i] && !(0..3).all(right) {
+                    let want = last_words(&acts[0], &knows[i][0], true);
+                    if want.contains(&base.diary) && !right(0) {
+                        return Err(format!("{n}: {i} locks it outside Personal, {steps:?}"));
+                    }
                     return Ok(false);
                 }
                 t.unlock(i);

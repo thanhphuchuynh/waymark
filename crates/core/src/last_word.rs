@@ -8,6 +8,9 @@
 //! removes the lock of a note in Personal leaves it there, private and now plain: towards a move
 //! that didn't know of that, it counts as one into Personal. It goes before no other such move.
 //!
+//! It begins with a note's first lock, which keeps what shows then. Before that Loro orders changes
+//! made at once, and `Vault::import_fields` sees that a move into Personal isn't lost by it.
+//!
 //! Loro's history says what a change knew of in its own document. What it knew of in the other
 //! one follows from the versions noted by
 //! - Lock (`base:`) and Remove Lock (`removed_locks`): the note's, when both places held the same;
