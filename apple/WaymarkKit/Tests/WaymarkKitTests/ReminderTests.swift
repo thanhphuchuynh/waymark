@@ -6,7 +6,7 @@ import Testing
 @MainActor
 private func reminderLibrary(_ center: FakeNotificationCenter = FakeNotificationCenter(auth: .allowed),
                              dir: URL = tempVault(), defaults: UserDefaults? = nil) async -> Library {
-    let lib = Library(defaults: defaults ?? UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!, notifications: center)
+    let lib = Library(defaults: defaults ?? suite(), notifications: center)
     lib.reminders.start()
     await lib.open(dataDir: dir, keychain: false)
     return lib
@@ -229,7 +229,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
 
     @Test func summaryOnlyOncePerOccurrence() async throws {
         let dir = tempVault()
-        let defaults = UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!
+        let defaults = suite()
         let first = FakeNotificationCenter(auth: .allowed)
         var lib: Library? = await reminderLibrary(first, dir: dir, defaults: defaults)
         let a = try await note(lib!, "A")
@@ -276,7 +276,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         #expect(lib.notificationsOff)
         #expect(lib.reminderGroups().map(\.0) == [.upcoming])
         #expect(lib.reminderGroups().first?.1.map(\.meta.id) == [id])
-        let b = Browser(library: lib, defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+        let b = Browser(library: lib, defaults: suite())
         await b.select(.reminders)
         #expect(b.visibleNotes.map(\.meta.id) == [id])
     }
@@ -576,7 +576,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         first = nil
 
         let center = FakeNotificationCenter(auth: .allowed)
-        let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!, notifications: center)
+        let lib = Library(defaults: suite(), notifications: center)
         lib.reminders.start()
         await center.respond(.done, noteId: id, key: key)   // the app was launched by the button
         await lib.open(dataDir: dir, keychain: false)
@@ -595,7 +595,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
         first = nil
 
         let center = FakeNotificationCenter(auth: .allowed)
-        let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!, notifications: center)
+        let lib = Library(defaults: suite(), notifications: center)
         lib.reminders.openVault = { await lib.open(dataDir: dir, keychain: false) }
         lib.reminders.start()
         await center.respond(.done, noteId: id, key: key)   // nothing else opens the vault
@@ -605,7 +605,7 @@ private func date(_ s: String, _ zone: String = "UTC") -> Date {
 
     @Test func wakeBeforeTheVaultOpensForgetsNothing() async throws {
         let dir = tempVault()
-        let defaults = UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!
+        let defaults = suite()
         var first: Library? = await reminderLibrary(dir: dir, defaults: defaults)
         let id = try await note(first!, "Missed")
         await first!.setReminder(id: id, at: minutes(-5), repeat: .none, message: nil)

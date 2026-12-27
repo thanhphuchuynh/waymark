@@ -38,15 +38,19 @@ pub(crate) fn pending_gen(path: &Path) -> Option<String> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
+    write_through(Path::new(&tmp), path, bytes)
+}
+
+/// `write_atomic` with a temp file of the caller's choice, in the same folder.
+pub(crate) fn write_through(tmp: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let write = || {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = fs::File::create(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        fs::rename(&tmp, path)
+        fs::rename(tmp, path)
     };
     if let Err(e) = write() {
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp);
         return Err(e.into());
     }
     // Make the rename itself durable: without this a power cut can bring back the old file.

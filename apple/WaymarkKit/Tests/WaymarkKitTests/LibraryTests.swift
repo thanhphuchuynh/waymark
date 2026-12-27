@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 func openLibrary(_ dir: URL = tempVault()) async -> Library {
-    let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+    let lib = Library(defaults: suite())
     await lib.open(dataDir: dir, keychain: false)
     return lib
 }

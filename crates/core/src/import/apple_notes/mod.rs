@@ -229,6 +229,7 @@ pub fn scan(db_copy: &Path, container: &Path, opts: &ScanOptions) -> Result<Appl
             body,
             folder_path,
             tags,
+            status: None,
             pinned: note.pinned,
             trashed,
             created_at: note.created.map(to_ms),

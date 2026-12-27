@@ -105,17 +105,23 @@ impl WorkspaceDoc {
             .collect()
     }
 
-    /// Source ids already imported: kept after the note is purged, so re-imports skip it.
-    pub fn mark_imported(&mut self, source: &str) {
-        self.doc
-            .get_map("imported_sources")
-            .insert(source, true)
-            .unwrap();
-        self.doc.commit();
+    /// Source ids already imported: kept after the note is purged, so re-imports skip it. In their
+    /// composed form (NFC): one folder's name is decomposed on one computer, composed on another.
+    /// `false`: it was there.
+    pub fn mark_imported(&mut self, source: &str) -> bool {
+        let (map, source) = (self.doc.get_map("imported_sources"), nfc(source));
+        let new = map.get(&source).is_none();
+        if new {
+            map.insert(&source, true).unwrap();
+            self.doc.commit();
+        }
+        new
     }
 
     pub fn was_imported(&self, source: &str) -> bool {
-        self.doc.get_map("imported_sources").get(source).is_some()
+        let map = self.doc.get_map("imported_sources");
+        // v0.1.0 kept it as it came: see `Vault::heal_imported_sources`.
+        map.get(&nfc(source)).is_some() || map.get(source).is_some()
     }
 
     pub fn imported_sources(&self) -> BTreeSet<String> {
@@ -822,6 +828,11 @@ impl WorkspaceDoc {
         self.doc.get_map("tags").insert(name, color).unwrap();
         self.doc.commit();
     }
+}
+
+/// What source ids are compared by.
+pub(crate) fn nfc(source: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(source).collect()
 }
 
 #[cfg(test)]

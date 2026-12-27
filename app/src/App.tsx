@@ -5,6 +5,7 @@ import InfoPanel, { DUE_EVENT } from './components/InfoPanel'
 import ReminderPanel from './components/ReminderPanel'
 import Palette from './components/Palette'
 import SettingsPanel, { type Section } from './components/SettingsPanel'
+import { stopImport } from './components/ImportSection'
 import ShortcutsPanel from './components/ShortcutsPanel'
 import LockedNote from './components/LockedNote'
 import RenameBar from './components/RenameBar'
@@ -104,6 +105,8 @@ export default function App() {
     setPalette(false)
     setSettingsAt(section)
   }
+  // The lists are drawn again: a row that had the keyboard is gone then.
+  const closeSettings = () => { setSettingsAt(undefined); refetchSync(); refetchAgents(); refreshLock(); refreshAll().then(keepKeyboard) }
   const toggleVim = () => updateSettings({ editor: { vim: !settings().editor.vim } })
   const refreshAll = () => { bump(); return Promise.all([refetchNotes(), refetchTrash(), refetchBooks(), refetchTags()]) }
 
@@ -596,10 +599,12 @@ export default function App() {
     await refreshLock() // first: a note just locked must not be reloaded
     panes().forEach((p) => p.active && !away().has(p.active) && window.dispatchEvent(new CustomEvent(RELOAD_EVENT, { detail: { id: p.active } })))
   }).catch(() => () => {})
-  // Closing: send what is still held here, which the Rust side can't see.
+  // Closing: send what is still held here, which the Rust side can't see. An import that runs is told to end at once.
   const offQuit = listen('waymark://quit', async () => {
+    const imported = stopImport()
     const lost = await saves.flushAllReporting()
     await rename.finish()
+    await imported
     api.quitReady(lost ?? await saves.flushAllReporting())
   }).catch(() => () => {})
   const offOpenNote = listen<string>('waymark://open-note', (e) => { setMode('notes'); show(e.payload) }).catch(() => () => {})
@@ -770,8 +775,7 @@ export default function App() {
 
       <Show when={settingsAt()}>
         <SettingsPanel start={settingsAt()!} templates={listed().templates} dailyTemplate={dailyTemplate() ?? null} onDailyTemplate={chooseDaily}
-          // The lists are drawn again: a row that had the keyboard is gone then.
-          onClose={() => { setSettingsAt(undefined); refetchSync(); refetchAgents(); refreshLock(); refreshAll().then(keepKeyboard) }} />
+          onClose={closeSettings} onOpen={(id) => { closeSettings(); setMode('notes'); enter(id) }} />
       </Show>
       <Show when={shortcutsOpen()}><ShortcutsPanel onClose={() => setShortcutsOpen(false)} /></Show>
       <Show when={historyOf()} keyed>{(id) => (
@@ -802,6 +806,7 @@ export default function App() {
           { label: 'Lock Now', run: lockNow },
           { label: 'Privacy', run: () => openSettings() },
           ...(historyNote() ? [{ label: 'Version History…', run: () => setHistoryOf(activeId()) }] : []),
+          { label: 'Import Notes…', run: () => openSettings('import') },
           { label: 'Export to Markdown…', run: () => openSettings('export') },
           { label: 'When renaming a note…', run: () => openSettings('editor') },
           ...TABLE_COMMANDS.map(([label, action]) => ({ label, run: () => window.dispatchEvent(new CustomEvent('waymark:table', { detail: action })) })),

@@ -6,7 +6,7 @@ import ServerSync, { ago, Btn, Field, Message } from './ServerSync'
 type Step = { kind: 'status' } | { kind: 'setup'; folder: string } | { kind: 'unlock'; folder: string } | { kind: 'recovery'; key: string } | { kind: 'serverKey' } & UnsavedKey
 
 /** Runs what a button asks for; `Outcome` shows how it went. */
-const createAct = () => {
+export const createAct = () => {
   const [error, setError] = createSignal('')
   const [busy, setBusy] = createSignal(false)
   const [note, setNote] = createSignal('')

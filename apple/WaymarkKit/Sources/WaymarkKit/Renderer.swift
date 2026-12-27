@@ -273,7 +273,7 @@ import WebKit
     private(set) var view: WKWebView?
     private(set) var isLoaded = false
     private let crashed: () -> Void
-    private enum Reply: Sendable { case loaded, drawn(Answer), pdf(Data) }
+    private enum Reply: Sendable { case loaded, drawn(Answer), pdf(Data), png(String) }
     private var waiting: CheckedContinuation<Reply?, Never>?
     private var opened = false
 
@@ -387,3 +387,92 @@ import WebKit
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { reply(nil) }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { crashed() }
 }
+
+#if os(macOS)
+/// The SVG drawings of an import as PNG, which the vault takes. On a page of its own: the renderer's goes
+/// when a note locks.
+@MainActor final class Drawings {
+    /// For one drawing. Loading the page has as long again.
+    var timeout: Duration = .seconds(20)
+    private var page: Page?
+    private var closed = false
+
+    /// Nil: it is no drawing, nothing of it would show, or it takes too long.
+    func png(_ svg: Data) async -> Data? {
+        // Without its page there is no drawing: that takes two tries as well, but only for the first one.
+        var loaded = false
+        defer { if !loaded { closed = true } }
+        // Slow or crashed once says little about the drawing: the Mac may be busy. Twice, it is the drawing.
+        for _ in 0..<2 where !closed {
+            if page?.view == nil {
+                let new = Page { [weak self] in self?.page?.close(endsProcess: true) }
+                page = new
+                guard await inTime(new, { await new.load() }) else {
+                    new.close(endsProcess: true)
+                    continue
+                }
+            }
+            loaded = true
+            guard let page else { return nil }
+            let png = await inTime(page) { await page.png(svg) }
+            if page.view != nil { return png }
+        }
+        return nil
+    }
+
+    /// Ends what it is busy with, too.
+    func close() {
+        closed = true
+        page?.close(endsProcess: true)
+    }
+
+    private func inTime<T>(_ page: Page, _ work: () async -> T) async -> T {
+        let clock = Task { [timeout] in
+            // Not while the Mac sleeps.
+            try? await Task.sleep(for: timeout, tolerance: nil, clock: .suspending)
+            if !Task.isCancelled { page.close(endsProcess: true) }
+        }
+        defer { clock.cancel() }
+        return await work()
+    }
+}
+
+extension Page {
+    /// In an `<img>` no script runs and nothing is loaded. The same sizes as on Windows and Linux (`drawn` in
+    /// ImportSection.tsx): twice the drawing's own, so that its text stays sharp, and for one without a size that
+    /// of its viewBox.
+    private static let drawing = """
+        const img = new Image()
+        await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = 'data:image/svg+xml;base64,' + svg })
+        const text = new TextDecoder().decode(Uint8Array.from(atob(svg), (c) => c.charCodeAt(0)))
+        const root = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement
+        const [, , across, down] = (root.getAttribute('viewBox') ?? '').trim().split(/[\\s,]+/).map(Number)
+        if (across === 0 || down === 0 || Math.max(across, down) > 1e7) return null
+        const sized = ['width', 'height'].some((a) => /^\\s*[\\d.]+[^%]*$/.test(root.getAttribute(a) ?? ''))
+        const boxed = !sized && down > 0 && across > img.naturalWidth
+        const [w, h] = boxed ? [across, down] : [img.naturalWidth, img.naturalHeight]
+        const scale = Math.min(2, 8192 / Math.max(w, h))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.round(w * scale)
+        canvas.height = Math.round(h * scale)
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
+        return canvas.toDataURL('image/png').split('base64,')[1]
+        """
+
+    fileprivate func png(_ svg: Data) async -> Data? {
+        let arguments = await Task.detached { ["svg": svg.base64EncodedString()] }.value
+        let made = await ask {
+            $0.callAsyncJavaScript(Self.drawing, arguments: arguments, in: nil, in: Self.world) { [weak self] result in
+                self?.reply(((try? result.get()) as? String).map { .png($0) })
+            }
+        }
+        guard case .png(let text) = made else { return nil }
+        return await Task.detached {
+            guard var png = Data(base64Encoded: text), png.count > 33 else { return nil }
+            // Behind the header: 144 dots an inch (pHYs), so that it is shown at the drawing's own size.
+            png.insert(contentsOf: [0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 22, 37, 0, 0, 22, 37, 1, 73, 82, 36, 240], at: 33)
+            return png
+        }.value
+    }
+}
+#endif

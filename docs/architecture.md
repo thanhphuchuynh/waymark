@@ -15,6 +15,7 @@ app/ (Tauri 2 shell + SolidJS UI)        crates/mcp (waymark-mcp, stdio)
    templates.rs  notes from a template, today's note
    rename.rs  a renamed note's links in other notes, and Undo
    tools.rs   the agent tools           agent.rs   vault lock + app endpoint
+   import/    readers for Apple Notes, Inkdrop and Markdown folders, and one writer
 ```
 
 ## Tables, diagrams and math
@@ -37,6 +38,7 @@ app/ (Tauri 2 shell + SolidJS UI)        crates/mcp (waymark-mcp, stdio)
 - **Closing can ask first.** The page tells Rust when a recovery key is on the screen (`recovery_key_shown`), because only the page knows; `close_when_saved` then asks before the window closes, as it does when something couldn't be saved.
 - **A server account's recovery key waits until it is said to be saved.** The runtime keeps it in the OS keychain, beside the sync key, from before `/setup` is sent until `recovery_key_saved`, so a lost answer or a crash doesn't lose it. What a locked keychain holds is read later, and never written over before that. Where the keychain is off or fails it is only in memory, and quitting asks.
 - **Sync needs no server.** Each device appends sealed change files under `devices/<id>/` in a shared folder and reads everyone else's. Snapshots let new devices catch up quickly, and pruning keeps the folder small. In the vault, a change that builds on one not here yet, or that needs a lock key, waits in `pending/<note id>/` (for the workspace, in `workspace.pending`); a locked note is `notes/<id>.locked`, sealed, instead of `notes/<id>.loro`.
-- **Edits are saved in batches.** They land in memory and the index right away, and are written to disk every 500 ms and on quit. Crash marks in the index repair any drift on the next start.
+- **An import reads in the core and fetches in the runtime.** Each reader in `import/` turns its source into the same list of `ImportItem`s, and one writer (`ImportSession`) makes the notes, each complete in one save: it stops rather than leave half a note. The core has no network: `crates/runtime/src/inkdrop.rs` talks to Inkdrop, on this computer only, and `runtime/src/import.rs` keeps the open imports and gets one image at a time without holding the vault. The apps convert the pictures the core can't keep. Nothing is written at the source: only GET requests and file reads. Each imported note holds its source id, and the workspace a synced set of them all, so a second import, or one after a crash, adds only what is new.
+- **Edits are saved in batches.** They land in memory and the index right away, and are written to disk every 500 ms and on quit. What can't be written, because the disk is full, say, waits for the next time and isn't sent before that. Crash marks in the index repair any drift on the next start.
 
 The full design and its reasoning are in [the design doc](superpowers/specs/2026-12-18-waymark-design.md).

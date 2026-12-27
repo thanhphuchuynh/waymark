@@ -2,12 +2,13 @@ import { getVersion } from '@tauri-apps/api/app'
 import { createEffect, createResource, createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from 'solid-js'
 import { api, type NoteSummary, type OnRename } from '../api'
 import { type Accent, ACCENTS, dismissNotice, type LineWidth, settings, settingsNotice, updateSettings } from '../lib/settings'
+import ImportSection from './ImportSection'
 import { AgentsSwitch, LockSection } from './PrivacyPanel'
-import { Btn, Message } from './ServerSync'
+import { CopyText, Message } from './ServerSync'
 import { ShortcutsList } from './ShortcutsPanel'
 import { type Block, ExportSection, SyncSection } from './SyncPanel'
 
-export type Section = 'general' | 'editor' | 'keyboard' | 'sync' | 'agents' | 'export' | 'about'
+export type Section = 'general' | 'editor' | 'keyboard' | 'sync' | 'agents' | 'import' | 'export' | 'about'
 /** Each with its icon's path. */
 const SECTIONS: [Section, string, string][] = [
   ['general', 'General', 'M12 3a9 9 0 1 0 0 18c1 0 2-1 1-2s0-3 2-3h2a4 4 0 0 0 4-4 9 9 0 0 0-9-9z'],
@@ -15,6 +16,7 @@ const SECTIONS: [Section, string, string][] = [
   ['keyboard', 'Keyboard', 'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8'],
   ['sync', 'Sync', 'M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18 3v4.5h-4.5M6 21v-4.5h4.5'],
   ['agents', 'Agents', 'M12 3v3M6 8h12v10H6zM9 12h.01M15 12h.01M9 16h6'],
+  ['import', 'Import', 'M3 12h12M10 7l5 5-5 5M21 4v16'],
   ['export', 'Export', 'M12 3v12M7 10l5 5 5-5M4 21h16'],
   ['about', 'About', 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01'],
 ]
@@ -137,24 +139,6 @@ function DailyPicker(p: Daily) {
   )
 }
 
-/** Text to paste somewhere else. Addresses too: this app can't open a browser. */
-const CopyText = (p: { title: string; text: string }) => {
-  const [said, setSaid] = createSignal('')
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(p.text); setSaid('Copied.') } catch (e) { setSaid(`Couldn't copy: ${e}`) }
-  }
-  return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-      <div style={{ display: 'flex', 'align-items': 'center', gap: '10px' }}>
-        <h3 style={{ ...heading, flex: 1 }}>{p.title}</h3>
-        <span role="status" style={muted}>{said()}</span>
-        <Btn label={`Copy: ${p.title}`} onClick={copy}>Copy</Btn>
-      </div>
-      <pre style={{ margin: 0, padding: '8px 10px', 'border-radius': '6px', background: 'var(--bg)', 'font-family': 'var(--mono)', 'font-size': '12px', 'font-variant-ligatures': 'none', 'user-select': 'all', 'white-space': 'pre-wrap', 'overflow-wrap': 'anywhere' }}>{p.text}</pre>
-    </div>
-  )
-}
-
 function AgentsSection() {
   const [agent] = createResource(() => api.agentStatus().catch(() => ({ running: false })))
   return (
@@ -190,7 +174,7 @@ function AboutSection() {
 }
 
 /** Everything Waymark can be told, one section at a time. */
-export default function SettingsPanel(props: { start: Section; onClose: () => void } & Daily) {
+export default function SettingsPanel(props: { start: Section; onClose: () => void; onOpen: (noteId: string) => void } & Daily) {
   let dialog!: HTMLDivElement
   let body!: HTMLDivElement
   const [section, setSection] = createSignal(props.start)
@@ -256,6 +240,7 @@ export default function SettingsPanel(props: { start: Section; onClose: () => vo
               </Match>
               <Match when={section() === 'sync'}><SyncSection onBlock={setBlocked} /></Match>
               <Match when={section() === 'agents'}><AgentsSection /></Match>
+              <Match when={section() === 'import'}><ImportSection onBlock={setBlocked} onOpen={props.onOpen} /></Match>
               <Match when={section() === 'export'}><ExportSection /></Match>
               <Match when={section() === 'about'}><AboutSection /></Match>
             </Switch>

@@ -66,6 +66,7 @@ fn options() -> ImportOptionsRecord {
         root_name: Some("From Apple Notes".into()),
         keep_dates: true,
         include_trashed: false,
+        notebook_id: None,
     }
 }
 
@@ -82,6 +83,8 @@ fn scan_and_import_one_through_ffi() {
         .unwrap();
     let id = found.scan.scan_id;
     assert_eq!((found.scan.count, found.accounts[0].note_count), (3, 3));
+    assert_eq!(found.scan.trashed, 0, "left out, as asked");
+    assert_eq!(found.scan.root_name, "From Apple Notes");
     let ours = format!("waymark-notes-{}-", std::process::id());
     let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
     let left = left.filter(|e| e.file_name().to_string_lossy().starts_with(&ours));
@@ -90,9 +93,10 @@ fn scan_and_import_one_through_ffi() {
     assert_eq!(found.locked, ["Secret"]);
     assert!(!found.unsupported_version);
     let p = s.import_preview(id).unwrap();
+    // The photo's file isn't in this container.
     assert_eq!(
         (p.notes, p.images, p.skipped_locked, p.trashed_available),
-        (3, 1, 1, 1)
+        (3, 0, 1, 1)
     );
 
     let attachments = s.scan_attachments(id, 0).unwrap();
@@ -101,8 +105,9 @@ fn scan_and_import_one_through_ffi() {
     assert!(path.is_none_or(|p| !Path::new(&p).exists()));
     let opts = options();
     let png = b"\x89PNG\r\n\x1a\n rest".to_vec();
+    s.give_image(id, 0, 0, png).unwrap();
     let WriteOutcomeRecord::Created { note_id, issues } =
-        s.import_one(id, 0, opts.clone(), vec![Some(png)]).unwrap()
+        s.import_one(id, 0, opts.clone()).unwrap()
     else {
         panic!("not created")
     };
@@ -111,15 +116,91 @@ fn scan_and_import_one_through_ffi() {
     assert!(note.body.contains("wm-img://"), "{}", note.body);
     assert_eq!(note.meta.source.as_deref(), Some("applenotes:N-PHOTO"));
     assert_eq!(
-        s.import_one(id, 0, opts.clone(), vec![]).unwrap(),
+        s.import_one(id, 0, opts.clone()).unwrap(),
         WriteOutcomeRecord::AlreadyImported
     );
 
     s.drop_scan(id);
     assert!(matches!(
-        s.import_one(id, 1, opts, vec![]),
+        s.import_one(id, 1, opts),
         Err(WaymarkError::NotFound { .. })
     ));
+    s.shutdown();
+}
+
+#[test]
+fn recently_deleted_is_walked_after_the_rest() {
+    let (container, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fill(&Builder::new(container.path()));
+    let s = session(vault.path());
+    let scanning = SCANNING.lock().unwrap_or_else(|p| p.into_inner());
+    let found = s.scan_apple_notes(container.path().to_string_lossy().into_owned(), true);
+    let scan = found.unwrap().scan;
+    drop(scanning);
+    assert_eq!((scan.count, scan.trashed), (3, 1));
+    let p = s.import_preview(scan.scan_id).unwrap();
+    assert_eq!((p.notes, p.trashed_available), (3, 1));
+    let opts = ImportOptionsRecord {
+        include_trashed: true,
+        ..options()
+    };
+    let made = s.import_one(scan.scan_id, 3, opts).unwrap();
+    let WriteOutcomeRecord::Created { note_id, .. } = made else {
+        panic!("not created: {made:?}")
+    };
+    let note = s.note(note_id).unwrap().meta;
+    assert!(note.trashed && note.title == "Gone", "{note:?}");
+    s.shutdown();
+}
+
+#[test]
+fn a_folder_goes_into_a_notebook_and_leaves_a_log() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(folder.path().join("Plan.md"), "![](gone.png)").unwrap();
+    let s = session(vault.path());
+    let work = s.create_notebook("Work".into(), None).unwrap();
+    let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
+    let opts = ImportOptionsRecord {
+        root_name: None,
+        notebook_id: Some(work.clone()),
+        ..options()
+    };
+    let made = s.import_one(found.unwrap().scan_id, 0, opts);
+    let made = made.unwrap();
+    let WriteOutcomeRecord::Created { note_id, issues } = made else {
+        panic!("not created: {made:?}")
+    };
+    assert_eq!(s.note(note_id).unwrap().meta.notebook_id, Some(work));
+    let log = s.save_import_log(1, issues).unwrap();
+    let log = s.note(log).unwrap();
+    assert!(log.meta.title.starts_with("Import log "));
+    assert!(log.body.contains("- Plan: Image not found: gone.png"));
+    s.shutdown();
+}
+
+/// The app stops there: every other note would fail the same way. The next run makes this one.
+#[test]
+fn a_note_that_cant_be_saved_stops_the_import() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(folder.path().join("Plan.md"), "![](p.png)").unwrap();
+    std::fs::write(folder.path().join("p.png"), b"\x89PNG\r\n\x1a\n rest").unwrap();
+    // A file where the media folder goes: nothing can be stored.
+    let media = vault.path().join("images");
+    std::fs::write(&media, "").unwrap();
+    let s = session(vault.path());
+    let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
+    let id = found.unwrap().scan_id;
+    let stopped = s.import_one(id, 0, options());
+    assert!(
+        matches!(stopped, Err(WaymarkError::Io { .. })),
+        "{stopped:?}"
+    );
+    std::fs::remove_file(&media).unwrap();
+    let made = s.import_one(id, 0, options()).unwrap();
+    assert!(
+        matches!(made, WriteOutcomeRecord::Created { .. }),
+        "{made:?}"
+    );
     s.shutdown();
 }
 
@@ -152,7 +233,7 @@ fn attachment_files_are_read_without_the_vault_lock() {
 
     let importer = {
         let s = s.clone();
-        thread::spawn(move || s.import_one(id, 0, options(), vec![None]).unwrap())
+        thread::spawn(move || s.import_one(id, 0, options()).unwrap())
     };
     // Returns once the importer has the file open for reading.
     let mut pipe = std::fs::OpenOptions::new()
@@ -172,6 +253,64 @@ fn attachment_files_are_read_without_the_vault_lock() {
     };
     assert!(issues.is_empty(), "{issues:?}");
     assert!(s.note(note_id).unwrap().body.contains("wm-img://"));
+    s.shutdown();
+}
+
+#[test]
+fn loose_files_through_ffi() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let s = session(vault.path());
+    let file = folder.path().join("a.md");
+    std::fs::write(&file, "---\ntitle: Plan\ntags: [idea]\n---\nText").unwrap();
+    let gone = folder.path().join("gone.md");
+    let paths = [file, gone].map(|p| p.to_string_lossy().into_owned());
+    let found = s.scan_markdown_files(paths.into()).unwrap();
+    assert_eq!((found.count, found.issues.len()), (1, 1));
+    assert_eq!(found.issues[0].note_title, "gone.md");
+    let work = s.create_notebook("Work".into(), None).unwrap();
+    let opts = ImportOptionsRecord {
+        root_name: None,
+        notebook_id: Some(work.clone()),
+        ..options()
+    };
+    let made = s.import_one(found.scan_id, 0, opts).unwrap();
+    let WriteOutcomeRecord::Created { note_id, .. } = made else {
+        panic!("not created")
+    };
+    let note = s.note(note_id).unwrap();
+    assert_eq!((&*note.meta.title, &*note.body), ("Plan", "Text"));
+    assert_eq!(note.meta.tags, ["idea"]);
+    assert_eq!(note.meta.notebook_id, Some(work));
+    s.shutdown();
+}
+
+/// The rest is tested in `waymark-runtime`, with a server that plays Inkdrop.
+#[test]
+fn inkdrop_through_ffi() {
+    let (folder, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let s = session(vault.path());
+    let refused = |address: &str| {
+        let r = s.scan_inkdrop(address.into(), "mia".into(), "secret".into());
+        r.unwrap_err().to_string()
+    };
+    assert_eq!(
+        refused("http://example.com"),
+        "The address must be on this computer, like http://localhost:19840"
+    );
+    assert_eq!(
+        refused("https://localhost:19840/"),
+        "Leave out the s in https://, like http://localhost:19840"
+    );
+    // The app may ask for any image: only Inkdrop's are fetched.
+    std::fs::write(folder.path().join("Plan.md"), "![](p.png)").unwrap();
+    let found = s.scan_markdown_folder(folder.path().to_string_lossy().into_owned());
+    let id = found.unwrap().scan_id;
+    assert_eq!(s.fetch_image(id, 0, 0).unwrap(), None);
+    s.drop_scan(id);
+    assert!(matches!(
+        s.fetch_image(id, 0, 0),
+        Err(WaymarkError::NotFound { .. })
+    ));
     s.shutdown();
 }
 

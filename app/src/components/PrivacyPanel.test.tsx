@@ -7,7 +7,7 @@ import { saves } from '../lib/saves'
 import LockedNote from './LockedNote'
 import Settings, { type Section } from './SettingsPanel'
 
-const SettingsPanel = (p: { start: Section; onClose: () => void }) => <Settings {...p} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} />
+const SettingsPanel = (p: { start: Section; onClose: () => void }) => <Settings {...p} templates={[]} onOpen={() => {}} dailyTemplate={null} onDailyTemplate={() => {}} />
 let calls: { cmd: string; args: any }[]
 let status: { set_up: boolean; unlocked: boolean; keys: { key_id: string; hint: string | null; unlocked: boolean; notes: number }[] }
 let folder: string | null

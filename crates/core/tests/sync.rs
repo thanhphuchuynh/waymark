@@ -1122,6 +1122,26 @@ fn imported_sources_sync() {
     assert!(t.b.was_imported("applenotes:A1"));
 }
 
+/// Two computers imported one vault, each with its own form of the name's accents.
+#[test]
+fn a_source_marked_in_both_forms_is_one_after_sync() {
+    let mut t = two();
+    let forms = ["obsidian:Cafe\u{301}/a.md", "obsidian:Café/a.md"];
+    for (v, form) in [(&mut t.a, forms[0]), (&mut t.b, forms[1])] {
+        v.create_complete_note(&NewNote {
+            source: Some(form.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    both(&mut t);
+    for v in [&mut t.a, &mut t.b] {
+        v.heal_imported_sources().unwrap();
+        assert!(forms.iter().all(|f| v.was_imported(f)));
+        assert!(v.imported_sources().iter().eq([forms[1]]));
+    }
+}
+
 /// The ids sync still has to send, whatever their dates say.
 fn unsent(t: &Two, i: usize) -> Vec<String> {
     let index = Store::open(data(t, i)).unwrap().index_path();
@@ -1433,7 +1453,6 @@ fn what_older_builds_recorded_but_never_sent_goes_out_once() {
     // These build on what the other device never got.
     t.a.apply_edit(&id, &ins(0, "later ")).unwrap();
     t.a.create_notebook("Later", None).unwrap();
-    both(&mut t);
     both(&mut t);
     for v in [&mut t.a, &mut t.b] {
         assert_eq!(v.note(&id).unwrap().1, "later mac zanzibar");

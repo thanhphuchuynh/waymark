@@ -11,7 +11,7 @@ private struct Setup {
 }
 
 @MainActor
-private func addNote(_ lib: Library, _ title: String, _ text: String) async throws -> String {
+func addNote(_ lib: Library, _ title: String, _ text: String) async throws -> String {
     let id = try await lib.run { s in
         let id = try s.createNote(notebookId: nil).id
         _ = try s.setTitle(id: id, title: title)
