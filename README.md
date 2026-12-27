@@ -629,7 +629,9 @@ cargo test --workspace                      # Rust tests
 cd app && pnpm test                         # UI tests
 ```
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
+What comes next is in the [Roadmap](https://github.com/thanhphuchuynh/waymark/issues/20); every design and plan is listed in [docs/README.md](docs/README.md).
+
+To build along, start with [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
 
 ### Building the Mac app's core
 

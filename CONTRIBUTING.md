@@ -21,6 +21,6 @@ Thanks for helping. Bug reports, fixes, docs and design feedback are all welcome
 
 - Notes must never be lost. When in doubt, keep data and show an error instead of guessing.
 - Waymark runs no server and collects no telemetry.
-- The UI is the Orca-inspired dark layout in [the design doc](docs/superpowers/specs/2026-12-18-waymark-design.md). Bigger visual changes start as an issue with a mockup.
+- The UI is the Orca-inspired dark layout in [the design doc](docs/superpowers/specs/2026-12-18-waymark-design.md). Bigger visual changes start as an issue with a mockup. How a feature goes from an issue to `main` is in [docs/README.md](docs/README.md).
 
 By contributing, you agree your contribution is licensed under MIT OR Apache-2.0, like the rest of the project.

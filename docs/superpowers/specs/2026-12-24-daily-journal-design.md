@@ -34,12 +34,12 @@ Anti-goals: the journal must never duplicate a task, and ticking a line from the
 
 ### Today's Note and daily notes
 
-- Today's Note is the one from the templates design: a note titled `YYYY-MM-DD`, created from the daily template (or blank) in the Inbox. If the templates work isn't built yet, the journal plan builds Today's Note with the blank template only.
+- Today's Note is the one from the templates design: a note titled `YYYY-MM-DD`, created from the daily template (or blank) in the Inbox, or in Personal when that template is Personal. It is built.
 - A daily note is any untrashed note whose title is exactly a `YYYY-MM-DD` date. If several share a date, the newest is shown and the others are listed under it as "Also titled 2026-12-25".
 
 ### The Journal view
 
-A new Library item "Journal" (sidebar, above All Notes; ⌘0 on the Mac, a tab on iPhone). It shows one day at a time:
+A new Library item "Journal" (sidebar, above All Notes; ⌘0 on the Mac, the first row of the Library on iPhone, which has no tabs). It shows one day at a time:
 
 1. **Header:** "Thursday, 25 December" in the device language, a Today chip, and on the Mac ‹ Today › buttons (⌘[ / ⌘] for the previous/next day; ⌘0 while on the Journal jumps to today). iPhone: swipe left/right between days, Today button in the toolbar.
 2. **Due today** (only for today; past days show what was due that day and whether it was done):
@@ -53,23 +53,23 @@ A new Library item "Journal" (sidebar, above All Notes; ⌘0 on the Mac, a tab o
    - "N notes edited · M new" (notes whose body changed that day; the first three titles shown, +N more);
    - recordings made that day, with their length.
    - When empty: "Nothing yet. Ticked tasks, finished notes and recordings from today show up here."
-5. **Calendar** (Mac: a side panel, can be hidden with the sidebar toggle; iPhone: a month sheet from the date title): a dot under every day that has a daily note, a dated task or a recording; a red dot if a task from that day is still undone. Clicking a day shows it.
+5. **Calendar** (Mac: a panel on the right with its own toolbar button, as the sidebar toggle hides the left sidebar; iPhone: a month sheet from the date title): a dot under every day that has a daily note, a dated task or a recording; a red dot if a task from that day is still undone. Clicking a day shows it.
 
 "Today" and "that day" follow the device's local time zone (the same zone the reminders code sends to the core).
 
 ### Where the data lives
 
-- Task lines are parsed from note bodies by the core when it indexes a note. Index table `tasks(note_id, line_no, key, text, done, date)`, rebuilt from the body; nothing new is stored for a line except when it was ticked.
-- **When a line was ticked** (for Done today): each note's Loro document gets a map `task_done_on`: key → `YYYY-MM-DD`. The key is a hash of the line's text without the box and without its `@date`, plus its position among lines with the same text. Waymark writes it when you tick a line in the editor or the journal; a line found ticked with no entry (ticked in another app, in the export folder, or before this feature) gets the day the index first saw it ticked. Unticking removes the entry. It syncs with the note.
-- Note completion day: the core records `completed_on` in the note meta when the status becomes Completed (and clears it on any other status).
-- Ticking a line from the journal is a single text edit of the box character at that line in the note's Loro text, located by the line's current position and checked against its key first; if the line moved or changed, the core finds it again by key, and if it can't, the tick is refused with "This task changed. Open the note to tick it." Concurrent edits from other devices merge as usual.
-- Agents: `list_tasks(date | range, include_done)` and `set_task(note_id, key, done | date)`, marked and undoable like other agent edits. `read_note` shows nothing new.
+- Task lines are parsed from note bodies by the core when it indexes a note. Index table `tasks(note_id, at, box, text, done, date, own_date, done_at)`, rebuilt from the note; nothing new is stored for a line, also not when it is ticked. `box` is the id Loro gave the line's `[` when it was typed: the same on every device, kept when text around it changes, and different for two equal lines.
+- **When a line was ticked** (for Done today): the note's history has it. Since version history was built, each change to the text carries its time and its computer, so the time of a tick is the time of the change that put the `x` there. A tick by a Waymark from before that has no time: it gets the time the index first saw the line ticked. A line that came into the note already ticked (pasted, imported, typed as `[x]`) counts for no day. The export folder goes one way, so no tick comes from there.
+- Note completion day: the core records `completed_at` (ms) in the note meta when the status becomes Completed (and clears it on any other status), and the time beside each reminder marked Done. Times and not days: the day follows from the zone the device is in when it asks.
+- Ticking a line from the journal is a single text edit of the box character at that line in the note's Loro text, located by its box, wherever that is now, and only if the line's text is still the one shown. Otherwise the tick is refused with "This task changed. Open the note to tick it." Concurrent edits from other devices merge as usual; two devices that tick the same line leave one `x`.
+- Agents: `list_tasks(date | from, to, include_done)` and `set_task(id, key, done | date)`, for checkbox lines (notes have `due:` in search and `set_status`), marked and undoable like other agent edits. `read_note` shows nothing new.
 - Search gains `task:open`, `task:today`, `task:overdue` (notes with matching task lines).
-- Locked notes: task lines inside a locked note are not indexed and never show in the journal while locked. Personal notes show only when the Personal space is open.
+- Locked notes: task lines inside a locked note are not indexed and never show in the journal while locked. Personal notes show, as they do in All Notes and Reminders: the app has no open or closed Personal space.
 
 ### Platforms
 
-Mac and iPhone (shared WaymarkKit views where they fit), and the Tauri app (a Journal view in the sidebar with the same three sections; the calendar is a small month grid above Due today).
+Mac and iPhone (shared WaymarkKit views where they fit), and the Tauri app (a Journal view in the sidebar with the same three sections; the calendar is a small month grid above Due today, and the day's note opens in a pane). There Ctrl+0 opens the Journal; Ctrl+[ and Ctrl+] are previous and next tab, so days change with buttons.
 
 ## Left to the builder
 

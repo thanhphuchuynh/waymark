@@ -32,18 +32,19 @@ Each design's own build-order section orders work inside that feature; where it 
 
 All live in the note's Loro document (`meta` map unless noted) and sync with it:
 - Existing: `title`, `notebook_id`, `tags`, `status`, `pinned`, `trashed`, `created_at`, `updated_at`, `agent`.
-- Added by designs: `template` (templates), `source` (importers), `due` (due dates), `reminder` + `reminder_done` + `reminder_snooze` (reminders), `locked` (locked notes), the `media` map (transcripts, image text), `study_log` (study), the `peers` map (history), the `props` map (properties and views; a change moves `updated_at` and isn't a version).
-- **Locked notes:** every field above except the body, `media`, `study_log` and history is copied into the plain `locked_notes[id]` record while the note is locked (the personal/locked design's list is extended to all of them: `template`, `source`, `due` and the reminder entries included). Exception: `props` (properties and views) is sealed with the body.
-- `updated_at` is the user-visible "edited" time: it moves only for changes to title, body, tags, status, notebook, due or reminder made by a person or agent. Reviews (`study_log`), recognised text (`media`), `peers` and import bookkeeping don't move it. Sync uses its own internal `changed_at` for every change (study design).
-- **Version history** lists body changes only; changes that touch only metadata, `media`, `study_log` or `peers` are not versions.
+- Added by designs: `template` (templates), `source` (importers), `due` (due dates), `reminder` + `reminder_done` + `reminder_snooze` (reminders), `locked` (locked notes), the `media` map (transcripts, image text), the `peers` map (history), the `props` map (properties and views; a change moves `updated_at` and isn't a version), `clip` (web clipper: address, site, time and kind of the page a note was saved from; written once), `completed_at` (daily journal: when the status became Completed). A `reminder_done` entry holds the time Done was pressed; one from before the journal, or written by the app itself, holds `true`. Study answers aren't in the note: they have hidden documents of their own, `study-<month>` (study).
+- **Locked notes:** every field above except the body, `media` and history is copied into the plain `locked_notes[id]` record while the note is locked (the personal/locked design's list is extended to all of them: `template`, `source`, `clip`, `due` and the reminder entries included; a record without `clip`, from an older Waymark, never deletes it). Exception: `props` (properties and views) is sealed with the body.
+- `updated_at` is the user-visible "edited" time: it moves only for changes to title, body, tags, status, notebook, due or reminder made by a person or agent. Recognised text (`media`), `peers` and import bookkeeping don't move it. Sync keeps its own list of what is unsent. A study review doesn't touch the note.
+- **Version history** lists body changes only; changes that touch only metadata, `media` or `peers` are not versions.
 
 ## 4. Who sees what
 
 One rule table for every surface. "Yes" means the surface may show or read the note's text.
 
 - **Search inside the app:** normal notes yes; Personal yes; locked: title only; templates only with `template:yes`; Trash only in the Trash view.
+- **Daily journal:** as search inside the app, but a locked note shows only as a note with a due date or reminder; its task lines, edits and recordings don't show, also while it is unlocked. Templates and Trash no.
 - **Agents (MCP and the agent endpoint):** normal yes; Personal no unless Settings › Agents allows it; locked never; templates only through `list_templates`/`read_note`/`template:yes`; Trash no. Enforced in the core (`tools.rs`).
-- **AI assistant:** follows the agents rule, except Personal notes may go to a model that runs on this device.
+- **AI assistant:** follows the agents rule, but Personal notes have a setting of their own, per device: never (at first), only to models on this device, or any model.
 - **Spotlight:** normal yes; Personal yes; locked no; templates no; Trash no.
 - **Shortcuts actions:** normal yes; Personal yes (the user's own automation); locked: title only, never text; templates no; Trash no.
 - **Widgets (later):** as Shortcuts, plus the "Show note text in widgets" setting.
