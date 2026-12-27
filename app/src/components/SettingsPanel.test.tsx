@@ -20,8 +20,8 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); clearMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 const show = (start: Section, templates: () => NoteSummary[] = () => [], dailyTemplate: string | null = null) => {
-  const seen = { closed: 0, daily: vi.fn() }
-  render(() => <SettingsPanel start={start} onClose={() => seen.closed++} templates={templates()} dailyTemplate={dailyTemplate} onDailyTemplate={seen.daily} />)
+  const seen = { closed: 0, daily: vi.fn(), opened: vi.fn() }
+  render(() => <SettingsPanel start={start} onClose={() => seen.closed++} onOpen={seen.opened} templates={templates()} dailyTemplate={dailyTemplate} onDailyTemplate={seen.daily} />)
   return seen
 }
 const template = (id: string, title: string): NoteSummary =>
@@ -43,7 +43,7 @@ test('it takes the focus, lists its sections and closes three ways', async () =>
   const seen = show('about')
   expect(dialog().getAttribute('aria-modal')).toBe('true')
   expect(dialog().contains(document.activeElement)).toBe(true)
-  expect(nav().getAllByRole('button').map((b) => b.textContent)).toEqual(['General', 'Editor', 'Keyboard', 'Sync', 'Agents', 'Export', 'About'])
+  expect(nav().getAllByRole('button').map((b) => b.textContent)).toEqual(['General', 'Editor', 'Keyboard', 'Sync', 'Agents', 'Import', 'Export', 'About'])
   expect(nav().getByText('About').closest('button')!.getAttribute('aria-current')).toBe('page')
   fireEvent.click(nav().getByText('Editor'))
   expect(screen.getByRole('heading', { name: 'Editor' })).toBeTruthy()
@@ -420,6 +420,32 @@ test('a sign-in or a set-up that fails lets go again', async () => {
   fireEvent.click(button('Create encrypted vault'))
   await screen.findByText('no space')
   expect(asks()).toBe(false)
+  free(seen)
+})
+
+test('Settings stays open while notes are imported', async () => {
+  vault.sync.pickedFolder = '/notes'
+  const seen = show('import')
+  fireEvent.click(screen.getByRole('radio', { name: 'Markdown files' }))
+  const reading = held<void>()
+  vault.imports.wait = reading.promise
+  fireEvent.click(button('Choose Folder…'))
+  stuck(seen)
+  reading.answer()
+  await screen.findByRole('button', { name: 'Import 3 Notes' })
+  await waitFor(() => expect(button('Import 3 Notes').disabled).toBe(false))
+  fireEvent.click(button('Import 3 Notes'))
+  const last = held<unknown>()
+  vault.imports.one = () => last.promise
+  await screen.findByRole('progressbar')
+  await wait(20)
+  stuck(seen)
+  expect(asks()).toBe(false) // closing the window stops it and writes its log
+  last.answer({ kind: 'created', noteId: 'n1', issues: [{ noteTitle: 'Plan', message: 'Image not found: a.png', noteId: 'n1' }] })
+  await screen.findByText(/^Imported 3 new notes/)
+  await waitFor(() => expect(button('Close').disabled).toBe(false))
+  fireEvent.click(screen.getAllByRole('button', { name: 'Open Plan' })[0])
+  expect(seen.opened).toHaveBeenCalledWith('n1')
   free(seen)
 })
 

@@ -201,6 +201,22 @@ fn grace_period_counts_from_when_an_image_stopped_being_used() {
     assert_eq!(v.collect_images(t0 + 31 * day).unwrap(), vec![h]);
 }
 
+/// An import stores a note's images before the note, and a sync round can come in between.
+#[test]
+fn an_unused_image_added_again_gets_its_30_days_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Vault::open(dir.path()).unwrap();
+    let hash = v.add_image(&png(5)).unwrap();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.path().join(format!("images/{hash}.png")));
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 24 * 3600);
+    file.unwrap().set_modified(long_ago).unwrap();
+    assert_eq!(v.add_image(&png(5)).unwrap(), hash);
+    assert!(v.collect_images(now_ms()).unwrap().is_empty());
+    assert!(v.image(&hash).is_ok());
+}
+
 #[test]
 fn the_same_image_pasted_on_two_devices_is_uploaded_once() {
     let d: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();

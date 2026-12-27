@@ -19,6 +19,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 - **Images:** paste or drop screenshots. They're stored locally and synced encrypted.
 - **Sync:** choose a folder that another app already syncs between your computers. Waymark writes only encrypted files there (XChaCha20-Poly1305, key from your passphrase via Argon2id). Edits from different computers merge automatically (CRDTs, via [Loro](https://loro.dev)). If you lose both your passphrase and your recovery key, your synced notes can't be decrypted, by anyone.
 - **Agents:** the `waymark-mcp` server gives agents eleven tools: search, read, create, update, set status, set and clear reminders, set due dates, list notebooks, list tags, list templates. They never see locked notes, and see [Personal](#personal) ones only if you allow it. Notes an agent changed get an amber dot.
+- **Import:** bring notes over from [Inkdrop](#from-inkdrop), an [Obsidian vault or Markdown files](#from-obsidian-and-markdown-folders), and on a Mac [Apple Notes](#from-apple-notes).
 - **Export:** every note outside Personal that isn't locked or a template, as a `.md` file with YAML frontmatter, in notebook folders. You can export once or keep a folder mirrored. Export is one-way.
 
 ## Install
@@ -32,29 +33,141 @@ Builds are **not code-signed yet**. Signing costs money every year, and we'll ad
 - **Windows (`.msi` or `.exe`):** if SmartScreen appears, click **More info**, then **Run anyway**.
 - **Linux:** use the AppImage (`chmod +x` it) or the `.deb`.
 
-## Import from Apple Notes
+## Import
 
-On a Mac, choose **File › Import…** (⇧⌘I). The **Apple Notes** tab goes Connect, Preview, Done; nothing is created until you press Import. It only reads: Apple Notes' data is never changed.
+Bring your notes over from Inkdrop, an Obsidian vault, a folder of Markdown files or, on a Mac, Apple Notes.
+
+- **Mac:** **File › Import…** (⇧⌘I). Each source has its own tab.
+- **Windows and Linux:** **Settings › Import**, or "Import Notes…" in the Ctrl+K palette.
+
+You connect or choose a folder, look at a preview, and press **Import**. Nothing is created before that, and the source is only read, never changed.
+
+**The preview** shows the counts and what is already imported. Choose whether the notebooks go inside one named after the source ("From Inkdrop") or at the top level, together with yours of the same name, and whether to **Keep created and edited dates**.
+
+**Import again whenever you like.** Only new notes are added. Notes you already imported aren't updated, and the ones you deleted don't come back. A file you have moved or renamed since counts as a new note, and so does every file when you have renamed the vault's own folder.
+
+**Two folders with the same name count as one:** a file with the same path in both comes in only from the first. Rename one folder before you import it. The preview lists the files that stay out this way, as far as Waymark can tell: when the note that is here has another date and another text. A file of the same folder that you changed since can show there too, for example after a `git pull`: that needs nothing, as notes already here aren't updated. It can't tell for notes imported without **Keep created and edited dates**, and it says nothing of deleted or locked notes, or of two notes that differ only in their pictures.
+
+**When it stops.** You can cancel, or close Waymark in the middle without being asked about the import. It also stops by itself when it would lose something: the disk is full, the folder is gone, Inkdrop is closed. The notes that were made stay, with their images, and importing again goes on from there.
+
+**What didn't come across** is listed at the end under **Things to check**, each with its note's name and most with an **Open** button: images that weren't found, files Waymark doesn't import, notes that couldn't be read. The list is also saved as a note, "Import log <date>", in Inbox (Unfiled on Windows and Linux). If something in it may be private, that note goes into [Personal](#personal). When there was nothing to check, there is no log, but on the Mac **Show Import Log** makes one.
+
+### From Inkdrop
+
+Waymark reads the notes from Inkdrop's own local server, so Inkdrop has to be open on the same computer.
+
+1. In Inkdrop, open **Preferences › Local Server**, turn the server on, set a username and a password, and restart Inkdrop.
+2. In Waymark, open the import, choose **Inkdrop**, type the same username and password, and press **Continue**.
+3. When the notes are here, turn the server off again in Inkdrop. While it is on, any program on your computer that has the password can read your notes.
+
+**What comes across:** notebooks as they are nested, tags, statuses, pins, dates and images. A tag you don't have yet gets the nearest of Waymark's colours. Links to other notes become `[[note links]]`. Notes in Inkdrop's Trash come only if you tick that box, and go into Waymark's Trash. Inkdrop's templates don't come.
+
+**Your password** is kept in memory only while the import is open. It is sent only to this computer, and only after something at that address has answered as Inkdrop or asked for a password, so a program that has taken Inkdrop's place there could get it.
+
+**If Inkdrop gives no images,** the import stops before the note that needs them and says so. Check Inkdrop and import again; if they still don't come, that import goes on without them. An image that is given up is listed, and the note keeps its link to it. A file that made Inkdrop stop three times isn't asked for again until you open Waymark again, and then only for notes that aren't imported yet.
+
+**Without the server:** export your notes from Inkdrop as Markdown and import that folder. Waymark can't tell that a note from the server and a file from the export are the same, so use only one of the two; the preview tells how many notes may be duplicates.
+
+### From Obsidian and Markdown folders
+
+**What comes across:**
+
+- Folders become notebooks. The files are `.md`, `.markdown` and `.txt`.
+- The title is the front matter's `title:`, otherwise the file's name.
+- Tags from the front matter, and `#tags` in the text.
+- Images, and M4A, MP3 and WAV recordings, up to the [limits](#known-limits-of-import). Like Obsidian, Waymark finds them by name anywhere in the vault. If several are called the same and none is nearer to the note, it takes none and lists it.
+- `[[links]]` go to the same note as before, also when its title isn't its file name. So do links like `[Plan](Plan.md)`, if their words are the note's title or its file name. `![[Another note]]` becomes a link.
+
+**What doesn't:**
+
+- Other front matter, such as `aliases`, stays at the top of the note as a `yaml` block. Waymark doesn't use it.
+- `[[Note#Heading]]`, `[[Note|other words]]` and `[other words](Note.md)` stay as they are and open nothing.
+- What plugins make (Dataview, Templater and others) stays as the text it is in the file.
+- PDFs, canvases and other files aren't imported. The link stays, and the file is listed.
+- HEIC, TIFF, BMP and SVG images become JPEG, or PNG for SVG, on the Mac. On Windows and Linux only the SVGs from Inkdrop are converted; the others are listed and the link stays. An SVG that shows another picture file is listed everywhere.
+- `.obsidian`, `.trash` and other hidden folders, and symbolic links, are left out.
+
+**Single files:** **Choose Files…** adds `.md`, `.markdown` and `.txt` files without a preview, to the selected notebook on the Mac and to Unfiled on Windows and Linux. On the Mac you can also drop them on the note list. The title is the front matter's, otherwise the first heading, otherwise the file's name. Its images come only from the file's own folder. On the Mac an alert says what to check, and an import log is made only when there is more than fits in it. Adding a file twice makes two notes, so after a stop choose only the files that are missing.
+
+### From Apple Notes
+
+Only on a Mac.
 
 **Before you start.** Notes that are only on your iPhone ("On My iPhone") aren't on the Mac: move them to iCloud first. Password-protected notes are skipped, even while unlocked: remove the lock first (in Notes, the note's lock menu › Remove Lock).
 
 **Permission.** macOS protects Notes' data, and may ask to let Waymark "access data from other apps". If it refuses, open **System Settings › Privacy & Security › Full Disk Access**, turn on **Waymark**, and choose **Try Again**. Because the app isn't signed, you may be asked again after an update.
 
-**Preview** shows the counts, what is already imported and how many locked notes will be skipped. Choose whether notebooks go inside "From Apple Notes" or at the top level, whether to **Keep dates**, and whether to **Include Recently Deleted** (those go to Waymark's Trash).
+**Preview** also says how many locked notes will be skipped, and lets you **Include Recently Deleted** (those go to Waymark's Trash).
 
 **What comes across:**
 
 - Folders become notebooks with the same nesting (one per account if you have more than one). Pins, dates and `#tags` are kept.
 - Formatting becomes Markdown, including checklists with their ticks. Tables become Markdown tables.
-- Photos, scans and drawings become images; HEIC and TIFF become JPEG. Images over 20 MB are skipped.
+- Photos, scans and drawings become images; HEIC and TIFF become JPEG.
 - Recordings become cards you can play on the Mac and iPhone.
-- PDFs and other files are **not** imported. They are listed under **Things to check** with the note's name, as is anything else that couldn't be converted. When there is something to check, an import log note is saved in Inbox.
+- PDFs and other files are **not** imported. They are listed, as is anything else that couldn't be converted.
 
-Running it again adds only new notes; notes you already imported aren't updated. In the Tauri app's preview (Windows, Linux), lines typed one under another show merged into one paragraph; the text itself keeps the line breaks.
+In the Tauri app's preview (Windows, Linux), lines typed one under another show merged into one paragraph; the text itself keeps the line breaks.
 
 **If reading fails,** or if you'd rather not give permission: on macOS 26 or later, export from Notes with **File › Export as › Markdown** and import that folder on the **Markdown files** tab. Folders and checklist ticks may be lost on the way, and the two routes don't recognise each other's notes, so using both can duplicate them.
 
-**Check against your own notes.** The reader follows an undocumented format, so check it once: open **File › Import… › Apple Notes**, stop at Preview, and compare the note and folder counts with Notes. Then import and spot-check a checklist, a table, a scan and a recording.
+**Check against your own notes.** The reader follows an undocumented format, so check it once: open **File › Import… › Apple Notes**, stop at the preview, and compare the note and folder counts with Notes. Then import and spot-check a checklist, a table, a scan and a recording.
+
+### Known limits of import
+
+- A note can be up to 10 MB; a larger one is listed. Of folders inside each other, those below the 64th are listed. A folder with more than 200,000 files or 1 GB of text isn't imported at all.
+- An image can be up to 20 MB, a recording up to 200 MB. A photo that the Mac converts and that is larger as a JPEG comes in smaller, with 4096 pixels on its longer side.
+- Each note and image is safely on the disk before the next one starts. On one Mac, 10,000 short notes without images took about a minute and a half; with an image in every note, 5,000 take about four minutes.
+- After a large import, the next [sync](#where-your-data-lives) uploads all the new notes and images.
+- Two computers that import the same source before they have synced both add it, and you have every note twice.
+- Two notes may have the same title. A `[[link]]` then opens one of them, and the title is listed.
+- On Windows and Linux, Settings stays open while an import runs, so you can't work in Waymark meanwhile. Drawings from Inkdrop show at twice their size there.
+- On the Mac nothing shows that single files are still coming in.
+- The import log holds the first 2,000 things to check.
+- The iPhone app can't import.
+
+### Check import by hand
+
+The tests use a made-up Inkdrop, made-up folders and a made-up Apple Notes store. Check these with real ones, in a Waymark vault you can throw away:
+
+**A real Inkdrop**
+
+- The preview names Inkdrop's version, and its counts are Inkdrop's own, with and without the Trash. Inkdrop's templates aren't among the notes.
+- A wrong password, and the server turned off: the message says what to do.
+- Quit Inkdrop in the middle, open it and import again: every note is there once, with its images.
+- Copied note links open their note. A pasted image and a drawing look as they do in Inkdrop, and the tags have the nearest colours.
+- Export the notes as Markdown and import that folder into another vault: they come in with their images.
+
+**A real vault, a large one if you can**
+
+- Compare the counts, and ten notes with images and links, side by side.
+- Watch the time and the memory in Activity Monitor or the task manager. On the Mac, type in a note meanwhile.
+- A vault in iCloud Drive with files that aren't downloaded; one with images called the same in two folders; one that uses Obsidian's "Relative path to file" links.
+- Diagrams and formulas that were saved as SVG.
+- The same vault, with an accent in its name (“Café”), imported again on a second computer that syncs with the first: nothing is new.
+- Afterwards the vault's folder is as it was (`git status`, if it is in git).
+
+**Mac**
+
+- iPhone photos: upright, and HDR ones not too dark or pale; also a note with many of them.
+- Quit Waymark, close its window and log out in the middle of an import: it goes quickly, and the import log is there afterwards.
+- Cancel and Esc while it reads and while it imports.
+- Drop some files on the note list, one of them not text.
+
+**Windows**
+
+- The folder dialog, a path of more than 260 characters, a junction, and OneDrive files that are only online.
+- A firewall that asks about Inkdrop's port.
+- Close the window in the middle of an import: the log is there afterwards.
+
+**Linux**
+
+- The folder dialog, `Plan.md` beside `plan.md`, and a file name that isn't UTF-8.
+
+**Both apps**
+
+- All three steps with the keyboard alone, and with VoiceOver, Narrator or NVDA, or Orca.
+- The screens beside the mockup (`docs/design/waymark/MacImport.dc.html`); on the Mac also in light mode.
 
 ## Text in images
 
@@ -364,6 +477,7 @@ The automated tests don't click through the apps, and Touch ID and Face ID weren
 | Keyboard | Every shortcut and the Vim help |
 | Sync | Sync setup and devices |
 | Agents | Whether agents see [Personal](#personal) notes, and the text that connects an agent |
+| Import | Bring notes over from Inkdrop, an Obsidian vault or Markdown files: see [Import](#import) |
 | Export | Export once, or keep a folder mirrored |
 | About | The version, and addresses to copy |
 

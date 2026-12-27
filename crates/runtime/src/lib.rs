@@ -2,6 +2,8 @@
 //! and sync and export scheduling. The Tauri app and the Mac app (through `waymark-ffi`) share it.
 mod events;
 mod export;
+pub mod import;
+pub mod inkdrop;
 mod server_store;
 mod sync;
 
@@ -89,6 +91,7 @@ pub struct Runtime {
     listener: Arc<dyn Listener>,
     sync: sync::SyncCtl,
     export: export::ExportCtl,
+    imports: import::Imports,
     save_error: Mutex<Option<String>>,
     started: AtomicBool,
     auto_sync: bool,
@@ -144,6 +147,7 @@ impl Runtime {
             sync: sync::SyncCtl::load(dir, opts.keychain_service, device_name),
             auto_sync: opts.auto_sync,
             export: export::ExportCtl::load(dir),
+            imports: import::Imports::new(vault.clone()),
             agent_running,
             vault,
             listener,
@@ -162,6 +166,10 @@ impl Runtime {
         self.vault.clone()
     }
 
+    pub fn imports(&self) -> &import::Imports {
+        &self.imports
+    }
+
     fn lock_vault(&self) -> std::sync::MutexGuard<'_, Vault> {
         self.vault.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -177,7 +185,7 @@ impl Runtime {
             loop {
                 std::thread::sleep(Duration::from_millis(500));
                 let Some(rt) = rt.upgrade() else { return };
-                rt.autosave();
+                rt.save(Vault::flush_on_timer);
                 rt.lock_tick();
                 if rt.auto_sync {
                     rt.sync_tick();
@@ -203,9 +211,13 @@ impl Runtime {
 
     /// Writes in-memory edits to disk; a failure is kept for `save_error` instead of being dropped.
     pub fn autosave(&self) {
+        self.save(Vault::flush);
+    }
+
+    fn save(&self, flush: fn(&mut Vault) -> Result<(), Error>) {
         let mut v = self.lock_vault();
         if v.has_unsaved() {
-            self.set_save_error(v.flush().err());
+            self.set_save_error(flush(&mut v).err());
         }
     }
 

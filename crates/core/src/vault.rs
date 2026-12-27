@@ -32,6 +32,9 @@ pub struct Vault {
     /// Locked notes' unsaved changes, sealed with their lock key, that couldn't be written when
     /// the vault locked: `flush` moves them to `pending/`, and an unlock merges them back.
     pub(crate) held_sealed: HashMap<String, Vec<u8>>,
+    /// The set of imported sources grew: `flush` saves it. Not each note, which would write the
+    /// whole workspace every time. A crash before that is made good by `heal_imported_sources`.
+    sources_unsaved: bool,
     /// Notes whose file couldn't be read when it was last tried (shown to the user).
     pub(crate) unreadable: Vec<String>,
     /// This device's zone, for reminders made from a due date.
@@ -158,6 +161,7 @@ impl Vault {
             snapshots_read: HashSet::new(),
             stored: Stored::default(),
             held_sealed: HashMap::new(),
+            sources_unsaved: false,
         };
         v.keep_restored(); // before anything asks what was deleted
         let locked: HashSet<String> = v.workspace.locked_ids().into_iter().collect();
@@ -611,7 +615,8 @@ impl Vault {
         for hash in references(&doc.body()) {
             let _ = self.unseal_for_plain(hash); // else `media` tries again
         }
-        self.index.clear_dirty(id)?;
+        // Saved, and its row is right: a mark left behind only has it read again at the next open.
+        let _ = self.index.clear_dirty(id);
         Ok(meta)
     }
 
@@ -668,7 +673,8 @@ impl Vault {
         }
     }
 
-    /// Writes every note edited since the last flush. Called on a timer and at exit.
+    /// Writes every note edited since the last flush, and the set of imported sources if it
+    /// grew. Called at exit; on a timer see `flush_on_timer`.
     /// An error while any typing is still only in memory.
     pub fn flush(&mut self) -> Result<()> {
         // Sealed typing held since the vault locked: written as pending, which needs no key.
@@ -697,7 +703,7 @@ impl Vault {
                 first = first.and(Err(e));
             }
         }
-        if self.workspace_unsaved {
+        if self.workspace_unsaved || self.sources_unsaved {
             let saved = self.save_workspace();
             first = first.and(saved.and_then(|()| self.index_locked_notes()));
         }
@@ -706,6 +712,18 @@ impl Vault {
             first = first.and(Err(e));
         }
         first
+    }
+
+    /// `flush`, but the imported sources wait until the workspace was last written 5 s ago: an
+    /// import adds some every time. Shorter than the export mirror waits for things to settle,
+    /// so it still waits for the end of the import.
+    pub fn flush_on_timer(&mut self) -> Result<()> {
+        let since = self.clock().0 - self.workspace_saved();
+        let wait = self.sources_unsaved && (0..5_000).contains(&since);
+        self.sources_unsaved &= !wait;
+        let saved = self.flush();
+        self.sources_unsaved |= wait;
+        saved
     }
 
     /// When any note last changed (ms), for scheduling sync after a pause in editing.
@@ -719,7 +737,10 @@ impl Vault {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.dirty.is_empty() || !self.held_sealed.is_empty() || self.workspace_unsaved
+        !self.dirty.is_empty()
+            || !self.held_sealed.is_empty()
+            || self.workspace_unsaved
+            || self.sources_unsaved
     }
 
     /// The notes that link to this one with `[[its title]]`, newest first. Needs no lock key:
@@ -818,7 +839,7 @@ impl Vault {
     pub(crate) fn save_workspace(&mut self) -> Result<()> {
         self.workspace_unsaved = true;
         self.store.write_workspace(&self.workspace.snapshot())?;
-        self.workspace_unsaved = false;
+        (self.workspace_unsaved, self.sources_unsaved) = (false, false);
         Ok(())
     }
 
@@ -846,7 +867,8 @@ impl Vault {
         })
     }
 
-    /// Creates a note with all its content in one save, and records its `source` as imported.
+    /// Creates a note with all its content in one save, and records its `source` as imported (on
+    /// disk with the next `flush`).
     pub fn create_complete_note(&mut self, n: &NewNote) -> Result<NoteMeta> {
         self.create_complete_note_as(n, None)
     }
@@ -859,33 +881,48 @@ impl Vault {
     ) -> Result<NoteMeta> {
         self.check_notebook(n.notebook_id.as_deref())?;
         let (tags, new_tag) = self.clean_tags(&n.tags);
+        if new_tag {
+            // Before the note: on a full disk its row can't be taken back either.
+            self.save_workspace()?;
+        }
         let n = NewNote { tags, ..n.clone() };
         let id = new_id();
         let doc = NoteDoc::complete(&id, &n, self.clock().0, self.author(agent));
         self.notes.insert(id.clone(), doc);
         let meta = self.save_new(&id)?;
-        // After the note: a crash in between means a duplicate on re-import, never a lost note.
         if let Some(source) = &n.source {
             self.workspace.mark_imported(source);
-        }
-        if (new_tag || n.source.is_some())
-            && let Err(e) = self.save_workspace()
-        {
-            // An import keeps its note: the source is marked in memory and saved later.
-            if n.source.is_none() {
-                let _ = self.purge_local(&id);
-            }
-            return Err(e);
+            self.sources_unsaved = true;
+            self.notes.remove(&id); // an import would fill the memory with notes nobody opened
         }
         Ok(meta)
+    }
+
+    /// Adds the source of every note here to the imported ones. A note holds its own, so those
+    /// that a crash kept out of the saved set aren't imported a second time. And v0.1.0's ids get
+    /// the form they are looked for in.
+    pub fn heal_imported_sources(&mut self) -> Result<()> {
+        let known = self.workspace.imported_sources();
+        for source in self.index.sources()?.iter().chain(&known) {
+            self.sources_unsaved |= self.workspace.mark_imported(source);
+        }
+        Ok(())
     }
 
     pub fn imported_sources(&self) -> BTreeSet<String> {
         self.workspace.imported_sources()
     }
 
+    /// A folder and an Obsidian vault of one name are the same: v0.1.0 knew only folders, and
+    /// `.obsidian` may come or go.
     pub fn was_imported(&self, source: &str) -> bool {
-        self.workspace.was_imported(source)
+        let other = match source.split_once(':') {
+            Some(("folder", path)) => Some(format!("obsidian:{path}")),
+            Some(("obsidian", path)) => Some(format!("folder:{path}")),
+            _ => None,
+        };
+        let was = |source: &str| self.workspace.was_imported(source);
+        was(source) || other.is_some_and(|o| was(&o))
     }
 
     pub fn note(&mut self, id: &str) -> Result<(NoteMeta, String)> {
@@ -1309,6 +1346,9 @@ impl Vault {
         self.change_workspace(|w| {
             for s in &trash {
                 w.purge(&s.meta.id);
+                if let Some(source) = &s.meta.source {
+                    w.mark_imported(source); // no note is left to say so
+                }
                 w.remove_locked(&s.meta.id, None);
             }
             w.drop_put_back();
@@ -1568,6 +1608,20 @@ mod tests {
         assert!(v.notes.is_empty());
         assert_eq!(v.missing_media_text().unwrap().len(), 1);
         assert!(v.notes.is_empty(), "read through, not kept");
+    }
+
+    #[test]
+    fn an_imported_note_does_not_stay_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::open(dir.path()).unwrap();
+        let imported = NewNote {
+            title: "A".into(),
+            source: Some("folder:a.md".into()),
+            ..Default::default()
+        };
+        let id = v.create_complete_note(&imported).unwrap().id;
+        assert!(v.notes.is_empty());
+        assert_eq!(v.note(&id).unwrap().0.title, "A");
     }
 
     #[test]

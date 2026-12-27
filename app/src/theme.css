@@ -36,6 +36,9 @@ button { background: none; border: 0; cursor: pointer; padding: 0; }
 .preview pre { background: var(--bg-rail); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: auto; }
 .preview pre code { padding: 0; background: none; color: var(--text-2); }
 .preview a { color: var(--blue); }
+.preview img { max-width: 100%; }
+/* One with a height of its own would be squeezed. */
+.preview img[width] { height: auto; }
 .preview.locked img { -webkit-user-drag: none; }
 /* A wide table scrolls inside its own box. */
 .preview table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow-x: auto; }

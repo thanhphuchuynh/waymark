@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { installFakeVault } from '../test/fakeVault'
 import Settings, { type Section } from './SettingsPanel'
 
-const SettingsPanel = (p: { start: Section; onClose: () => void }) => <Settings {...p} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} />
+const SettingsPanel = (p: { start: Section; onClose: () => void }) => <Settings {...p} onOpen={() => {}} templates={[]} dailyTemplate={null} onDailyTemplate={() => {}} />
 let vault: ReturnType<typeof installFakeVault>
 beforeEach(() => { vault = installFakeVault() })
 afterEach(() => { cleanup(); clearMocks() })

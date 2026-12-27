@@ -39,7 +39,7 @@ import Testing
 }
 
 @MainActor @Test func opensWithSessionOptions() async {
-    let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+    let lib = Library(defaults: suite())
     await lib.open(dataDir: tempVault(), keychain: false,
                    options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "Test phone"))
     #expect(lib.phase == .firstLaunch)
@@ -47,7 +47,7 @@ import Testing
 
 /// The iPhone saves a new device name before signing in: the vault opens again to use it.
 @MainActor @Test func reopensWithNewOptions() async throws {
-    let lib = Library(defaults: UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")!)
+    let lib = Library(defaults: suite())
     await lib.open(dataDir: tempVault(), keychain: false,
                    options: SessionOptions(agentEndpoint: false, autoSync: false, deviceName: "iPhone"))
     let b = Browser(library: lib)

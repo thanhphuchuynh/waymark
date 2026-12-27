@@ -2,10 +2,21 @@
 import AppKit
 #endif
 import Foundation
+import os
 import Testing
 @testable import WaymarkKit
 
-func suite() -> UserDefaults { UserDefaults(suiteName: "waymark-test-\(UUID().uuidString)")! }
+/// Preferences of its own for each test, in memory: a named suite leaves its file in the person's
+/// ~/Library/Preferences, even after `removePersistentDomain`.
+func suite() -> UserDefaults { MemoryDefaults() }
+
+private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    private let values = OSAllocatedUnfairLock<[String: Any]>(uncheckedState: [:])
+    // `bool`, `string` and the others ask these.
+    override func object(forKey key: String) -> Any? { values.withLockUnchecked { $0[key] } }
+    override func set(_ value: Any?, forKey key: String) { values.withLockUnchecked { $0[key] = value } }
+    override func removeObject(forKey key: String) { set(nil, forKey: key) }
+}
 
 @MainActor @Test func draftSurvivesARelaunch() {
     let d = suite()
