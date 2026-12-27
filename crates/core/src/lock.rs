@@ -140,6 +140,12 @@ impl Vault {
         self.unlock_each(|w| w.open_recovery(recovery), error)
     }
 
+    /// The sync vault key, before the first round: what waits here for a lock key goes in as soon as
+    /// that is held, not after somebody removed the lock without it.
+    pub fn hold_sync_key(&mut self, key: &Key) {
+        self.late_key = Some(Key(key.0));
+    }
+
     /// Unlocks one key from its bytes (the Touch ID / Face ID copy).
     pub fn unlock_with_key(&mut self, key_id: &str, mut key: [u8; 32]) -> Result<()> {
         let held = Key(key); // zeroed on drop, whether it fits or not

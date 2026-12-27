@@ -300,6 +300,12 @@ impl SyncCtl {
         ctl
     }
 
+    /// The sync key, if there is a target whose key the keychain gave.
+    pub fn key(&self) -> Option<Key> {
+        let active = self.active.lock().unwrap();
+        active.as_ref().map(|a| Key(a.key.0))
+    }
+
     /// Reads or changes the recovery keys that wait for `acct`. They are as secret as the sync
     /// key and kept beside it in the keychain: never in a file or a log.
     fn keys<T>(&self, acct: &str, f: impl FnOnce(&mut Vec<Pending>) -> T) -> T {

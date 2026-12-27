@@ -2647,8 +2647,10 @@ impl Three {
     fn data(&self, i: usize) -> &Path {
         self.dirs[i].path()
     }
+    /// As the app opens it, with the sync key from the keychain.
     fn reopen(&mut self, i: usize) {
         self.v[i] = Vault::open(self.dirs[i].path()).unwrap();
+        self.v[i].hold_sync_key(&self.key);
     }
     fn body(&mut self, i: usize) -> String {
         let id = self.id.clone();
@@ -4540,7 +4542,10 @@ fn links_updated_beside_a_lock() {
     let undone = t.v[PAD].undo_rename_links(&edits).unwrap();
     assert_eq!(undone, std::slice::from_ref(&id));
     let m = t.settled("undone");
-    assert_eq!((m.title.as_str(), m.locked, m.pinned), ("Plans", false, true));
+    assert_eq!(
+        (m.title.as_str(), m.locked, m.pinned),
+        ("Plans", false, true)
+    );
     for i in [MAC, PAD, PHONE] {
         assert_eq!(t.body(i), "[[Old]] x", "undone, device {i}");
     }
@@ -4813,6 +4818,27 @@ fn a_note_the_ipad_puts_back_into_personal_stays_there() {
         let m = t.settled(&case);
         assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "{case}");
     }
+}
+
+/// The iPad's move of a note that is locked on the Mac waits there for the lock key. It goes in as
+/// soon as that is held, also right after the app opened: no round comes before the lock goes.
+#[test]
+fn what_waits_for_the_lock_key_is_in_before_the_lock_goes() {
+    let base = Books::new(false);
+    let mut t = base.t.copy(true);
+    t.turn_lock(MAC);
+    t.v[MAC].lock_now().unwrap();
+    t.move_to(PAD, &base.diary);
+    t.sync(PAD);
+    t.sync(MAC);
+    t.reopen(MAC);
+    t.unlock(MAC);
+    t.turn_lock(MAC);
+    let m = t.listed(MAC);
+    assert!(!m.locked);
+    assert_eq!(m.notebook_id.as_ref(), Some(&base.diary), "on the Mac");
+    let nb = t.settled("in the end").notebook_id;
+    assert_eq!(nb.as_ref(), Some(&base.diary), "in the end");
 }
 
 /// Both take the note into Personal, and the iPad, not knowing of the Mac's move, out again. Also

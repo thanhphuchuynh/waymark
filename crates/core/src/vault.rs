@@ -44,7 +44,8 @@ pub struct Vault {
     pub(crate) unlocked: HashMap<String, Key>,
     /// When a locked note was last used (ms), for the idle lock.
     pub(crate) last_locked_use: i64,
-    /// The sync vault key, from the last round: seals typing that reaches a note locked elsewhere.
+    /// The sync vault key, from the app's start or the last round: seals typing that reaches a note
+    /// locked elsewhere.
     pub(crate) late_key: Option<Key>,
     /// Notes with a pending change that builds on one not here yet, as they were when that was
     /// last looked at (see `fold_pending`).
