@@ -1,6 +1,6 @@
 [package]
 name = "waymark-ffi"
-version = "0.1.0"
+version = "0.2.0"
 description = "UniFFI surface over waymark-core and waymark-runtime, for the Swift Mac app"
 edition.workspace = true
 license.workspace = true

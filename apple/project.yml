@@ -33,7 +33,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.waymark.mac
         PRODUCT_NAME: Waymark
-        MARKETING_VERSION: 0.1.0
+        MARKETING_VERSION: 0.2.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "6.0"
         CODE_SIGN_IDENTITY: "-"
@@ -87,7 +87,7 @@ targets:
       base:
         # Bundle id and team come from Phone.xcconfig: a setting here would override Local.xcconfig.
         PRODUCT_NAME: Waymark
-        MARKETING_VERSION: 0.1.0
+        MARKETING_VERSION: 0.2.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"

@@ -27,7 +27,7 @@ Markdown notes for developers. Plain Markdown, nested notebooks, tags and status
 Builds are **not code-signed yet**. Signing costs money every year, and we'll add it once sponsors cover it. Until then:
 
 - **macOS (Homebrew):** a tap is planned; for now use the `.dmg`.
-- **macOS (`.dmg` from [Releases](https://github.com/thanhphuchuynh/waymark/releases)):** after dragging Waymark to Applications, right-click it, choose **Open**, then **Open** again. You only need to do this once. If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/Waymark.app`.
+- **macOS (`.dmg` from [Releases](https://github.com/thanhphuchuynh/waymark/releases)):** drag Waymark to Applications and open it. macOS says it can't check the app: close that message, open **System Settings › Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once per version. If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/Waymark.app`.
 - **macOS app:** on a Mac, Waymark is a native app (SwiftUI, macOS 15 or newer). Because it isn't signed, macOS may ask once after each update before Waymark can read its saved sync passphrase from the Keychain: choose **Always Allow**.
 - **Windows and Linux** use the cross-platform Tauri app.
 - **Windows (`.msi` or `.exe`):** if SmartScreen appears, click **More info**, then **Run anyway**.

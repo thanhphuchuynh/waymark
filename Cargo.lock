@@ -6201,7 +6201,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iana-time-zone",
  "jiff",
@@ -6219,7 +6219,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6243,7 +6243,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "prost",
@@ -6259,7 +6259,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -6268,7 +6268,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -6288,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "waymark-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",

@@ -1,6 +1,6 @@
 [package]
 name = "waymark-runtime"
-version = "0.1.0"
+version = "0.2.0"
 description = "What both Waymark apps run around the vault: lock, agent endpoint, autosave, sync and export scheduling"
 edition.workspace = true
 license.workspace = true
