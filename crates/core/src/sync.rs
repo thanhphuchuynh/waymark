@@ -1,20 +1,22 @@
 //! Sync: each device appends sealed change files to `devices/<id>/<seq>.bin`
 //! and imports everyone else's. Loro merges; files never conflict because each
 //! device writes only its own directory.
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use loro::json::MapOp;
 use loro::{
-    ContainerID, ContainerTrait, ExportMode, Frontiers, ID, JsonOpContent, LoroDoc, LoroValue,
-    VersionVector,
+    ContainerID, ContainerTrait, ExportMode, Frontiers, ID, IdSpan, JsonOpContent, LoroDoc,
+    LoroValue, VersionVector,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{Key, keyed_hash, open, seal};
 use crate::images::{media_aad, sha256_hex};
-use crate::note::{META_KEYS, MetaFields, as_str, loro_err};
+use crate::last_word::{COPIED, History, commit_copied, last_words, unjudged};
+use crate::note::{META_KEYS, MetaFields, as_str, loro_err, token};
 use crate::store::{pending_gen, write_atomic};
 use crate::vault::{Waits, locked_aad, pending_aad, plain_doc, read_workspace};
 use crate::{
@@ -312,51 +314,91 @@ fn file_name(seq: u64) -> String {
 }
 
 /// A map, a key in it, and the value.
-type Field = (ContainerID, String, LoroValue);
+pub(crate) type Field = (ContainerID, String, LoroValue);
 
-/// One write into a map of a document. `Null`: the key was deleted.
-struct Write {
-    map: ContainerID,
-    key: String,
-    value: LoroValue,
-    id: ID,
+/// One write into a map of a document. `Null` also if the key was deleted.
+#[derive(Clone)]
+pub(crate) struct Write {
+    pub(crate) map: ContainerID,
+    pub(crate) key: String,
+    pub(crate) value: LoroValue,
+    pub(crate) deleted: bool,
+    pub(crate) id: ID,
     /// Loro keeps the highest.
-    at: (u32, u64),
+    pub(crate) at: (u32, u64),
     /// What it was made knowing.
-    known: Frontiers,
-    change: ID,
+    pub(crate) known: Frontiers,
+    /// Loro cuts long ones, and `writes` does.
+    pub(crate) change: ID,
+    /// Of a copy: what `commit_copied` noted.
+    pub(crate) copied: Option<String>,
+    /// Copied by Lock Note, from its `gen` to its `base:`. Only `History` says so.
+    pub(crate) lock: bool,
 }
 
-/// All writes into maps since `from`.
-fn writes(doc: &LoroDoc, from: &VersionVector) -> Result<Vec<Write>> {
-    let new = doc
-        .export_json_updates_without_peer_compression(from, &doc.oplog_vv())
-        .map_err(loro_err)?;
-    let mut out = vec![];
-    for change in new.changes {
-        let (id, deps) = (change.id, change.deps);
-        for (i, op) in change.ops.into_iter().enumerate() {
-            let (key, value) = match op.content {
-                JsonOpContent::Map(MapOp::Insert { key, value }) => (key, value),
-                JsonOpContent::Map(MapOp::Delete { key }) => (key, LoroValue::Null),
-                _ => continue,
-            };
-            let known = match i {
-                0 => deps.clone(),
-                _ => vec![ID::new(id.peer, op.counter - 1)],
-            };
-            out.push(Write {
-                map: op.container,
-                key,
-                value,
-                id: ID::new(id.peer, op.counter),
-                at: (change.lamport + (op.counter - id.counter) as u32, id.peer),
-                known: known.into(),
-                change: id,
-            });
+/// Operations read at a time. As JSON each takes up to some KB.
+const PIECE: i32 = 1000;
+
+/// Hands `each` all writes into maps since `from`, each device's in order. In pieces, so that the
+/// text of a long history is never in memory at once. Commits what is written.
+pub(crate) fn writes(doc: &LoroDoc, from: &VersionVector, mut each: impl FnMut(Write)) {
+    doc.commit();
+    for (&peer, &end) in doc.oplog_vv().iter() {
+        let start = from.get(&peer).copied().unwrap_or(0);
+        for at in (start..end).step_by(PIECE as usize) {
+            for change in doc.export_json_in_id_span(IdSpan::new(peer, at, end.min(at + PIECE))) {
+                let (id, deps) = (change.id, change.deps);
+                let copied = change.msg.as_deref().and_then(|m| m.strip_prefix(COPIED));
+                for (i, op) in change.ops.into_iter().enumerate() {
+                    let (key, value, deleted) = match op.content {
+                        JsonOpContent::Map(MapOp::Insert { key, value }) => (key, value, false),
+                        JsonOpContent::Map(MapOp::Delete { key }) => (key, LoroValue::Null, true),
+                        _ => continue,
+                    };
+                    let known = match i {
+                        0 => deps.clone(),
+                        _ => vec![ID::new(peer, op.counter - 1)],
+                    };
+                    each(Write {
+                        map: op.container,
+                        key,
+                        value,
+                        deleted,
+                        id: ID::new(peer, op.counter),
+                        at: (change.lamport + (op.counter - id.counter) as u32, peer),
+                        known: known.into(),
+                        change: id,
+                        copied: copied.map(str::to_string),
+                        lock: false,
+                    });
+                }
+            }
+            if end - start > PIECE {
+                doc.compact_change_store(); // else Loro keeps all it decoded for this
+            }
         }
     }
-    Ok(out)
+}
+
+/// Whether each move into `notebook` that `here` has was known to one that left it: two devices can
+/// take a note there, and one of them out again.
+fn left(
+    doc: &LoroDoc,
+    history: &RefCell<History>,
+    map: &ContainerID,
+    here: &VersionVector,
+    notebook: &LoroValue,
+) -> bool {
+    let mut history = history.borrow_mut();
+    history.read(doc);
+    let mut writes = history.of(map);
+    writes.retain(|w| w.key == "notebook_id");
+    let away = writes.iter().filter(|w| w.value != *notebook);
+    let knew: Vec<_> = (away.filter_map(|w| doc.frontiers_to_vv(&w.known))).collect();
+    writes.retain(|w| w.value == *notebook && w.copied.is_none() && !w.lock);
+    (writes.iter())
+        .filter(|w| here.includes_id(w.id))
+        .all(|w| knew.iter().any(|k| k.includes_id(w.id)))
 }
 
 /// Change-file body: repeated `[u32 key len][key][u32 len][Loro updates]`.
@@ -1166,8 +1208,8 @@ impl Vault {
         // Workspace first: it carries the `purged` list that decides which notes to skip.
         for (k, bytes) in entries.iter().filter(|(k, _)| k == "workspace") {
             let before = self.workspace.doc().oplog_vv();
-            let records = self.workspace.records();
-            let mut back = self.import_fields(self.workspace.doc(), bytes)?;
+            let (ws, history) = (self.workspace.doc(), &self.workspace.history);
+            let mut back = self.import_fields(ws, history, bytes)?;
             // Always: what is noted for a removed record has to follow what still changes in it.
             for record in self.workspace.locked_twice() {
                 let fields = self.under_copies(self.workspace.doc(), &record)?;
@@ -1175,14 +1217,15 @@ impl Vault {
                 back.retain(|(m, k, _)| !fields.iter().any(|(map, key, _)| map == m && key == k));
                 back.extend(fields);
             }
-            for (record, k, value) in back {
+            for (record, k, value) in unjudged(self.workspace.doc(), &self.workspace.history, back)
+            {
                 self.workspace.put_back(&record, &k, value)?;
             }
-            self.workspace.doc().commit();
+            commit_copied(self.workspace.doc(), "");
             state.received(k, bytes);
             if self.workspace.doc().oplog_vv() != before {
-                // The records first: cut off in between, this is read again and they still differ.
-                let carried = self.carry_changed(&records);
+                // The records first: cut off in between, this is read again.
+                let carried = self.carry_changed(&before);
                 if let Err(e) = carried.and_then(|()| self.save_workspace()) {
                     self.workspace = read_workspace(&self.store)?; // see `save_received`
                     self.workspace_unsaved = false;
@@ -1254,10 +1297,20 @@ impl Vault {
         Ok(waits)
     }
 
-    /// `carry` for the notes whose record isn't what it was `before`.
-    fn carry_changed(&mut self, before: &HashMap<String, [LoroValue; 3]>) -> Result<()> {
-        for (id, record) in self.workspace.records() {
-            if before.get(&id) == Some(&record) {
+    /// `carry` for the notes whose record was written to since `before`. That may not show: what
+    /// lost to Loro can still be the last change.
+    fn carry_changed(&mut self, before: &VersionVector) -> Result<()> {
+        let mut new = HashSet::new();
+        writes(self.workspace.doc(), before, |w| {
+            new.insert(w.map);
+        });
+        for id in self.workspace.record_ids() {
+            if !self
+                .workspace
+                .record_maps(&id)
+                .iter()
+                .any(|m| new.contains(m))
+            {
                 continue;
             }
             let locked = self.workspace.is_locked(&id);
@@ -1303,7 +1356,12 @@ impl Vault {
     /// `import`, for a document with notes' metadata. Of two changes made at once Loro keeps one,
     /// and a private note must not come out by that. Returns the notebooks to write again, with the
     /// map they are in.
-    fn import_fields(&self, doc: &LoroDoc, updates: &[u8]) -> Result<Vec<Field>> {
+    fn import_fields(
+        &self,
+        doc: &LoroDoc,
+        history: &RefCell<History>,
+        updates: &[u8],
+    ) -> Result<Vec<Field>> {
         let (before, heads) = (doc.oplog_vv(), doc.oplog_frontiers());
         import(doc, updates)?;
         let now = doc.oplog_frontiers();
@@ -1312,11 +1370,11 @@ impl Vault {
         }
         // The last move of each note among the new ones, by the map it is in.
         let mut moves: HashMap<ContainerID, Write> = HashMap::new();
-        for w in writes(doc, &before)? {
+        writes(doc, &before, |w| {
             if w.key == "notebook_id" && moves.get(&w.map).is_none_or(|m| m.at < w.at) {
                 moves.insert(w.map.clone(), w);
             }
-        }
+        });
         let mut back = vec![];
         for (id, w) in moves {
             let place = |doc: &LoroDoc| {
@@ -1330,7 +1388,7 @@ impl Vault {
             if self.is_private_place(&w.value) {
                 back.push((id, w.key, w.value)); // what is here won, and that can't have known
             } else if let Some(had) = at(&heads)?.filter(|nb| self.is_private_place(nb))
-                && at(&w.known)?.as_ref() != Some(&had)
+                && (at(&w.known)?.as_ref() != Some(&had) || !left(doc, history, &id, &before, &had))
             {
                 back.push((id, w.key, had));
             }
@@ -1347,22 +1405,13 @@ impl Vault {
     /// fields as they should be: the last change that no later change or lock knew of, for the
     /// notebook a Personal one first.
     fn under_copies(&self, doc: &LoroDoc, record: &MetaFields) -> Result<Vec<Field>> {
-        // ponytail: reads the workspace's whole history, for each such note until it is locked anew.
-        // They are rare. If not: only since the first of the locks.
-        let mut all = writes(doc, &VersionVector::default())?;
-        all.retain(|w| w.map == record.meta.id());
-        let mut copying = None; // the change a lock is made in, from its `gen` to its `base:`
+        let mut history = self.workspace.history.borrow_mut();
+        history.read(doc);
         let (mut locks, mut changes) = (vec![], vec![]);
-        for w in all {
+        for w in history.of(&record.meta.id()) {
             if w.key == "gen" {
-                copying = Some(w.change);
                 locks.push(w);
-            } else if w.key.starts_with("base:") && w.value != LoroValue::Null {
-                copying = None;
-            } else if copying != Some(w.change)
-                && w.key != "updated_at"
-                && META_KEYS.contains(&w.key.as_str())
-            {
+            } else if !w.lock && w.key != "updated_at" && META_KEYS.contains(&w.key.as_str()) {
                 changes.push(w);
             }
         }
@@ -1371,7 +1420,7 @@ impl Vault {
             .chain(changes.iter().map(|w| (Some(&w.key), vv(w))))
             .collect();
         let mut last: HashMap<&str, (_, &Write)> = HashMap::new();
-        for w in &changes {
+        for w in changes.iter().copied() {
             let of = |k: &Option<&String>| k.is_none_or(|k| *k == w.key);
             if known.iter().any(|(k, vv)| of(k) && vv.includes_id(w.id)) {
                 continue;
@@ -1390,12 +1439,13 @@ impl Vault {
 
     /// `import` for the note's own document. True if it changed more than the updates did.
     fn import_note(&self, doc: &NoteDoc, updates: &[u8]) -> Result<bool> {
-        let back = self.import_fields(doc.doc(), updates)?;
+        let back = self.import_fields(doc.doc(), &doc.history, updates)?;
+        let back = unjudged(doc.doc(), &doc.history, back);
         for (meta, k, value) in &back {
             let meta = doc.doc().get_map(meta.clone());
             meta.insert(k, value.clone()).map_err(loro_err)?;
         }
-        doc.doc().commit();
+        commit_copied(doc.doc(), "");
         Ok(!back.is_empty())
     }
 
@@ -1855,7 +1905,26 @@ impl Vault {
         if doc.meta().id != id || !doc.doc().oplog_vv().includes_vv(&had) {
             return Ok(false);
         }
-        let renewed = self.renew_lock_versions(id, &doc)?;
+        // Lock and Remove Lock name the version at which the note held the same metadata as the lock's
+        // record: `carry` tells by it what was changed late. If only a damaged file had that version,
+        // no device ever gets it.
+        let lost = last_words(&doc, &self.workspace, id, |_| false).missing;
+        if !lost.is_empty() && self.workspace_unsaved {
+            self.save_workspace()?; // others will wait for what the note says it knew
+        }
+        let renewed = match lost.is_empty() {
+            true => None, // the usual case
+            false => Some(self.renewed_version(id, &doc)?),
+        };
+        // What comes from the record is no change made here, though the row has it, too.
+        let doc = match locked || !lost.is_empty() {
+            true => doc,
+            false => {
+                self.notes.insert(id.into(), doc);
+                self.carry(id);
+                self.notes.remove(id).expect("just put there")
+            }
+        };
         let mut recovered = None;
         if locked {
             let Some(damaged) = self.store.read_locked(id)? else {
@@ -1868,17 +1937,23 @@ impl Vault {
             // First: the save rewrites the row. A locked note's has no text, and its fields are in
             // the workspace.
             if let Some((row, body)) = self.index.note(id)?.filter(|(m, _)| !m.locked) {
-                // Nothing is known of what was sent after a lock change, until the next round.
                 let then = match had.is_empty() {
                     true => NoteDoc::empty(),
                     false => doc.at(&had)?,
                 };
                 let mut was = then.meta();
                 let now = doc.meta();
-                if had.is_empty() && row.updated_at <= now.updated_at {
-                    // Older than what the store has: nothing says that it was changed here. Only a
-                    // Personal notebook is taken, as nobody can tell.
-                    was = row.clone();
+                // Nothing is known of what was sent after a lock change, until the next round.
+                if vv_of(state, &format!("note:{id}")).is_empty() {
+                    if row.updated_at <= now.updated_at {
+                        // Older than what the store has: nothing says that it was changed here.
+                        was = row.clone();
+                    } else if !lost.is_empty() {
+                        // The record had the fields until the lock was removed here.
+                        let then = self.workspace.at(lost.iter().map(|(_, at)| *at))?;
+                        was = then.record(id).map_or(was, |record| record.meta(id));
+                    }
+                    // A Personal notebook is taken all the same, as nobody can tell.
                     if self.is_private_book(row.notebook_id.as_deref()) {
                         was.notebook_id = now.notebook_id;
                     }
@@ -1894,79 +1969,47 @@ impl Vault {
             recovered.map_or(Ok(()), |new| self.purge_local(&new))?;
             return Err(e);
         }
-        if let Some((gens, version)) = renewed {
-            // Only now: no device ever gets a version that couldn't be saved, and the next try
-            // makes another one.
-            self.change_workspace(|w| {
-                w.set_lock_versions(id, &gens, &version);
-                w.doc().commit();
-            })?;
-        }
         self.unreadable.retain(|u| u != id);
+        if let Some(version) = renewed {
+            // Only now: no device ever gets a version that couldn't be saved. If the workspace
+            // can't be, that is tried again: the note is whole, so no other repair comes.
+            let gens: Vec<String> = lost.into_iter().map(|(lock_gen, _)| lock_gen).collect();
+            self.workspace.set_lock_versions(id, &gens, &version);
+            self.workspace.doc().commit();
+            self.save_workspace()?;
+            if self.carry(id) {
+                self.save_again(id)?; // with that version this device can judge
+            }
+        }
         Ok(true)
     }
 
-    /// Lock and Remove Lock name the version at which the note held the same metadata as the lock's
-    /// record: `carry` tells by it what was changed late. If only a damaged file had that version,
-    /// no device ever gets it. One of the note as it is here, `doc`, takes its place.
-    ///
-    /// Something late may be in `doc`, or in the removed record, already. Nobody can tell: a Personal
-    /// notebook goes first. For the rest a locked note's record stays; else the newer of the two.
-    ///
-    /// For removed locks the version is one that this writes into `doc`. It is returned, with their
-    /// generations: the caller names it once `doc` is saved.
-    pub(crate) fn renew_lock_versions(
-        &mut self,
-        id: &str,
-        doc: &NoteDoc,
-    ) -> Result<Option<(Vec<String>, String)>> {
-        let mut lost = self.workspace.lock_versions(id);
-        lost.retain(|(_, version)| !doc.has_version(version));
-        let Some(record) = self.workspace.record(id).filter(|_| !lost.is_empty()) else {
-            return Ok(None); // the usual case
-        };
-        let gens: Vec<String> = lost.into_iter().map(|(g, _)| g).collect();
-        let private = |m: &NoteMeta| self.is_private_book(m.notebook_id.as_deref());
-        // The move to make if a note in `place` was, or is late, in one of the `others`.
-        let personal = |place: &NoteMeta, others: &[&NoteMeta]| {
-            let first = (others.iter().find(|m| private(m))).filter(|_| !private(place))?;
-            Some(MetaPatch {
-                notebook_id: Some(first.notebook_id.clone()),
-                ..Default::default()
-            })
-        };
+    /// The version of the note as it is here, `doc`, that takes the place of lost ones: the caller
+    /// names it once `doc` is saved.
+    fn renewed_version(&self, id: &str, doc: &NoteDoc) -> Result<String> {
+        let seen = token(&self.workspace.doc().oplog_frontiers());
         let before = doc.at(&doc.doc().oplog_vv())?;
-        let (was, now) = (before.meta(), record.meta(id));
-        let at = was.updated_at.max(now.updated_at);
-        if self.workspace.is_locked(id) {
-            let patch = personal(&now, &[&was]);
-            let version = doc.version();
-            self.change_workspace(|w| {
-                if let Some((patch, record)) = patch.zip(w.locked_fields(id)) {
-                    record.patch_meta(&patch, at);
-                }
-                w.set_lock_versions(id, &gens, &version);
-                w.doc().commit();
-            })?;
-            return Ok(None);
-        }
-        // What Remove Lock did, once more.
         let fields = doc.fields();
-        record.copy_once(&fields);
-        for (k, v) in self.workspace.put_back_to(id) {
-            fields.meta.insert(&k, v).map_err(loro_err)?;
+        let removed = !self.workspace.is_locked(id);
+        let record = self.workspace.record(id).filter(|_| removed);
+        if let Some(record) = &record {
+            // What Remove Lock did, once more.
+            record.copy_once(&fields);
+            for (k, v) in self.workspace.put_back_to(id) {
+                fields.meta.insert(&k, v).map_err(loro_err)?;
+            }
         }
-        doc.doc().commit();
+        // As in `make_plain`: a version no other device has yet, and it says what this one knew.
+        fields.touch(fields.updated_at());
+        commit_copied(doc.doc(), &seen);
         let version = doc.version();
-        let copied = doc.meta();
-        if was.updated_at > now.updated_at {
+        // If the note was changed later than the record, its title and tags go on top. (Which of the
+        // other changes stays, `carry` sees.)
+        if record.is_some_and(|r| before.meta().updated_at > r.meta(id).updated_at) {
             before.fields().copy_once(&fields);
+            commit_copied(doc.doc(), &seen);
         }
-        if let Some(patch) = personal(&fields.meta(id), &[&copied, &was]) {
-            fields.patch_meta(&patch, at);
-        }
-        doc.doc().commit();
-        Ok(Some((gens, version)))
+        Ok(version)
     }
 
     /// Puts what was changed here and never went out into `doc`: Trash, notebook, tags, status and

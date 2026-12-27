@@ -1,12 +1,14 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use loro::{
-    Container, ContainerID, ContainerTrait, ContainerType, ExportMode, LoroDoc, LoroMap, LoroTree,
-    LoroValue, TreeID, TreeParentId, ValueOrContainer,
+    Container, ContainerID, ContainerTrait, ContainerType, ExportMode, ID, LoroDoc, LoroMap,
+    LoroTree, LoroValue, TreeID, TreeParentId, ValueOrContainer, VersionVector,
 };
 
 use crate::{
     Error, LockKeyRecord, Notebook, OnRename, Result, TagDef,
+    last_word::History,
     note::{MetaFields, as_str, field},
 };
 
@@ -16,6 +18,7 @@ use crate::{
 /// locks (`removed_locks`), and fields a removed record should have had (`put_back`).
 pub struct WorkspaceDoc {
     doc: LoroDoc,
+    pub(crate) history: RefCell<History>,
 }
 
 fn loro_err(e: impl std::fmt::Display) -> Error {
@@ -36,6 +39,7 @@ impl WorkspaceDoc {
     pub fn new() -> WorkspaceDoc {
         let w = WorkspaceDoc {
             doc: LoroDoc::new(),
+            history: RefCell::default(),
         };
         w.tree().enable_fractional_index(0);
         w
@@ -43,7 +47,8 @@ impl WorkspaceDoc {
 
     pub fn from_snapshot(bytes: &[u8]) -> Result<WorkspaceDoc> {
         let doc = LoroDoc::from_snapshot(bytes).map_err(loro_err)?;
-        Ok(WorkspaceDoc { doc })
+        let history = RefCell::default();
+        Ok(WorkspaceDoc { doc, history })
     }
 
     pub(crate) fn doc(&self) -> &LoroDoc {
@@ -55,13 +60,25 @@ impl WorkspaceDoc {
         self.doc.export_pending_updates().map_err(loro_err)
     }
 
-    /// A copy, with what is `waiting`.
+    /// A copy, with what is `waiting`. It takes along what was read of the history.
     pub(crate) fn copy(&self) -> Result<WorkspaceDoc> {
         let copy = WorkspaceDoc::from_snapshot(&self.snapshot())?;
+        copy.history.replace(self.history.take());
         if let Some(waiting) = self.waiting()? {
             copy.doc.import(&waiting).map_err(loro_err)?;
         }
         Ok(copy)
+    }
+
+    /// The workspace with these changes, and those they were made knowing.
+    pub(crate) fn at(&self, changes: impl Iterator<Item = ID>) -> Result<WorkspaceDoc> {
+        let mut vv = VersionVector::default(); // one of them can have known of another
+        for known in changes.filter_map(|id| self.doc.frontiers_to_vv(&id.into())) {
+            vv.merge(&known);
+        }
+        let doc = (self.doc.fork_at(&self.doc.vv_to_frontiers(&vv))).map_err(loro_err)?;
+        let history = RefCell::default();
+        Ok(WorkspaceDoc { doc, history })
     }
 
     /// Notes deleted forever (Empty Trash): synced, so no device brings them back.
@@ -363,32 +380,34 @@ impl WorkspaceDoc {
         })
     }
 
-    /// Every note that has a record or had one, with all that `Vault::carry` reads of it. Not those
-    /// deleted for good.
-    pub(crate) fn records(&self) -> HashMap<String, [LoroValue; 3]> {
+    /// Every note that has a record or had one. Not those deleted for good.
+    pub(crate) fn record_ids(&self) -> HashSet<String> {
         let removed = self.doc.get_map("removed_locks");
         let ids = removed
             .keys()
             .map(|k| k.to_string())
             .chain(self.locked_ids());
-        ids.filter(|id| !self.is_purged(id))
-            .filter_map(|id| {
-                let record = self.record(&id)?.meta.get_deep_value();
-                let back = self.put_back_to(&id).into();
-                Some((id.clone(), [record, self.tombstones(&id), back]))
-            })
-            .collect()
+        ids.filter(|id| !self.is_purged(id)).collect()
+    }
+
+    /// The maps with what `Vault::carry` reads of a note: its record, Done, and its removed locks.
+    pub(crate) fn record_maps(&self, id: &str) -> Vec<ContainerID> {
+        let record = self.record(id);
+        let mut maps = record.map_or(vec![], |r| vec![r.meta.id(), r.done.id()]);
+        maps.push(Self::removed_id(id));
+        maps
+    }
+
+    /// The map of a note's removed locks, by their generation.
+    pub(crate) fn removed_id(id: &str) -> ContainerID {
+        let removed = ContainerID::new_root("removed_locks", ContainerType::Map);
+        ContainerID::new_mergeable(&removed, id, ContainerType::Map)
     }
 
     /// The versions of the note at which it held the same metadata as its record: when it was locked,
     /// or, once that lock is removed, then. Several if devices locked it at the same time.
     /// Without those of older builds, which don't note it.
     pub(crate) fn same_at(&self, id: &str) -> Vec<String> {
-        self.lock_versions(id).into_iter().map(|(_, v)| v).collect()
-    }
-
-    /// `same_at`, each with the generation of its lock.
-    pub(crate) fn lock_versions(&self, id: &str) -> Vec<(String, String)> {
         let Some(record) = self.record(id) else {
             return vec![];
         };
@@ -396,17 +415,16 @@ impl WorkspaceDoc {
         let removed = self.tombstones(id);
         let mut gens = record.bases();
         gens.extend(field(&rec, "gen").and_then(as_str));
-        gens.into_iter()
+        gens.iter()
             .filter_map(|g| {
-                let version = field(&removed, &g)
+                field(&removed, g)
                     .or_else(|| field(&rec, &format!("base:{g}")))
-                    .and_then(as_str)?;
-                Some((g, version))
+                    .and_then(as_str)
             })
             .collect()
     }
 
-    /// Names another version for these locks of the note, where `lock_versions` finds it.
+    /// Names another version for these locks of the note, where `same_at` finds it.
     /// Uncommitted.
     pub(crate) fn set_lock_versions(&self, id: &str, gens: &[String], version: &str) {
         let removed = self.removed_gens(id);
@@ -432,7 +450,7 @@ impl WorkspaceDoc {
 
     /// The records, removed ones too, of notes that devices locked at the same time.
     pub(crate) fn locked_twice(&self) -> Vec<MetaFields> {
-        let ids = self.records().into_keys();
+        let ids = self.record_ids().into_iter();
         ids.filter_map(|id| self.record(&id))
             .filter(|r| r.bases().len() > 1)
             .collect()
@@ -441,7 +459,7 @@ impl WorkspaceDoc {
     /// Writes a field of this record again. Loro lets no one write into a removed record: then it
     /// is noted beside it, by the lock's generation, for the plain note to take over. Uncommitted.
     pub(crate) fn put_back(&self, record: &ContainerID, key: &str, value: LoroValue) -> Result<()> {
-        for id in self.records().into_keys() {
+        for id in self.record_ids() {
             let Some(rec) = self.record(&id).filter(|r| r.meta.id() == *record) else {
                 continue;
             };

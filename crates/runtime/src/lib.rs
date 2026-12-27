@@ -143,8 +143,13 @@ impl Runtime {
             })
             .inspect_err(|e| eprintln!("waymark: agent endpoint unavailable: {e}"))
             .is_ok();
+        let sync = sync::SyncCtl::load(dir, opts.keychain_service, device_name);
+        if let Some(key) = sync.key() {
+            let mut v = vault.lock().unwrap_or_else(|p| p.into_inner());
+            v.hold_sync_key(&key);
+        }
         Ok(Runtime {
-            sync: sync::SyncCtl::load(dir, opts.keychain_service, device_name),
+            sync,
             auto_sync: opts.auto_sync,
             export: export::ExportCtl::load(dir),
             imports: import::Imports::new(vault.clone()),

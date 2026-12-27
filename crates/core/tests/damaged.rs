@@ -1341,34 +1341,40 @@ fn each_failed_try_to_put_a_note_right_leaves_nothing_behind() {
 /// The same after a removed lock: the version named for it is one that others get, or none.
 #[test]
 fn a_repair_that_cannot_be_written_sends_nothing_each_round() {
-    let mut t = devices(2);
-    t.set_up_lock();
-    let plans = t.add(A, "Plans", "zanzibar");
-    t.v[A].lock_note(&plans).unwrap();
-    t.all();
-    t.unlock(B);
-    t.v[B].set_title(&plans, "Trip").unwrap();
-    t.v[B].remove_lock(&plans).unwrap();
-    t.damage(B, &loro(&plans), one_bit);
-    t.unlock(B);
-    let blocker = t.data(B).join(format!("notes/{plans}.loro.tmp"));
-    std::fs::create_dir(&blocker).unwrap();
-    let mut left = vec![];
-    for _ in 0..5 {
-        let _ = t.try_sync(B);
-        left.push(files(t.folder.root()));
-    }
-    assert_eq!(left[1], left[4]);
-    std::fs::remove_dir(&blocker).unwrap();
-    assert!(t.sync(B).unreadable.is_empty());
-    let late = t.v[A].create_notebook("Late", None).unwrap();
-    t.put(A, &plans, &late); // still not knowing that the lock is gone
-    t.all();
-    for i in [A, B] {
-        let (m, body) = t.v[i].note(&plans).unwrap();
-        assert_eq!((m.locked, &*body), (false, "zanzibar"), "device {i}");
-        assert_eq!(m.notebook_id.as_ref(), Some(&late), "device {i}");
-        assert_eq!(titles(&t.v[i]), ["Trip"], "device {i}");
+    for file in ["notes/{id}.loro.tmp", "workspace.loro.tmp"] {
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.all();
+        t.unlock(B);
+        t.v[B].set_title(&plans, "Trip").unwrap();
+        t.v[B].remove_lock(&plans).unwrap();
+        t.damage(B, &loro(&plans), one_bit);
+        t.unlock(B);
+        let blocker = t.data(B).join(file.replace("{id}", &plans));
+        std::fs::create_dir(&blocker).unwrap();
+        let mut left = vec![];
+        for _ in 0..5 {
+            let _ = t.try_sync(B);
+            left.push(files(t.folder.root()));
+        }
+        assert_eq!(left[1], left[4], "{file}");
+        std::fs::remove_dir(&blocker).unwrap();
+        assert!(t.sync(B).unreadable.is_empty());
+        let late = t.v[A].create_notebook("Late", None).unwrap();
+        t.put(A, &plans, &late); // still not knowing that the lock is gone
+        t.all();
+        for i in [A, B] {
+            let (m, body) = t.v[i].note(&plans).unwrap();
+            assert_eq!(
+                (m.locked, &*body),
+                (false, "zanzibar"),
+                "{file}, device {i}"
+            );
+            assert_eq!(m.notebook_id.as_ref(), Some(&late), "{file}, device {i}");
+            assert_eq!(titles(&t.v[i]), ["Trip"], "{file}, device {i}");
+        }
     }
 }
 
@@ -1484,6 +1490,88 @@ fn a_workspace_that_could_not_be_saved_holds_up_no_later_change() {
             assert_eq!(all[0].meta.notebook_id.as_ref(), book, "{case}");
         }
     }
+}
+
+/// Remove Lock writes the lock's record into the note before anything is saved. If it fails, that must
+/// not go out, for the same reason. What was typed before stays.
+#[test]
+fn a_lock_that_could_not_be_removed_holds_up_no_later_change() {
+    for (file, typed, restart) in ["workspace.loro.tmp", "notes/{id}.loro.tmp"]
+        .iter()
+        .flat_map(|f| ["", "typed "].map(|t| (*f, t)))
+        .flat_map(|(f, t)| [true, false].map(|r| (f, t, r)))
+    {
+        let case = format!("{file}, typed: {typed:?}, restart: {restart}");
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.all();
+        t.unlock(B);
+        t.v[B].set_title(&plans, "Trip").unwrap();
+        t.sync(B);
+        if !typed.is_empty() {
+            t.v[B].apply_edit(&plans, &ins(typed)).unwrap();
+        }
+        let blocker = t.data(B).join(file.replace("{id}", &plans));
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(t.v[B].remove_lock(&plans).is_err(), "{case}");
+        std::fs::remove_dir(&blocker).unwrap();
+        t.sync(B);
+        if restart {
+            t.reopen(B);
+            t.unlock(B);
+        }
+        t.sync(A);
+        t.edit(A, &plans, "comes ");
+        t.all();
+        for i in [A, B] {
+            let body = t.body(i, &plans);
+            let want = format!("comes {typed}zanzibar");
+            assert_eq!(body, want, "{case}, device {i}");
+            assert_eq!(titles(&t.v[i]), ["Trip"], "{case}, device {i}");
+        }
+    }
+}
+
+/// The app died in a round that had written A's late pin into the locked note, but not into its
+/// record. Remove Lock makes up for that and fails: the pin still has to be on disk, as the next
+/// round finds nothing new in A's file.
+#[test]
+fn what_a_failed_remove_lock_took_over_is_on_disk() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.unlock(B);
+    t.v[B].lock_note(&plans).unwrap();
+    let pin = MetaPatch {
+        pinned: Some(true),
+        ..Default::default()
+    };
+    t.v[A].update_meta(&plans, &pin).unwrap();
+    t.sync(A);
+    let unwritten = ["workspace.loro", "sync.json"].map(|f| t.data(B).join(f));
+    let before = unwritten.each_ref().map(|f| std::fs::read(f).unwrap());
+    let sent = t.sent(B);
+    t.sync(B);
+    for (f, bytes) in unwritten.iter().zip(before) {
+        std::fs::write(f, bytes).unwrap();
+    }
+    for f in t.sent(B).iter().filter(|f| !sent.contains(f)) {
+        std::fs::remove_file(f).unwrap();
+    }
+    t.reopen(B);
+    t.unlock(B);
+    let blocker = t.data(B).join(format!("notes/{plans}.loro.tmp"));
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(t.v[B].remove_lock(&plans).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    t.sync(B);
+    t.reopen(B);
+    t.unlock(B);
+    t.sync(B);
+    assert!(t.v[B].note(&plans).unwrap().0.pinned);
 }
 
 /// A lock change here has the note go out in full again: nothing says any more what was sent.
@@ -2064,6 +2152,169 @@ fn what_was_changed_since_the_lock_was_removed_holds() {
     }
 }
 
+/// Until the version named anew comes, A can't judge and puts the note into Personal to be safe. Then
+/// it can: the lost version is no reason any more to hold the note there.
+#[test]
+fn a_note_put_right_after_a_lock_change_can_leave_personal() {
+    let mut t = devices(2);
+    t.set_up_lock();
+    let work = t.v[A].create_notebook("Work", None).unwrap();
+    let diary = t.v[A].create_notebook("Diary", None).unwrap();
+    t.v[A].set_notebook_personal(&diary, true).unwrap();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.v[A].lock_note(&plans).unwrap();
+    t.all();
+    t.unlock(B);
+    t.put(B, &plans, &diary);
+    t.v[B].remove_lock(&plans).unwrap();
+    t.damage(B, &loro(&plans), one_bit);
+    t.unlock(B);
+    assert!(t.v[B].note(&plans).is_err());
+    assert!(t.sync(B).unreadable.is_empty());
+    t.put(B, &plans, &work);
+    t.edit(A, &plans, "typed before "); // so what A writes counts as later to Loro
+    t.sync(A);
+    let books = |t: &Devices| {
+        let all = [A, B].map(|i| t.v[i].list_notes(&NoteFilter::default()).unwrap());
+        all.map(|n| (n[0].meta.locked, n[0].meta.notebook_id.clone()))
+    };
+    let at = |to: &str| (false, Some(to.to_string()));
+    assert_eq!(books(&t), [at(&diary), at(&work)]);
+    t.all();
+    assert_eq!(books(&t), [at(&work), at(&work)]);
+}
+
+/// While the note was locked its fields were in the lock's record, not in the note that went out. So
+/// what B has of it and the store doesn't isn't taken for a change of B's.
+#[test]
+fn a_repair_after_a_lock_change_undoes_no_change_from_elsewhere() {
+    for (typed, tagged) in [(false, false), (true, false), (true, true)] {
+        let case = format!("typed: {typed}, tagged: {tagged}");
+        let mut t = devices(2);
+        t.set_up_lock();
+        let [home, work] = ["Home", "Work"].map(|n| t.v[A].create_notebook(n, None).unwrap());
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].lock_note(&plans).unwrap();
+        t.put(A, &plans, &home);
+        t.all();
+        t.unlock(B);
+        t.v[B].remove_lock(&plans).unwrap();
+        let pin = MetaPatch {
+            pinned: Some(true),
+            ..Default::default()
+        };
+        t.v[A].update_meta(&plans, &pin).unwrap(); // in the record, which B has no more
+        t.v[A].remove_lock(&plans).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        t.put(A, &plans, &work);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        if typed {
+            t.edit(B, &plans, "typed "); // B's is the newer one now
+        }
+        let tags = MetaPatch {
+            tags: Some(vec!["sea".into()]),
+            ..Default::default()
+        };
+        if tagged {
+            t.v[B].update_meta(&plans, &tags).unwrap();
+        }
+        t.damage(B, &loro(&plans), one_bit);
+        t.unlock(B);
+        assert!(t.v[B].note(&plans).is_err());
+        t.all();
+        t.all();
+        for i in [A, B] {
+            let m = t.v[i].note(&plans).unwrap().0;
+            assert_eq!(m.notebook_id.as_ref(), Some(&work), "{case}, device {i}");
+            assert_eq!(m.tags.len(), usize::from(tagged), "{case}, device {i}");
+            assert!(m.pinned, "{case}, device {i}");
+        }
+    }
+}
+
+/// B changed a field and locked the note, and all that is left of it is what the lock copied. That
+/// counts as B's change, also if the lock is gone again: it goes before what was there and before an
+/// earlier one of A's, and a later one of A's before it.
+#[test]
+fn a_change_that_only_a_lost_lock_has_stays() {
+    let status = |s| MetaPatch {
+        status: Some(Some(s)),
+        ..Default::default()
+    };
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(2));
+    for n in 0..12 {
+        let (first, removed, also) = ([A, B][n % 2], n / 2 % 2 == 1, n / 4);
+        let mut t = devices(2);
+        t.set_up_lock();
+        let plans = t.add(A, "Plans", "zanzibar");
+        t.v[A].update_meta(&plans, &status(Status::OnHold)).unwrap();
+        t.all();
+        t.unlock(B);
+        let done = status(Status::Completed);
+        if also == 1 {
+            t.v[A].update_meta(&plans, &done).unwrap();
+            pause();
+        }
+        t.v[B].update_meta(&plans, &status(Status::Active)).unwrap();
+        t.v[B].lock_note(&plans).unwrap();
+        if removed {
+            t.v[B].remove_lock(&plans).unwrap();
+        }
+        let file = [format!("{plans}.locked"), loro(&plans)];
+        t.damage(B, &file[usize::from(removed)], one_bit);
+        t.unlock(B);
+        if also == 2 {
+            pause();
+            t.v[A].update_meta(&plans, &done).unwrap();
+        }
+        t.sync(first);
+        t.all();
+        t.all();
+        let also = ["nothing", "one before", "one after"][also];
+        let want = match also {
+            "one after" => Status::Completed,
+            _ => Status::Active,
+        };
+        for step in ["as it is", "plain"] {
+            for i in [A, B] {
+                let m = t.v[i].note(&plans).unwrap().0;
+                let case = format!("{also} of A's, {first} first, removed: {removed}, {step}");
+                assert_eq!(m.status, Some(want), "{case}, device {i}");
+            }
+            if t.v[A].note(&plans).unwrap().0.locked {
+                t.v[A].remove_lock(&plans).unwrap();
+                t.all();
+            }
+        }
+    }
+}
+
+/// C names the note, not knowing that A locked it and removed the lock again. A's file was the only
+/// one that had that. Put right, the note has what the lock copied, and C's title on top.
+#[test]
+fn a_title_given_beside_a_lost_lock_stays() {
+    let mut t = devices(3);
+    t.set_up_lock();
+    let plans = t.add(A, "Plans", "zanzibar");
+    t.all();
+    t.v[A].lock_note(&plans).unwrap();
+    for i in [B, A, B] {
+        t.sync(i);
+    }
+    t.v[A].remove_lock(&plans).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    t.v[C].set_title(&plans, "Later").unwrap();
+    t.sync(C);
+    t.damage(A, &loro(&plans), one_bit);
+    t.unlock(A);
+    t.sync(A);
+    t.all();
+    t.all();
+    for i in [A, B, C] {
+        assert_eq!(titles(&t.v[i]), ["Later"], "device {i}");
+    }
+}
+
 /// Two devices put the same note right, each on its own.
 #[test]
 fn a_note_put_right_twice_after_a_lock_has_its_title_once() {
@@ -2165,7 +2416,7 @@ fn damage_at_random(seed: u64) {
     let mut lost: Vec<String> = vec![];
     // What each device showed after a round: it shows that from then on, or says it can't.
     let mut shown: Vec<String> = vec!["start ".into(); 3];
-    let mut changed_lock = [false; 3];
+    let mut changed_lock = false;
     // In every other story devices can lack the key. One without it can't tell that its sealed file
     // is damaged, and its snapshot takes the place of the plain copies: then one file stays whole.
     let keys_held = rnd(2) == 0;
@@ -2234,7 +2485,7 @@ fn damage_at_random(seed: u64) {
                     1 if is_locked => t.v[i].remove_lock(&id).is_ok(),
                     _ => false,
                 };
-                changed_lock[i] |= done;
+                changed_lock |= done;
             }
             13 => {
                 t.reopen(i);
@@ -2263,11 +2514,8 @@ fn damage_at_random(seed: u64) {
         let (own, copies): (Vec<_>, _) =
             (all.into_iter().map(|s| s.meta)).partition(|m| m.id == id);
         let is_in = |m: &NoteMeta| m.notebook_id.as_ref() == Some(&diary);
-        // A sealed one may be shown where it was locked for a round: see the test above. So may a
-        // plain one after locks were set and removed on two devices at once, damaged or not. That
-        // an agent then finds it for the round waits for the work on locks changed at once (Task S).
-        let two = changed_lock.iter().filter(|c| **c).count() > 1;
-        let held = !moved[i] || is_in(&own[0]) || own[0].locked || two;
+        // A sealed one may be shown where it was locked for a round: see the test above.
+        let held = !moved[i] || is_in(&own[0]) || own[0].locked;
         assert!(held, "out of Personal: {case}");
         moved[i] |= is_in(&own[0]);
         for copy in copies {
@@ -2300,7 +2548,7 @@ fn damage_at_random(seed: u64) {
     for w in typed.chain([&"start ".to_string()]) {
         assert!(bodies[0].contains(w), "{w} in {bodies:?} {case}");
     }
-    if !changed_lock.contains(&true) {
+    if !changed_lock {
         let all = t.v[A].list_notes(&NoteFilter::default()).unwrap();
         let all: String = (all.iter()).map(|s| t.body(A, &s.meta.id)).collect();
         for w in &lost {

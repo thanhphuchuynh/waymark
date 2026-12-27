@@ -8,7 +8,8 @@ use loro::LoroValue;
 
 use crate::crypto::{Key, LOCK_AAD, LockWrap, keyed_hash, new_key, new_recovery_key, open, seal};
 use crate::images::{references, store_media};
-use crate::note::{TEXT_KEYS, as_str};
+use crate::last_word::{COPIED, commit_copied, last_words};
+use crate::note::{META_KEYS, TEXT_KEYS, as_str, token};
 use crate::store::pending_gen;
 use crate::sync::landed;
 use crate::vault::{locked_aad, pending_aad};
@@ -137,6 +138,12 @@ impl Vault {
     pub fn unlock_recovery(&mut self, recovery: &str) -> Result<()> {
         let error = Error::Invalid("Wrong recovery key".into());
         self.unlock_each(|w| w.open_recovery(recovery), error)
+    }
+
+    /// The sync vault key, before the first round: what waits here for a lock key goes in as soon as
+    /// that is held, not after somebody removed the lock without it.
+    pub fn hold_sync_key(&mut self, key: &Key) {
+        self.late_key = Some(Key(key.0));
     }
 
     /// Unlocks one key from its bytes (the Touch ID / Face ID copy).
@@ -529,7 +536,12 @@ impl Vault {
         if self.dirty.contains(id) {
             self.save(id)?;
         }
-        let doc = self.doc(id)?;
+        self.doc(id)?;
+        let (took, judged) = self.carry_late(id); // the last moment for what came late
+        if took {
+            self.save(id)?; // should the lock fail
+        }
+        let doc = &self.notes[id];
         let fields = doc.fields();
         let version = doc.version();
         let snapshot = doc.snapshot();
@@ -545,6 +557,10 @@ impl Vault {
         self.forget_exported(id, true)?;
         let recorded = self.change_workspace(|w| {
             w.new_locked(id, &key_id, &fields, &version);
+            if !judged {
+                // Else what this device can't see for now would count as given up.
+                commit_copied(w.doc(), "");
+            }
             w.set_locked_media(id, &media);
             w.doc().commit();
         });
@@ -575,18 +591,34 @@ impl Vault {
         if !self.workspace.is_locked(id) {
             return self.meta_of(id);
         }
+        if self.dirty.contains(id) {
+            self.save(id)?;
+        }
+        let done = self.make_plain(id);
+        if done.is_err() {
+            // The note as it is on disk is read again: what was written into this one isn't saved.
+            self.notes.remove(id);
+        }
+        done
+    }
+
+    /// `remove_lock` of a note with nothing unsaved.
+    fn make_plain(&mut self, id: &str) -> Result<NoteMeta> {
         self.doc(id)?;
-        // A damaged file elsewhere may have had the version the lock names.
-        let doc = self.notes.remove(id).expect("just read");
-        let renewed = self.renew_lock_versions(id, &doc);
-        self.notes.insert(id.to_string(), doc);
-        renewed?;
-        self.carry(id); // the last moment for what came late
+        // As it is on disk: other devices wait for what the note says it knew.
+        let seen = self.workspace.doc().oplog_frontiers();
+        let (took, judged) = self.carry_late(id); // the last moment for what came late
+        if took {
+            self.save_workspace()?; // should this fail, no round sends what isn't on disk
+        }
         let record = self.workspace.locked_fields(id).expect("locked");
         let doc = &self.notes[id];
         let same_at = self.workspace.same_at(id);
         record.copy_back(&doc.fields(), doc.common(&same_at).as_ref());
-        doc.doc().commit();
+        // A version no other device had yet, even if there was nothing to copy: whoever has it knows
+        // that the lock is gone.
+        doc.fields().touch(record.updated_at());
+        commit_copied(doc.doc(), &token(&seen));
         let version = doc.version();
         let snapshot = doc.snapshot();
         let body = doc.body();
@@ -601,7 +633,13 @@ impl Vault {
         self.mark_plain_media(id, self.locked_key(id)?, &body)?;
         let done = self.restore_media(id, &body).and_then(|restored| {
             self.store.write_note(id, &snapshot)?;
-            if let Err(e) = self.change_workspace(|w| w.remove_locked(id, Some(&version))) {
+            if let Err(e) = self.change_workspace(|w| {
+                if !judged {
+                    // Else what was lost here for now would count as given up.
+                    w.doc().set_next_commit_message(COPIED);
+                }
+                w.remove_locked(id, Some(&version));
+            }) {
                 let _ = self.store.delete_note(id);
                 return Err(e);
             }
@@ -640,26 +678,45 @@ impl Vault {
     /// from the removed record into the note once it is plain. The note has to be open. True if
     /// something was, and the caller has to save it: all of a locked note, or a plain one.
     pub(crate) fn carry(&self, id: &str) -> bool {
+        self.carry_late(id).0
+    }
+
+    /// `carry`, and whether this device could judge by the rule.
+    fn carry_late(&self, id: &str) -> (bool, bool) {
         let ws = &self.workspace;
         let (Some(note), Some(record)) = (self.notes.get(id), ws.record(id)) else {
-            return false;
+            return (false, true);
         };
         let same_at = ws.same_at(id);
         let was = || note.common(&same_at);
         let private = |nb: &LoroValue| self.is_private_book(as_str(nb).as_deref());
+        let last = last_words(note, ws, id, private);
+        let judged = &last.fields;
+        // If something that another device saw isn't here, by the values: judged once it is.
+        let mut keys = if last.unsure {
+            META_KEYS.to_vec()
+        } else {
+            vec![]
+        };
         let fields = note.fields();
+        let shown = if ws.is_locked(id) { &record } else { &fields };
+        if private(&shown.now("notebook_id")) {
+            keys.retain(|k| *k != "notebook_id"); // the safe side: plain, agents would read it
+        }
         let (took, doc) = if ws.is_locked(id) {
             let none = HashMap::new();
-            let took = record.take_late(&fields, &none, was, &[], private);
+            let took = record.take_late(&fields, judged, &none, was, keys, private);
             (took, ws.doc())
         } else {
-            let took = fields.take_late(&record, &ws.put_back_to(id), was, &TEXT_KEYS, private);
+            keys.extend(TEXT_KEYS);
+            let back = ws.put_back_to(id);
+            let took = fields.take_late(&record, judged, &back, was, keys, private);
             (took, note.doc())
         };
         if took {
-            doc.commit();
+            commit_copied(doc, &last.seen);
         }
-        took
+        (took, !last.unsure)
     }
 
     /// Writes back to `images/` what the locked note's body references. Returns the blob ids of

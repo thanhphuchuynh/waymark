@@ -996,6 +996,41 @@ fn folder_device() -> (TempDir, TempDir, Arc<Runtime>, String) {
     (f, d, a, ida)
 }
 
+/// A change that waits for a note's lock key goes in as soon as that is held: also before the first
+/// round, as the vault has the sync key from the start.
+#[test]
+fn the_vault_has_the_sync_key_before_the_first_round() {
+    let (f, d) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = f.path().to_str().unwrap();
+    let mac = device_at(d.path(), "before the first round");
+    mac.sync_setup(folder, "folder passphrase").unwrap();
+    let id = note(&mac, None, "Plans");
+    mac.sync_now().unwrap();
+    let (_p, pad) = device();
+    pad.sync_unlock(folder, "folder passphrase").unwrap();
+    pad.sync_now().unwrap();
+    {
+        let v = mac.vault();
+        let mut v = v.lock().unwrap();
+        v.set_up_lock(PASSWORD, None, None).unwrap();
+        v.lock_note(&id).unwrap();
+        v.lock_now().unwrap();
+    }
+    let pads = pad.vault();
+    pads.lock()
+        .unwrap()
+        .apply_edit(&id, &ins(0, "late"))
+        .unwrap();
+    pad.sync_now().unwrap();
+    mac.sync_now().unwrap();
+    drop(mac);
+    let mac = device_at(d.path(), "before the first round");
+    let v = mac.vault();
+    let mut v = v.lock().unwrap();
+    v.unlock(PASSWORD).unwrap();
+    assert_eq!(v.note(&id).unwrap().1, "late");
+}
+
 #[test]
 fn interrupted_move_resumes_without_duplicates() {
     let counts = |s: &Server, ida: &str| {

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use loro::{
@@ -7,7 +8,7 @@ use loro::{
 
 use crate::{
     AGENT_EDITS_KEPT, AgentEdit, Error, MediaText, MetaPatch, NewNote, NoteMeta, Reminder,
-    ReminderState, Result, Snooze, Status, TextChange, occurrence_key,
+    ReminderState, Result, Snooze, Status, TextChange, last_word::History, occurrence_key,
 };
 
 /// One note = one Loro document: `title` and `body` texts, a `meta` map and a `tags` list.
@@ -15,6 +16,7 @@ pub struct NoteDoc {
     doc: LoroDoc,
     /// Who makes the next text change.
     author: Author,
+    pub(crate) history: RefCell<History>,
 }
 
 /// This computer's name, and the agent writing through it, if one is.
@@ -107,6 +109,7 @@ impl NoteDoc {
         NoteDoc {
             doc,
             author: Author::default(),
+            history: RefCell::default(),
         }
     }
 
@@ -336,6 +339,7 @@ impl NoteDoc {
             let mut fork = NoteDoc {
                 doc: self.doc.fork_at(&f).map_err(loro_err)?,
                 author: self.author.clone(),
+                history: RefCell::default(),
             };
             // Same body (only recognised text, the title, tags... moved): the offsets still fit,
             // and the current version goes back, so the editor's next edit needs no fork.
@@ -380,11 +384,6 @@ impl NoteDoc {
         self.at(&common?).ok()
     }
 
-    /// Whether the note's history has this version.
-    pub(crate) fn has_version(&self, version: &str) -> bool {
-        parse_version(version).is_ok_and(|f| self.doc.frontiers_to_vv(&f).is_some())
-    }
-
     /// The note as it was with only these changes.
     pub(crate) fn at(&self, vv: &VersionVector) -> Result<NoteDoc> {
         self.fork(&token(&self.doc.vv_to_frontiers(vv)))
@@ -398,6 +397,7 @@ impl NoteDoc {
         Ok(NoteDoc {
             doc,
             author: self.author.clone(),
+            history: RefCell::default(),
         })
     }
 
@@ -632,6 +632,9 @@ impl MetaFields {
     }
 
     pub(crate) fn touch(&self, now: i64) {
+        if self.updated_at() == now {
+            self.forget("updated_at"); // Loro skips what is the same, and `last_words` looks for it
+        }
         self.meta.insert("updated_at", now).unwrap();
     }
 
@@ -645,7 +648,7 @@ impl MetaFields {
     }
 
     /// A field as it shows: a title or tags can be shown over the stored ones, see `take_late`.
-    fn now(&self, k: &str) -> LoroValue {
+    pub(crate) fn now(&self, k: &str) -> LoroValue {
         let raw = self.raw(k);
         match TEXT_KEYS
             .contains(&k)
@@ -672,7 +675,7 @@ impl MetaFields {
         value(&self.meta, "gen").and_then(as_str)
     }
 
-    fn updated_at(&self) -> i64 {
+    pub(crate) fn updated_at(&self) -> i64 {
         as_i64(self.raw("updated_at")).unwrap_or(0)
     }
 
@@ -680,23 +683,25 @@ impl MetaFields {
     /// a device that didn't know yet went on changing it. Takes over what changed there since
     /// `was`, the note when both places held the same. True if anything was written.
     ///
-    /// Every device that has both does this, and all write the same. A title or tags would come
-    /// out twice, so `over:<field>` holds a pair: shown is the second while the first is what is
-    /// stored, that is until someone changes it. `late:<field>` keeps what was seen in `from`,
-    /// taken or not: it isn't judged again, and what the person changes here afterwards stays.
-    /// `texts`: which of title and tags too. A lock record gets none, as it isn't sealed: they
-    /// stay in the note until `copy_back`. `back`: fields that go before those in `from`.
+    /// Every device that has both does this, and all write the same. `fields`: what `last_words`
+    /// decided from the history. `keys`: those to judge by their value alone, that is title and
+    /// tags, and all where `last_words` can't. A lock record gets no title or tags, as it isn't
+    /// sealed: they stay in the note until `copy_back`. They would come out twice, so
+    /// `over:<field>` holds a pair: shown is the second while the first is what is stored, that is
+    /// until someone changes it. `late:<field>` keeps what was seen in `from`, taken or not: it
+    /// isn't judged again, and what the person changes here afterwards stays. `back`: fields that
+    /// go before those in `from`.
     pub(crate) fn take_late(
         &self,
         from: &MetaFields,
+        fields: &[(&str, LoroValue)],
         back: &HashMap<String, LoroValue>,
         was: impl FnOnce() -> Option<NoteDoc>,
-        texts: &[&str],
+        mut keys: Vec<&str>,
         private: impl Fn(&LoroValue) -> bool,
     ) -> bool {
         let theirs = |k: &str| back.get(k).cloned().unwrap_or_else(|| from.now(k));
-        let mut keys: Vec<&str> = META_KEYS.into();
-        keys.extend(texts);
+        let newer = from.updated_at() >= self.updated_at();
         // Also one that is the same here: unseen, it would look like a late change once the person
         // sets the field back. Not the template flag: a locked note is no template, also when it was
         // made one beside the lock. Its record never says so, which would hide its due date and
@@ -704,38 +709,49 @@ impl MetaFields {
         keys.retain(|k| !["updated_at", "template"].contains(k) && self.late(k) != Some(theirs(k)));
         let mut done: Vec<_> = from.done.keys().collect();
         done.retain(|k| self.done.get(k).is_none());
-        if keys.is_empty() && done.is_empty() {
-            return false; // the usual case, and `was` takes a while
-        }
-        let Some(was) = was() else {
-            return false;
+        // It takes a while. Before anything is written: a fork commits that, and the caller has to.
+        let was = match keys.is_empty() && done.is_empty() {
+            true => None,
+            false => was(),
         };
-        let was = was.fields();
-        let newer = from.updated_at() >= self.updated_at();
-        let mut took = false;
-        for k in keys {
-            let (late, mine) = (theirs(k), self.now(k));
-            let base = self.late(k).unwrap_or_else(|| was.now(k));
-            if late == base {
-                continue; // changed here only
+        for (k, value) in fields {
+            if self.raw(k) != *value {
+                self.meta.insert(k, value.clone()).unwrap();
             }
-            if late != mine && (mine == base || goes_first(k, &late, &mine, newer, &private)) {
-                if TEXT_KEYS.contains(&k) {
-                    let pair = LoroValue::from(vec![self.raw(k), late.clone()]);
-                    self.meta.insert(&format!("over:{k}"), pair).unwrap();
-                } else {
-                    self.meta.insert(k, late.clone()).unwrap();
+            // Always written, as the mark that this was judged. The value is for older builds:
+            // they take what differs from it for a late change.
+            self.forget(&format!("late:{k}"));
+            self.meta.insert(&format!("late:{k}"), theirs(k)).unwrap();
+        }
+        let mut took = !fields.is_empty();
+        if let Some(was) = was {
+            let was = was.fields();
+            for k in keys {
+                let (late, mine) = (theirs(k), self.now(k));
+                let base = self.late(k).unwrap_or_else(|| was.now(k));
+                if late == base {
+                    continue; // changed here only
                 }
+                if late != mine && (mine == base || goes_first(k, &late, &mine, newer, &private)) {
+                    if TEXT_KEYS.contains(&k) {
+                        let pair = LoroValue::from(vec![self.raw(k), late.clone()]);
+                        self.meta.insert(&format!("over:{k}"), pair).unwrap();
+                    } else {
+                        self.meta.insert(k, late.clone()).unwrap();
+                    }
+                }
+                self.meta.insert(&format!("late:{k}"), late).unwrap();
+                took = true;
             }
-            self.meta.insert(&format!("late:{k}"), late).unwrap();
-            took = true;
+            for k in done.iter().filter(|k| was.done.get(k).is_none()) {
+                self.done.insert(k, true).unwrap();
+                took = true;
+            }
         }
-        for k in done.iter().filter(|k| was.done.get(k).is_none()) {
-            self.done.insert(k, true).unwrap();
-            took = true;
-        }
-        if took && newer {
+        // Also with nothing to take: two removals of a lock each write the time their record had.
+        if from.updated_at() > self.updated_at() {
             self.touch(from.updated_at());
+            took = true;
         }
         took
     }
