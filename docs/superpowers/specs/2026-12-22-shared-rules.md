@@ -22,7 +22,7 @@ Constant for both: local-first, end-to-end encrypted sync, plain Markdown files,
 7. Backlinks and version history, templates, tables/diagrams/math, rename links.
 8. Inkdrop/Obsidian import, daily journal, properties and views (approved 2026-12-24 and 2026-12-25).
 9. PDF highlights, whiteboards, web clipper.
-10. Readwise and Zotero, export to PDF/HTML, Vim, Shortcuts actions (widgets need signing), study mode.
+10. Readwise and Zotero, export to PDF/HTML, Vim, Shortcuts actions (widgets need signing), study mode. Highlights, comments, the outline and folding in notes (approved 2026-12-28): the parts for the core, Windows and Linux when there is room, those for the Mac after Vim.
 11. AI assistant, then Break Down (it needs the assistant, PDF highlights and whiteboards).
 12. Handwriting: iPhone and iPad work, once work on the iPhone app goes on.
 
@@ -32,7 +32,7 @@ Each design's own build-order section orders work inside that feature; where it 
 
 All live in the note's Loro document (`meta` map unless noted) and sync with it:
 - Existing: `title`, `notebook_id`, `tags`, `status`, `pinned`, `trashed`, `created_at`, `updated_at`, `agent`.
-- Added by designs: `template` (templates), `source` (importers), `due` (due dates), `reminder` + `reminder_done` + `reminder_snooze` (reminders), `locked` (locked notes), the `media` map (transcripts, image text), the `peers` map (history), the `props` map (properties and views; a change moves `updated_at` and isn't a version), `clip` (web clipper: address, site, time and kind of the page a note was saved from; written once), `completed_at` (daily journal: when the status became Completed). A `reminder_done` entry holds the time Done was pressed; one from before the journal, or written by the app itself, holds `true`. Study answers aren't in the note: they have hidden documents of their own, `study-<month>` (study).
+- Added by designs: `template` (templates), `source` (importers), `due` (due dates), `reminder` + `reminder_done` + `reminder_snooze` (reminders), `locked` (locked notes), the `media` map (transcripts, image text), the `peers` map (history), the `props` map (properties and views; a change moves `updated_at` and isn't a version), `clip` (web clipper: address, site, time and kind of the page a note was saved from; written once), the `comments` map (comments on words of the note; a change moves `updated_at` and isn't a version, and restoring a version leaves it alone), `completed_at` (daily journal: when the status became Completed). A `reminder_done` entry holds the time Done was pressed; one from before the journal, or written by the app itself, holds `true`. Study answers aren't in the note: they have hidden documents of their own, `study-<month>` (study).
 - **Locked notes:** every field above except the body, `media` and history is copied into the plain `locked_notes[id]` record while the note is locked (the personal/locked design's list is extended to all of them: `template`, `source`, `clip`, `due` and the reminder entries included; a record without `clip`, from an older Waymark, never deletes it). Exception: `props` (properties and views) is sealed with the body.
 - `updated_at` is the user-visible "edited" time: it moves only for changes to title, body, tags, status, notebook, due or reminder made by a person or agent. Recognised text (`media`), `peers` and import bookkeeping don't move it. Sync keeps its own list of what is unsent. A study review doesn't touch the note.
 - **Version history** lists body changes only; changes that touch only metadata, `media` or `peers` are not versions.
@@ -51,6 +51,7 @@ One rule table for every surface. "Yes" means the surface may show or read the n
 - **Automatic export folder:** normal yes; Personal no; locked no; templates no; Trash no.
 - **One-off export (PDF/HTML/Markdown):** whatever the user picks; locked only while unlocked and after the confirmation; Trash never.
 - **Notifications (reminders):** title and message; locked: title and "Locked note" only.
+- **Comments in a note** go where its text goes, with these exceptions: Spotlight and the export folder no; a one-off export by its switch.
 - **Backlinks and `[[` completion:** templates and Trash excluded; links out of locked notes not indexed.
 
 ## 5. Agent changes
@@ -73,6 +74,7 @@ macOS reserves ⌥⌘D (show/hide the Dock), so no Waymark command uses it.
 - ⌘0 Journal (again: today) · ⌘[ / ⌘] previous / next day in the Journal
 - ⇧⌘R Remind Me… · ⇧⌥⌘D Due Date…
 - ⌥⌘R record · ⌃⌘L lock now · ⌥⌘Y version history
+- ⇧⌘H highlight · ⌥⌘M comment · ⌥⌘. fold / unfold · ⌥⌘← fold all · ⇧⌥⌘← unfold all
 - ⌥⌘T insert table · ⌥⌘L line up columns
 - ⇧⌘I import · ⇧⌘E export
 - ⌃⌘1/2/3 List / Table / Board view · ⌃⌘B new whiteboard (on a board: V H N T S R C F I W tools, ⇧1 fit, ⇧0 100%, ⌘G section, ⌘D duplicate)

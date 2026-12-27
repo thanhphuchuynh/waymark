@@ -32,6 +32,7 @@ If a plan finds that a design is wrong, the design is corrected in the same comm
 | [Shortcuts actions and widgets](https://github.com/thanhphuchuynh/waymark/issues/15) | [design](superpowers/specs/2026-12-22-mac-shortcuts-widgets-design.md) | [plan](superpowers/plans/2026-12-26-mac-shortcuts-plan.md) | planned |
 | [AI assistant](https://github.com/thanhphuchuynh/waymark/issues/16) | [design](superpowers/specs/2026-12-24-ai-assistant-design.md) | [plan](superpowers/plans/2026-12-26-ai-assistant-plan.md) | planned |
 | [Break Down](https://github.com/thanhphuchuynh/waymark/issues/17) | [design](superpowers/specs/2026-12-24-break-down-design.md) | [plan](superpowers/plans/2026-12-26-break-down-plan.md) | planned |
+| [Fold, highlight, comment and outline in notes](https://github.com/thanhphuchuynh/waymark/issues/21) | [design](superpowers/specs/2026-12-28-note-marks-design.md) | not written yet | designed |
 | [Handwriting](https://github.com/thanhphuchuynh/waymark/issues/18) | [design](superpowers/specs/2026-12-24-handwriting-design.md) | not written yet | designed |
 
 "Building" means that some tasks are done on a branch that isn't in `main` yet.
