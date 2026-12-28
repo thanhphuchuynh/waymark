@@ -69,20 +69,20 @@ Decisions made without asking, each with what it costs. Task 19 adds any made du
 5. **Copying in is streamed,** 1 MB at a time, hashed on the way, into a temporary file in `pdfs/`, without the vault lock. *Cost:* none.
 6. **PDFs are sent after notes and pictures, and one that fails doesn't stop the others.** The round lasts until the last file is sent, as with recordings today. *Cost:* on a slow line, notes written during a large upload wait for it.
 7. **Opening a PDF that isn't here downloads it at once,** beside a running round. It shows the size and Cancel, not a percentage: a store reads a file in one call. *Cost:* no progress bar.
-8. **A file leaves the sync storage after 30 days without an item** (deleted forever), as pictures do. The day it was first seen unused is kept per device. *Cost:* the space comes back a month later.
-9. **With "Keep PDFs downloaded" off, a local copy goes only if the last listing of the sync storage had it.** Without sync nothing is ever removed. *Cost:* none; it is the rule that prevents losing the only copy.
+8. **A file leaves the sync storage after 30 days without an item** (deleted forever), as pictures do. The day it was first seen unused is kept per device. It goes only if every device active in the last 90 days has written its state in the last 3 days and all it had sent is here: through a cloud folder that stands still, one of them may need what no item here does. A forgotten device doesn't count. *Cost:* the space comes back a month later, and not while a computer is off for some days or its clock is wrong.
+9. **With "Keep PDFs downloaded" off, a local copy goes only if this device has read the right bytes from the sync storage.** A listing knows only names, and a cut file is listed too. The clean-up reads each file back; "Remove downloaded PDFs" reads back those this device hasn't read since they were last sent, and says how many stayed. It asks the other devices' states first: a file one of them calls damaged is read again. A file whose item was never sent stays too, and the clean-up leaves one that was deleted for good and added again. Without sync nothing is ever removed. *Cost:* a download per file, once.
 10. **The Mac and the Tauri app keep PDFs by default, except those in the Trash. Any other caller of the core doesn't,** so the iPhone never starts to download. *Cost:* one option.
-11. **Moving from a folder to a server also moves PDFs this device doesn't hold.** Changing to another folder or turning sync off moves nothing: the confirmation says how many PDFs are only there. *Cost:* the user may first turn "Keep PDFs downloaded" on.
+11. **Moving from a folder to a server also moves PDFs this device doesn't hold.** Changing to another folder or turning sync off moves nothing: the confirmation says how many PDFs are only there. A move copies only what the key opens, and stops if an item's PDF is whole neither in the folder nor here. *Cost:* the user may first turn "Keep PDFs downloaded" on.
 
 **The item**
 
 12. **`NoteMeta` gets `pdf`, not `kind`.** One optional value says both that it is a PDF and what to show in a list. *Cost:* the next kind of item adds its own field.
 13. **Page text is stored page by page** in a map of its own, not as one `MediaText` value. Two devices that read different pages both count, and a page recognised later replaces only itself. Limits: 2,000 pages, 20,000 characters a page, 10 MB of text; what is beyond isn't searchable. *Cost:* a long book makes its document several MB, which each highlight writes again. Task 2 measures it: over 300 ms for 2,000 full pages, the text moves to a document of its own before release.
-14. **Highlights merge field by field.** The same words highlighted on two devices give two highlights. A deleted highlight stays deleted, also when the other device edited its comment meanwhile. *Cost:* a duplicate to delete by hand; a comment lost with its highlight.
+14. **Highlights merge field by field.** The same words highlighted on two devices give two highlights. A deleted highlight stays deleted, also when the other device edited its comment meanwhile. Its entry stays in the document, marked `deleted: true`, so an undo brings back that comment too. *Cost:* a duplicate to delete by hand; the words of deleted highlights stay in the document.
 15. **Deleting a highlight a note links to asks nothing.** The quote is the note's own text and stays; its link opens the page, and the bar of its card turns grey. Undo brings the highlight back under the same id. *Cost:* none.
 16. **A file can't be replaced.** A new edition is a new item. Adding a file the vault already has opens the item that is there, unless that one is in the Trash, or one is Personal and the other place isn't. *Cost:* highlights don't move to a new edition.
 17. **A PDF that needs a password can be added.** The password is asked once to count the pages and at each opening, and kept nowhere. Its page text isn't stored, so it isn't searchable; its highlights are. *Cost:* the password is typed often.
-18. **PDFs can't be locked, and in Personal their files are plain on disk,** like other Personal media: encrypted in sync, hidden from agents and export. The media store could seal the file, but page text, highlights, search rows and thumbnails would need it too. *Cost:* a secret PDF belongs elsewhere. If a PDF moves into Personal, its reading note doesn't follow; the app says so.
+18. **PDFs can't be locked, and in Personal their files are plain on disk,** like other Personal media: encrypted in sync, hidden from agents and export. The media store could seal the file, but page text, highlights, search rows and thumbnails would need it too. *Cost:* a secret PDF belongs elsewhere. If a PDF moves into Personal, its reading note doesn't follow; the app says so. Nothing more is written into that note: it counts as none, and the next one is made in Personal.
 19. **No version history, no template** for a PDF item. Due dates and reminders work.
 
 **Viewers**
@@ -227,7 +227,7 @@ Most likely first. Each is pinned by a test in the task named.
   pub fn set_pdf(&mut self, id: &str, hash: &str);
   pub fn pdfs(&self) -> Vec<(NoteId, String)>;
   ```
-- In the document: `meta.kind = "pdf"`; `meta.pdf`, one JSON string `{hash, name, pages, bytes, protected}` that never changes; `meta.reading_note_id`; the map `highlights`, one map per id (12 hex characters, random), whose `rects` are one value; the map `pdf_text`, page number → `{text, source}`.
+- In the document: `meta.kind = "pdf"`; `meta.pdf`, one JSON string `{hash, name, pages, bytes, protected}` that never changes; `meta.reading_note_id`; the map `highlights`, one map per id (12 hex characters, random), whose `rects` are one value, and which gets `deleted: true` instead of being removed; the map `pdf_text`, page number → `{text, source}`.
 
 Rules:
 - `store_pdf` wants a regular file; checks the size before it opens it and again while copying; takes `%PDF-` anywhere in the first 1,024 bytes; writes `.incoming-<uuid>` and renames it. Leftovers older than a day are deleted when the vault opens. A file that is already there is kept.
@@ -246,7 +246,7 @@ Rules:
   - `the_same_file_opens_the_item_that_is_there`, and not one in the Trash, nor across Personal, in both directions;
   - `bad_rectangles_colours_and_pages_are_refused`: NaN, no area, page 0 and pages + 1, colour `Yellow!`, an empty quote; and a document with such an entry, written with `loro` directly, reads without it;
   - `two_devices_edit_one_highlight`: colour on one, comment on the other: both stay. `deleting_wins_over_an_edit`. `the_same_words_twice_stay_twice`;
-  - `an_undone_deletion_has_the_same_id`;
+  - `an_undone_deletion_has_the_same_id`; `an_undone_deletion_keeps_what_another_device_wrote`;
   - `highlights_move_the_edited_time_and_page_text_does_not`;
   - `recognised_text_is_not_replaced`, `pages_past_the_limits_are_not_asked_for_again`;
   - `a_pdf_is_never_locked_or_a_template`; `an_older_lock_gives_the_highlights_back`: seal the document as `lock_note` did before this task, remove the lock: `pdf()` is as before;
@@ -266,7 +266,7 @@ Rules:
 **Interfaces:**
 - Produces:
   - `make.py`, standard library only, writes both files the same each time. Courier 12, so every letter is 7.2 points wide. Pages: 1 plain; 2 with `/Rotate 90` and a crop box; 3 with a crop box that starts at (50, 80) inside the media box; the four margins of a crop all differ, so that a wrong one, or a crop after the turn, shows; 4 a picture without text; 5 two columns. `words.json`: `[{page, word, box: [x, y, w, h]}]`, boxes as in ruling 22, and `selections: [{page, from, to, text}]` by word index, one across two lines on each page with text;
-  - `quotes.json`: `[{markdown, kind, id, page, highlight, label, quote}]`, for Tasks 4, 6, 12 and 17. `kind` is `card` (a line with only the link, not in a blockquote), `quote` (a blockquote whose last line is `— ` and the link; a comment is a paragraph after it and not in `quote`), `link` (anywhere else, another line of a blockquote too) or `null`, and then all else but `markdown` is `null`: in code, or a bad id, page or `h`, for which the whole link is none. It has: a card line, a quote card, escapes, no `h`, an unknown extra parameter (ignored), a comment after a quote, a link in the middle of a sentence and one in a blockquote above its last line, a bad id, `page=0` and `100001`, a bad `h`, `WAYMARK://`, one in a fence and one in inline code, and `https://waymark://pdf/…`;
+  - `quotes.json`: `[{markdown, kind, id, page, highlight, label, quote}]`, for Tasks 4, 6, 12 and 17. `kind` is `card` (a line with only the link, not in a blockquote), `quote` (a blockquote whose last line is only the link, with or without `— ` before it; a comment is a paragraph after it and not in `quote`), `link` (anywhere else, another line of a blockquote too) or `null`, and then all else but `markdown` is `null`: in code, or a bad id, page or `h`, for which the whole link is none. It has: a card line, a quote card, one without `— `, escapes, no `h`, an unknown extra parameter (ignored), a comment after a quote, a link in the middle of a sentence and one in a blockquote above its last line, a bad id, `page=0` and `100001`, a bad `h`, `WAYMARK://`, one in a fence and one in inline code, and `https://waymark://pdf/…`;
   - in `pdfGeometry.ts`:
     ```ts
     export type Item = { str: string; dir: string; transform: number[]; width: number; height: number }        // pdf.js TextItem
@@ -335,24 +335,31 @@ A word is found if it is in the item's own row or in any of its pages; every wor
       pub fn set_keep_pdfs(&mut self, on: bool) -> Result<()>;
       pub fn pdf_opened(&mut self, hash: &str) -> Result<()>;
       pub fn downloaded_pdfs(&self) -> Result<(u32, u64)>;          // how many can be removed, and their bytes
-      pub fn remove_downloaded_pdfs(&mut self, store: &dyn SyncStore, key: &Key) -> Result<()>;   // lists the store first
+      pub fn downloads_to_remove(&self) -> Result<RemoveDownloads>;  // then, without the vault: run(store, key) -> Result<u32>, how many stayed
+      pub fn remove_downloaded_pdfs(&mut self, store: &dyn SyncStore, key: &Key) -> Result<u32>;   // both, with the vault held
+      pub fn pdfs_to_move(&self) -> Result<MovePdfs>;                // then, without the vault: run(from, to, key) -> Result<()>
+      pub fn retry_pdfs(&self);                                      // the person asks for a round: no file waits for its next try
       pub fn pdfs_only_in_store(&self) -> Result<u32>;
   }
   // SyncState gains:  files: BTreeSet<String>            the last listing
   //                   files_unused: BTreeMap<String, i64> first seen without an item
-  // SyncReport gains: pdfs_unsent: usize, pdf_error: Option<String>, pdfs_unsupported: bool
+  // SyncReport gains: pdfs_unsent: usize, pdfs_missing: usize, pdf_error: Option<String>, pdfs_unsupported: bool
+  // DeviceState gains: seq, damaged (blob id → when this device last found it damaged)
+  // SyncStore gains: replace(rel, bytes): the server keeps the first file it gets, so there it removes first
   // ImageWork gains the PDFs to move; `run` moves them last
   ```
-  `keep` and the times of opening are in `<data>/pdfs.json`, never synced. Without the file, `keep_pdfs()` is `false`.
+  `keep`, the times of opening and what this device knows of the stored files (read whole, found damaged) are in `<data>/pdfs.json`, never synced. The last part starts anew with another storage or identity, and a file sent again loses its "read whole". Without the file, `keep_pdfs()` is `false`.
 
 What a round does, when the vault has a PDF or `state.files` isn't empty:
 - lists `files` into `state.files`. `Unsupported` sets `pdfs_unsupported` and skips the rest;
 - sends each file here that an item (Trash included) uses and the listing lacks;
 - with `keep` on, fetches each listed file an item outside the Trash uses and that isn't here. Bytes whose hash isn't the item's are thrown away and counted as skipped;
-- a failure of one file is put in `pdf_error` and the next one is tried;
-- once a day, with the pictures: `sweep` over `pdfs/` with the thumbnails; with `keep` off, files not opened for 30 days that are in `state.files`; store files whose items are all purged, 30 days after they were first seen so.
+- a failure of one file is put in `pdf_error` and the next one is tried, unless the storage can't be listed either: then the line is broken and the round ends. A picture that fails doesn't stop the PDFs;
+- a device that finds a stored file damaged names it in its `devices/<id>/state`. A device with a copy here reads the stored file itself, after 1 hour and then 2, 4 and up to 64 (from the start again if it is found damaged after more than 64 hours of silence), and replaces it only if it is damaged for it too and the copy here is whole. A file still on its way through a cloud folder is therefore read a few times, and not sent again by the device it came from;
+- a file here that isn't what its name says is replaced when it is opened or added again and, with `keep` on, once a day if its size is wrong;
+- once a day, with the pictures: `sweep` over the thumbnails; PDFs here that no known item has needed for 30 days, each read back from the storage first (another device may have an item this one hasn't heard of), or, if the storage has none, once every device was heard of (ruling 8); with `keep` off, files not opened for 30 days, each read back from the storage first; store files whose items are all purged, 30 days after they were first seen so (ruling 8).
 
-`reset_sync_identity` and `enter_sync_folder` clear both new fields. `move_sync` copies `files/*` this device doesn't have, as they are (same key, same path).
+`reset_sync_identity` and `enter_sync_folder` clear both new fields. `move_sync` copies all of `files/*` that the new storage lacks (same key, same path), each opened and checked. The runtime does that without the vault, before and after `move_notes`, the rest of `move_sync`. A device's state is the first file it writes in a storage, so that one never seen again can't hold up the clean-up; an old directory without a state has to be forgotten by hand ("Unknown device").
 
 - [ ] **Step 1: Write the failing tests** with two vaults and a `FolderStore`:
   - `a_pdf_reaches_a_device_that_keeps_them_and_not_one_that_does_not`, whose highlights and page text arrive all the same;
@@ -389,10 +396,10 @@ What a round does, when the vault has a PDF or `state.files` isn't empty:
   ```
 
 Rules:
-- The quote is the design's, with white space joined to single spaces. In the quote `\`, `` ` ``, `*`, `[`, `<` and `$` get a backslash, and so does the sign that would start a list, heading or quote at its beginning. In the label `\`, `[`, `]` and `` ` `` do. An empty title is "Untitled".
+- The quote is the design's, with white space joined to single spaces. A sign gets a backslash only where the note would show something else than the words, as the Mac's editor shows every backslash: `*`, `_`, `~`, `` ` `` and `$` where they could pair up; `<` before a letter, `/`, `!` or `?`; `[` in `[[…]]` and `[^`, and the `(` of `](`; `&` of an entity; `\` before another sign; and the sign that would start a list, heading, quote or link definition at its beginning. So `p < 0.05`, `[12]` and `$5` stay. A web address stays whole, and may become a link. In the label `[`, `]` and `` ` `` always get one. An empty title is "Untitled".
 - The reading note is titled `<PDF title> — notes`, in the PDF's notebook, and starts with the card line. A new one is made when the old one is in the Trash or deleted. Of a locked one, `reading_note` returns the id and `note_from_highlight` is `Error::NoteLocked`: the apps then offer to unlock it, or Make Separate Note.
-- `note_from_highlight` adds a blank line, the quote, a blank line and an empty line; `cursor` is on that line, in UTF-16 units. With `separate`: a note titled with the first 60 characters of the quote, cut at a word. Both set the highlight's `note_id`.
-- `move_typed_text` adds the item's body to the reading note, then empties it, in this order.
+- `note_from_highlight` adds a blank line (always a line break of its own, so that letters arriving at the same moment never stand on the quote's line), the quote, a blank line and an empty line; `cursor` is on that line, in UTF-16 units. With `separate`: a note titled with the first 60 characters of the quote, cut at a word. Both set the highlight's `note_id`.
+- `move_typed_text` adds the item's body to the reading note, saves that, then empties the item, in this order. It counts as moved already only if it stands at the very end of the note.
 
 - [ ] **Step 1: Write the failing tests** in `tests/pdf_notes.rs`:
   - `a_quote_is_what_the_design_shows`: the exact text for the design's example, with and without a comment;
@@ -418,16 +425,18 @@ Rules:
 - Consumes: Task 5, `store_pdf` and `pdf_with_hash` of Task 2.
 - Produces:
   ```rust
-  // Options gains keep_pdfs: bool, default true. It is written to pdfs.json when that file isn't there.
+  // Options gains keep_pdfs: bool, default true. It is written to pdfs.json while nobody has chosen (`keep` is null or the file isn't there).
+  // Call fetch_pdf before every opening, also when the file is here: it checks it. Hold `active` while the button works.
   pub struct StoredPdf { pub hash: String, pub bytes: u64, pub path: PathBuf, pub existing: Option<NoteId> }
   impl Runtime {
       pub fn store_pdf(&self, path: &Path, notebook_id: Option<&str>) -> Result<StoredPdf, Error>;   // copies without the vault lock
       pub fn fetch_pdf(&self, id: &str) -> Result<(), String>;      // blocks; Ok when the file is here
       pub fn cancel_pdf_fetch(&self, id: &str);
-      pub fn remove_downloaded_pdfs(&self) -> Result<(), String>;   // Task 5's, with the target's store and key
+      pub fn remove_downloaded_pdfs(&self) -> Result<u32, String>;   // how many stayed; Task 5's `downloads_to_remove`, run without the vault lock
   }
   // SyncStatus gains pdf_problem: Option<String>, the text about the server or about PDFs not sent; last_sync still moves
   ```
+- `pdfs.json` that can't be parsed counts as none, so the default is written again.
 - `fetch_pdf` uses a second handle on the target and key, not the lock a round holds. Two calls for one PDF share the download. Its errors are the two "isn't" texts of Global Constraints, "Cancelled", or the store's own. It refuses an item in the Trash.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -651,7 +660,7 @@ Rules:
 - [ ] **Step 1: Build it** as in the mockup:
   - the panel, 300 pt, ⌃⌘P: "5 · 2 notes link here" (the second part opens the list of backlinks), chips, rows, "Copy all as Markdown" and a "···" menu; double-click edits the comment in place; rows can be dragged as plain text with the quote Markdown, highlights on the page too; the typed text of ruling 28;
   - ⌃⌘R: the pages left, the reading note right in an `HSplitView`: title field and `StyledEditor` on `reader.reading`, a locked note with `LockedNoteView`. The width is kept per device. A PDF that has a reading note opens with it if the window is at least 1,100 pt wide;
-  - Make Note scrolls the note to the end with the cursor under the quote; its menu entry then reads Open in Notes; ⌥ changes it to Make Separate Note;
+  - Make Note first saves the words still queued in every editor that shows the reading note, as in Task 15, and so does Move to Reading Note; it then scrolls the note to the end with the cursor under the quote; its menu entry then reads Open in Notes; ⌥ changes it to Make Separate Note;
   - moving a PDF with a reading note into or out of Personal shows "Its reading note stays in “Inbox”.";
   - `waymark://pdf/…` from the editor, Preview, another app: only through `parsePdfLink`; anything else with this scheme does nothing. A link to a PDF in the Trash shows it there with Restore.
 - [ ] **Step 2:** Run the build of Task 14 and `swift test --package-path apple/WaymarkKit`. Expected: no errors, PASS.

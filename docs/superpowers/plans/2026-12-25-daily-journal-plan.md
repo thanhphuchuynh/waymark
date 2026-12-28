@@ -50,7 +50,7 @@ Decisions made without asking, each with what it costs. Task 10 adds any made du
 1. **A line is known by the Loro id of its `[`**, not by its text and position (the design's hash). The id is the same on every device, stays when text around it changes, and differs for two equal lines. `LoroText::get_cursor` gives it. *Cost:* a line cut and pasted is a new line, and an editor that sends its changes as one difference can hand the `[` to a similar line typed above; ruling 2 catches that.
 2. **A tick needs that box and the same text as shown.** The `key` handed to the apps and agents holds both: `<counter>@<peer>:<first 8 of the text's SHA-256>`. If either doesn't fit, nothing is changed, the person sees "This task changed. Open the note to tick it." with an Open Note button, and the list is drawn again with the line as it is now. There is no search by text alone: it could tick a twin. *Cost:* a line someone reworded a second ago needs a second click.
 3. **The tick is an edit of the one character in the box**, through the same path as typing, after every window's typing was sent to the core. An editor that shows the note takes it as one undoable change, or later if the person is typing (`pendingReload` on the Mac, the version token and `RELOAD_EVENT` in Tauri). A line already in the wanted state is a quiet success.
-4. **Two devices that tick the same line before they sync make `[xx]`,** because Loro keeps both characters. The journal makes that likely, so the core mends it when it merges: in a box with several marks that were written without knowing of each other it keeps the first `x`, or the first mark if there is none, and deletes the rest. Every device picks the same one, so they agree. A `[xx]` someone typed is left alone. *Cost:* one small extra change per clash.
+4. **Two devices that tick the same line before they sync make `[xx]`,** because Loro keeps both characters. The journal makes that likely, so the core mends it when it merges: in a box with several marks that were written without knowing of each other it keeps the one written last (by the time of its change), and deletes the others that one didn't know of. Every device picks the same one, so they agree. Not the first `x`: when files arrive one by one, two devices can each keep a mark that the other deletes or has replaced, and the box ends empty. What replaces a mark is always later than it, so the last one is never deleted. A `[xx]` someone typed is left alone. *Cost:* one small extra change per clash; a tick against an untick gives what was done last, not always `[x]`; and a device whose clock is ahead wins a clash.
 
 **When something was done**
 
@@ -74,7 +74,7 @@ Decisions made without asking, each with what it costs. Task 10 adds any made du
 
 **What the page shows**
 
-16. **A note has one row**, for the earliest of its due date and its reminder. A reminder due earlier today is under Today, not Overdue: the page goes by days, the Reminders list by the clock. A repeating reminder shows its due or next time. On past days a one-time reminder shows on its day, a repeating one only where it was marked Done.
+16. **A note has one row on a page.** On its due day it shows for its due date, on its reminder's day for the reminder; on today's page a note due today stands under Today for its due date, also when an earlier reminder is still open: an ignored reminder doesn't make a note late. One not due today is placed there by the earlier of the two. *Why:* with one row in all, for the earlier of the two, an open note was missing on the very day it is due, and after a flight west a note due on the 25th was only on the 24th. A reminder due earlier today is under Today, not Overdue: the page goes by days, the Reminders list by the clock. A repeating reminder shows its due or next time. On past days a one-time reminder shows on its day, a repeating one only where it was marked Done. A snoozed reminder stands on the day it was snoozed to: before it rings, after it has rung and once it is Done. *Why:* it rang then, and at its first time the note would jump to Overdue the moment it rings. *Cost:* only the last snooze is kept, so an earlier Done of a repeating one is back on its own day once the next is snoozed. A note with a due date is done only when it is Completed: its reminder's Done alone puts it nowhere under Done, so a tick taken back leaves nothing there. The calendar's dots follow the same rule. *Cost:* one note can stand on two days' pages, and give each a dot; a reminder marked Done in Reminders doesn't show in the journal while the note's due date is open.
 17. **Ticking a note with a due date sets Completed and marks a due reminder Done;** without one it marks the reminder Done (the design). Unticking gives back the status it had, as long as the window is open, else Active. A reminder marked Done stays done: its box can't be cleared. *Cost:* as in the Reminders list today.
 18. **Lines in a Completed or Dropped note are neither due nor overdue**, and don't colour the calendar: the note is finished. `task:open` still finds them.
 19. **What was ticked today stays in Due today, struck through**, until the next day; that is also where a mistake is undone. The count is of open rows without the folded Older ones.
@@ -276,7 +276,8 @@ The fixture is a list of `{ "name", "body", "tasks": [{ "text", "done", "date" }
       pub fn set_task(&mut self, note_id: &str, key: &str, done: bool) -> Result<NoteMeta>;
       pub fn set_task_date(&mut self, note_id: &str, key: &str, date: Option<&str>) -> Result<NoteMeta>;
       /// `before`: the status to give back when `done` is false; `None` is Active.
-      pub fn set_note_done(&mut self, note_id: &str, done: bool, before: Option<Status>) -> Result<NoteMeta>;
+      /// `remind_at`: the reminder's time that the row shows. One at another time is left alone, and that is no error.
+      pub fn set_note_done(&mut self, note_id: &str, done: bool, before: Option<Status>, remind_at: Option<i64>) -> Result<NoteMeta>;
   }   // set_task_as and set_task_date_as take the agent
   impl NoteDoc { pub(crate) fn mend_boxes(&mut self, now: i64) -> bool; }
   ```
@@ -329,11 +330,12 @@ The fixture is a list of `{ "name", "body", "tasks": [{ "text", "done", "date" }
   }
   ```
   `due` is sorted by date, then reminder time, then note and place; `done` by `done_at`.
+  A note's row carries `remind_at` whenever the note has a reminder, also when it is shown for its due date, and the apps pass it on to `set_note_done`: without it the reminder of a completed note stays due.
 
 - [ ] **Step 1: Write the failing tests** in `tests/journal.rs`, the clock at 25 December 2026, 08:12 in Berlin:
   - `the_mockups_morning_and_evening`: the board's notes and lines give its rows, chips' dates and counts, before and after ticking;
   - `overdue_only_today`; `a_ticked_overdue_line_stays_until_tomorrow`; `another_day_shows_how_it_stands_now`;
-  - `one_row_for_a_note`: due and reminder on the same and on different days; a reminder at 07:00 today isn't overdue; a daily one missed three times has one row; Completed and Dropped, and lines inside them, aren't due;
+  - `one_row_for_a_note`: due and reminder on the same and on different days; a reminder at 07:00 today isn't overdue; a daily one missed three times has one row; an open note is on the page of its due day and on that of its reminder; Completed and Dropped, and lines inside them, aren't due;
   - `days_follow_the_zone`: a tick at 23:30 in Hanoi is on the 25th there and the 25th at 17:30 in Berlin, one at 02:00 in Hanoi on the 24th in Berlin; a day of 23 and of 25 hours; `journal(None)` after the clock passes midnight and after `set_time_zone`;
   - `two_notes_for_one_day`: made on two vaults before syncing: the same one first on both, both in `notes`, the lines of both in `due`;
   - `hidden_things_stay_hidden`: locked (a row for its due date, nothing else, and with the key held too), Personal (shown), template, Trash;
@@ -418,7 +420,7 @@ The fixture is a list of `{ "name", "body", "tasks": [{ "text", "done", "date" }
 
 **Interfaces:**
 - Consumes: Tasks 3 (`MonthGrid`), 4, 5; `saves`, `RELOAD_EVENT`, `GOTO_EVENT`, `openToday`.
-- Produces: `api.journal(date | null)`, `api.journalMonth(month)`, `api.setTask(id, key, done)`, `api.setTaskDate(id, key, date | null)`, `api.setNoteDone(id, done, before | null)`; commands of the same names.
+- Produces: `api.journal(date | null)`, `api.journalMonth(month)`, `api.setTask(id, key, done)`, `api.setTaskDate(id, key, date | null)`, `api.setNoteDone(id, done, before | null, remindAt | null)`; commands of the same names.
 
 The panel, from the top: ‹ Today › with the day's name; `MonthGrid`; Due; the day's note as a row that opens it, or "Start today's note"; Done.
 

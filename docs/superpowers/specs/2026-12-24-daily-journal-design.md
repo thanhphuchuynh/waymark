@@ -45,11 +45,13 @@ A new Library item "Journal" (sidebar, above All Notes; ⌘0 on the Mac, the fir
 2. **Due today** (only for today; past days show what was due that day and whether it was done):
    - *Overdue*: notes whose due date or reminder is before today and not Completed/Dropped/Done, and undone task lines whose date (or daily note day) is before today. Items older than 14 days fold under "Older (N)".
    - *Today*: notes due today, reminders set for today (with time), task lines dated today or in today's daily note.
+   - A note with a due date and a reminder has one row on a page. If they are on different days it is on both days' pages; on today's, one that is due today is under Today, also with an earlier reminder still open, and for any other the earlier day decides between Overdue and Today.
+   - A snoozed reminder stands on the day it was snoozed to, also after it has rung and when it is Done.
    - Each row: a round box for a note, a square box for a line; text; a chip (due date, "from yesterday", ⏰ time); and where it lives ("line in Client work › Logo"). Ticking a note's box sets its status to Completed (or marks its reminder Done if it has no due date); ticking a line's box ticks that line in its note. Clicking the row opens the note at that line. A row's context menu: Open, Move to Tomorrow, Pick a Date…, Remove Date. Moving a line rewrites its `@date`; moving a note changes its due date.
    - The count in the header: "N to do" in the morning, "N left" after the first task is done that day.
 3. **Today's note:** the daily note's body, edited in place with the normal editor. If there is none, a "Start today's note" button creates it.
 4. **Done today:** filled in by the app:
-   - task lines ticked that day and notes set to Completed that day, with where they live;
+   - task lines ticked that day, notes set to Completed that day, and notes without a due date whose reminder was marked Done that day, with where they live;
    - "N notes edited · M new" (notes whose body changed that day; the first three titles shown, +N more);
    - recordings made that day, with their length.
    - When empty: "Nothing yet. Ticked tasks, finished notes and recordings from today show up here."

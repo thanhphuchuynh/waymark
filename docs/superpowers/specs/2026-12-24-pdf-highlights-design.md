@@ -45,9 +45,9 @@ Text extraction, also a choice:
   - `comment`: optional;
   - `created_at`;
   - `note_id`: optional, the note made from the highlight with Make Note.
-  Deleting a highlight removes its entry. Concurrent edits from two devices merge per field.
+  Deleting a highlight marks its entry `deleted: true`; everything that shows or counts highlights leaves it out, and Undo takes the mark away. The entry itself stays, so that a comment or colour written on another device meanwhile is there after an Undo. Concurrent edits from two devices merge per field.
 - **`updated_at`** also moves for highlight and comment changes (they are a PDF's content). No version history: no body.
-- **Page text** goes into a map `pdf_text` of the item's document, one entry `{ text, source }` per page, so that pages read on two devices, or recognised later, merge. `source` is `layer` (the PDF's own text) or `vision` (recognised from a scanned page). It syncs with the item, so a phone can search a PDF it hasn't downloaded. `pdfs_missing_text` lists the pages without text, which feeds a queue like the one for images. A PDF that needs a password has no page text.
+- **Page text** goes into a map `pdf_text` of the item's document, one entry `{ text, source }` per page, so that pages read on two devices, or recognised later, merge. `source` is `layer` (the PDF's own text) or `vision` (recognised from a scanned page). It syncs with the item, so a phone can search a PDF it hasn't downloaded. `pdfs_missing_text` lists the pages without text, which feeds a queue like the one for images. A PDF that needs a password has no page text. Each highlight writes the document again: with 2,000 pages of 2,500 characters (a document of 12 MB) that took 27 to 45 ms on a Mac, disk flush included, so the text stays here (the limit was 300 ms).
 - **Embedding.** A note embeds a PDF with a line that holds only a PDF link: `[ETS 2026 Test 3, Reading](waymark://pdf/<id>)`. It shows as a card (thumbnail, pages, highlights, Open). Dropping a PDF into a note creates the item in that notebook and inserts the line; into the list or sidebar, the item only. ⇧⌘I accepts PDFs. A file the vault already has opens the item that is there.
 - **Links.** The `waymark://` URL scheme starts here (the Shortcuts design adds to it) with `pdf/<id>`, plus the optional `?page=N` and `&h=<hid>`. `h` scrolls to and flashes the highlight; a deleted `h` falls back to `page`; a trashed item shows "This PDF is in Trash" with Restore. The Mac app registers the scheme with the system; in the Tauri app these links work inside Waymark.
 - **Quote Markdown**, the same for Make Note, dragging and copying:
@@ -105,13 +105,14 @@ Text extraction, also a choice:
 ### Locked notes and Personal
 
 - PDF items can't be locked (Lock hidden): sealing a 200 MB file and its page text is a lot for a rare need. A locked note may link a PDF; the card shows the title only.
-- PDF items can live in Personal and follow its rules. The file is plain on disk, like other Personal media. The reading note doesn't move with its PDF; the app says so.
+- PDF items can live in Personal and follow its rules. The file is plain on disk, like other Personal media. The reading note doesn't move with its PDF; the app says so. A Personal PDF never writes into a note outside Personal: it gets a new reading note there.
 
 ### Sync
 
 - The item's document syncs like a note. The file syncs sealed as `files/<HMAC>.bin`, on demand or kept (below). The path is new, so older versions never see it, and the sync server has to be updated first: until then notes and highlights sync and the files don't. The 512 MB server limit covers it. Opening a PDF downloads it, showing its size and Cancel, without a percentage.
-- **Settings › Sync › "Keep PDFs downloaded on this device"** (per device; on by default on Mac and Tauri, off on iPhone). Off: an opened PDF stays until unused for 30 days, then is removed locally only, and only if the sync storage has it. Plus "Remove downloaded PDFs (1.2 GB)".
-- The workspace document's map `pdfs` (item id → hash) says which files are in use (Trash included). One no item uses is deleted after 30 days, here and in the sync storage. The adding device uploads at once; highlights sync without the file.
+- **Settings › Sync › "Keep PDFs downloaded on this device"** (per device; on by default on Mac and Tauri, off on iPhone). Off: an opened PDF stays until unused for 30 days, then is removed locally only, and only after this device has read it back whole from the sync storage. Plus "Remove downloaded PDFs (1.2 GB)", by the same rule; it says how many stayed.
+- The workspace document's map `pdfs` (item id → hash) says which files are in use (Trash included). One no item uses is deleted after 30 days, here and in the sync storage; there only once every device in use has been heard of in the last 3 days. The adding device uploads at once; highlights sync without the file.
+- A file damaged in the sync storage is put right by a device that has a whole copy, within a few hours. A damaged one on a device is replaced from the storage when it is opened.
 
 ## Left to the builder
 
