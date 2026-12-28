@@ -69,16 +69,46 @@ Decisions made without asking, each with what it costs. Task 12 adds any made du
 
 1. **One expression, the same letters in TypeScript (flags `gu`) and Swift** (`NSRegularExpression`), run on one line at a time:
    ```
-   (?<![\p{L}\p{M}\p{N}=])==(?![\s=])(🟢|🔵|🔴|🟣)?(?!\s)((?:(?!==)[^\n\r])*?[^\s=])==(?![\p{L}\p{M}\p{N}=])
+   (?<![\p{L}\p{M}\p{N}=\\])==(?![\s=])(🟢|🔵|🔴|🟣)?(?!\s)((?:(?!==)[^\n\r])*?[^\s=])==(?![\p{L}\p{M}\p{N}=])
    ```
-   Both gave the same matches for 26 lines, with accents, emoji and Japanese among them. Group 1 is the dot, group 2 the words. `==🟢==` is the word 🟢 in yellow. The core has no such expression (Rust's `regex` can't look behind) and gets a scanner of about 40 lines, held to the same cases. *Cost:* three places to keep alike; the cases do that.
-2. **What must not count is covered first.** Before the search every character of inline code, a formula, a `[[link]]`'s inside and a link's address is replaced by `U+FFFC`, one for one, so places stay the same; then marks in there neither open nor close, and code may stand inside highlighted words. Fenced code, `$$` blocks and front matter aren't searched. In a table each cell is searched alone. *Cost:* the core knows no tables, so a preview can leave out marks around a `|`.
+   Both gave the same matches for 26 lines, with accents, emoji and Japanese among them. Group 1 is the dot, group 2 the words. `==🟢==` is the word 🟢 in yellow. `\==a==` is no highlight: what is escaped is read as it is. The core has no such expression (Rust's `regex` can't look behind) and gets a scanner of about 40 lines, held to the same cases. *Cost:* three places to keep alike; the cases do that.
+2. **What must not count is covered first.** Before the search of ruling 1 five expressions run on the line, in this order, each on what the one before left. Every UTF-16 unit of every whole match becomes `U+FFFC`, one for one, so places stay the same. TypeScript (`gu`) and `NSRegularExpression` take the same letters:
+   1. Inline code, as the styler reads it, not as Markdown does:
+      ```
+      (`+)(.+?)\1
+      ```
+   2. The address of a link: after `](` up to a space or a `)` that closes it, brackets one deep; an unclosed `(` ends it, and no closing `)` is needed:
+      ```
+      (?<=\]\()(?:[^\s()]|\([^\s()]*\))*
+      ```
+   3. A bare address from its `://` (the scheme stays) to the next space, less a final `==` with only punctuation after it, so `==see https://x.dev==.` works:
+      ```
+      (?<=[A-Za-z0-9+.-]):\/\/(?:(?!==[^\p{L}\p{M}\p{N}=\s]*(?!\S))\S)*
+      ```
+   4. The inside of a `[[link]]`:
+      ```
+      (?<=\[\[)[^\[\]\n]+(?=\]\])
+      ```
+   5. A formula:
+      ```
+      (?<![\\$\p{L}\p{M}\p{N}])\$(?=[^\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?![\p{L}\p{M}\p{N}${(]|_[\p{L}\p{N}_])
+      ```
+   Marks in covered text neither open nor close, and code may stand inside highlighted words. Not searched at all: fenced code (at most 3 spaces before it, closed by a bare line of the same sign, at least as long); a `$$` block (`BLOCK_MATH` of `lib/render.ts`); front matter as the importer reads it (`---` first, `---` or `...` closes, keys with their values or blank lines between: else `---` is a rule). The preview has no front matter of its own, so it skips it itself. In a table each cell is searched alone, split at every `|` without a `\`, inside code too. *Cost:* the core knows no tables, so a preview can leave out marks around a `|`.
 3. **Shared cases stand in `app/src/test/cases/`,** as for tables and formulas, and Rust reads them there too: `highlights.json` and `highlight-commands.json`.
 4. **In the preview (`marked`) a highlight is an inline extension** that asks the finder about the masked line, with the character before taken from the last token, as `inlineMath` does. The words are read again as Markdown inside. Bold around it and in it both work; `==a **b== c**` makes the highlight and leaves the stars. A line of only `=` is never a highlight, so a heading underlined with `=====` stays one in the preview, and plain text on the Mac.
-5. **Making one never writes marks that won't show.** The selection grows to whole words, where a word is an unbroken run of letters, digits and accents; then to the whole of any bold, code, formula or link it cuts through. Spaces at its ends are left out. A task's `@date` at either end stays outside, or the task would lose its date. Each line is tried with the finder, and one that wouldn't show stays as it was (words with `==` in them; a line all in code). If no line is left, the app beeps and VoiceOver says "These words can't be highlighted." *Cost:* in Japanese, Chinese or Thai, without spaces, the whole run up to the next sign is marked.
-6. **Without a selection** the word under the cursor is taken. The words stay selected afterwards, without the marks, so the same command takes it away again. Over several lines it takes away only if all words have that colour already, else all get it. A selection that overlaps a highlight joins it. All of it is one undo step.
-7. **Titles aren't touched.** They are plain text everywhere today, bold marks included. *List previews, excerpts of links and the journal's rows* leave marks and dots out. They are cut out when the index is written, so search, too, finds the words as without them. A note that isn't touched keeps its old preview until Task 5 builds the index anew.
+5. **Making one never writes marks that won't show.** The selection grows to whole words, where a word is an unbroken run of letters, digits and accents, with a `'` or `’` that stands between two letters; then to the whole of any bold, italic, strikethrough, code, formula or link it cuts through. Spaces at its ends are left out. A task's `@date` at either end stays outside, or the task would lose its date; on a line that is no task it is text. For yellow, dot emojis the words begin with that would be read as the colour stay outside (`🟢==go==`; `==🟢 go==` reads right and takes it in). Rules (`---`, `***`, `___`), front matter and lines of only pictures or recordings stay as they are, and so do fences, `$$` blocks and lines under a heading made of `=`. Each line is then checked: **the chosen words show in the chosen colour, and every other highlight of the line still shows**; else that line stays as it was (words with `==` in them; a selection that touches a highlight without sharing a letter, as `, b` in `==a==, b`; `(b)` after an unclosed `==a-`). If no line is left, the app beeps and VoiceOver says "These words can't be highlighted." *Cost:* in Japanese, Chinese or Thai, without spaces, the whole run up to the next sign is marked.
+6. **Without a selection** the word under the cursor is taken, one the cursor only touches too. The words stay selected afterwards, without the marks, so the same command takes it away again; over several lines from the first line's words to the last one's. Over several lines it takes away only if all words **that could be marked** have that colour already, else all get it: lines that stay as they are don't count. A selection that overlaps a highlight joins it, in the same colour too. With the cursor or selection inside a highlight, the whole highlight changes or goes. Remove Highlight takes every highlight the selection shares a letter with, whole; with none it does nothing and says nothing. Afterwards the words of the selection and of those highlights are selected. All of it is one undo step.
+7. **Titles aren't touched.** They are plain text everywhere today, bold marks included. *List previews, excerpts of links and mentions, and the journal's rows* leave marks and dots out. They are left out where the text is shown, not when the index is written: the index keeps the note's text to the letter, as a damaged note is recovered from it. The preview is stripped as it is stored; an excerpt is stripped on whole lines before it is cut to its length, so no half of a mark stays. Search finds the words beside marks, as `=` separates words and the four dots are separators of the search table's tokenizer. *Cost:* a search for a dot alone finds nothing; a mention with a mark inside it (`==key== role`) isn't listed; and until Task 5 builds the index anew, a note that isn't touched keeps its old preview, and in an index made before this a word right after 🟢 or 🟣 isn't found.
 8. **On the Mac the marks and dot take no room unless the cursor or selection touches the highlight,** the way a closed formula does it. Bold doesn't hide its marks on the Mac, so the design's comparison was wrong, its wish wasn't. *Cost:* the rest of the line moves a little when the cursor comes in. Colours are those of the PDFs in light and the mockup's lighter ones in dark.
+
+**Known limits of highlights**
+
+- The core and the editors search code that only the preview knows (indented code, a fence in a quote or in a numbered list), so preview and editor can differ there.
+- `\\==a==`, a highlight after an escaped backslash, is none: the look-behind sees one `\`.
+- A lone carriage return inside a line doesn't end it for the core, as it does for the expression (files with old Mac line ends).
+- The three engines' Unicode tables differ on some newer accents, on Apple's private characters and, for spaces, on U+0085 and U+FEFF; none matter for Vietnamese, English or Japanese.
+- The title of a link's address, `[a](x "==t==")`, is searched, though the preview shows a tooltip there.
+- An address that ends in `==` (base64) can close a highlight opened before it.
 
 **Where a comment stands**
 
@@ -187,12 +217,14 @@ pub(crate) struct Mark { pub whole: Range<usize>, pub words: Range<usize> /* wit
 pub(crate) fn highlights(line: &str) -> Vec<Mark>;
 /// The body without marks and dots, everything else as it is. Borrowed if there is none.
 pub(crate) fn without_marks(body: &str) -> Cow<'_, str>;
+/// The same, and where `at` of the body is in it: for an excerpt.
+pub(crate) fn cut(body: &str, at: Range<usize>) -> (Cow<'_, str>, Range<usize>);
 ```
 
 - [ ] **Step 1: Write the cases and commit them.** `highlights.json`: `[{name, text, found: [{from, to, dot, words}], plain, tables?}]`, UTF-16. The design's rule each way: the lines of the plan's trial (yellow, each dot, `==🟢==`, a space inside each end, a letter or digit or `=` outside each end, `a == b == c`, `===a===`, `==a=b==`, two in a line, decomposed accents, `==日本==。`, over two lines); code with `==` in it inside and across an end; a formula, `$$` block, `[[a==b==c]]`, address with `==`; a highlight in a link's label, in bold, around bold; fences closed and open; front matter; `text\n=====`; table cells (`tables: true`: the core skips these); 10,000 times `==a ` in one line. `highlight-commands.json`: `[{name, text, selection: [from, to], colour, result, after: [from, to]} | {…, refused: true}]`: rulings 5 and 6 one by one, bullets, numbers, boxes, `#`, `>`, blank lines, fences, table rows with each cell marked alone, `@2026-12-26` at each end.
 - [ ] **Step 2: Failing tests** in `marks.rs`: `finds_what_the_cases_say`, `leaves_the_marks_out`, `a_long_line_is_read_in_time` (1 MB of `==a ` under 50 ms). In `tests/search.rs`: `a_preview_has_no_marks`; `highlighted_words_are_found` (`"key role"` in `plays a ==🟢key== role`); a `[[link]]` inside a highlight is still a backlink. If cards are in: `a_highlight_keeps_a_cards_progress`.
 - [ ] **Step 3:** `cargo test -p waymark-core marks` and `--test search`. Expected: FAIL.
-- [ ] **Step 4: Implement.** `prose_lines` and `code_spans` give what is code; the formula rule is the shared one (`INLINE_MATH` in `lib/render.ts`), or the helper of `cards.rs` if it is in. `Index::upsert` stores and shortens `without_marks(body)`; nothing in the vault changes. No new index version.
+- [ ] **Step 4: Implement.** `prose_lines` and `code_spans` give what is code; the formula rule is the shared one (`INLINE_MATH` in `lib/render.ts`), or the helper of `cards.rs` if it is in. The index keeps the body to the letter; `Index::upsert` shortens `without_marks(body)` for the preview, `backlink` takes its excerpt through `cut`, and the search table's tokenizer has the four dots as `separators`. Nothing in the vault changes. No new index version.
 - [ ] **Step 5:** Rust checks. **Commit** `feat(core): what a highlight is, and previews without its marks`.
 
 ### Task 2: Highlights on Windows and Linux
