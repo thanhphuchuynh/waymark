@@ -5,6 +5,7 @@ Everything about Waymark is planned here and in the [issues](https://github.com/
 - **[How Waymark is built](architecture.md)**: the parts and how they work together.
 - **[Vim keys](vim.md)** in the app for Windows and Linux.
 - **[Screens](design/README.md)**: the mockup of every screen. They open in a browser.
+- **[The new desktop app](design/rune-app/index.html)**: how one app for the Mac, Windows and Linux will look and move. A draft, not built yet.
 - **[Shared rules](superpowers/specs/2026-12-22-shared-rules.md)**: what holds for every feature, such as who may see a locked note, shortcuts and the build order.
 
 ## How a feature is made

@@ -25,6 +25,8 @@ footer{height:60px}
 // f file, t title, n status. A .dc.html board also has w and h (its size), s (its states),
 // p (the parameter that picks a state, "state" if missing) and one (it has a single appearance).
 const BOARDS = [
+["New, 31 December",[
+ {"f":"../rune-app/index.html","t":"The new desktop app: one look for Mac, Windows and Linux, with its motion","n":"Draft, waiting for your approval"}]],
 ["New, 27 December",[
  {"f":"NoteMarks.html","t":"Every app: fold, highlight, comment, outline","n":"Draft, waiting for your approval"}]],
 ["New, 25 December",[
@@ -107,7 +109,7 @@ for (const [title, boards] of BOARDS) {
   const group = el('optgroup', { label: title });
   jump.append(group);
   for (const b of boards) {
-    const id = b.f.replace(/\..*/, '');
+    const id = b.f.replace(/^\.\.\//, '').replace(/\..*/, '');
     all.push(b);
     b.now = b.s && b.s[0];
     group.append(el('option', { value: id, textContent: b.t }));

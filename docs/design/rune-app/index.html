@@ -1,0 +1,715 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Waymark: the new desktop app</title>
+<style>
+/* TOKENS. The Rust theme copies these; nothing below names a colour, a size or a time of its own.
+   light-dark(light, dark). Numbers of type and space are points.
+   A way mark is the stripe of paint on a tree that says "you are on the path". Three things come from it:
+   1. The blaze: one amber stripe. It stands at the chosen note, the tab with the keyboard and today, and it slides there.
+   2. The trail: the headings as short lines at the page's right edge; the one you are at is amber.
+   3. Paper comes nearer: sidebar, list, page, each a step lighter, in light and in dark. */
+:root{
+  color-scheme:light dark;
+  /* surfaces, far to near */
+  --side:light-dark(#eae8e3,#151618); --list:light-dark(#f6f5f2,#1a1b1e); --page:light-dark(#ffffff,#1f2023);
+  --float:light-dark(#fffffff5,#2a2c30f5); /* over a blur of 24 */
+  --fill:light-dark(#f2f0eb,#292b2f); --hover:light-dark(#e9e6e0,#24262a); --sel:light-dark(#dfdbd3,#2f3136);
+  --line:light-dark(#dedad2,#313338); --edge:light-dark(#8b8880,#767b84); /* edge: outlines of boxes and fields, 3:1 */
+  /* text */
+  --strong:light-dark(#0f1012,#f6f7f8); --ink:light-dark(#232529,#dfe1e5); --muted:light-dark(#53565d,#adb2ba); --faint:light-dark(#65686f,#949aa3);
+  /* four colours, four jobs */
+  --amber:light-dark(#b96f00,#f2a93b); --amber-ink:light-dark(#7f4e00,#f5c77a); --amber-bg:light-dark(#fbeed6,#3b3121); /* where you are, today */
+  --blue:light-dark(#2354c4,#8fb4ff);  --blue-bg:light-dark(#e4ecfc,#28344c);  /* leads somewhere */
+  --teal:light-dark(#146b55,#6fd0b3);  --on-teal:light-dark(#ffffff,#0d211b); /* done, synced, code */
+  --coral:light-dark(#ae361b,#f79b82); --coral-bg:light-dark(#fde7e0,#45281f); /* needs you: late, not saved */
+  --act:light-dark(#8f5400,#f2a93b); --on-act:light-dark(#ffffff,#241703); /* the one main button */
+  --purple:light-dark(#7446b3,#c0a0ee); /* on hold only, as today */
+  --scrim:light-dark(#1d253326,#00000061); --desk:light-dark(#aeb9ca,#1c2230); --close:#c42b1c; /* Windows' own red */
+  /* type: the system's font, five sizes */
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"SF Mono",ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
+  --s1:11.5px; --s2:13px; --s3:15px; --s4:20px; --s5:28px; --text-lh:1.65;
+  /* space: 4 8 12 16 24 40 */
+  --bar:48px; --row:27px; --side-w:228px; --list-w:296px; --text-w:640px;
+  --r1:4px; --r2:7px; --r3:12px; /* box, row, window and sheet */
+  --shadow:0 18px 50px -12px light-dark(#1d253345,#000000a8),0 2px 6px light-dark(#1d25331a,#00000059);
+  /* motion: Rune's own springs, "seconds bounce" */
+  --snap:.25 0;   /* tokens::SNAP: what is chosen, what opens, what moves out of the way */
+  --out:.2 0;     /* tokens::SNAP_EXIT: what leaves */
+  --pop:.25 .15;  /* tokens::POP: a tick and an opened lock, nothing else */
+  --fade:.09;     /* linear, in place of all of them under Reduce Motion */
+  /* the page around the windows, as in the other boards */
+  --stage:light-dark(#c9d1de,#2b3242); --stage-ink:light-dark(#1d2533,#e6e9f0); --stage-muted:light-dark(#445063,#b1bacb); --stage-line:light-dark(#aab5c7,#465066);
+}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--stage);color:var(--stage-ink);font:var(--s3)/1.5 var(--font);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+h1,h2,h3,p,figure,ul{margin:0;padding:0}ul{list-style:none}
+svg{display:block;flex:none}
+.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.i.dotted{stroke-width:2.4}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+[contenteditable]:focus-visible{outline:none}
+kbd{font:inherit;color:var(--muted);white-space:nowrap}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* the page of boards */
+#top{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:8px 40px;background:var(--stage);border-bottom:1px solid var(--stage-line);font-size:var(--s2)}
+#top nav{display:flex;gap:16px;margin-right:auto}#top a{color:inherit;text-decoration:none;padding:6px 0;white-space:nowrap}#top a:hover{text-decoration:underline;text-underline-offset:4px}
+.seg{display:flex;border:1px solid var(--stage-line);border-radius:8px;overflow:hidden}.seg button{padding:5px 12px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--stage-ink);color:var(--stage)}.seg button:focus-visible{outline-offset:-3px}
+.wrap{max-width:1520px;margin:0 auto;padding:40px 40px 88px}
+.wrap>header{max-width:76ch;margin-bottom:40px}.wrap h1{font-size:var(--s5);line-height:1.2;letter-spacing:-.01em;margin-bottom:8px}
+.wrap>section{margin-top:72px}.wrap>section:first-of-type{margin-top:0}
+.wrap h2.s{font-size:22px;line-height:1.3;margin-bottom:4px}.lead{color:var(--stage-muted);max-width:76ch;margin-bottom:20px}
+figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(--s2);max-width:80ch;margin-bottom:12px}figcaption b{display:block;color:var(--stage-ink);font-size:var(--s3)}
+.scroll{overflow-x:auto;padding:4px 4px 44px;margin:-4px -4px -20px}
+.jobs{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 24px;margin-top:8px;font-size:var(--s2);color:var(--stage-muted)}
+.jobs div{display:flex;gap:10px}.jobs i{flex:none;width:4px;border-radius:2px}.jobs b{display:block;color:var(--stage-ink)}
+
+/* a window */
+.win{position:relative;isolation:isolate;display:flex;width:100%;min-width:640px;max-width:1440px;margin:0 auto;height:860px;overflow:hidden;border-radius:var(--r3);background:var(--page);color:var(--ink);font-size:var(--s2);line-height:1.4;box-shadow:var(--shadow),0 0 0 1px var(--line)}
+.win.pc{border-radius:8px}.win.two{min-width:900px}.narrow [data-a=split]{display:none}
+.win button:not(.b,.box,.link):hover{background:var(--hover)}
+.chrome{position:absolute;z-index:6;left:0;top:0;height:var(--bar);display:flex;align-items:center;gap:4px;padding-left:16px}
+.pc .chrome{padding-left:8px}
+.light3{display:flex;gap:8px;margin-right:12px}.light3 i{width:12px;height:12px;border-radius:50%}
+.ib{width:30px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--r2);color:var(--muted);flex:none}
+.ib:hover{color:var(--strong)}
+.caps{position:absolute;z-index:4;right:0;top:0;display:flex}.caps button{width:44px;height:var(--bar);display:grid;place-items:center;color:var(--ink)}.caps svg{width:10px;height:10px;stroke-width:2.2}.caps button:focus-visible{outline-offset:-3px}
+.caps button:last-child:hover{background:var(--close)!important;color:#fff}
+
+.side{width:var(--side-w);flex:none;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);padding-top:var(--bar)}
+.no-side .side{margin-left:calc(-1*var(--side-w))}
+.narrow .side{position:absolute;z-index:5;inset:0 auto 0 0;box-shadow:var(--shadow)}.narrow.no-side .side{box-shadow:none}
+.side ul{position:relative;flex:1;min-height:0;overflow:auto;padding:0 8px 8px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.side h3{display:flex;align-items:center;font-size:var(--s1);font-weight:600;color:var(--faint);padding:10px 8px 3px}
+.side small{display:block;font-size:var(--s1);color:var(--faint);padding:0 8px 3px}
+.nav{position:relative;display:flex;align-items:center;gap:8px;width:100%;height:var(--row);padding:0 8px;border-radius:var(--r2);color:var(--ink)}
+.nav .i{width:15px;height:15px;color:var(--faint)}.nav span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nav em{font:inherit;font-size:var(--s1);color:var(--faint);font-variant-numeric:tabular-nums}
+.nav[aria-current]{color:var(--strong);font-weight:500}.nav[aria-current] em,.nav[aria-current] .i{color:var(--muted)}.win .nav[aria-current]:hover{background:none}
+.nav .late{color:var(--coral);font-weight:600}
+.nav.in{padding-left:31px}.fold{width:15px;height:20px;margin:0 -4px 0 -4px;display:grid;place-items:center;border-radius:4px}.fold .i{width:11px;height:11px;stroke-width:2.4}
+.kids{overflow:hidden}
+.mark{position:absolute;left:0;top:0;border-radius:var(--r2);background:var(--sel);pointer-events:none}
+.sync{display:flex;align-items:center;gap:8px;padding:10px 16px;font-size:var(--s1);color:var(--muted);border-top:1px solid var(--line)}.sync i{width:7px;height:7px;border-radius:50%;background:var(--teal)}
+
+.list{width:var(--list-w);flex:none;display:flex;flex-direction:column;background:var(--list);border-right:1px solid var(--line)}
+.lh{height:var(--bar);flex:none;display:flex;align-items:center;gap:2px;padding:0 10px 0 16px}.no-side .lh,.narrow .lh{padding-left:118px}.pc.no-side .lh,.pc.narrow .lh{padding-left:84px}
+.lh div{flex:1;min-width:0;line-height:1.25}.lh b{display:block;font-weight:600;color:var(--strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lh small{font-size:var(--s1);color:var(--faint)}
+.find{display:flex;align-items:center;gap:7px;height:28px;margin:0 12px 8px;padding:0 9px;border-radius:var(--r2);background:var(--fill);color:var(--faint)}.find .i{width:13px;height:13px}
+.find input,.pal input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--strong)}::placeholder{color:var(--faint);opacity:1}.find:focus-within{outline:2px solid var(--amber)}
+.rows{position:relative;flex:1;min-height:0;overflow:auto;padding:0 8px 12px;outline:none;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+:is(.rows,.st,.bn) .mark::before,.blaze{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--amber)}
+.rows:focus-visible .mark{outline:2px solid var(--amber);outline-offset:-2px}
+.note{position:relative;padding:10px 12px 10px 14px;border-radius:var(--r2);cursor:default;display:grid;gap:2px}
+.note h4{margin:0;display:flex;align-items:center;gap:6px;font-size:var(--s2);font-weight:600;color:var(--strong)}.note h4 span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.note h4 .i{width:12px;height:12px;color:var(--faint)}.note h4 .ag{color:var(--amber)}
+.note p{color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.note footer{display:flex;gap:8px;align-items:center;font-size:var(--s1);color:var(--faint);white-space:nowrap;overflow:hidden}.note[aria-selected=true] footer,.note[aria-selected=true] h4 .i:not(.ag){color:var(--muted)}
+.due{display:inline-flex;align-items:center;gap:4px;font-weight:500}.due .i{width:11px;height:11px}.due.today{color:var(--amber-ink)}.due.over{color:var(--coral)}
+
+.panes{flex:1;min-width:0;display:flex}
+.pane{container-type:inline-size;position:relative;flex:1 1 0;min-width:0;overflow:hidden;display:flex;flex-direction:column;background:var(--page)}.pane+.pane{border-left:1px solid var(--line)}
+.ph{position:relative;height:var(--bar);flex:none;display:flex;align-items:center;padding:0 10px 0 12px;border-bottom:1px solid var(--line)}
+.pc .pane:last-child .ph{padding-right:140px}
+.tabs{position:relative;flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:2px}
+.tab{position:relative;flex:0 1 auto;min-width:44px;max-width:210px;height:30px;display:flex;align-items:center;border-radius:var(--r2);color:var(--muted);overflow:hidden}
+.tab>button:first-child{flex:1;min-width:0;height:100%;padding:0 2px 0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:var(--r2)}.tab>button:first-child:focus-visible{outline-offset:-2px}
+.tab .x{width:20px;height:20px;margin-right:4px;border-radius:5px;display:grid;place-items:center;color:var(--faint);flex:none}.tab .x .i{width:10px;height:10px;stroke-width:2.2}
+.tab.on{color:var(--strong);font-weight:500}
+.tabs .blaze{left:0;right:auto;top:auto;bottom:-1px;height:3px;width:0}.pane:not(.act) .blaze{background:var(--edge)}
+.sheet{flex:1;min-height:0;overflow:auto;outline:none;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.pf{flex:none;display:flex;gap:16px;padding:6px 16px;font-size:var(--s1);color:var(--faint);white-space:nowrap}.pf span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis}
+.trail{position:absolute;right:6px;top:108px;display:grid;justify-items:end}.trail button{width:26px;height:16px;display:flex;align-items:center;justify-content:flex-end;padding-right:4px;border-radius:4px;position:relative}
+.trail i{width:12px;height:2px;border-radius:1px;background:var(--edge)}.trail .on i{width:18px;height:3px;background:var(--amber)}
+.trail span{display:none;position:absolute;right:30px;padding:4px 9px;border-radius:var(--r2);background:var(--float);box-shadow:var(--shadow);color:var(--ink);font-size:var(--s1);white-space:nowrap}.trail button:hover span,.trail button:focus-visible span{display:block}
+
+/* a note */
+.note-page{max-width:calc(var(--text-w) + 88px);margin:0 auto;padding:32px 44px 56px;font-size:var(--s3);line-height:var(--text-lh)}
+.title{font-size:var(--s5);line-height:1.2;font-weight:700;letter-spacing:-.012em;color:var(--strong);outline:none;margin-bottom:12px;overflow-wrap:anywhere}
+.title:empty::before{content:"Untitled";color:var(--faint)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 20px -2px;font-size:var(--s2);line-height:1.4}
+.chip{display:inline-flex;align-items:center;gap:6px;height:25px;padding:0 9px;border-radius:13px;background:var(--fill);color:var(--ink);white-space:nowrap}.chip .i{width:13px;height:13px;color:var(--muted)}
+.chip.today{background:var(--amber-bg);color:var(--amber-ink)}.chip.over{background:var(--coral-bg);color:var(--coral)}.chip.today .i,.chip.over .i{color:inherit}.chip.tag{background:none;padding:0 4px;color:var(--muted)}
+.st-active{color:var(--blue)!important}.st-hold{color:var(--purple)!important}.st-done{color:var(--teal)!important}.st-drop{color:var(--faint)!important}
+.body{outline:none;overflow-wrap:break-word}.body p,.body .t,.body .li{margin:0 0 6px}.body p+p{margin-top:12px}
+.body h2{font-size:var(--s4);line-height:1.3;font-weight:650;color:var(--strong);margin:26px 0 8px}.body b{color:var(--strong)}
+.m{font-style:normal;font-weight:400;color:var(--faint)}
+.body a,.link{color:var(--blue);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;cursor:pointer}
+.body code{font:13px/1.5 var(--mono);color:var(--teal);background:var(--fill);padding:1px 5px;border-radius:var(--r1)}
+.date{white-space:nowrap;color:var(--blue);background:var(--blue-bg);border-radius:var(--r1);padding:1px 5px;font-size:var(--s2)}
+.t{display:flex;gap:10px}.box{flex:none;width:17px;height:17px;margin-top:4px;border-radius:var(--r1);border:1.5px solid var(--edge);display:grid;place-items:center;position:relative}.box::after{content:"";position:absolute;inset:-6px}
+.box .i{width:11px;height:11px;stroke-width:3.2;color:var(--on-teal);visibility:hidden}.t.done .box,.box.on{background:var(--teal);border-color:var(--teal)}.t.done .box .i,.box.on .i{visibility:visible}.t.done>span{color:var(--faint)}
+.li{padding-left:27px;position:relative}.li::before{content:"";position:absolute;left:6px;top:.72em;width:5px;height:5px;border-radius:50%;background:var(--faint)}
+.quote{border-left:2px solid var(--edge);padding-left:14px;color:var(--muted)}
+.tbl{overflow-x:auto;margin:10px 0 14px}.tbl table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.4;font-variant-numeric:tabular-nums}
+.tbl th,.tbl td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);outline:none;white-space:nowrap}.tbl th:first-child,.tbl td:first-child{text-align:left;padding-left:2px}.tbl th{font-size:var(--s2);font-weight:600;color:var(--muted);border-bottom-color:var(--edge)}.tbl .l{text-align:left;white-space:normal}
+.tbl :is(th,td):focus{box-shadow:inset 0 0 0 2px var(--amber);border-radius:3px}
+.code{position:relative;margin:12px 0 16px;border-radius:var(--r2);background:var(--fill)}.code header{display:flex;justify-content:space-between;align-items:center;padding:7px 8px 0 14px;font:var(--s1)/1.4 var(--mono);color:var(--muted)}.code header button{font-family:var(--font);padding:2px 8px;border-radius:5px}
+.code pre{margin:0;padding:4px 14px 12px;font:13px/1.6 var(--mono);overflow-x:auto;color:var(--ink)}.code .k{color:var(--purple)}.code .f{color:var(--teal)}.code .c{color:var(--faint)}
+@container (max-width:500px){.note-page{padding-left:26px;padding-right:32px}.code pre{white-space:pre-wrap}.tbl table{font-size:13px}.tbl :is(th,td){padding:7px 4px}.tbl :is(th,td):first-child{padding-left:0}}
+.math{margin:10px 0 14px;font-size:19px;color:var(--strong);overflow-x:auto}math{font-size:1.05em}
+.pic{margin:14px 0 6px;border-radius:var(--r2);overflow:hidden}.pic svg{width:100%;height:auto}.alt{font-size:var(--s2);color:var(--faint)}
+.bar{display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border-radius:var(--r2);font-size:var(--s2);line-height:1.45;margin-bottom:18px}.bar>span{flex:1;min-width:0}.bar .i{margin-top:1px}.bar button{font-weight:600;white-space:nowrap}
+.bar.bad{background:var(--coral-bg);color:var(--ink)}.bar.bad>.i{color:var(--coral)}.bar.agent{background:var(--amber-bg)}.bar.agent>.i{color:var(--amber)}.bar.plain{background:var(--fill)}
+.b{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:28px;padding:4px 14px;border-radius:var(--r2);background:var(--fill);box-shadow:inset 0 0 0 1px var(--line);color:var(--strong);font-weight:500;font-size:var(--s2);white-space:nowrap}.b:hover{background:var(--hover)}
+.b.go{background:var(--act);color:var(--on-act);box-shadow:none;font-weight:600}.b.go:hover{background:var(--act)}.b.go kbd{color:inherit}.bar .b{padding:2px 12px;min-height:25px;background:var(--page)}
+.mid{height:100%;min-height:300px;display:grid;place-content:center;justify-items:center;gap:8px;text-align:center;padding:24px;color:var(--muted);line-height:1.5}.mid h3{font-size:var(--s4);color:var(--strong);font-weight:600;overflow-wrap:anywhere}.mid .big{width:34px;height:34px;stroke-width:1.3;color:var(--faint);margin-bottom:4px;overflow:visible}.mid .r{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:10px}.mid p{max-width:44ch}
+
+/* the Journal */
+.jr{flex:1;min-width:0;display:flex;background:var(--page)}.jr>div{flex:1;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.jr .jh{display:flex;align-items:center;gap:2px;height:var(--bar);padding:0 16px 0 24px}.no-side .jh,.narrow .jh{padding-left:118px}.jh h2{flex:1;font-size:17px;font-weight:650;color:var(--strong);white-space:nowrap}
+.pc .jr aside{padding-top:48px}
+.jd{max-width:728px;margin:0 auto;padding:8px 44px 40px;font-size:var(--s3);line-height:var(--text-lh)}.jd h3{display:flex;align-items:center;gap:8px;font-size:var(--s2);font-weight:600;color:var(--muted);margin:26px 0 8px}.jd h3.now::before{content:"";width:3px;height:14px;border-radius:2px;background:var(--amber)}
+.jd .t>span{flex:1}.jd .t em{font:inherit;font-size:var(--s2);color:var(--faint);margin-left:8px}.jd .t .due{font-size:var(--s2);margin-left:6px}
+.jr aside{width:236px;flex:none;border-left:1px solid var(--line);padding:14px 16px}.cal{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:var(--s1);font-variant-numeric:tabular-nums;color:var(--faint);margin-top:10px}.cal button{height:28px;text-align:center;border-radius:var(--r2);position:relative;color:var(--ink)}.cal .has::after{content:"";position:absolute;left:50%;bottom:3px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--faint)}.cal .on{background:var(--sel);font-weight:600;color:var(--strong)}.cal .today::before{content:"";position:absolute;left:25%;right:25%;top:1px;height:3px;border-radius:2px;background:var(--amber)}
+.jr aside p{font-size:var(--s1);color:var(--faint);margin-top:12px}.narrow .jr aside{display:none}
+
+/* what floats */
+.menu,.pal,.qc{background:var(--float);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:var(--shadow),0 0 0 1px var(--line);border-radius:10px;color:var(--ink);font-size:var(--s2);line-height:1.4}
+.menu{position:absolute;z-index:12;min-width:190px;padding:5px}.menu button{display:flex;align-items:center;gap:9px;width:100%;min-height:28px;padding:3px 10px;border-radius:6px;white-space:nowrap}.menu button .i{width:14px;height:14px;color:var(--muted)}.menu button span{flex:1;overflow:hidden;text-overflow:ellipsis}.menu button small{font-size:var(--s1);color:var(--faint)}
+.menu.menu button:is(:hover,:focus-visible,.on){background:var(--sel);color:var(--strong);outline:none}.menu button:is(:hover,:focus-visible,.on) small{color:var(--muted)}.menu button:focus-visible{box-shadow:inset 0 0 0 2px var(--amber)}.menu hr{border:0;border-top:1px solid var(--line);margin:5px 8px}
+.scrim{position:absolute;inset:0;z-index:10;background:var(--scrim)}
+.pal{position:absolute;z-index:11;left:50%;top:84px;width:min(560px,calc(100% - 48px));margin-left:calc(min(560px,100% - 48px)/-2);overflow:hidden}
+.pal label{display:flex;align-items:center;gap:10px;padding:13px 16px;font-size:var(--s3);color:var(--faint);border-bottom:1px solid var(--line)}
+.pal ul{position:relative;padding:6px;max-height:330px;overflow:auto}.pal li{position:relative;display:flex;align-items:center;gap:10px;height:34px;padding:0 11px;border-radius:var(--r2);cursor:default}.pal li .i{width:14px;height:14px;color:var(--faint)}.pal li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pal li small,.pal li kbd{font-size:var(--s1);color:var(--faint);white-space:nowrap}.pal li[aria-selected=true]{color:var(--strong)}.pal li[aria-selected=true] :is(small,kbd,.i){color:var(--muted)}.pal li b{font-weight:650;color:var(--amber-ink)}.pal .none{padding:16px;color:var(--muted)}
+.pal .mark::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--amber)}
+
+/* smaller boards */
+.small{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(560px,100%),1fr));gap:44px 32px;align-items:start}.small figure{margin:0;min-width:0}
+.piece{position:relative;isolation:isolate;overflow:hidden;height:400px;border-radius:var(--r3);background:var(--page);color:var(--ink);font-size:var(--s2);line-height:1.4;box-shadow:0 0 0 1px var(--line),var(--shadow)}.piece .note-page{padding-top:26px}
+.piece.desk{background:var(--desk);display:grid;place-items:center;box-shadow:none}
+.qc{width:min(460px,calc(100% - 32px));padding:14px 16px 12px;border-radius:var(--r3)}.qc h4{margin:0 0 4px;font-size:17px;color:var(--strong);outline:none}.qc .body{font-size:14px;min-height:74px}.qc footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px;padding-top:11px;border-top:1px solid var(--line);font-size:var(--s1);color:var(--muted)}.qc footer>span:first-of-type{flex:1}
+.set{display:flex;height:480px}.set .sn{width:172px;flex:none;background:var(--side);border-right:1px solid var(--line);padding:48px 8px 8px;position:relative}.set .sn .mark{z-index:0}.set .lights{position:absolute;left:16px;top:16px}
+.set .sc{flex:1;min-width:0;overflow:auto;padding:16px 24px 24px}.set h4{font-size:17px;margin:0 0 10px;color:var(--strong)}.fr{display:flex;align-items:center;gap:16px;min-height:44px;padding:9px 0;border-bottom:1px solid var(--line)}.fr:last-child{border:0}.fr>span{flex:1;min-width:0}.fr small{display:block;font-size:var(--s1);color:var(--faint);margin-top:1px}.fr .v{flex:none;color:var(--muted)}
+.sw{flex:none;width:36px;height:21px;border-radius:11px;background:var(--edge);position:relative}.sw i{position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:var(--page)}.sw[aria-checked=true]{background:var(--teal)}.sw[aria-checked=true] i{left:17px;background:var(--on-teal)}
+.dots{display:flex;gap:8px;flex:none}.dots button{width:20px;height:20px;border-radius:50%}.dots [aria-checked=true]{box-shadow:0 0 0 2px var(--page),0 0 0 4px var(--ink)}
+.sel{appearance:none;background:var(--fill);border:0;box-shadow:inset 0 0 0 1px var(--line);border-radius:var(--r2);padding:4px 12px;color:var(--strong);flex:none}
+
+/* the motion table */
+#mt{width:100%;border-collapse:collapse;font-size:var(--s2)}#mt th{text-align:left;color:var(--stage-muted);font-weight:600;padding:0 20px 8px 0}#mt td{padding:14px 20px 14px 0;border-top:1px solid var(--stage-line);vertical-align:middle;min-width:0}#mt td:first-child{font-weight:600;font-size:14px}#mt td:last-child{padding-right:0;width:400px}
+#mt td b{font-weight:600}.play{display:flex;gap:12px;align-items:center}.play>.b{flex:none;background:none;color:inherit;box-shadow:inset 0 0 0 1px var(--stage-ink)}.play>.b:hover{background:var(--stage-line)}
+:is(.st,.bn) .mark::before{top:5px;bottom:5px}
+.st{position:relative;isolation:isolate;flex:1;min-width:0;height:92px;overflow:hidden;border-radius:var(--r2);background:var(--page);color:var(--ink);font-size:var(--s2);line-height:1.4}.st .row{position:absolute;left:8px;right:8px;height:26px;display:flex;align-items:center;padding:0 12px;border-radius:6px;white-space:nowrap;overflow:hidden}.st .abs{position:absolute}.st .t{position:absolute;left:16px;top:32px;line-height:1.65}
+/* choices */
+.ch{display:grid;grid-template-columns:minmax(220px,300px) 1fr 1fr;gap:16px 28px;padding:28px 0;border-top:1px solid var(--stage-line);align-items:start}.ch h3{font-size:17px;margin-bottom:6px}.ch>div:first-child p{font-size:14px;color:var(--stage-muted)}.ch>div:first-child p b{color:var(--stage-ink)}
+.ab>div{position:relative;isolation:isolate;height:200px;overflow:hidden;border-radius:var(--r2);background:var(--page);color:var(--ink);font-size:var(--s2);line-height:1.4}.ab>span{display:block;font-size:var(--s2);margin-bottom:8px}.ab .in{padding:14px 18px;font-size:14px;line-height:1.6}.ab .in h2{font-size:17px;margin:0 0 4px}.ab .rows{height:100%;background:var(--list);padding-top:8px;overflow:hidden}
+@media(max-width:1080px){.ch{grid-template-columns:1fr 1fr}.ch>div:first-child{grid-column:1/-1}#mt thead{display:none}#mt tr{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;padding:16px 0;border-top:1px solid var(--stage-line)}#mt td{padding:0;border:0}#mt td:first-child,#mt td:last-child{grid-column:1/-1;width:auto}#mt td[data-l]::before{content:attr(data-l) ": ";color:var(--stage-muted)}}
+@media(max-width:760px){.wrap{padding:28px 16px 64px}#top{padding:8px 16px}#top nav{gap:12px}.set .sn{width:140px}}
+</style></head>
+<body>
+<div id="top"><nav aria-label="Các phần"><a href="#main">1 Cửa sổ</a><a href="#same">2 Bốn dáng</a><a href="#small">3 Bảng nhỏ</a><a href="#motion">4 Chuyển động</a><a href="#choose">5 Năm lựa chọn</a></nav>
+<div class="seg" id="theme" role="group" aria-label="Màu"><button data-v="">Theo máy</button><button data-v="dark">Tối</button><button data-v="light">Sáng</button></div>
+<div class="seg" role="group" aria-label="Chuyển động"><button id="slow" aria-pressed="false">Chậm 6 lần</button><button id="red" aria-pressed="false">Reduce Motion</button></div></div>
+<div class="wrap">
+<header><h1>Waymark, một app cho mọi máy</h1><p>Bản vẽ của app mới dựng bằng Rune, để bạn duyệt trước khi làm màn hình nào. Các cửa sổ dưới đây bấm được và gõ được. Chữ trong app để tiếng Anh như hiện nay; ghi chú là chữ mẫu.</p></header>
+
+<section id="main"><h2 class="s">1. Cửa sổ chính</h2><p class="lead">Bấm vào ghi chú, sổ, việc, tab và nút thanh bên. Gõ <b>[[</b> trong ghi chú để nối tới ghi chú khác. <b>⌘O</b> mở bảng tìm nhanh. Trong danh sách, giữ phím mũi tên để thấy là không có gì chạy đuổi theo.</p>
+<div class="scroll"><div id="w1"></div></div>
+<p class="lead" style="margin:36px 0 12px">“Waymark” là vạch sơn trên cây, báo rằng mình đang đi đúng đường. Vì vậy app có một vạch hổ phách, luôn đánh dấu chỗ bạn đang đứng, và nó trượt theo bạn. Mỗi màu còn lại cũng chỉ làm một việc:</p>
+<div class="jobs"><div><i style="background:var(--amber)"></i><span><b>Hổ phách</b>Bạn đang ở đây: ghi chú đang mở, tab đang gõ, hôm nay</span></div><div><i style="background:var(--blue)"></i><span><b>Xanh dương</b>Dẫn tới nơi khác: liên kết, ngày. Và trạng thái Active, như hiện nay</span></div><div><i style="background:var(--teal)"></i><span><b>Xanh ngọc</b>Đã xong, đã đồng bộ. Trong chữ: code</span></div><div><i style="background:var(--coral)"></i><span><b>San hô</b>Cần bạn để ý: quá hạn, chưa lưu được</span></div></div></section>
+
+<section id="same"><h2 class="s">2. Vẫn cửa sổ ấy, bốn dáng</h2><p class="lead">Cả bốn đều bấm được.</p>
+<figure><figcaption><b id="other"></b>Càng gần chữ thì nền càng sáng: thanh bên, danh sách, trang giấy. Quy tắc này giống nhau ở cả hai màu.</figcaption><div class="scroll"><div id="w2"></div></div></figure>
+<figure><figcaption><b>Trên Windows và Linux</b>Nút cửa sổ nằm bên phải, menu nằm trong một nút bên trái, phím tắt dùng Ctrl. Phần còn lại không đổi.</figcaption><div class="scroll"><div id="w3"></div></div></figure>
+<figure><figcaption><b>Hai khung, mỗi khung có tab riêng</b>Vạch của khung đang gõ màu hổ phách, khung kia màu xám. F6 chuyển khung. Thanh bên đang ẩn; nút mở nó vẫn ở nguyên chỗ cũ. Cửa sổ phải rộng từ 900 điểm.</figcaption><div class="scroll"><div id="w4"></div></div></figure>
+<figure><figcaption><b>Cửa sổ hẹp</b>Dưới 900 điểm, thanh bên rời ra và mở đè lên danh sách. Cửa sổ nhỏ nhất là 640 điểm.</figcaption><div class="scroll"><div id="w5"></div></div></figure></section>
+
+<section id="small"><h2 class="s">3. Bảng nhỏ</h2><p class="lead">Những thứ hiện lên rồi đi, và những lúc không như ý.</p><div class="small" id="sm"></div></section>
+
+<section id="motion"><h2 class="s">4. Chuyển động</h2><p class="lead">Không có gì chạy nếu bạn không bấm hay gõ. Mọi thứ tới nơi trong 250 ms, và bạn gõ được ngay, không phải đợi. Giữ phím thì mọi thứ nhảy thẳng tới chỗ. Cửa sổ đứng yên thì không vẽ gì. Bật <b>Chậm 6 lần</b> ở đầu trang để nhìn rõ hơn. “SNAP”, “OUT” và “POP” là ba lò xo có sẵn của Rune: 250 ms, 200 ms, và 250 ms có nảy nhẹ.</p>
+<table id="mt"><thead><tr><th>Cái gì</th><th>Vì bạn làm gì</th><th>Bao lâu</th><th>Khi bật Reduce Motion</th><th>Xem thử</th></tr></thead><tbody></tbody></table></section>
+
+<section id="choose"><h2 class="s">5. Năm điều nhờ bạn chọn</h2><p class="lead">Các hình phía trên vẽ theo phương án A.</p><div id="chs"></div></section>
+</div>
+<script>
+'use strict';
+const root = document.documentElement, $ = (q, e = document) => e.querySelector(q), $$ = (q, e = document) => [...e.querySelectorAll(q)];
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+/* ---------- motion: every movement in the page goes through run() ---------- */
+const token = (n) => getComputedStyle(root).getPropertyValue('--' + n).trim().split(' ').map(Number);
+// Rune's spring (rune-motion/src/spring.rs): w = 2pi / seconds, damping = 1 - bounce.
+const spring = (n) => {
+  const [d, bounce = 0] = token(n), w = 2 * Math.PI / d, z = 1 - bounce, wd = w * Math.sqrt(1 - z * z);
+  const at = (t) => z === 1 ? 1 - (1 + w * t) * Math.exp(-w * t) : 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + z * w / wd * Math.sin(wd * t));
+  return { duration: d * 1000, easing: `linear(${Array.from({ length: 30 }, (_, i) => at(i / 30 * d).toFixed(4)).join()},1)` };
+};
+const SP = { snap: spring('snap'), out: spring('out'), pop: spring('pop'), lively: null };
+let held = false, slow = 1, reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const run = (el, from, sp = 'snap', to = {}) => {
+  if (!el || held) return null;
+  let t = SP[sp];
+  if (reduce) {
+    if (!('opacity' in from) && !('opacity' in to)) return null;
+    from = { opacity: from.opacity ?? 1 }; to = 'opacity' in to ? { opacity: to.opacity } : {};
+    t = { duration: token('fade')[0] * 1000, easing: 'linear' };
+  }
+  return el.animate([from, to], { duration: t.duration * slow, easing: t.easing });
+};
+// Moves a mark to a new place from wherever it is now, also in the middle of a move.
+const slide = (el, x, y, w, h) => {
+  const s = getComputedStyle(el), was = { transform: s.transform, width: s.width, height: s.height }, first = !el.style.width;
+  el.getAnimations().forEach((a) => a.cancel());
+  Object.assign(el.style, { transform: `translate(${x}px,${y}px)`, width: w + 'px', height: h + 'px' });
+  if (!first) run(el, was);
+};
+// Leaves: a copy that can't be touched fades out, the real thing is gone at once.
+const leave = (el, to = {}) => { if (!el) return; el.inert = true; el.style.pointerEvents = 'none'; const a = run(el, {}, 'out', { opacity: 0, ...to }); a ? a.onfinish = () => el.remove() : el.remove(); };
+addEventListener('keydown', (e) => { held = e.repeat; }, true);
+addEventListener('keyup', () => { held = false; }, true);
+addEventListener('pointerdown', () => { held = false; }, true);
+
+/* ---------- icons: one stroke, 24 grid ---------- */
+const P = {
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+  all: 'M5 9h14M7 5.5h10M4 12.5h16v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z', inbox: 'M3.5 13.5h5l1 2.5h5l1-2.5h5M6 5h12l2.5 8.5V19h-17v-5.5z',
+  spark: 'M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z', doc: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', bell: 'M12 6.5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM12 10v3.5l2 1.5M4 6.5 7 4M20 6.5 17 4',
+  book: 'M3.5 6h6l2 2.5h9V19h-17z', active: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11.8v.4', hold: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM10 9.5v5M14 9.5v5', done: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM8.5 12.2l2.5 2.5 4.5-5', drop: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9.5 9.5l5 5M14.5 9.5l-5 5',
+  tag: 'M5 9h15M4 15h15M10 4 8 20M16 4l-2 16', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5', down: 'm6 9 6 6 6-6', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6 6 18', side: 'M4 5h16v14H4zM9.5 5v14', menu: 'M4 7h16M4 12h16M4 17h16',
+  sort: 'M4 7h16M7 12h10M10 17h4', pen: 'M12 20h8M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z', find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20.5 20.5 16 16', cal: 'M4 6h16v14H4zM4 10.5h16M8.5 3.5V8M15.5 3.5V8', split: 'M4 5h16v14H4zM12 5v14', unsplit: 'M4 5h16v14H4zM11.5 5v14M14.5 10.5l3 3M17.5 10.5l-3 3', more: 'M5 12h.01M12 12h.01M19 12h.01', pin: 'M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5.5',
+  lock: 'M6 11h12v9H6z', shackle: 'M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11', tick: 'm5 12.5 4.5 4.5L19 7', warn: 'M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.01', left: 'm14.5 6-6 6 6 6', right: 'm9.5 6 6 6-6 6', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1', text: 'M5 6h14M12 6v13M9 19h6', sync: 'M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4.5V9h4.5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 19.5V15h-4.5', mic: 'M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3', share: 'M12 15V4M8 7.5 12 4l4 3.5M5 12v8h14v-8', min: 'M4 12h16', max: 'M4.5 4.5h15v15h-15z' };
+const I = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/>${n === 'lock' ? `<path class="shk" d="${P.shackle}"/>` : ''}</svg>`;
+const wide = (n) => n === 'more' ? 'dotted' : '';
+const IB = (n, label, act, key = '') => `<button class="ib" data-a="${act}" aria-label="${label}" title="${label}${key ? ' ' + key : ''}">${I(n, wide(n))}</button>`;
+const lights = '<span class="light3" aria-hidden="true"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>';
+
+/* ---------- Markdown, only what the samples use ---------- */
+const m = (t) => `<i class="m">${t}</i>`;
+const inline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, `${m('**')}<b>$1</b>${m('**')}`)
+  .replace(/\[\[([^\]]+)\]\]/g, `${m('[[')}<a data-link="$1" tabindex="0" role="link">$1</a>${m(']]')}`).replace(/@(\d{4}-\d\d-\d\d)/g, '<span class="date">@$1</span>');
+const box = (on, label) => `<button class="box" contenteditable="false" role="checkbox" aria-checked="${!!on}" aria-label="${esc(label.replace(/[*[\]`]/g, ''))}">${I('tick')}</button>`;
+const PHIN = `<svg viewBox="0 0 640 250" role="img" aria-label="Phin nhôm trên ly thủy tinh, cà phê đang nhỏ giọt"><rect width="640" height="250" fill="#d9c7a8"/><rect y="186" width="640" height="64" fill="#8a5a3c"/><path d="M0 186h640v5H0z" fill="#a06d4a"/><path d="M96 40h120v146H96z" fill="#efe3cb"/><path d="M104 48h48v62h-48zM160 48h48v62h-48zM104 118h48v60h-48zM160 118h48v60h-48z" fill="#b9cfcb"/><ellipse cx="350" cy="222" rx="112" ry="9" fill="#6b4129"/><path d="M284 118h132l-10 104H294z" fill="#f4efe4" opacity=".62"/><path d="M291 188h118l-3 34H294z" fill="#2e1a12"/><path d="M291 188h118l-.7 7H291.700z" fill="#7a4a2c"/><path d="M349 124h2v64h-2z" fill="#3b2116"/><path d="M262 108h176v9H262z" fill="#8f979b"/><path d="M296 48h108l-5 60h-98z" fill="#c3cacc"/><path d="M296 48h30l3 60h-28z" fill="#dfe4e4"/><path d="M288 40h124v9H288z" fill="#9aa2a6"/><path d="M343 26h14v14h-14z" fill="#6e777b"/><path d="M404 60c30-2 30 32-3 32" fill="none" stroke="#8f979b" stroke-width="7"/><path d="M486 160h70l-7 50h-56z" fill="#e9dcc3"/><ellipse cx="521" cy="160" rx="35" ry="8" fill="#4a2c1c"/></svg>`;
+const MATH = `<div class="math" contenteditable="false"><math display="block" aria-label="E bằng TDS nhân khối lượng ly, chia khối lượng bột"><mi>E</mi><mo>=</mo><mfrac><mrow><mi mathvariant="normal">TDS</mi><mo>·</mo><msub><mi>m</mi><mtext>ly</mtext></msub></mrow><msub><mi>m</mi><mtext>bột</mtext></msub></mfrac></math></div>`;
+const colour = (c) => esc(c).replace(/(\/\/.*)|\b(fn|pub|let|return)\b|\b([a-z_]+)(?=\()/g, (a, c, k, f) => c ? `<span class="c">${c}</span>` : k ? `<span class="k">${k}</span>` : `<span class="f">${f}</span>`);
+const md = (src) => {
+  const L = src.trim().split('\n'), out = [];
+  for (let i = 0; i < L.length; i++) {
+    const s = L[i];
+    if (!s) continue;
+    if (s.startsWith('## ')) out.push(`<h2>${m('## ')}${inline(s.slice(3))}</h2>`);
+    else if (/^- \[/.test(s)) out.push(`<div class="t${s[3] === 'x' ? ' done' : ''}">${box(s[3] === 'x', s.slice(6))}<span>${inline(s.slice(6))}</span></div>`);
+    else if (s.startsWith('- ')) out.push(`<div class="li">${inline(s.slice(2))}</div>`);
+    else if (s.startsWith('> ')) out.push(`<p class="quote">${m('> ')}${inline(s.slice(2))}</p>`);
+    else if (s === '$$') out.push(MATH);
+    else if (s.startsWith('![')) out.push(`<div class="pic" contenteditable="false">${PHIN}</div><p class="alt">${esc(s.slice(2, s.indexOf(']')))}</p>`);
+    else if (s.startsWith('```')) { const c = []; while (L[++i] !== '```') c.push(L[i]); out.push(`<div class="code" contenteditable="false"><header><span>${s.slice(3)}</span><button data-a="copy">Copy</button></header><pre tabindex="0">${colour(c.join('\n'))}</pre></div>`); }
+    else if (s[0] === '|') { const r = []; for (; L[i]?.[0] === '|'; i++) r.push(L[i].slice(1, -1).split('|').map((x) => x.trim())); i--; const text = (j) => r.slice(1).some((x) => /^[^\d]/.test(x[j])) ? ' class="l"' : '';
+      out.push(`<div class="tbl" contenteditable="false"><table><thead><tr>${r[0].map((c, j) => `<th${text(j)} contenteditable="true">${inline(c)}</th>`).join('')}</tr></thead><tbody>${r.slice(1).map((x) => `<tr>${x.map((c, j) => `<td${text(j)} contenteditable="true">${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`); }
+    else out.push(`<p>${inline(s)}</p>`);
+  }
+  return out.join('');
+};
+
+/* ---------- sample notes ---------- */
+const NOTES = [
+  { id: 'phin', t: 'Cà phê phin, tìm tỉ lệ đúng', sn: 'Mục tiêu là một ly đậm mà không gắt. Mỗi lần thử chỉ đổi một thứ, ghi lại rồi mới uống.', when: '09:12', book: 'Bếp', s: 'active', due: ['Sat 2 Jan', ''], tags: ['cà-phê'], md: `
+Mục tiêu là một ly đậm mà không gắt. Mỗi lần thử **chỉ đổi một thứ**, ghi lại rồi mới uống.
+## Ba lần gần nhất
+|Lần|Bột|Nước|Ra ly|TDS|Chiết xuất|
+|10|20 g|110 g|72 g|4,6 %|16,6 %|
+|11|20 g|120 g|80 g|4,7 %|18,8 %|
+|12|22 g|120 g|78 g|5,6 %|19,9 %|
+Lần 12 ngon nhất. Hạt lấy từ mẻ trong [[Nhật ký rang hạt]].
+## Lần tới
+- [x] Mua cân có vạch 0,1 g
+- [ ] Nén nhẹ hơn, giữ nguyên 22 g
+- [ ] Ủ 45 giây rồi mới rót tiếp @2027-01-02
+## Công thức
+Chiết xuất là phần cà phê tan vào ly. Tốt nhất là từ \`18\` đến \`22\` phần trăm.
+$$
+\`\`\`rust
+// Extraction yield, in percent.
+fn extraction(tds: f64, cup: f64, dose: f64) -> f64 {
+    tds * cup / dose
+}
+\`\`\`
+![Lần 12, phin nhôm nhỏ, giọt đầu sau 50 giây]` },
+  { id: 'sync', t: 'Sync protocol v1', sn: 'Each device appends encrypted change files to a folder you already sync. There is no server.', when: '08:40', book: 'Waymark', s: 'active', agent: 1, tags: ['sync', 'rust'], md: `
+Each device appends **encrypted change files** to a folder you already sync. There is no server and nothing to merge by hand.
+## Layout
+- \`devices/<id>/<seq>.bin\` one file per sync round
+- \`snapshots/latest.bin\` so new devices start fast
+- \`vault.json\` wraps the master key
+## Open questions
+- [x] Batch updates per sync round
+- [ ] Prune rule for retired devices
+- [ ] Test with 10,000 notes on 5 devices
+Key handling is in [[Encryption design]].` },
+  { id: 'launch', t: 'Launch checklist', sn: 'Ship to a few friends before the public post. CI green on all three systems.', when: 'Yesterday', book: 'Waymark', s: 'active', due: ['Today', 'today'], tags: ['release'], md: `
+Ship to a few friends before the public post. CI green on all three systems.
+- [x] Release notes, in plain words
+- [ ] Try the installer on a clean Windows
+- [ ] Record a one-minute film of the editor @2026-12-31
+> If one of these waits, the post waits too.` },
+  { id: 'enc', t: 'Encryption design', sn: 'A random master key encrypts every sync file. It is wrapped twice: by the passphrase and a recovery key.', when: 'Yesterday', book: 'Waymark', s: 'done', tags: ['sync'], md: `
+A random master key encrypts every sync file. It is wrapped twice: by the passphrase and by a recovery key.
+## Keys
+|Part|Choice|Why|
+|Cipher|XChaCha20-Poly1305|random nonces are safe|
+|KDF|Argon2id|slow to guess|
+File names say only which device wrote them, and in what order. See [[Sync protocol v1]].` },
+  { id: 'rang', t: 'Nhật ký rang hạt', sn: 'Mẻ 7: Cầu Đất, 250 g. Nổ lần một ở phút 8:40, tắt lửa sau đó 1 phút 50.', when: 'Tuesday', book: 'Bếp', s: 'active', tags: ['cà-phê'], md: `
+Mẻ 7: Cầu Đất, 250 g. Nổ lần một ở phút 8:40, tắt lửa sau đó 1 phút 50.
+## Ghi nhớ
+- Hạt nguội hẳn mới cho vào hũ, để hở nắp một đêm.
+- Ngon nhất từ ngày thứ 7 đến ngày thứ 14.
+- [ ] Mẻ 8: hạ lửa sớm hơn 30 giây
+Đã dùng trong [[Cà phê phin, tìm tỉ lệ đúng]].` },
+  { id: 'health', t: 'Khám sức khỏe', sn: 'Locked', when: 'Monday', book: 'Gia đình', tags: [], locked: 1, md: `
+Lịch khám tiếp theo: 14 tháng 1, 9:30.
+- [ ] Nhịn ăn từ 22:00 tối hôm trước
+- [ ] Mang theo kết quả lần trước` },
+  { id: 'tet', t: 'Việc trước Tết', sn: 'Dọn ban công, đặt bánh chưng, về quê ngày 26 tháng Chạp.', when: 'Monday', book: 'Gia đình', s: 'active', due: ['Tue 29 Dec', 'over'], tags: ['nhà'], md: `
+Dọn ban công, đặt bánh chưng, về quê ngày 26 tháng Chạp.
+- [x] Mua vé xe
+- [ ] Đặt bánh chưng, 6 cái
+- [ ] Rửa rèm phòng khách` },
+  { id: 'verbs', t: 'Phrasal verbs review', sn: 'carry out, look into, set up. Six lines a day, then say them aloud.', when: '26 Dec', book: 'English practice', s: 'hold', tags: ['english'], md: `
+Six lines a day, then say them aloud.
+|Verb|Nghĩa|Example|
+|carry out|thực hiện|They carried out the plan.|
+|look into|tìm hiểu kỹ|We will look into it.|
+|set up|dựng lên|She set up a small studio.|` },
+  { id: 'novel', t: 'Reading: The Dispossessed', sn: 'Two worlds, one wall. The first line already says what the book is about.', when: '21 Dec', book: '', tags: [], md: `
+Two worlds, one wall. The first line already says what the book is about.
+- [ ] Copy the page about the wall
+- [ ] Return it by the end of January` },
+  { id: 'daily', t: 'Daily note', sn: 'Plan, notes, one thing to remember.', when: '20 Dec', book: 'tpl', tags: [], md: `
+## Plan
+- [ ] 
+## Notes
+One thing to remember:` },
+  { id: 'old', t: 'Bản nháp cũ', sn: 'Đã chép sang ghi chú mới.', when: '18 Dec', book: '', tags: [], trash: 1, md: 'Đã chép sang ghi chú mới.' }];
+const STATUS = { active: 'Active', hold: 'On hold', done: 'Completed', drop: 'Dropped' };
+const due = (d) => d ? `<span class="due ${d[1]}">${I('cal')}${d[1] === 'over' ? 'Overdue, ' : ''}${d[0]}</span>` : '';
+const rowHTML = (n, on) => `<h4><span>${esc(n.t || 'Untitled')}</span>${n.pin ? I('pin') : ''}${n.locked ? I('lock') : ''}${n.agent ? I('spark', 'ag') : ''}</h4><p>${esc(n.locked && !n.open ? 'Locked' : n.sn || 'No text yet')}</p><footer><span>${n.when}</span>${n.due ? due(n.due) : ''}${n.tags.map((t) => `<span>#${t}</span>`).join('')}</footer>`;
+const chips = (n) => `<div class="chips"><button class="chip" data-a="status" aria-haspopup="menu">${n.s ? I(n.s, 'st-' + n.s) + STATUS[n.s] : I('active') + 'Set status'}</button><button class="chip ${n.due?.[1] || ''}" data-a="due" aria-haspopup="menu">${I('cal')}${n.due ? (n.due[1] === 'over' ? 'Overdue, ' : 'Due ') + n.due[0] : 'Due date'}</button>${n.tags.map((t) => `<span class="chip tag">#${t}</span>`).join('')}</div>`;
+const agentBar = `<div class="bar agent">${I('spark')}<span><b>Claude Code</b> changed 2 lines, 4 min ago</span><button class="link" data-a="undo">Undo</button><button class="link" data-a="keep">Keep</button></div>`;
+const lockedHTML = (n, pc) => `<div class="mid">${I('lock', 'big')}<h3>${esc(n.t)}</h3><p>This note is locked</p><div class="r">${pc ? '' : '<button class="b go" data-a="unlock">Use Touch ID</button>'}<button class="b ${pc ? 'go' : ''}" data-a="unlock">Use Lock Password…</button></div></div>`;
+const emptyHTML = (name, key) => `<div class="mid">${I('doc', 'big')}<h3>No notes in ${esc(name)}</h3><p>Or drop .md files here. In a note, type ${m('[[')} to link another note.</p><div class="r"><button class="b go" data-a="new">New Note <kbd>${key}</kbd></button></div></div>`;
+const noteHTML = (n) => `<article class="note-page">${n.trash ? `<div class="bar plain">${I('trash')}<span>This note is in the Trash.</span><button class="link" data-a="restore">Restore</button></div>` : ''}<h1 class="title" contenteditable="plaintext-only" role="textbox" aria-label="Title" spellcheck="false">${esc(n.t)}</h1>${chips(n)}${n.agent ? agentBar : ''}<div class="body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note" spellcheck="false">${n.html ?? (n.html = n.md ? md(n.md) : '<p><br></p>')}</div></article>`;
+const palRows = (items, on) => `<div class="mark"></div>${items.map((x, i) => `<li role="option" aria-selected="${i === on}">${I(x.i)}<span>${x.h || esc(x.t)}</span><small>${x.s || ''}</small>${x.k ? `<kbd>${x.k}</kbd>` : ''}</li>`).join('')}`;
+
+/* ---------- a window ---------- */
+class Win {
+  constructor(host, o = {}) {
+    Object.assign(this, { pc: false, side: true, view: 'all', q: '', wins: true }, o);
+    this.notes = structuredClone(NOTES); this.shut = new Set(); this.day = 0; this.act = 0;
+    this.panes = (o.panes || [['phin', 'sync']]).map((tabs) => ({ tabs: [...tabs], on: tabs[0] }));
+    this.el = document.createElement('div');
+    this.el.className = `win ${this.pc ? 'pc' : 'mac'}`; this.el.setAttribute('role', 'group'); this.el.setAttribute('aria-label', 'Waymark window');
+    if (o.h) this.el.style.height = o.h + 'px'; if (o.w) this.el.style.maxWidth = o.w + 'px';
+    this.el.innerHTML = `<div class="chrome">${this.pc ? IB('menu', 'Menu', 'menu') : lights}${IB('side', 'Sidebar', 'side', this.k('⌃⌘S', 'Ctrl+Shift+S'))}</div>${this.pc ? `<div class="caps">${[['min', 'Minimize'], ['max', 'Maximize'], ['x', 'Close']].map(([i, l]) => `<button aria-label="${l}" title="${l}">${I(i)}</button>`).join('')}</div>` : ''}
+<nav class="side" aria-label="Library"><ul></ul><div class="sync"><i></i>Synced 2 min ago</div></nav>
+<section class="list" aria-label="Notes"><div class="lh"><div><b></b><small></small></div>${IB('sort', 'Sort By', 'sort')}${IB('pen', 'New Note', 'new', this.k('⌘N', 'Ctrl+N'))}</div><label class="find">${I('find')}<input aria-label="Search" placeholder="Search"></label><div class="rows" role="listbox" tabindex="0" aria-label="Notes"><div class="mark"></div></div></section><div class="panes"></div><section class="jr" aria-label="Journal" hidden></section>`;
+    host.append(this.el);
+    this.rows = $('.rows', this.el); this.pe = $('.panes', this.el);
+    this.el.addEventListener('click', (e) => this.click(e)); this.el.addEventListener('keydown', (e) => this.key(e)); this.el.addEventListener('input', (e) => this.input(e));
+    this.el.addEventListener('focusin', (e) => { const p = e.target.closest('.pane'); if (p) this.activate([...this.pe.children].indexOf(p)); });
+    this.el.addEventListener('pointerdown', (e) => { if (this.pop && !this.pop.contains(e.target)) { this.close(); this.ate = e.target; } else this.ate = null; });
+    this.wide = null;
+    new ResizeObserver(() => { const n = this.el.clientWidth < 900; if (n === this.wide) return this.marks(); this.wide = n; this.el.classList.toggle('narrow', n); if (n) { this.kept = this.side; this.setSide(false, true); } else this.setSide(this.kept ?? this.side, true); }).observe(this.el);
+    this.drawSide(); this.drawList(); this.panes.forEach((_, i) => this.pe.append(this.newPane(i))); this.panes.forEach((_, i) => this.drawPane(i));
+    if (this.view === 'journal') this.drawJournal();
+  }
+  k(mac, pc) { return this.pc ? pc : mac; }
+  note(id) { return this.notes.find((n) => n.id === id); }
+  get cur() { return this.panes[this.act]?.on; }
+
+  /* the sidebar */
+  has(n, v) {
+    if (v === 'trash') return !!n.trash; if (n.trash) return false;
+    if (v === 'templates') return n.book === 'tpl'; if (n.book === 'tpl') return false;
+    const [k, x] = [v.slice(0, 2), v.slice(2)];
+    return v === 'all' || (v === 'inbox' && !n.book) || (v === 'agents' && n.agent) || (v === 'reminders' && n.due) || (k === 's:' && n.s === x) || (k === 't:' && n.tags.includes(x)) || (k === 'b:' && (n.book === x || (x === 'Waymark' && n.book === 'api-design')));
+  }
+  name(v = this.view) { return { all: 'All Notes', inbox: 'Inbox', agents: 'Edited by agents', templates: 'Templates', reminders: 'Reminders', trash: 'Trash', journal: 'Journal' }[v] || (v[0] === 's' ? STATUS[v.slice(2)] : v[0] === 't' ? '#' + v.slice(2) : v.slice(2)); }
+  drawSide(move) {
+    const late = this.notes.some((n) => !n.trash && n.due?.[1] === 'over');
+    const R = (v, i, o = {}) => { const c = v === 'journal' ? '' : this.notes.filter((n) => this.has(n, v)).length; return `<li>${`<div style="position:relative"><button class="nav ${o.in ? 'in' : ''}" data-v="${v}" ${v === this.view ? 'aria-current="page"' : ''}>${I(i, o.c || '')}<span>${this.name(v)}</span><em class="${v === 'reminders' && late ? 'late' : ''}">${c || ''}</em></button></div>`}</li>`; };
+    const open = !this.shut.has('Waymark'), ul = $('.side ul', this.el), top = ul.scrollTop, old = $('.mark', ul), H = (t) => `<li><h3>${t}</h3></li>`;
+    ul.innerHTML = H('Library') + R('journal', 'sun') + R('all', 'all') + R('inbox', 'inbox') + R('agents', 'spark') + R('templates', 'doc') + R('reminders', 'bell')
+      + H('Personal') + `<li><small>Agents can’t see Personal</small></li>` + R('b:Bếp', 'book') + R('b:Gia đình', 'book')
+      + H('Notebooks') + `<li><div style="position:relative">${R('b:Waymark', 'book').replace(/<\/?li>/g, '')}<button class="fold" data-a="fold" aria-expanded="${open}" aria-label="Waymark: notebooks inside" style="position:absolute;right:26px;top:3px;margin:0">${I('down')}</button></div></li><li class="kids" ${open ? '' : 'inert style="height:0"'}><ul style="padding:0;overflow:visible;position:static">${R('b:api-design', 'book', { in: 1 })}</ul></li>` + R('b:English practice', 'book')
+      + H('Statuses') + Object.keys(STATUS).map((s) => R('s:' + s, s, { c: 'st-' + s })).join('') + H('Tags') + ['cà-phê', 'sync', 'rust', 'english'].map((t) => R('t:' + t, 'tag')).join('').replaceAll('<span>#', '<span>') + H('') + R('trash', 'trash');
+    const mk = old || Object.assign(document.createElement('div'), { className: 'mark' }); ul.prepend(mk);
+    if (!open) $('.fold .i', ul).style.transform = 'rotate(-90deg)';
+    ul.scrollTop = top; this.markSide(move);
+  }
+  markSide(move) {
+    const ul = $('.side ul', this.el), mk = $(':scope > .mark', ul), b = $('[aria-current]', ul); if (!b || !b.offsetHeight) return;
+    const r = b.getBoundingClientRect(), u = ul.getBoundingClientRect(); if (!move) mk.style.width = '';
+    slide(mk, 8, r.top - u.top + ul.scrollTop, r.width, r.height);
+  }
+  setSide(on, still) {
+    if (on === this.side && this.el.classList.contains('no-side') !== on) { this.marks(); return; }
+    const s = $('.side', this.el), w = s.offsetWidth, h = $('.lh', this.el), j = $('.jh', this.el), was = [h, j].map((x) => x && getComputedStyle(x).paddingLeft);
+    this.side = on; this.el.classList.toggle('no-side', !on); s.inert = !on;
+    if (!still) run(s, { marginLeft: on ? -w + 'px' : '0px' }); if (!still) [h, j].forEach((x, i) => x && run(x, { paddingLeft: was[i] }));
+    this.marks();
+  }
+  marks() { this.markSide(); this.markList(); this.panes.forEach((_, i) => this.markTab(i)); }
+
+  /* the list */
+  get shown() { const q = this.q.toLowerCase(); return this.notes.filter((n) => this.has(n, this.view) && (!q || (n.t + n.sn + n.tags.join(' ')).toLowerCase().includes(q))).sort((a, b) => (b.pin || 0) - (a.pin || 0)); }
+  drawList(how) {
+    const was = new Map($$('.note', this.rows).map((r) => [r.dataset.id, r.offsetTop])), list = this.shown, mk = $(':scope > .mark', this.rows);
+    $('.lh b', this.el).textContent = this.name(); $('.lh small', this.el).textContent = `${list.length} ${list.length === 1 ? 'note' : 'notes'}`;
+    this.rows.innerHTML = list.map((n) => `<div class="note" role="option" id="${this.uid(n.id)}" data-id="${n.id}" aria-selected="${n.id === this.cur}">${rowHTML(n)}</div>`).join('') || `<div class="mid">${this.q ? `<p>No notes in ${esc(this.name())} match “${esc(this.q)}”</p>` : this.view[0] === 'b' ? emptyHTML(this.name(), this.k('⌘N', 'Ctrl+N')).replace(/^<div class="mid">|<\/div>$/g, '') : `<p>No notes in ${esc(this.name())}</p>`}</div>`;
+    this.rows.prepend(mk); this.rows.setAttribute('aria-activedescendant', this.uid(this.cur));
+    if (how === 'swap') { this.rows.scrollTop = 0; $$('.note,.mid', this.rows).forEach((r) => run(r, { opacity: 0 })); }
+    if (how === 'flow') $$('.note', this.rows).forEach((r) => { const y = was.get(r.dataset.id); if (y == null) run(r, { opacity: 0, transform: 'scaleY(.6)', transformOrigin: 'top' }); else if (y !== r.offsetTop) run(r, { transform: `translateY(${y - r.offsetTop}px)` }); });
+    this.markList(how === 'flow');
+  }
+  uid(id) { return `n${this.n ??= ++Win.n}-${id}`; }
+  markList(move) {
+    const mk = $(':scope > .mark', this.rows), r = $('[aria-selected=true]', this.rows); mk.hidden = !r; if (!r) { mk.style.width = ''; return; }
+    if (!move) { mk.getAnimations().forEach((a) => a.cancel()); mk.style.width = ''; }
+    slide(mk, r.offsetLeft, r.offsetTop, r.offsetWidth, r.offsetHeight);
+  }
+  mark2() { $$('.note', this.rows).forEach((r) => r.setAttribute('aria-selected', r.dataset.id === this.cur)); this.rows.setAttribute('aria-activedescendant', this.uid(this.cur)); this.markList(true); }
+
+  /* panes, tabs, the page */
+  newPane() { const p = document.createElement('section'); p.className = 'pane'; p.setAttribute('aria-label', 'Note'); p.innerHTML = '<div class="ph"></div><div class="sheet"></div><div class="trail"></div><div class="pf"></div>'; $('.sheet', p).addEventListener('scroll', () => this.trail(p)); return p; }
+  drawTabs(i, how) {
+    this.el.classList.toggle('two', this.two);
+    const p = this.panes[i], el = this.pe.children[i], bz = $('.blaze', el), old = new Map($$('.tab', el).map((t) => [t.dataset.id, t.offsetLeft]));
+    $('.ph', el).innerHTML = `<div class="tabs">${p.tabs.map((id) => `<div class="tab ${id === p.on ? 'on' : ''}" data-id="${id}"><button data-a="tab" ${id === p.on ? 'aria-current="true"' : ''}>${esc(this.note(id).t || 'Untitled')}</button><button class="x" data-a="x" aria-label="Close tab" title="Close tab ${this.k('⌘W', 'Ctrl+W')}">${I('x')}</button></div>`).join('')}${IB('plus', 'New Tab', 'plus', this.k('⌘T', 'Ctrl+T'))}</div>${this.panes.length < 2 ? IB('split', 'Split', 'split') : IB('unsplit', 'Close pane', 'unsplit')}${p.on ? IB('more', 'More', 'more') : ''}`;
+    $('.tabs', el).append(bz || Object.assign(document.createElement('i'), { className: 'blaze' }));
+    if (how) $$('.tab', el).forEach((t) => { const x = old.get(t.dataset.id); if (x == null) run(t, { maxWidth: '44px', opacity: 0 }); else if (x !== t.offsetLeft) run(t, { transform: `translateX(${x - t.offsetLeft}px)` }); });
+    this.markTab(i, how);
+  }
+  get two() { return this.panes.length > 1; }
+  markTab(i, move) { const el = this.pe.children[i], bz = el && $('.blaze', el), t = el && $('.tab.on', el); if (!bz) return; bz.hidden = !t; if (!t) return; if (!move) bz.style.width = ''; slide(bz, t.offsetLeft + 10, 0, Math.max(14, t.offsetWidth - 34), 3); }
+  drawPane(i, how) {
+    const p = this.panes[i], el = this.pe.children[i], n = p.on && this.note(p.on), sh = $('.sheet', el);
+    el.classList.toggle('act', i === this.act); this.drawTabs(i, how);
+    sh.innerHTML = !n ? `<div class="mid">${I('doc', 'big')}<p>No note open</p><p><kbd>${this.k('⌘O', 'Ctrl+O')}</kbd> finds one</p></div>` : n.locked && !n.open ? lockedHTML(n, this.pc) : noteHTML(n);
+    sh.scrollTop = 0; if (how) run(sh.firstElementChild, { opacity: 0, transform: 'translateY(6px)' });
+    this.foot(i); this.trail(el, true);
+  }
+  foot(i) { const n = this.note(this.panes[i].on), el = this.pe.children[i], open = n && !(n.locked && !n.open); const w = open ? $('.body', el).textContent.trim().split(/\s+/).filter(Boolean).length : 0; $('.pf', el).innerHTML = n ? `<span>${n.trash ? 'Trash' : n.book === 'tpl' ? 'Templates' : ['Bếp', 'Gia đình'].includes(n.book) ? 'Personal › ' + n.book : n.book || 'Inbox'}</span>${open ? `<span>${w} words</span>` : ''}` : ''; }
+  trail(el, build) {
+    const hs = $$('.body h2', el), t = $('.trail', el), sh = $('.sheet', el);
+    if (build || t.childElementCount !== hs.length) t.innerHTML = hs.length > 1 ? hs.map((h, j) => `<button data-a="head" data-j="${j}" aria-label="${esc(h.textContent.slice(3))}"><i></i><span>${esc(h.textContent.slice(3))}</span></button>`).join('') : '';
+    const end = sh.scrollTop + sh.clientHeight >= sh.scrollHeight - 4 && sh.scrollTop > 0, at = end ? hs.length - 1 : Math.max(0, hs.findLastIndex((h) => h.offsetTop - el.offsetTop - 60 <= sh.scrollTop + 40));
+    [...t.children].forEach((b, j) => b.classList.toggle('on', j === at));
+  }
+  keep() { this.panes.forEach((p, i) => { const b = $('.body', this.pe.children[i]), n = this.note(p.on); if (b && n) n.html = b.innerHTML; }); }
+  activate(i) { if (i === this.act || !this.panes[i]) return; this.act = i; [...this.pe.children].forEach((p, j) => p.classList.toggle('act', i === j)); this.mark2(); }
+  open(id, { tab = false, focus = '' } = {}) {
+    if (this.view === 'journal') this.setView(this.back || 'all', true);
+    const p = this.panes[this.act]; this.keep();
+    if (p.on !== id) { if (!p.tabs.includes(id)) { const at = p.tabs.indexOf(p.on); tab || at < 0 ? p.tabs.push(id) : p.tabs.splice(at, 1, id); } p.on = id; this.drawPane(this.act, 1); this.mark2(); }
+    if (focus) this.focus(focus);
+  }
+  focus(q) { $(q, this.pe.children[this.act])?.focus({ preventScroll: true }); }
+  closeTab(i, id) {
+    const p = this.panes[i], at = p.tabs.indexOf(id); this.keep(); p.tabs.splice(at, 1);
+    if (!p.tabs.length && this.panes.length > 1) return this.unsplit(i);
+    if (p.on === id) { p.on = p.tabs[Math.min(at, p.tabs.length - 1)]; this.drawPane(i, 1); this.mark2(); } else this.drawTabs(i, 1);
+  }
+  split() { this.keep(); const on = this.cur; this.panes.push({ tabs: on ? [on] : [], on }); this.act = 1; const el = this.newPane(); this.pe.append(el); this.drawPane(0); this.drawPane(1); run(el, { flexGrow: .001 }); this.focus('.body'); }
+  unsplit(i = this.act) { this.keep(); const el = this.pe.children[i], end = () => { el.remove(); this.panes.splice(i, 1); this.act = 0; this.drawPane(0); this.mark2(); }; el.inert = true; const a = run(el, {}, 'out', { flexGrow: .001 }); a ? a.onfinish = end : end(); }
+
+  setView(v, quiet) {
+    if (v === this.view && !quiet) return; const j = v === 'journal'; this.keep();
+    if (j) this.back = this.view; this.view = v; this.q = ''; $('.find input', this.el).value = '';
+    this.drawSide(true); $('.list', this.el).hidden = this.pe.hidden = j; $('.jr', this.el).hidden = !j;
+    if (j) { this.day = 0; this.drawJournal(0); } else { $('.jr', this.el).innerHTML = ''; this.drawList('swap'); this.marks(); }
+    if (this.wide && this.side) this.setSide(false);
+  }
+  drawJournal(dir) {
+    const days = { '-1': 'Wednesday, 30 December', 0: 'Thursday, 31 December', 1: 'Friday, 1 January' }, d = this.day, d0 = d + 31;
+    const T = (on, t, o = {}) => `<div class="t ${on ? 'done' : ''}">${box(on, t)}<span>${inline(t)}${o.due ? ' ' + due(o.due) : ''}${o.from ? `<em>${o.from}</em>` : ''}</span></div>`;
+    const j = this.jt ??= { a: 0, b: 0 };
+    const main = d === 0 ? `<h3 class="now">Due today</h3>${T(j.a, 'Đặt bánh chưng, 6 cái', { due: ['Tue 29 Dec', 'over'], from: 'Việc trước Tết' })}${T(j.b, 'Record a one-minute film of the editor', { due: ['Today', 'today'], from: 'Launch checklist' })}<h3>Today’s note</h3><div class="body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Today’s note" spellcheck="false">${md('Sáng thử phin lần 12, ngon nhất từ trước tới giờ. Ghi ở [[Cà phê phin, tìm tỉ lệ đúng]].\n- [ ] Tối gọi về nhà chúc năm mới')}</div><h3>Done today</h3><div class="dn">${T(1, 'Release notes, in plain words', { from: 'Launch checklist' })}</div>`
+      : d === -1 ? `<h3>Wednesday’s note</h3><div class="body">${md('Trời mưa cả ngày. Sửa xong lỗi ở danh sách, đọc thêm hai chương.')}</div><h3>Done that day</h3>${T(1, 'Mua cân có vạch 0,1 g', { from: 'Cà phê phin, tìm tỉ lệ đúng' })}` : `<h3>Friday’s note</h3><div class="body" contenteditable="true" role="textbox" aria-label="Friday’s note"><p class="m">Nothing here yet. Type to begin.</p></div>`;
+    const cal = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((x) => `<span>${x}</span>`).join('') + '<span></span>' + Array.from({ length: 31 }, (_, i) => i + 1).map((x) => `<button ${x > 29 ? `data-day="${x - 31}"` : 'disabled'} class="${x === 31 ? 'today ' : ''}${x === d0 ? 'on ' : ''}${[3, 7, 8, 12, 15, 18, 20, 21, 26, 28, 29, 30, 31].includes(x) ? 'has' : ''}">${x}</button>`).join('');
+    const jr = $('.jr', this.el);
+    jr.innerHTML = `<div><div class="jh"><h2>${days[d]}</h2>${IB('left', 'Previous Day', 'day-', this.k('⌘[', 'Ctrl+['))}<button class="ib" data-a="day0" style="width:auto;padding:0 10px">Today</button>${IB('right', 'Next Day', 'day+', this.k('⌘]', 'Ctrl+]'))}</div><div class="jd">${main}</div></div><aside><b>December 2026</b><div class="cal">${cal}</div><p>A dot: that day has a note, a task or a recording.</p></aside>`;
+    if (dir != null) run($('.jd', jr), { opacity: 0, transform: dir ? `translateX(${dir * 14}px)` : 'translateY(6px)' });
+  }
+
+  /* what floats: one thing at a time */
+  close(back) { const p = this.pop; if (!p) return; this.pop = null; this.scrim && leave(this.scrim); this.scrim = null; leave(p, { transform: p.classList.contains('pal') ? 'translateY(-8px)' : 'scale(.97)' }); p.anchor?.setAttribute('aria-expanded', 'false'); if (back !== false) this.from?.focus({ preventScroll: true }); }
+  menu(at, items) {
+    if (this.ate && at.contains(this.ate) && this.last === at) { this.ate = this.last = null; return; }
+    this.close(false); this.from = at; this.last = at; const e = document.createElement('div'); e.className = 'menu'; e.anchor = at; e.setAttribute('role', 'menu'); at.setAttribute('aria-expanded', 'true');
+    e.innerHTML = items.map((x, i) => x ? `<button role="menuitem" data-m="${i}">${x.i ? I(x.i, x.c || '') : ''}<span>${x.t}</span>${x.k ? `<small>${x.k}</small>` : ''}</button>` : '<hr>').join('');
+    e.pick = (i) => { this.close(); items[i].f(); }; this.el.append(e); this.place(e, at.getBoundingClientRect()); this.pop = e; $('button', e).focus({ preventScroll: true });
+  }
+  place(e, r) { const w = this.el.getBoundingClientRect(), right = r.left - w.left + e.offsetWidth > w.width - 8, up = r.bottom - w.top + e.offsetHeight > w.height - 8; e.style.left = (right ? r.right - w.left - e.offsetWidth : r.left - w.left) + 'px'; e.style.top = (up ? r.top - w.top - e.offsetHeight - 5 : r.bottom - w.top + 5) + 'px'; e.style.transformOrigin = `${up ? 'bottom' : 'top'} ${right ? 'right' : 'left'}`; run(e, { opacity: 0, transform: 'scale(.94)' }); }
+  palette(tab) {
+    this.close(false); this.from = document.activeElement; const sc = this.scrim = Object.assign(document.createElement('div'), { className: 'scrim' }), e = document.createElement('div'); e.className = 'pal'; e.setAttribute('role', 'dialog'); e.setAttribute('aria-label', 'Go to');
+    e.innerHTML = `<label>${I('find')}<input aria-label="Notes and commands" placeholder="Notes and commands"></label><ul role="listbox" aria-label="Results"></ul>`; sc.onclick = () => this.close(); this.el.append(sc, e); this.pop = e; run(sc, { opacity: 0 }); run(e, { opacity: 0, transform: 'translateY(-10px)' });
+    const cmds = [['New Note', 'pen', this.k('⌘N', 'Ctrl+N'), () => this.make()], ['Journal', 'sun', this.k('⌘0', 'Ctrl+0'), () => this.setView('journal')], [this.side ? 'Hide Sidebar' : 'Show Sidebar', 'side', this.k('⌃⌘S', 'Ctrl+Shift+S'), () => this.setSide(!this.side)], ...(this.panes.length < 2 && !this.wide ? [['Split', 'split', '', () => this.split()]] : [])].map(([t, i, k, f]) => ({ t, i, k, f, s: '' }));
+    const inp = $('input', e), ul = $('ul', e), plain = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd'); let on = 0, items;
+    const mark = (move) => { const li = $$('li', ul)[on], mk = $('.mark', ul); $$('li', ul).forEach((x, i) => x.setAttribute('aria-selected', i === on)); if (!li) return; if (!move) mk.style.width = ''; slide(mk, 6, li.offsetTop, li.offsetWidth, li.offsetHeight); li.scrollIntoView({ block: 'nearest' }); };
+    const fill = () => { const q = plain(inp.value); items = [...this.notes.filter((n) => !n.trash && n.book !== 'tpl').map((n) => ({ t: n.t || 'Untitled', i: n.locked ? 'lock' : 'doc', s: n.book || 'Inbox', f: () => this.open(n.id, { tab, focus: '.body' }) })), ...cmds].filter((x) => plain(x.t).includes(q)).slice(0, q ? 9 : 13); if (!q) items = [...items.slice(0, 5), ...cmds]; on = 0;
+      items.forEach((x) => { const a = plain(x.t).indexOf(q); x.h = q && plain(x.t).length === x.t.length ? esc(x.t.slice(0, a)) + '<b>' + esc(x.t.slice(a, a + q.length)) + '</b>' + esc(x.t.slice(a + q.length)) : ''; });
+      ul.innerHTML = items.length ? palRows(items, 0) : `<div class="none">Nothing matches “${esc(inp.value)}”</div>`; mark(); $$('li', ul).forEach((li, i) => { li.onpointermove = () => { if (on !== i) { on = i; mark(); } }; li.onclick = () => go(i); }); };
+    const go = (i) => { const f = items[i]?.f; if (!f) return; this.close(false); f(); };
+    e.addEventListener('keydown', (v) => { const d = { ArrowDown: 1, ArrowUp: -1 }[v.key]; if (d) { v.preventDefault(); on = Math.max(0, Math.min(items.length - 1, on + d)); mark(true); } else if (v.key === 'Enter' && !v.isComposing) { v.preventDefault(); go(on); } else if (v.key === 'Tab') v.preventDefault(); });
+    inp.oninput = fill; fill(); inp.focus({ preventScroll: true });
+  }
+  links() { // the [[ list: at the letters, by what is typed after them
+    const s = getSelection(), n = s.anchorNode, t = n?.nodeType === 3 ? n.data.slice(0, s.anchorOffset) : '', q = /\[\[([^\]\n]*)$/.exec(t), was = this.pop?.classList.contains('ln') && this.pop;
+    if (!q) { if (was) this.close(false); return; }
+    const found = this.notes.filter((x) => !x.trash && x.t && x.id !== this.cur && x.t.toLowerCase().includes(q[1].toLowerCase())).slice(0, 5); if (!found.length) { if (was) this.close(false); return; }
+    const r = document.createRange(); r.setStart(n, q.index); r.setEnd(n, s.anchorOffset); const e = was || document.createElement('div'); e.className = 'menu ln'; e.on = 0;
+    e.innerHTML = found.map((x, i) => `<button data-m="${i}" tabindex="-1" class="${i ? '' : 'on'}">${I('doc')}<span>${esc(x.t)}</span><small>${esc(x.book || 'Inbox')}</small></button>`).join('');
+    e.onpointerdown = (v) => v.preventDefault();
+    e.pick = (i) => { r.setEnd(n, s.anchorOffset); r.deleteContents(); const h = document.createElement('span'); h.innerHTML = inline(`[[${found[i].t}]]`) + '\u00a0'; const last = h.lastChild; r.insertNode(h); h.replaceWith(...h.childNodes); s.collapse(last, 1); this.close(false); this.keep(); };
+    if (!was) { this.close(false); this.el.append(e); this.place(e, r.getBoundingClientRect()); this.pop = e; }
+  }
+
+  /* what the person does */
+  make() { if (this.view === 'journal') this.setView('all'); if (!/^(all|inbox|b:|s:|t:)/.test(this.view)) this.setView('all'); const v = this.view, n = { id: 'new' + Date.now(), t: '', sn: '', when: 'Now', book: v[0] === 'b' ? v.slice(2) : '', s: v[0] === 's' ? v.slice(2) : undefined, tags: v[0] === 't' ? [v.slice(2)] : [] }; this.notes.unshift(n); this.keep(); const p = this.panes[this.act]; p.tabs.push(n.id); p.on = n.id; this.drawPane(this.act, 1); this.drawList('flow'); this.rows.scrollTop = 0; this.drawSide(); this.focus('.title'); }
+  change(id, f) { this.keep(); f(this.note(id)); this.drawSide(); this.drawList('flow'); }
+  chipsNow() { this.panes.forEach((p, i) => { const c = $('.chips', this.pe.children[i]), n = this.note(p.on); if (c) { c.outerHTML = chips(n); } }); }
+  bin(id) { const at = this.shown.findIndex((n) => n.id === id); this.change(id, (n) => { n.trash = 1; }); const next = this.shown[Math.min(at, this.shown.length - 1)]?.id; this.panes.forEach((p, i) => { const k = p.tabs.indexOf(id); if (k < 0) return; p.tabs.splice(k, 1); if (p.on === id) { p.on = p.tabs[Math.max(0, k - 1)] || next; if (p.on && !p.tabs.includes(p.on)) p.tabs.push(p.on); } this.drawPane(i, 1); }); this.mark2(); }
+  tick(b) {
+    const t = b.closest('.t'), on = !t.classList.contains('done'); t.classList.toggle('done', on); b.setAttribute('aria-checked', on);
+    run(b, { transform: 'scale(.62)' }, 'pop'); if (on) run($('.i', b), { opacity: 0, transform: 'scale(.3)' }, 'pop'); run($('span', t), { opacity: .35 });
+    if (this.view === 'journal') { const k = /bánh chưng/.test(t.textContent) ? 'a' : /film/.test(t.textContent) ? 'b' : ''; if (k) this.jt[k] = on; } else { this.keep(); this.mirror(b); }
+  }
+  mirror(from) { const i = this.act; this.panes.forEach((p, j) => { if (j !== i && p.on === this.cur) $('.body', this.pe.children[j]).innerHTML = this.note(p.on).html; }); }
+  click(e) {
+    const t = e.target, b = t.closest('[data-m]'); if (b) return b.closest('.menu').pick(+b.dataset.m);
+    if (t.closest('.box')) return this.tick(t.closest('.box'));
+    const l = t.closest('[data-link]'); if (l) { const n = this.notes.find((x) => x.t === l.dataset.link && !x.trash); return n && this.open(n.id); }
+    const v = t.closest('[data-v]'); if (v) return this.setView(v.dataset.v);
+    const r = t.closest('.note'); if (r) { this.rows.focus({ preventScroll: true }); return this.open(r.dataset.id, { tab: e.metaKey || e.ctrlKey }); }
+    const d = t.closest('[data-day]'); if (d) return this.go(+d.dataset.day);
+    const a = t.closest('[data-a]'); if (!a) { if (this.wide && this.side && !t.closest('.side,.chrome')) this.setSide(false); return; }
+    const pi = Math.max(0, [...this.pe.children].indexOf(a.closest('.pane'))), id = a.closest('.tab')?.dataset.id; if (a.closest('.pane')) this.activate(pi); const n = this.note(this.cur);
+    ({
+      side: () => this.setSide(!this.side), new: () => this.make(), plus: () => this.palette(true), split: () => this.split(), unsplit: () => this.unsplit(pi), x: () => this.closeTab(pi, id),
+      tab: () => { this.keep(); const p = this.panes[pi]; if (p.on !== id) { p.on = id; this.drawPane(pi, 1); this.mark2(); } },
+      fold: () => { const k = $('.kids', this.el), on = this.shut.has('Waymark'); this.shut[on ? 'delete' : 'add']('Waymark'); const h = k.scrollHeight; k.style.height = on ? '' : 0; k.inert = !on; k.style.overflow = 'hidden'; a.setAttribute('aria-expanded', on); const c = $('.i', a); c.style.transform = on ? '' : 'rotate(-90deg)'; run(k, { height: on ? '0px' : h + 'px' }, on ? 'snap' : 'out', { height: on ? h + 'px' : '0px' }); run(c, { transform: on ? 'rotate(-90deg)' : 'rotate(0)' }); this.markSide(true); if (on) return; if (this.view === 'b:api-design') this.setView('b:Waymark'); },
+      status: () => this.menu(a, Object.keys(STATUS).map((s) => ({ t: STATUS[s], i: s, c: 'st-' + s, f: () => { this.change(n.id, (x) => { x.s = s; }); this.chipsNow(); this.focus('[data-a=status]'); } }))),
+      due: () => this.menu(a, [['Today', 'Thu 31 Dec', ['Today', 'today']], ['Tomorrow', 'Fri 1 Jan', ['Fri 1 Jan', '']], ['Next Monday', 'Mon 4 Jan', ['Mon 4 Jan', '']], ...(n.due ? [0, ['Remove Due Date', '', undefined]] : [])].map((x) => x && { t: x[0], k: x[1], f: () => { this.change(n.id, (y) => { y.due = x[2]; }); this.chipsNow(); this.focus('[data-a=due]'); } })),
+      more: () => this.menu(a, [{ t: n.pin ? 'Unpin' : 'Pin', i: 'pin', k: this.k('⇧⌘P', 'Ctrl+Shift+P'), f: () => this.change(n.id, (x) => { x.pin = !x.pin; }) }, { t: n.locked && n.open ? 'Lock Now' : 'Lock Note', i: 'lock', f: () => { this.change(n.id, (x) => { x.locked = 1; x.open = 0; }); this.drawPane(this.act, 1); } }, 0, { t: 'Move to Trash', i: 'trash', f: () => this.bin(n.id) }]),
+      sort: () => this.menu(a, ['Date Edited', 'Title'].map((t, i) => ({ t, i: (this.sorted || 0) === i ? 'tick' : 'sort', f: () => { this.sorted = i; const at = (n) => NOTES.findIndex((x) => x.id === n.id); this.notes.sort(i ? (x, y) => x.t.localeCompare(y.t, 'vi') : (x, y) => at(x) - at(y)); this.drawList('flow'); } }))),
+      menu: () => this.menu(a, [{ t: 'New Note', k: 'Ctrl+N', f: () => this.make() }, { t: 'Go to…', k: 'Ctrl+O', f: () => this.palette() }, { t: 'Journal', k: 'Ctrl+0', f: () => this.setView('journal') }, 0, { t: 'Sidebar', k: 'Ctrl+Shift+S', f: () => this.setSide(!this.side) }, ...(this.panes.length < 2 && !this.wide ? [{ t: 'Split', f: () => this.split() }] : [])]),
+      unlock: () => { const s = $('.shk', a.closest('.mid')), open = () => { this.change(n.id, (x) => { x.open = 1; }); this.drawPane(pi, 1); this.focus('.body'); }; s.style.transform = 'translateY(-3px)'; s.style.transformBox = 'fill-box'; const r = run(s, { transform: 'none' }, 'pop'); r ? r.onfinish = open : open(); },
+      undo: () => this.reviewed(n), keep: () => this.reviewed(n), restore: () => { this.change(n.id, (x) => { x.trash = 0; }); this.drawPane(pi); }, copy: () => { a.textContent = 'Copied'; }, head: () => this.toHead(pi, +a.dataset.j),
+      'day-': () => this.go(this.day - 1), 'day+': () => this.go(this.day + 1), day0: () => this.go(0),
+    })[a.dataset.a]?.();
+  }
+  reviewed(n) { this.change(n.id, (x) => { x.agent = 0; }); const b = $('.bar.agent', this.pe.children[this.act]), next = b.nextElementSibling, y = next.offsetTop; b.remove(); run(next, { transform: `translateY(${y - next.offsetTop}px)` }, 'out'); }
+  go(d) { if (this.view !== 'journal' || d === this.day || d < -1 || d > 1) return; const dir = Math.sign(d - this.day); this.day = d; this.drawJournal(dir); }
+  toHead(pi, j) { const el = this.pe.children[pi], sh = $('.sheet', el), h = $$('.body h2', el)[j], was = sh.scrollTop; sh.scrollTop = h.getBoundingClientRect().top - sh.getBoundingClientRect().top + was - 24; run(sh.firstElementChild, { transform: `translateY(${sh.scrollTop - was}px)` }); this.trail(el); }
+  step(d) { const l = this.shown, i = l.findIndex((n) => n.id === this.cur), n = l[Math.max(0, Math.min(l.length - 1, i + d))]; if (!n) return; this.open(n.id); const r = $('[aria-selected=true]', this.rows), box = this.rows; if (r) { if (r.offsetTop < box.scrollTop) box.scrollTop = r.offsetTop; else if (r.offsetTop + r.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = r.offsetTop + r.offsetHeight - box.clientHeight + 8; } }
+  key(e) {
+    if (e.isComposing) return; const mod = this.pc ? e.ctrlKey : e.metaKey, p = this.pop, k = e.key, stop = (f) => { e.preventDefault(); e.stopPropagation(); f(); }, t = e.target;
+    if (k === 'Escape' && p) return stop(() => this.close(!p.classList.contains('ln')));
+    if (p?.classList.contains('menu')) { const bs = $$('button', p), ln = p.classList.contains('ln'), d = { ArrowDown: 1, ArrowUp: -1 }[k]; if (d) return stop(() => { const i = ln ? p.on : bs.indexOf(document.activeElement), j = (i + d + bs.length) % bs.length; if (ln) { bs[i].className = ''; bs[j].className = 'on'; p.on = j; } else bs[j].focus(); }); if (ln && (k === 'Enter' || k === 'Tab')) return stop(() => p.pick(p.on)); if (k === 'Tab') return stop(() => this.close()); return; }
+    if (p) return;
+    if (mod && k.toLowerCase() === 'o') return stop(() => this.palette()); if (mod && k === '0') return stop(() => this.setView('journal'));
+    if (k.toLowerCase() === 's' && (this.pc ? e.ctrlKey && e.shiftKey : e.metaKey && e.ctrlKey)) return stop(() => this.setSide(!this.side));
+    if (mod && (k === '[' || k === ']') && this.view === 'journal') return stop(() => this.go(this.day + (k === ']' ? 1 : -1)));
+    if (k === 'F6' && this.panes.length > 1) return stop(() => { this.activate(1 - this.act); this.focus('.body'); });
+    if (t === this.rows) { const d = { ArrowDown: 1, ArrowUp: -1 }[k]; if (d) return stop(() => this.step(d)); if (k === 'Enter') return stop(() => this.focus('.body')); if (k === 'Backspace' && mod && this.cur) return stop(() => this.bin(this.cur)); }
+    if (t.classList.contains('title') && k === 'Enter') return stop(() => this.focus('.body')); if (t.matches('[data-link]') && k === 'Enter') return stop(() => t.click());
+  }
+  input(e) {
+    const t = e.target; if (t.matches('.find input')) { this.q = t.value; return this.drawList(); }
+    const n = this.note(this.cur); if (!n || !t.closest('.pane')) return;
+    if (t.classList.contains('title')) { n.t = t.textContent; const s = $('.note[aria-selected=true] h4 span', this.rows); if (s) s.textContent = n.t || 'Untitled'; const b = $('.tab.on > button', this.pe.children[this.act]); b.textContent = n.t || 'Untitled'; this.markTab(this.act); }
+    if (t.classList.contains('body')) { this.keep(); n.sn = [...t.children].map((x) => x.textContent).find((x) => x.trim())?.slice(0, 120) || ''; const s = $('.note[aria-selected=true] p', this.rows); if (s) s.textContent = n.sn || 'No text yet'; this.mirror(); this.foot(this.act); this.links(); }
+  }
+}
+Win.n = 0;
+const w1 = new Win($('#w1'), {}), w2 = new Win($('#w2'), { view: 'b:Waymark', panes: [['sync', 'enc']], h: 700 }), w3 = new Win($('#w3'), { pc: true, panes: [['launch', 'phin']], h: 700 });
+const w4 = new Win($('#w4'), { side: false, panes: [['phin', 'tet'], ['rang', 'verbs']], h: 700 }), w5 = new Win($('#w5'), { w: 720, h: 600, view: 's:active', panes: [['tet']] });
+
+/* ---------- smaller boards ---------- */
+const fig = (t, c, h) => `<figure><figcaption><b>${t}</b>${c}</figcaption>${h}</figure>`;
+const SET = {
+  General: ['gear', [['Accent colour', '<div class="dots" role="radiogroup" aria-label="Accent colour">' + ['amber', 'teal', 'blue', 'coral'].map((c, i) => `<button role="radio" aria-checked="${!i}" aria-label="${c}" style="background:var(--${c})"></button>`).join('') + '</div>', 'The mark at the note you are in.'], ['Show Waymark in the menu bar', 1], ['Quick note shortcut', '<kbd class="v">⌃⌥Space</kbd>'], ['Use Touch ID', 1, 'For locked notes, on this Mac.'], ['Lock password', '<button class="b">Change Password…</button>'], ['Lock now', '<button class="b">Lock Now</button>', 'Locked notes lock again after 5 minutes, or when the Mac sleeps.']]],
+  Editor: ['text', [['Font size', '<span class="v">15 pt</span>'], ['Line width', '<span class="v">Wide (640 pt)</span>'], ['Check spelling while typing', 1], ['Line numbers', 0], ['Vim mode', 0, 'What works is listed in Help, Markdown & Shortcuts.'], ['When renaming a note', '<span class="v">Ask</span>', 'Changes [[links]] to it in your other notes.']]],
+  Recording: ['mic', [['Transcription language', '<span class="v">Tiếng Việt</span>', 'Recordings are transcribed on this Mac.']]],
+  Sync: ['sync', [['Sync with', '<span class="v">A folder</span>'], ['Status', '<button class="b">Sync Now</button>', 'Synced 2 min ago, 3 devices'], ['Recovery key', '<button class="b">Show…</button>']]],
+  Spotlight: ['find', [['Show notes in Spotlight', '<span class="v">Titles only</span>', 'Of a locked note, never more than its title.']]],
+  Agents: ['spark', [['Let agents see Personal notes', 0, 'Locked notes stay hidden either way.'], ['Connect Claude Code', '<button class="b">Copy Command</button>']]],
+  Export: ['share', [['Keep a copy as Markdown files', 0, 'A folder that follows your notes, one way.'], ['Export all notes', '<button class="b">Export…</button>']]] };
+const setBody = (n) => `<h4>${n}</h4>${SET[n][1].map(([t, c, s]) => `<div class="fr"><span>${esc(t)}${s ? `<small>${esc(s)}</small>` : ''}</span>${typeof c === 'number' ? `<button class="sw" role="switch" aria-checked="${!!c}" aria-label="${esc(t)}"><i></i></button>` : c}</div>`).join('')}`;
+const back = (n) => `<div inert>${noteHTML(structuredClone(NOTES.find((x) => x.id === n)))}</div>`;
+$('#sm').innerHTML = fig('Tìm nhanh, ⌘O', 'Ghi chú và lệnh chung một ô. Gõ không dấu vẫn ra. Lệnh có ghi phím tắt để bạn nhớ dần.', `<div class="piece" id="pp">${back('sync')}<div class="scrim"></div><div class="pal" style="top:44px"><label>${I('find')}<input value="ca phe" aria-label="Notes and commands"></label><ul role="listbox" aria-label="Results">${palRows([{ i: 'doc', h: '<b>Cà phê</b> phin, tìm tỉ lệ đúng', s: 'Bếp' }, { i: 'tag', h: '#<b>cà-phê</b>', s: '2 notes' }, { i: 'find', t: 'Search all notes for “ca phe”', s: '3 notes', k: '↩' }, { i: 'pen', t: 'New note “ca phe”', k: '⌘N' }], 0)}</ul></div></div>`)
+  + fig('Nối ghi chú, [[', 'Danh sách mọc ra từ hai dấu ngoặc vừa gõ. Chữ vẫn chạy trong lúc nó mở.', `<div class="piece"><article class="note-page" style="padding-top:30px"><h1 class="title" style="font-size:22px">Launch checklist</h1><div class="body"><p>Ship to a few friends before the public post.</p><p id="lk">How two devices meet is in ${m('[[')}enc<span style="border-left:2px solid var(--amber);margin-left:1px"></span></p></div></article><div class="menu ln" style="width:280px"><button class="on">${I('doc')}<span>Encryption design</span><small>Waymark</small></button><button>${I('doc')}<span>Agency contract</span><small>Client work</small></button><button>${I('plus')}<span>New note “enc”</span></button></div></div>`)
+  + fig('Quick Capture, ⌃⌥Space', 'Nổi trên mọi app. Esc ẩn đi và giữ bản nháp. Trên Windows là một cửa sổ nhỏ không viền.', `<div class="piece desk"><div class="qc" role="group" aria-label="Quick note"><h4 contenteditable="plaintext-only" role="textbox" aria-label="Title">Quán nhỏ gần ga</h4><div class="body" contenteditable="true" role="textbox" aria-label="Quick note" spellcheck="false"><p>Mở từ 6 giờ, có chỗ cắm điện. Phin pha tại bàn.</p><div class="t">${box(0, 'Quay lại sáng thứ Bảy')}<span>Quay lại sáng thứ Bảy</span></div></div><footer>${I('inbox')}<span>Inbox</span><span>Esc hides, draft kept</span><button class="b">Discard</button><button class="b go">Save <kbd>⌘↩</kbd></button></footer></div></div>`)
+  + fig('Settings', 'Một cửa sổ riêng, giống nhau trên mọi máy. Các mục xếp dọc thay cho hàng trên cùng, để còn chỗ khi có thêm mục.', `<div class="piece set"><div class="sn"><span class="lights">${lights}</span><div class="mark"></div>${Object.keys(SET).map((n) => `<button class="nav" data-s="${n}" ${n === 'General' ? 'aria-current="page"' : ''}>${I(SET[n][0])}<span>${n}</span></button>`).join('')}</div><div class="sc">${setBody('General')}</div></div>`)
+  + fig('Ghi chú khóa', 'Chỉ có tên. Chữ bên trong không nằm ở đâu trong cửa sổ cho tới khi mở khóa.', `<div class="piece">${lockedHTML(NOTES.find((n) => n.locked))}</div>`)
+  + fig('Sổ chưa có gì', 'Nói rõ là trống, rồi đưa ra việc làm được ngay.', `<div class="piece">${emptyHTML('api-design', '⌘N')}</div>`)
+  + fig('Chưa lưu được', 'Hiện ngay, không chạy, và nói lý do. Trang bên dưới giữ nguyên dòng bạn đang đọc. Thanh này chỉ mất khi đã lưu xong.', `<div class="piece"><article class="note-page" style="padding-top:18px"><div class="bar bad" role="group" aria-label="Not saved">${I('warn')}<span>The disk is full. Waymark keeps your edits in memory and retries; don’t quit until this goes away.</span><button class="b" id="ct">Copy Text</button></div><h1 class="title">Nhật ký rang hạt</h1>${chips(NOTES[4])}<div class="body">${md(NOTES[4].md)}</div></article></div>`);
+const fixSmall = () => {
+  const li = $('#pp li'); slide(Object.assign($('#pp .mark'), {}), 6, li.offsetTop, li.offsetWidth, li.offsetHeight); $('#pp li').setAttribute('aria-selected', true);
+  const l = $('#lk'), pc = l.closest('.piece'), a = $('.m', l).getBoundingClientRect(), b = pc.getBoundingClientRect(), mn = $('.menu', pc); mn.style.left = Math.min(a.left - b.left, b.width - 292) + 'px'; mn.style.top = a.bottom - b.top + 6 + 'px';
+  const s = $('.set [aria-current]'); $('.set .sn .mark').style.width = ''; slide($('.set .sn .mark'), s.offsetLeft, s.offsetTop, s.offsetWidth, s.offsetHeight);
+};
+$('#sm').addEventListener('click', (e) => {
+  const n = e.target.closest('[data-s]'), sw = e.target.closest('.sw'), r = e.target.closest('[role=radio]'), b = e.target.closest('.box');
+  if (n) { $$('.set .nav').forEach((x) => x.toggleAttribute('aria-current', x === n)); slide($('.set .sn .mark'), n.offsetLeft, n.offsetTop, n.offsetWidth, n.offsetHeight); $('.set .sc').innerHTML = setBody(n.dataset.s); run($('.set .sc'), { opacity: 0 }); }
+  if (sw) { const on = sw.ariaChecked !== 'true'; sw.ariaChecked = on; run($('i', sw), { transform: `translateX(${on ? -15 : 15}px)` }); }
+  if (r) $$('[role=radio]', r.parentNode).forEach((x) => { x.ariaChecked = x === r; });
+  if (b) w1.tick.call({ view: '', keep() {}, mirror() {} }, b); if (e.target.id === 'ct') e.target.textContent = 'Copied';
+});
+$('#pp input').onkeydown = $('#pp input').oninput = null;
+
+/* ---------- the motion table ---------- */
+const row = (t, y, s = '') => `<div class="row" style="top:${y}px;${s}">${t}</div>`, S = (c, s = '', t = '') => `<div class="abs ${c}" style="${s}">${t}</div>`;
+const MO = [
+  ['Vạch hổ phách', 'Chọn ghi chú, tab, mục', 'SNAP, 250 ms. Giữ mũi tên: không chạy', 'Nhảy thẳng tới', S('mark', '') + row('Launch checklist', 6) + row('Encryption design', 33) + row('Nhật ký rang hạt', 60), (s, i) => slide($('.mark', s), 8, [6, 60, 33][i % 3], s.clientWidth - 16, 26)],
+  ['Trang ghi chú', 'Mở một ghi chú', 'SNAP, 250 ms. Trang cũ đi ngay, trang mới gõ được ngay', 'Mờ vào, 90 ms', S('pg', 'left:16px;top:14px'), (s, i) => { const p = $('.pg', s); p.innerHTML = [`<b style="font-size:17px">Encryption design</b><br>A random master key encrypts every file.`, `<b style="font-size:17px">Nhật ký rang hạt</b><br>Mẻ 7: Cầu Đất, 250 g.`][i % 2]; run(p, { opacity: 0, transform: 'translateY(6px)' }); }],
+  ['Ghi chú mới', 'New Note, ⌘N', 'SNAP, 250 ms. Dòng mới mở ra, các dòng dưới nhường chỗ', 'Mờ vào, 90 ms', '<div class="g"></div>', (s, i) => { const on = i % 2, g = $('.g', s); g.innerHTML = (on ? row('Untitled', 6, 'background:var(--sel);font-weight:600') : '') + row('Launch checklist', on ? 33 : 6) + row('Encryption design', on ? 60 : 33); const r = $$('.row', g); if (on) run(r[0], { opacity: 0, transform: 'scaleY(.6)', transformOrigin: 'top' }); r.slice(on).forEach((x) => run(x, { transform: `translateY(${on ? -27 : 27}px)` }, on ? 'snap' : 'out')); }],
+  ['Bỏ vào thùng rác', 'Move to Trash', 'OUT, 200 ms. Dòng bị bỏ đi ngay, các dòng dưới khép lại', 'Mất và khép ngay', '<div class="g"></div>', (s, i) => { const off = i % 2, g = $('.g', s); g.innerHTML = [row('Launch checklist', 6), off ? '' : row('Bản nháp cũ', 33, 'background:var(--sel)'), row('Encryption design', off ? 33 : 60)].join(''); if (off) run($$('.row', g)[1], { transform: 'translateY(27px)' }, 'out'); }],
+  ['Ô việc', 'Bấm vào ô, hay ⇧⌘L', 'POP, 250 ms, nảy nhẹ. Chữ nhạt đi trong lúc đó', 'Dấu mờ vào, 90 ms', `<div class="t" style="font-size:15px">${box(0, 'Đặt bánh chưng')}<span>Đặt bánh chưng, 6 cái</span></div>`, (s) => w1.tick.call({ view: '', keep() {}, mirror() {} }, $('.box', s))],
+  ['Thanh bên', 'Nút, hay ⌃⌘S', 'SNAP, 250 ms. Danh sách và trang đi cùng', 'Đổi ngay', '<div style="display:flex;height:100%"><div class="sb" style="width:84px;flex:none;background:var(--side);padding:12px;white-space:nowrap">Library</div><div style="width:100px;flex:none;background:var(--list);padding:12px;border:solid var(--line);border-width:0 1px;white-space:nowrap">All Notes</div><div style="padding:12px;white-space:nowrap">Page</div></div>', (s, i) => { const b = $('.sb', s), off = i % 2; b.style.marginLeft = off ? '-84px' : 0; run(b, { marginLeft: off ? '0px' : '-84px' }); }],
+  ['Tab', 'Mở, đóng, đổi tab', 'SNAP, 250 ms. Tab mở rộng ra, tab bên cạnh dời chỗ', 'Mờ vào, 90 ms', '<div class="g" style="position:absolute;inset:22px 12px auto"></div><i class="blaze" style="top:58px;bottom:auto;height:3px"></i>', (s, i) => { const three = i % 2, g = $('.g', s); g.innerHTML = `<div class="tabs" style="height:32px">${['Cà phê', 'Sync', ...(three ? ['Tết'] : [])].map((t, j, a) => `<div class="tab ${j === a.length - 1 ? 'on' : ''}"><button tabindex="-1">${t}</button><span class="x">${I('x')}</span></div>`).join('')}</div>`; const t = $('.tab.on', s); if (three) run(t, { maxWidth: '44px', opacity: 0 }); slide($('.blaze', s), 22 + t.offsetLeft, 0, t.offsetWidth - 34, 3); }],
+  ['Hai khung', 'Split, hay đóng khung', 'Mở SNAP 250 ms, đóng OUT 200 ms', 'Đổi ngay', '<div style="display:flex;height:100%"><div style="flex:1;padding:12px;white-space:nowrap;overflow:hidden">Cà phê phin</div><div class="p2" style="flex:1;min-width:0;border-left:1px solid var(--line);white-space:nowrap;overflow:hidden"><div style="padding:12px">Nhật ký rang hạt</div></div></div>', (s, i) => { const p = $('.p2', s), on = !(i % 2); p.style.flexGrow = on ? 1 : .001; run(p, { flexGrow: on ? .001 : 1 }, on ? 'snap' : 'out'); }],
+  ['Sổ con', 'Bấm mũi tên cạnh sổ', 'Mở SNAP 250 ms, gập OUT 200 ms. Mũi tên xoay theo', 'Đổi ngay', `<div class="row" style="top:6px;gap:8px">${I('down', 'cv')}Waymark</div><div class="kd" style="position:absolute;left:8px;right:8px;top:33px;height:26px;overflow:hidden"><div style="padding:3px 36px">api-design</div></div><div class="row af" style="top:60px;padding-left:36px">English practice</div>`, (s, i) => { const off = i % 2, k = $('.kd', s), c = $('.cv', s), a = $('.af', s), sp = off ? 'out' : 'snap'; k.style.height = off ? 0 : '26px'; c.style.transform = off ? 'rotate(-90deg)' : ''; a.style.top = off ? '33px' : '60px'; run(k, { height: off ? '26px' : '0px' }, sp); run(c, { transform: off ? 'none' : 'rotate(-90deg)' }, sp); run(a, { transform: `translateY(${off ? 27 : -27}px)` }, sp); }],
+  ['Menu và danh sách [[', 'Bấm nút, hay gõ [[', 'Mở SNAP 250 ms, từ đúng chỗ bấm. Đóng OUT 200 ms', 'Mờ vào, mờ ra, 90 ms', `<div class="row" style="top:4px"><span>Key handling is in ${m('[[')}</span></div><div class="hold"></div>`, (s, i) => { const h = $('.hold', s); if (i % 2) return leave(h.firstElementChild, { transform: 'scale(.97)' }); h.innerHTML = `<div class="menu" style="left:118px;top:30px;transform-origin:top left"><button tabindex="-1" class="on">${I('doc')}<span>Encryption design</span></button></div>`; run(h.firstElementChild, { opacity: 0, transform: 'scale(.94)' }); }],
+  ['Tìm nhanh', '⌘O, Esc', 'Mở SNAP 250 ms, đóng OUT 200 ms. Ô nhập nhận chữ ngay', 'Mờ vào, mờ ra, 90 ms', '<div class="row" style="top:8px">Sync protocol v1</div><div class="hold"></div>', (s, i) => { const h = $('.hold', s); if (i % 2) { leave(h.children[0]); return leave(h.children[1], { transform: 'translateY(-8px)' }); } h.innerHTML = `<div class="scrim"></div><div class="pal" style="top:16px;width:200px;margin-left:-100px"><label style="padding:8px 12px;font-size:13px">${I('find')}Notes and commands</label></div>`; run(h.children[0], { opacity: 0 }); run(h.children[1], { opacity: 0, transform: 'translateY(-10px)' }); }],
+  ['Ổ khóa', 'Mở khóa bằng Touch ID', 'POP, 250 ms, rồi trang hiện ra', 'Hiện trang, 90 ms', `<div style="height:100%;display:grid;place-items:center">${I('lock', 'big')}</div>`, (s, i) => { const k = $('.shk', s), up = !(i % 2); $('.i', s).style.cssText = 'width:34px;height:34px;stroke-width:1.4;overflow:visible'; k.style.transform = up ? 'translateY(-3px)' : ''; run(k, { transform: up ? 'none' : 'translateY(-3px)' }, 'pop'); }],
+  ['Ngày trong Journal', '⌘[ và ⌘]', 'SNAP, 250 ms. Vào từ phía của ngày đó', 'Mờ vào, 90 ms', S('pg', 'left:16px;top:16px'), (s, i) => { const p = $('.pg', s), fwd = i % 2; p.innerHTML = fwd ? '<b style="font-size:17px">Friday, 1 January</b><br>Nothing here yet.' : '<b style="font-size:17px">Thursday, 31 December</b><br>Sáng thử phin lần 12.'; run(p, { opacity: 0, transform: `translateX(${fwd ? 14 : -14}px)` }); }],
+  ['Thanh báo, đồng bộ', 'Không phải bạn làm', 'Không chạy. Hiện và mất ngay', 'Như thường', `<div class="hold" style="padding:12px"></div>`, (s, i) => { $('.hold', s).innerHTML = i % 2 ? '' : `<div class="bar bad">${I('warn')}<span>The disk is full. Your edits are kept in memory.</span></div>`; }]];
+$('#mt tbody').innerHTML = MO.map((r, i) => `<tr><td>${r[0]}</td><td data-l="Vì">${r[1]}</td><td data-l="Bao lâu">${r[2]}</td><td data-l="Reduce Motion">${r[3]}</td><td><div class="play"><div class="st" aria-hidden="true">${r[4].replaceAll('<button', '<button tabindex="-1"')}</div><button class="b" data-p="${i}" aria-label="Chạy: ${r[0]}">Chạy</button></div></td></tr>`).join('');
+const plays = MO.map(() => 0), play = (i) => MO[i][5]($$('#mt .st')[i], plays[i]++);
+$('#mt').onclick = (e) => { const b = e.target.closest('[data-p]'); if (b) play(+b.dataset.p); };
+
+/* ---------- choices ---------- */
+const part = (h) => `<div class="in body">${h}</div>`, three = ['sync', 'enc', 'rang'].map((i) => NOTES.find((n) => n.id === i));
+const rows = (tint, slim) => `<div class="rows" ${tint ? 'data-tint' : ''}>${three.concat(slim ? [NOTES[6], NOTES[7]] : []).map((n, i) => `<div class="note" ${i ? '' : `aria-selected="true" style="background:${tint ? 'var(--amber-bg)' : 'var(--sel)'}"`}>${!i && !tint ? '<i class="blaze"></i>' : ''}${slim ? `<h4><span>${n.t}</span><small style="font-weight:400;color:var(--muted)">${n.when}</small></h4>` : rowHTML({ ...n, agent: 0 })}</div>`).join('')}</div>`;
+const strip = (tabs) => `<div class="ph" style="padding-left:12px"><div class="tabs">${tabs.map((t, i) => `<div class="tab ${i ? '' : 'on'}"><button tabindex="-1">${t}</button><span class="x">${I('x')}</span></div>`).join('')}<i class="blaze" style="left:10px;width:102px"></i></div></div>`;
+const CH = [
+  ['Dấu Markdown', 'A: luôn hiện, màu nhạt. B: ẩn, chỉ hiện ở dòng có con trỏ.', 'A. Chữ không xê dịch khi con trỏ đi qua, và bạn luôn thấy đúng cái đang được lưu.', part(`<h2>${m('## ')}Layout</h2>Each device appends ${m('**')}<b>encrypted change files</b>${m('**')} to a folder. See ${m('[[')}<a>Encryption design</a>${m(']]')}.`), part('<h2>Layout</h2>Each device appends <b>encrypted change files</b> to a folder. See <a>Encryption design</a>.')],
+  ['Ghi chú đang chọn', 'A: nền xám và một vạch hổ phách. B: cả dòng nhuộm hổ phách, như app Mac hiện nay.', 'A. Vạch nhỏ dễ theo khi nó trượt, chữ đọc rõ hơn, và tab dùng được cùng dấu hiệu ấy.', rows(0), rows(1)],
+  ['Dòng trong danh sách', 'A: tên, hai dòng chữ, ngày và thẻ. B: chỉ tên và ngày.', 'A. Nhiều ghi chú có tên gần giống nhau. B có thể thêm sau vào menu Sort By.', rows(0), rows(0, 1)],
+  ['Hàng tab', 'A: luôn có, kể cả khi mở một ghi chú. B: chỉ hiện khi có từ hai tab.', 'A. Trang giấy không bị đẩy xuống lúc mở tab thứ hai, và nút Split luôn ở một chỗ.', strip(['Launch checklist']) + part('<h2>Launch checklist</h2>Ship to a few friends before the public post.'), part('<h2>Launch checklist</h2>Ship to a few friends before the public post. CI green on all three systems.')],
+  ['Độ nảy', 'A: tới nơi rồi dừng; chỉ ô việc và ổ khóa nảy nhẹ. B: mọi thứ đều nảy một chút.', 'A. Cả ngày bạn đổi ghi chú hàng trăm lần, nảy mãi sẽ mệt mắt.', null, null]];
+const bounceSt = '<div class="mark"></div>' + ['Launch checklist', 'Encryption design', 'Nhật ký rang hạt', 'Việc trước Tết'].map((t, i) => `<div class="row" style="position:absolute;left:8px;right:8px;top:${10 + i * 32}px;height:30px;padding:5px 14px">${t}</div>`).join('');
+$('#chs').innerHTML = CH.map((c, i) => `<div class="ch"><div><h3>${i + 1}. ${c[0]}</h3><p>${c[1]}</p><p style="margin-top:8px"><b>Tôi khuyên ${c[2][0]}.</b>${c[2].slice(2)}</p></div>${[3, 4].map((k) => `<div class="ab"><span>${'AB'[k - 3]}${c[k] === null ? ` <button class="b" data-b="${k - 3}" style="margin-left:8px;min-height:24px;padding:1px 12px;background:none;color:inherit;box-shadow:inset 0 0 0 1px var(--stage-ink)">Chạy</button>` : ''}</span><div ${c[k] === null ? `class="bn"` : 'inert'}>${c[k] ?? bounceSt}</div></div>`).join('')}</div>`).join('');
+SP.lively = (() => { const s = root.style; s.setProperty('--lively', '.25 .3'); const v = spring('lively'); s.removeProperty('--lively'); return v; })();
+const bn = [0, 0], bounce = (k) => { const e = $$('.bn')[k], y = 10 + [0, 64, 32, 96][bn[k]++ % 4]; const old = SP.snap; if (k) SP.snap = SP.lively; slide($('.mark', e), 8, y, e.clientWidth - 16, 30); SP.snap = old; };
+$('#chs').onclick = (e) => { const b = e.target.closest('[data-b]'); if (b) bounce(+b.dataset.b); };
+
+/* ---------- the page's own buttons ---------- */
+const looks = matchMedia('(prefers-color-scheme:dark)'), theme = (v) => {
+  $$('#theme button').forEach((b) => { b.ariaPressed = b.dataset.v === v; }); root.style.colorScheme = v; const dark = v ? v === 'dark' : looks.matches;
+  w2.el.style.colorScheme = dark ? 'light' : 'dark'; $('#other').textContent = dark ? 'Màu sáng' : 'Màu tối';
+};
+$('#theme').onclick = (e) => { const b = e.target.closest('button'); if (b) theme(b.dataset.v); };
+looks.addEventListener('change', () => theme($('#theme [aria-pressed=true]').dataset.v));
+const showReduce = () => { $('#red').ariaPressed = reduce; };
+$('#red').onclick = () => { reduce = !reduce; showReduce(); }; $('#slow').onclick = (e) => { slow = slow === 1 ? 6 : 1; e.target.ariaPressed = slow > 1; };
+matchMedia('(prefers-reduced-motion:reduce)').addEventListener('change', (e) => { reduce = e.matches; showReduce(); }); showReduce();
+theme(({ Dark: 'dark', Light: 'light' })[new URLSearchParams(location.search).get('appearance')] || '');
+// Each picture's first state, without motion.
+held = true; MO.forEach((_, i) => play(i)); bounce(0); bounce(1); fixSmall(); held = false;
+let pageW = innerWidth; addEventListener('resize', () => { if (pageW === innerWidth) return; pageW = innerWidth; held = true; fixSmall(); held = false; });
+// Inside waymark/index.html: tell it how tall this page is.
+if (parent !== window) { $('#top').style.position = 'static'; new ResizeObserver(() => parent.postMessage({ height: document.body.offsetHeight }, '*')).observe(document.body); }
+</script></body></html>
