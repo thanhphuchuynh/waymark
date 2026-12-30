@@ -2,7 +2,7 @@
 
 Design happens here, in this folder. Don't edit or create designs on claude.ai; the old artifacts are only a backup (copied 2026-12-25).
 
-- `rune-app/index.html`: the new desktop app that is to replace the Mac app and the Windows and Linux app. One page, works offline: the live window, its other forms, a motion table and five choices. The tokens at the top of its style are what the Rust theme copies. Draft, waiting for approval.
+- `rune-app/index.html`: the new desktop app that is to replace the Mac app and the Windows and Linux app. One page, works offline: the live window, its other forms, a motion table and what was chosen on 2026-12-31. The tokens at the top of its style are what the Rust theme copies.
 - `waymark/`: current Waymark mockups. `canvas.json` lists each board's title and position.
 - `notedrive-v1/`: earlier layout exploration.
 - `notedrive-web/index.html`: earlier single-page mockup.

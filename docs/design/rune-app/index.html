@@ -3,8 +3,9 @@
 <style>
 /* TOKENS. The Rust theme copies these; nothing below names a colour, a size or a time of its own.
    light-dark(light, dark). Numbers of type and space are points.
-   A way mark is the stripe of paint on a tree that says "you are on the path". Three things come from it:
-   1. The blaze: one amber stripe. It stands at the chosen note, the tab with the keyboard and today, and it slides there.
+   A way mark is the paint on a tree that says "you are on the path". Three things come from it:
+   1. The paint: one amber says "you are here", in the sidebar, the list and the tabs. It is thin at the sidebar
+      and full at the open note and its tab, and it slides to what you choose.
    2. The trail: the headings as short lines at the page's right edge; the one you are at is amber.
    3. Paper comes nearer: sidebar, list, page, each a step lighter, in light and in dark. */
 :root{
@@ -13,6 +14,7 @@
   --side:light-dark(#eae8e3,#151618); --list:light-dark(#f6f5f2,#1a1b1e); --page:light-dark(#ffffff,#1f2023);
   --float:light-dark(#fffffff5,#2a2c30f5); /* over a blur of 24 */
   --fill:light-dark(#f2f0eb,#292b2f); --hover:light-dark(#e9e6e0,#24262a); --sel:light-dark(#dfdbd3,#2f3136);
+  --here:light-dark(#f7dfb2,#4b3b20); --here-thin:light-dark(#efe0c6,#30291c); /* the paint: note and tab, notebook */
   --line:light-dark(#dedad2,#313338); --edge:light-dark(#8b8880,#767b84); /* edge: outlines of boxes and fields, 3:1 */
   /* text */
   --strong:light-dark(#0f1012,#f6f7f8); --ink:light-dark(#232529,#dfe1e5); --muted:light-dark(#53565d,#adb2ba); --faint:light-dark(#65686f,#949aa3);
@@ -23,6 +25,7 @@
   --coral:light-dark(#ae361b,#f79b82); --coral-bg:light-dark(#fde7e0,#45281f); /* needs you: late, not saved */
   --act:light-dark(#8f5400,#f2a93b); --on-act:light-dark(#ffffff,#241703); /* the one main button */
   --purple:light-dark(#7446b3,#c0a0ee); /* on hold only, as today */
+  --pick:light-dark(#cfdffb,#2b3d5e); /* selected text */
   --scrim:light-dark(#1d253326,#00000061); --desk:light-dark(#aeb9ca,#1c2230); --close:#c42b1c; /* Windows' own red */
   /* type: the system's font, five sizes */
   --font:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
@@ -91,7 +94,7 @@ figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(
 .nav .late{color:var(--coral);font-weight:600}
 .nav.in{padding-left:31px}.fold{width:15px;height:20px;margin:0 -4px 0 -4px;display:grid;place-items:center;border-radius:4px}.fold .i{width:11px;height:11px;stroke-width:2.4}
 .kids{overflow:hidden}
-.mark{position:absolute;left:0;top:0;border-radius:var(--r2);background:var(--sel);pointer-events:none}
+.mark{position:absolute;left:0;top:0;border-radius:var(--r2);background:var(--here);pointer-events:none}.side .mark,.set .mark{background:var(--here-thin)}
 .sync{display:flex;align-items:center;gap:8px;padding:10px 16px;font-size:var(--s1);color:var(--muted);border-top:1px solid var(--line)}.sync i{width:7px;height:7px;border-radius:50%;background:var(--teal)}
 
 .list{width:var(--list-w);flex:none;display:flex;flex-direction:column;background:var(--list);border-right:1px solid var(--line)}
@@ -100,28 +103,29 @@ figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(
 .find{display:flex;align-items:center;gap:7px;height:28px;margin:0 12px 8px;padding:0 9px;border-radius:var(--r2);background:var(--fill);color:var(--faint)}.find .i{width:13px;height:13px}
 .find input,.pal input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--strong)}::placeholder{color:var(--faint);opacity:1}.find:focus-within{outline:2px solid var(--amber)}
 .rows{position:relative;flex:1;min-height:0;overflow:auto;padding:0 8px 12px;outline:none;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-:is(.rows,.st,.bn) .mark::before,.blaze{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--amber)}
 .rows:focus-visible .mark{outline:2px solid var(--amber);outline-offset:-2px}
-.note{position:relative;padding:10px 12px 10px 14px;border-radius:var(--r2);cursor:default;display:grid;gap:2px}
-.note h4{margin:0;display:flex;align-items:center;gap:6px;font-size:var(--s2);font-weight:600;color:var(--strong)}.note h4 span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.note h4 .i{width:12px;height:12px;color:var(--faint)}.note h4 .ag{color:var(--amber)}
-.note p{color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.note footer{display:flex;gap:8px;align-items:center;font-size:var(--s1);color:var(--faint);white-space:nowrap;overflow:hidden}.note[aria-selected=true] footer,.note[aria-selected=true] h4 .i:not(.ag){color:var(--muted)}
-.due{display:inline-flex;align-items:center;gap:4px;font-weight:500}.due .i{width:11px;height:11px}.due.today{color:var(--amber-ink)}.due.over{color:var(--coral)}
+.note{position:relative;padding:8px 10px 8px 12px;border-radius:var(--r2);cursor:default}
+.note h4{margin:0;display:flex;align-items:center;gap:6px;font-size:var(--s2);font-weight:500;color:var(--strong)}.note h4>span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.note[aria-selected=true] h4{font-weight:600}
+.note h4 .i{width:12px;height:12px;color:var(--faint)}.note h4 .ag{color:var(--amber)}.note small{font-size:var(--s1);font-weight:400;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}.note[aria-selected=true] :is(small,.i):not(.ag,.due *){color:var(--muted)}
+.note p{margin-top:2px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.note p b{color:var(--amber-ink);font-weight:650}
+.due{display:inline-flex;align-items:center;gap:4px;font-weight:500}.note h4 .due .i{width:12px;height:12px;color:inherit}.due .i{width:11px;height:11px}.due.today{color:var(--amber-ink)}.due.over{color:var(--coral)}
 
 .panes{flex:1;min-width:0;display:flex}
 .pane{container-type:inline-size;position:relative;flex:1 1 0;min-width:0;overflow:hidden;display:flex;flex-direction:column;background:var(--page)}.pane+.pane{border-left:1px solid var(--line)}
-.ph{position:relative;height:var(--bar);flex:none;display:flex;align-items:center;padding:0 10px 0 12px;border-bottom:1px solid var(--line)}
+.ph{position:relative;height:var(--bar);flex:none;display:flex;align-items:center;gap:2px;padding:0 10px 0 12px;border-bottom:1px solid transparent}.sc .ph{border-color:var(--line)}
 .pc .pane:last-child .ph{padding-right:140px}
 .tabs{position:relative;flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:2px}
 .tab{position:relative;flex:0 1 auto;min-width:44px;max-width:210px;height:30px;display:flex;align-items:center;border-radius:var(--r2);color:var(--muted);overflow:hidden}
 .tab>button:first-child{flex:1;min-width:0;height:100%;padding:0 2px 0 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:var(--r2)}.tab>button:first-child:focus-visible{outline-offset:-2px}
 .tab .x{width:20px;height:20px;margin-right:4px;border-radius:5px;display:grid;place-items:center;color:var(--faint);flex:none}.tab .x .i{width:10px;height:10px;stroke-width:2.2}
 .tab.on{color:var(--strong);font-weight:500}
-.tabs .blaze{left:0;right:auto;top:auto;bottom:-1px;height:3px;width:0}.pane:not(.act) .blaze{background:var(--edge)}
+.tabs .tab,.tabs .crumb{z-index:1}.pane:not(.act) .mark{background:var(--sel)}
+/* one note: the bar is as high and has the same buttons; it says the title only when that has scrolled away, or beside a second pane */
+.crumb{display:none;position:relative;padding-left:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.past .crumb,.two .crumb{display:block}.act .crumb{color:var(--strong);font-weight:500}
 .sheet{flex:1;min-height:0;overflow:auto;outline:none;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .pf{flex:none;display:flex;gap:16px;padding:6px 16px;font-size:var(--s1);color:var(--faint);white-space:nowrap}.pf span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis}
 .trail{position:absolute;right:6px;top:108px;display:grid;justify-items:end}.trail button{width:26px;height:16px;display:flex;align-items:center;justify-content:flex-end;padding-right:4px;border-radius:4px;position:relative}
-.trail i{width:12px;height:2px;border-radius:1px;background:var(--edge)}.trail .on i{width:18px;height:3px;background:var(--amber)}
+.trail i{width:12px;height:2px;border-radius:1px;background:var(--edge)}.trail .sub i{width:7px}.trail .on i{height:3px;background:var(--amber)}.trail .on:not(.sub) i{width:18px}
 .trail span{display:none;position:absolute;right:30px;padding:4px 9px;border-radius:var(--r2);background:var(--float);box-shadow:var(--shadow);color:var(--ink);font-size:var(--s1);white-space:nowrap}.trail button:hover span,.trail button:focus-visible span{display:block}
 
 /* a note */
@@ -133,8 +137,13 @@ figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(
 .chip.today{background:var(--amber-bg);color:var(--amber-ink)}.chip.over{background:var(--coral-bg);color:var(--coral)}.chip.today .i,.chip.over .i{color:inherit}.chip.tag{background:none;padding:0 4px;color:var(--muted)}
 .st-active{color:var(--blue)!important}.st-hold{color:var(--purple)!important}.st-done{color:var(--teal)!important}.st-drop{color:var(--faint)!important}
 .body{outline:none;overflow-wrap:break-word}.body p,.body .t,.body .li{margin:0 0 6px}.body p+p{margin-top:12px}
-.body h2{font-size:var(--s4);line-height:1.3;font-weight:650;color:var(--strong);margin:26px 0 8px}.body b{color:var(--strong)}
-.m{font-style:normal;font-weight:400;color:var(--faint)}
+.body h2{font-size:var(--s4);line-height:1.3;font-weight:650;color:var(--strong);margin:26px 0 8px}.body h2.top{font-size:24px;margin-top:30px}.body h3{font-size:16.5px;line-height:1.35;font-weight:650;color:var(--strong);margin:20px 0 6px}.body h4{font-size:var(--s3);line-height:1.4;font-weight:650;color:var(--muted);margin:16px 0 4px}.body b{color:var(--strong)}
+.m{font-style:normal;font-weight:400;color:var(--faint);display:none}.here .m,.m.on{display:inline}
+/* Markdown marks: hidden, and there at once on the line with the caret. A block keeps its height, so what is under it stays. */
+.here.li::before{content:"-";background:none;width:auto;height:auto;top:0;color:var(--faint)}
+.blk{position:relative}.src{display:none;margin:0;font:13px/1.6 var(--mono);color:var(--ink);white-space:pre;overflow-x:auto;outline:none}.here>.src{display:block}.here>.src~*{display:none}
+.src i{font-style:normal;color:var(--faint)}.fence{height:20px;padding-left:14px;font:var(--s1)/14px var(--mono)}.code pre{outline:none}
+::selection{background:var(--pick)}.m::selection,.picked .m{color:var(--muted)}.picked{background:var(--pick)}.ext::after{content:"";display:inline-block;width:.62em;height:.62em;margin-left:.2em;background:currentColor;clip-path:polygon(20% 0,100% 0,100% 80%,82% 80%,82% 31%,13% 100%,0 87%,69% 18%,20% 18%)}
 .body a,.link{color:var(--blue);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;cursor:pointer}
 .body code{font:13px/1.5 var(--mono);color:var(--teal);background:var(--fill);padding:1px 5px;border-radius:var(--r1)}
 .date{white-space:nowrap;color:var(--blue);background:var(--blue-bg);border-radius:var(--r1);padding:1px 5px;font-size:var(--s2)}
@@ -146,9 +155,9 @@ figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(
 .tbl th,.tbl td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);outline:none;white-space:nowrap}.tbl th:first-child,.tbl td:first-child{text-align:left;padding-left:2px}.tbl th{font-size:var(--s2);font-weight:600;color:var(--muted);border-bottom-color:var(--edge)}.tbl .l{text-align:left;white-space:normal}
 .tbl :is(th,td):focus{box-shadow:inset 0 0 0 2px var(--amber);border-radius:3px}
 .code{position:relative;margin:12px 0 16px;border-radius:var(--r2);background:var(--fill)}.code header{display:flex;justify-content:space-between;align-items:center;padding:7px 8px 0 14px;font:var(--s1)/1.4 var(--mono);color:var(--muted)}.code header button{font-family:var(--font);padding:2px 8px;border-radius:5px}
-.code pre{margin:0;padding:4px 14px 12px;font:13px/1.6 var(--mono);overflow-x:auto;color:var(--ink)}.code .k{color:var(--purple)}.code .f{color:var(--teal)}.code .c{color:var(--faint)}
+.code pre{margin:0;padding:4px 14px 0;font:13px/1.6 var(--mono);overflow-x:auto;color:var(--ink)}.code .k{color:var(--purple)}.code .f{color:var(--teal)}.code .c{color:var(--faint)}
 @container (max-width:500px){.note-page{padding-left:26px;padding-right:32px}.code pre{white-space:pre-wrap}.tbl table{font-size:13px}.tbl :is(th,td){padding:7px 4px}.tbl :is(th,td):first-child{padding-left:0}}
-.math{margin:10px 0 14px;font-size:19px;color:var(--strong);overflow-x:auto}math{font-size:1.05em}
+.math{min-height:66px;display:grid;align-content:center;margin:10px 0 14px;font-size:19px;color:var(--strong);overflow-x:auto}math{font-size:1.05em}
 .pic{margin:14px 0 6px;border-radius:var(--r2);overflow:hidden}.pic svg{width:100%;height:auto}.alt{font-size:var(--s2);color:var(--faint)}
 .bar{display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border-radius:var(--r2);font-size:var(--s2);line-height:1.45;margin-bottom:18px}.bar>span{flex:1;min-width:0}.bar .i{margin-top:1px}.bar button{font-weight:600;white-space:nowrap}
 .bar.bad{background:var(--coral-bg);color:var(--ink)}.bar.bad>.i{color:var(--coral)}.bar.agent{background:var(--amber-bg)}.bar.agent>.i{color:var(--amber)}.bar.plain{background:var(--fill)}
@@ -160,20 +169,19 @@ figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(
 .jr{flex:1;min-width:0;display:flex;background:var(--page)}.jr>div{flex:1;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .jr .jh{display:flex;align-items:center;gap:2px;height:var(--bar);padding:0 16px 0 24px}.no-side .jh,.narrow .jh{padding-left:118px}.jh h2{flex:1;font-size:17px;font-weight:650;color:var(--strong);white-space:nowrap}
 .pc .jr aside{padding-top:48px}
-.jd{max-width:728px;margin:0 auto;padding:8px 44px 40px;font-size:var(--s3);line-height:var(--text-lh)}.jd h3{display:flex;align-items:center;gap:8px;font-size:var(--s2);font-weight:600;color:var(--muted);margin:26px 0 8px}.jd h3.now::before{content:"";width:3px;height:14px;border-radius:2px;background:var(--amber)}
+.jd{max-width:728px;margin:0 auto;padding:8px 44px 40px;font-size:var(--s3);line-height:var(--text-lh)}.jd>h3{display:flex;align-items:center;gap:8px;font-size:var(--s2);font-weight:600;color:var(--muted);margin:26px 0 8px}.jd>h3.now{color:var(--amber-ink)}
 .jd .t>span{flex:1}.jd .t em{font:inherit;font-size:var(--s2);color:var(--faint);margin-left:8px}.jd .t .due{font-size:var(--s2);margin-left:6px}
-.jr aside{width:236px;flex:none;border-left:1px solid var(--line);padding:14px 16px}.cal{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:var(--s1);font-variant-numeric:tabular-nums;color:var(--faint);margin-top:10px}.cal button{height:28px;text-align:center;border-radius:var(--r2);position:relative;color:var(--ink)}.cal .has::after{content:"";position:absolute;left:50%;bottom:3px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--faint)}.cal .on{background:var(--sel);font-weight:600;color:var(--strong)}.cal .today::before{content:"";position:absolute;left:25%;right:25%;top:1px;height:3px;border-radius:2px;background:var(--amber)}
+.jr aside{width:236px;flex:none;border-left:1px solid var(--line);padding:14px 16px}.cal{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:var(--s1);font-variant-numeric:tabular-nums;color:var(--faint);margin-top:10px}.cal button{height:28px;text-align:center;border-radius:var(--r2);position:relative;color:var(--ink)}.cal .has::after{content:"";position:absolute;left:50%;bottom:3px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--faint)}.cal .on{background:var(--sel);font-weight:600;color:var(--strong)}.cal .today{color:var(--amber-ink);font-weight:650}.cal .today.on{background:var(--here);color:var(--strong)}
 .jr aside p{font-size:var(--s1);color:var(--faint);margin-top:12px}.narrow .jr aside{display:none}
 
 /* what floats */
 .menu,.pal,.qc{background:var(--float);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:var(--shadow),0 0 0 1px var(--line);border-radius:10px;color:var(--ink);font-size:var(--s2);line-height:1.4}
 .menu{position:absolute;z-index:12;min-width:190px;padding:5px}.menu button{display:flex;align-items:center;gap:9px;width:100%;min-height:28px;padding:3px 10px;border-radius:6px;white-space:nowrap}.menu button .i{width:14px;height:14px;color:var(--muted)}.menu button span{flex:1;overflow:hidden;text-overflow:ellipsis}.menu button small{font-size:var(--s1);color:var(--faint)}
-.menu.menu button:is(:hover,:focus-visible,.on){background:var(--sel);color:var(--strong);outline:none}.menu button:is(:hover,:focus-visible,.on) small{color:var(--muted)}.menu button:focus-visible{box-shadow:inset 0 0 0 2px var(--amber)}.menu hr{border:0;border-top:1px solid var(--line);margin:5px 8px}
+.menu.menu button.on{background:var(--here)}.menu.menu button:is(:hover,:focus-visible){background:var(--sel)}.menu.menu button:is(:hover,:focus-visible,.on){color:var(--strong);outline:none}.menu button:is(:hover,:focus-visible,.on) small{color:var(--muted)}.menu button:focus-visible{box-shadow:inset 0 0 0 2px var(--amber)}.menu hr{border:0;border-top:1px solid var(--line);margin:5px 8px}
 .scrim{position:absolute;inset:0;z-index:10;background:var(--scrim)}
 .pal{position:absolute;z-index:11;left:50%;top:84px;width:min(560px,calc(100% - 48px));margin-left:calc(min(560px,100% - 48px)/-2);overflow:hidden}
 .pal label{display:flex;align-items:center;gap:10px;padding:13px 16px;font-size:var(--s3);color:var(--faint);border-bottom:1px solid var(--line)}
 .pal ul{position:relative;padding:6px;max-height:330px;overflow:auto}.pal li{position:relative;display:flex;align-items:center;gap:10px;height:34px;padding:0 11px;border-radius:var(--r2);cursor:default}.pal li .i{width:14px;height:14px;color:var(--faint)}.pal li span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pal li small,.pal li kbd{font-size:var(--s1);color:var(--faint);white-space:nowrap}.pal li[aria-selected=true]{color:var(--strong)}.pal li[aria-selected=true] :is(small,kbd,.i){color:var(--muted)}.pal li b{font-weight:650;color:var(--amber-ink)}.pal .none{padding:16px;color:var(--muted)}
-.pal .mark::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--amber)}
 
 /* smaller boards */
 .small{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(560px,100%),1fr));gap:44px 32px;align-items:start}.small figure{margin:0;min-width:0}
@@ -189,38 +197,39 @@ figure+figure{margin-top:48px}figcaption{color:var(--stage-muted);font-size:var(
 /* the motion table */
 #mt{width:100%;border-collapse:collapse;font-size:var(--s2)}#mt th{text-align:left;color:var(--stage-muted);font-weight:600;padding:0 20px 8px 0}#mt td{padding:14px 20px 14px 0;border-top:1px solid var(--stage-line);vertical-align:middle;min-width:0}#mt td:first-child{font-weight:600;font-size:14px}#mt td:last-child{padding-right:0;width:400px}
 #mt td b{font-weight:600}.play{display:flex;gap:12px;align-items:center}.play>.b{flex:none;background:none;color:inherit;box-shadow:inset 0 0 0 1px var(--stage-ink)}.play>.b:hover{background:var(--stage-line)}
-:is(.st,.bn) .mark::before{top:5px;bottom:5px}
 .st{position:relative;isolation:isolate;flex:1;min-width:0;height:92px;overflow:hidden;border-radius:var(--r2);background:var(--page);color:var(--ink);font-size:var(--s2);line-height:1.4}.st .row{position:absolute;left:8px;right:8px;height:26px;display:flex;align-items:center;padding:0 12px;border-radius:6px;white-space:nowrap;overflow:hidden}.st .abs{position:absolute}.st .t{position:absolute;left:16px;top:32px;line-height:1.65}
-/* choices */
-.ch{display:grid;grid-template-columns:minmax(220px,300px) 1fr 1fr;gap:16px 28px;padding:28px 0;border-top:1px solid var(--stage-line);align-items:start}.ch h3{font-size:17px;margin-bottom:6px}.ch>div:first-child p{font-size:14px;color:var(--stage-muted)}.ch>div:first-child p b{color:var(--stage-ink)}
-.ab>div{position:relative;isolation:isolate;height:200px;overflow:hidden;border-radius:var(--r2);background:var(--page);color:var(--ink);font-size:var(--s2);line-height:1.4}.ab>span{display:block;font-size:var(--s2);margin-bottom:8px}.ab .in{padding:14px 18px;font-size:14px;line-height:1.6}.ab .in h2{font-size:17px;margin:0 0 4px}.ab .rows{height:100%;background:var(--list);padding-top:8px;overflow:hidden}
-@media(max-width:1080px){.ch{grid-template-columns:1fr 1fr}.ch>div:first-child{grid-column:1/-1}#mt thead{display:none}#mt tr{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;padding:16px 0;border-top:1px solid var(--stage-line)}#mt td{padding:0;border:0}#mt td:first-child,#mt td:last-child{grid-column:1/-1;width:auto}#mt td[data-l]::before{content:attr(data-l) ": ";color:var(--stage-muted)}}
+/* chosen */
+.done5{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px 32px;font-size:14px;color:var(--stage-muted)}.done5 li{border-top:1px solid var(--stage-line);padding-top:12px}.done5 b{display:block;color:var(--stage-ink);font-size:var(--s3)}
+/* two bars, one over the other's place */
+.duo{display:grid;grid-template-rows:1fr 1fr;height:100%}.duo>div+div{border-top:1px solid var(--line)}.duo .in{padding:20px 22px;font-size:14px;line-height:1.6}.duo .in h2{margin:0 0 4px}.keys{position:absolute;left:0;right:0;bottom:0;padding:12px 24px 14px;border-top:1px solid var(--line);background:var(--list)}.keys pre{margin:4px 0 0;font:12px/1.6 var(--mono);white-space:pre-wrap}
+.lists{display:grid;grid-template-columns:1fr 1fr;height:100%;background:var(--list)}.lists>div{padding:12px 8px;min-width:0}.lists>div+div{border-left:1px solid var(--line)}.lists .find{margin:0 4px 8px}
+@media(max-width:1080px){#mt thead{display:none}#mt tr{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;padding:16px 0;border-top:1px solid var(--stage-line)}#mt td{padding:0;border:0}#mt td:first-child,#mt td:last-child{grid-column:1/-1;width:auto}#mt td[data-l]::before{content:attr(data-l) ": ";color:var(--stage-muted)}}
 @media(max-width:760px){.wrap{padding:28px 16px 64px}#top{padding:8px 16px}#top nav{gap:12px}.set .sn{width:140px}}
 </style></head>
 <body>
-<div id="top"><nav aria-label="Các phần"><a href="#main">1 Cửa sổ</a><a href="#same">2 Bốn dáng</a><a href="#small">3 Bảng nhỏ</a><a href="#motion">4 Chuyển động</a><a href="#choose">5 Năm lựa chọn</a></nav>
+<div id="top"><nav aria-label="Các phần"><a href="#main">1 Cửa sổ</a><a href="#same">2 Bốn dáng</a><a href="#small">3 Bảng nhỏ</a><a href="#motion">4 Chuyển động</a><a href="#choose">5 Đã chọn</a></nav>
 <div class="seg" id="theme" role="group" aria-label="Màu"><button data-v="">Theo máy</button><button data-v="dark">Tối</button><button data-v="light">Sáng</button></div>
 <div class="seg" role="group" aria-label="Chuyển động"><button id="slow" aria-pressed="false">Chậm 6 lần</button><button id="red" aria-pressed="false">Reduce Motion</button></div></div>
 <div class="wrap">
-<header><h1>Waymark, một app cho mọi máy</h1><p>Bản vẽ của app mới dựng bằng Rune, để bạn duyệt trước khi làm màn hình nào. Các cửa sổ dưới đây bấm được và gõ được. Chữ trong app để tiếng Anh như hiện nay; ghi chú là chữ mẫu.</p></header>
+<header><h1>Waymark, một app cho mọi máy</h1><p>Bản vẽ của app mới dựng bằng Rune, theo những điều bạn đã chọn ngày 31-12-2026. Các cửa sổ dưới đây bấm được và gõ được. Chữ trong app để tiếng Anh như hiện nay; ghi chú là chữ mẫu.</p></header>
 
-<section id="main"><h2 class="s">1. Cửa sổ chính</h2><p class="lead">Bấm vào ghi chú, sổ, việc, tab và nút thanh bên. Gõ <b>[[</b> trong ghi chú để nối tới ghi chú khác. <b>⌘O</b> mở bảng tìm nhanh. Trong danh sách, giữ phím mũi tên để thấy là không có gì chạy đuổi theo.</p>
+<section id="main"><h2 class="s">1. Cửa sổ chính</h2><p class="lead">Bấm vào ghi chú, sổ, việc, tab và nút thanh bên. Bấm vào một dòng chữ để thấy dấu Markdown của dòng ấy. Gõ <b>[[</b> để nối tới ghi chú khác. <b>⌘-bấm</b> một ghi chú để mở nó ở tab thứ hai. <b>⌘O</b> mở bảng tìm nhanh. Trong danh sách, giữ phím mũi tên để thấy là không có gì chạy đuổi theo.</p>
 <div class="scroll"><div id="w1"></div></div>
-<p class="lead" style="margin:36px 0 12px">“Waymark” là vạch sơn trên cây, báo rằng mình đang đi đúng đường. Vì vậy app có một vạch hổ phách, luôn đánh dấu chỗ bạn đang đứng, và nó trượt theo bạn. Mỗi màu còn lại cũng chỉ làm một việc:</p>
-<div class="jobs"><div><i style="background:var(--amber)"></i><span><b>Hổ phách</b>Bạn đang ở đây: ghi chú đang mở, tab đang gõ, hôm nay</span></div><div><i style="background:var(--blue)"></i><span><b>Xanh dương</b>Dẫn tới nơi khác: liên kết, ngày. Và trạng thái Active, như hiện nay</span></div><div><i style="background:var(--teal)"></i><span><b>Xanh ngọc</b>Đã xong, đã đồng bộ. Trong chữ: code</span></div><div><i style="background:var(--coral)"></i><span><b>San hô</b>Cần bạn để ý: quá hạn, chưa lưu được</span></div></div></section>
+<p class="lead" style="margin:36px 0 12px">“Waymark” là dấu sơn trên cây, báo rằng mình đang đi đúng đường. App chỉ dùng một màu sơn cho câu “bạn đang ở đây”: hổ phách. Nó nhạt ở sổ đang xem, đậm ở ghi chú đang mở và ở tab của chính ghi chú đó, và trượt theo bạn khi bạn chọn thứ khác. Mỗi màu còn lại cũng chỉ làm một việc:</p>
+<div class="jobs"><div><i style="background:var(--amber)"></i><span><b>Hổ phách</b>Bạn đang ở đây: sổ, ghi chú, tab, tiêu đề đang đọc. Và hôm nay</span></div><div><i style="background:var(--blue)"></i><span><b>Xanh dương</b>Dẫn tới nơi khác: liên kết, ngày. Và trạng thái Active, như hiện nay</span></div><div><i style="background:var(--teal)"></i><span><b>Xanh ngọc</b>Đã xong, đã đồng bộ. Trong chữ: code</span></div><div><i style="background:var(--coral)"></i><span><b>San hô</b>Cần bạn để ý: quá hạn, chưa lưu được</span></div></div></section>
 
 <section id="same"><h2 class="s">2. Vẫn cửa sổ ấy, bốn dáng</h2><p class="lead">Cả bốn đều bấm được.</p>
 <figure><figcaption><b id="other"></b>Càng gần chữ thì nền càng sáng: thanh bên, danh sách, trang giấy. Quy tắc này giống nhau ở cả hai màu.</figcaption><div class="scroll"><div id="w2"></div></div></figure>
 <figure><figcaption><b>Trên Windows và Linux</b>Nút cửa sổ nằm bên phải, menu nằm trong một nút bên trái, phím tắt dùng Ctrl. Phần còn lại không đổi.</figcaption><div class="scroll"><div id="w3"></div></div></figure>
-<figure><figcaption><b>Hai khung, mỗi khung có tab riêng</b>Vạch của khung đang gõ màu hổ phách, khung kia màu xám. F6 chuyển khung. Thanh bên đang ẩn; nút mở nó vẫn ở nguyên chỗ cũ. Cửa sổ phải rộng từ 900 điểm.</figcaption><div class="scroll"><div id="w4"></div></div></figure>
+<figure><figcaption><b>Hai khung, mỗi khung có tab riêng</b>Khung trái có hai tab. Khung phải có một ghi chú nên không có tab, chỉ ghi tên. Tab ở khung đang gõ màu hổ phách; sang khung kia thì nó thành xám. F6 chuyển khung. Thanh bên đang ẩn; nút mở nó vẫn ở nguyên chỗ cũ. Cửa sổ phải rộng từ 900 điểm.</figcaption><div class="scroll"><div id="w4"></div></div></figure>
 <figure><figcaption><b>Cửa sổ hẹp</b>Dưới 900 điểm, thanh bên rời ra và mở đè lên danh sách. Cửa sổ nhỏ nhất là 640 điểm.</figcaption><div class="scroll"><div id="w5"></div></div></figure></section>
 
-<section id="small"><h2 class="s">3. Bảng nhỏ</h2><p class="lead">Những thứ hiện lên rồi đi, và những lúc không như ý.</p><div class="small" id="sm"></div></section>
+<section id="small"><h2 class="s">3. Bảng nhỏ</h2><p class="lead">Những điều bạn đã chọn, vẽ gần hơn. Sau đó là những thứ hiện lên rồi đi, và những lúc không như ý.</p><div class="small" id="sm"></div></section>
 
 <section id="motion"><h2 class="s">4. Chuyển động</h2><p class="lead">Không có gì chạy nếu bạn không bấm hay gõ. Mọi thứ tới nơi trong 250 ms, và bạn gõ được ngay, không phải đợi. Giữ phím thì mọi thứ nhảy thẳng tới chỗ. Cửa sổ đứng yên thì không vẽ gì. Bật <b>Chậm 6 lần</b> ở đầu trang để nhìn rõ hơn. “SNAP”, “OUT” và “POP” là ba lò xo có sẵn của Rune: 250 ms, 200 ms, và 250 ms có nảy nhẹ.</p>
 <table id="mt"><thead><tr><th>Cái gì</th><th>Vì bạn làm gì</th><th>Bao lâu</th><th>Khi bật Reduce Motion</th><th>Xem thử</th></tr></thead><tbody></tbody></table></section>
 
-<section id="choose"><h2 class="s">5. Năm điều nhờ bạn chọn</h2><p class="lead">Các hình phía trên vẽ theo phương án A.</p><div id="chs"></div></section>
+<section id="choose"><h2 class="s">5. Đã chọn, 31-12-2026</h2><p class="lead">Không còn điều gì chờ bạn chọn. Các hình ở trên đều vẽ theo những điều này.</p><ul class="done5"><li><b>1B. Dấu Markdown ẩn</b>Chỉ hiện, màu nhạt, ở dòng có con trỏ.</li><li><b>2B. Cả dòng nhuộm hổ phách</b>Ghi chú đang chọn, như app Mac hiện nay.</li><li><b>3B. Dòng chỉ có tên và ngày</b>Khóa, agent, nhắc và hạn vẫn thấy được.</li><li><b>4B. Tab chỉ hiện khi có từ hai</b>Thanh trên luôn cao như nhau.</li><li><b>5A. Không nảy</b>Trừ ô việc và ổ khóa. Bạn chưa trả lời câu này, nên giữ như bản vẽ.</li></ul></section>
 </div>
 <script>
 'use strict';
@@ -235,7 +244,7 @@ const spring = (n) => {
   const at = (t) => z === 1 ? 1 - (1 + w * t) * Math.exp(-w * t) : 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + z * w / wd * Math.sin(wd * t));
   return { duration: d * 1000, easing: `linear(${Array.from({ length: 30 }, (_, i) => at(i / 30 * d).toFixed(4)).join()},1)` };
 };
-const SP = { snap: spring('snap'), out: spring('out'), pop: spring('pop'), lively: null };
+const SP = { snap: spring('snap'), out: spring('out'), pop: spring('pop') };
 let held = false, slow = 1, reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const run = (el, from, sp = 'snap', to = {}) => {
   if (!el || held) return null;
@@ -267,7 +276,7 @@ const P = {
   spark: 'M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z', doc: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', bell: 'M12 6.5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM12 10v3.5l2 1.5M4 6.5 7 4M20 6.5 17 4',
   book: 'M3.5 6h6l2 2.5h9V19h-17z', active: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11.8v.4', hold: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM10 9.5v5M14 9.5v5', done: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM8.5 12.2l2.5 2.5 4.5-5', drop: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9.5 9.5l5 5M14.5 9.5l-5 5',
   tag: 'M5 9h15M4 15h15M10 4 8 20M16 4l-2 16', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5', down: 'm6 9 6 6 6-6', plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6 6 18', side: 'M4 5h16v14H4zM9.5 5v14', menu: 'M4 7h16M4 12h16M4 17h16',
-  sort: 'M4 7h16M7 12h10M10 17h4', pen: 'M12 20h8M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z', find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20.5 20.5 16 16', cal: 'M4 6h16v14H4zM4 10.5h16M8.5 3.5V8M15.5 3.5V8', split: 'M4 5h16v14H4zM12 5v14', unsplit: 'M4 5h16v14H4zM11.5 5v14M14.5 10.5l3 3M17.5 10.5l-3 3', more: 'M5 12h.01M12 12h.01M19 12h.01', pin: 'M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5.5',
+  sort: 'M4 7h16M7 12h10M10 17h4', pen: 'M12 20h8M15.5 4.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z', find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20.5 20.5 16 16', late: 'M4 6h16v14H4zM8.5 3.5V8M15.5 3.5V8M12 10.5v4M12 17v.01', cal: 'M4 6h16v14H4zM4 10.5h16M8.5 3.5V8M15.5 3.5V8', split: 'M4 5h16v14H4zM12 5v14', unsplit: 'M4 5h16v14H4zM11.5 5v14M14.5 10.5l3 3M17.5 10.5l-3 3', more: 'M5 12h.01M12 12h.01M19 12h.01', pin: 'M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5.5',
   lock: 'M6 11h12v9H6z', shackle: 'M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11', tick: 'm5 12.5 4.5 4.5L19 7', warn: 'M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.01', left: 'm14.5 6-6 6 6 6', right: 'm9.5 6 6 6-6 6', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1', text: 'M5 6h14M12 6v13M9 19h6', sync: 'M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4.5V9h4.5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 19.5V15h-4.5', mic: 'M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3', share: 'M12 15V4M8 7.5 12 4l4 3.5M5 12v8h14v-8', min: 'M4 12h16', max: 'M4.5 4.5h15v15h-15z' };
 const I = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/>${n === 'lock' ? `<path class="shk" d="${P.shackle}"/>` : ''}</svg>`;
 const wide = (n) => n === 'more' ? 'dotted' : '';
@@ -276,34 +285,65 @@ const lights = '<span class="light3" aria-hidden="true"><i style="background:#ff
 
 /* ---------- Markdown, only what the samples use ---------- */
 const m = (t) => `<i class="m">${t}</i>`;
-const inline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, `${m('**')}<b>$1</b>${m('**')}`)
+const inline = (s) => esc(s).replace(/`([^`]+)`/g, `<code>${m('`')}$1${m('`')}</code>`)
+  .replace(/\[([^\][]+)\]\((https:[^)\s]+)\)/g, `${m('[')}<a class="ext" data-url="$2" tabindex="0" role="link">$1</a>${m(']($2)')}`).replace(/\*\*([^*]+)\*\*/g, `${m('**')}<b>$1</b>${m('**')}`)
   .replace(/\[\[([^\]]+)\]\]/g, `${m('[[')}<a data-link="$1" tabindex="0" role="link">$1</a>${m(']]')}`).replace(/@(\d{4}-\d\d-\d\d)/g, '<span class="date">@$1</span>');
 const box = (on, label) => `<button class="box" contenteditable="false" role="checkbox" aria-checked="${!!on}" aria-label="${esc(label.replace(/[*[\]`]/g, ''))}">${I('tick')}</button>`;
 const PHIN = `<svg viewBox="0 0 640 250" role="img" aria-label="Phin nhôm trên ly thủy tinh, cà phê đang nhỏ giọt"><rect width="640" height="250" fill="#d9c7a8"/><rect y="186" width="640" height="64" fill="#8a5a3c"/><path d="M0 186h640v5H0z" fill="#a06d4a"/><path d="M96 40h120v146H96z" fill="#efe3cb"/><path d="M104 48h48v62h-48zM160 48h48v62h-48zM104 118h48v60h-48zM160 118h48v60h-48z" fill="#b9cfcb"/><ellipse cx="350" cy="222" rx="112" ry="9" fill="#6b4129"/><path d="M284 118h132l-10 104H294z" fill="#f4efe4" opacity=".62"/><path d="M291 188h118l-3 34H294z" fill="#2e1a12"/><path d="M291 188h118l-.7 7H291.700z" fill="#7a4a2c"/><path d="M349 124h2v64h-2z" fill="#3b2116"/><path d="M262 108h176v9H262z" fill="#8f979b"/><path d="M296 48h108l-5 60h-98z" fill="#c3cacc"/><path d="M296 48h30l3 60h-28z" fill="#dfe4e4"/><path d="M288 40h124v9H288z" fill="#9aa2a6"/><path d="M343 26h14v14h-14z" fill="#6e777b"/><path d="M404 60c30-2 30 32-3 32" fill="none" stroke="#8f979b" stroke-width="7"/><path d="M486 160h70l-7 50h-56z" fill="#e9dcc3"/><ellipse cx="521" cy="160" rx="35" ry="8" fill="#4a2c1c"/></svg>`;
-const MATH = `<div class="math" contenteditable="false"><math display="block" aria-label="E bằng TDS nhân khối lượng ly, chia khối lượng bột"><mi>E</mi><mo>=</mo><mfrac><mrow><mi mathvariant="normal">TDS</mi><mo>·</mo><msub><mi>m</mi><mtext>ly</mtext></msub></mrow><msub><mi>m</mi><mtext>bột</mtext></msub></mfrac></math></div>`;
+const TEX = '$$\nE = \\frac{\\text{TDS} \\cdot m_{\\text{ly}}}{m_{\\text{bột}}}\n$$';
+const MATH = `<div class="math"><math display="block" aria-label="E bằng TDS nhân khối lượng ly, chia khối lượng bột"><mi>E</mi><mo>=</mo><mfrac><mrow><mi mathvariant="normal">TDS</mi><mo>·</mo><msub><mi>m</mi><mtext>ly</mtext></msub></mrow><msub><mi>m</mi><mtext>bột</mtext></msub></mfrac></math></div>`;
 const colour = (c) => esc(c).replace(/(\/\/.*)|\b(fn|pub|let|return)\b|\b([a-z_]+)(?=\()/g, (a, c, k, f) => c ? `<span class="c">${c}</span>` : k ? `<span class="k">${k}</span>` : `<span class="f">${f}</span>`);
 const md = (src) => {
   const L = src.trim().split('\n'), out = [];
   for (let i = 0; i < L.length; i++) {
     const s = L[i];
     if (!s) continue;
-    if (s.startsWith('## ')) out.push(`<h2>${m('## ')}${inline(s.slice(3))}</h2>`);
+    const h = /^(#{1,4}) (.*)/.exec(s), blk = (src, html) => `<div class="blk" contenteditable="false" tabindex="0" data-src="${esc(src)}"><pre class="src" contenteditable="plaintext-only" spellcheck="false" aria-label="Source">${esc(src).replace(/\||\$\$|-{3,}/g, '<i>$&</i>')}</pre>${html}</div>`;
+    if (h) { const n = h[1].length, t = n < 3 ? 'h2' : 'h' + n; out.push(`<${t}${n === 1 ? ' class="top"' : ''}>${m(h[1] + ' ')}${inline(h[2])}</${t}>`); }
     else if (/^- \[/.test(s)) out.push(`<div class="t${s[3] === 'x' ? ' done' : ''}">${box(s[3] === 'x', s.slice(6))}<span>${inline(s.slice(6))}</span></div>`);
     else if (s.startsWith('- ')) out.push(`<div class="li">${inline(s.slice(2))}</div>`);
     else if (s.startsWith('> ')) out.push(`<p class="quote">${m('> ')}${inline(s.slice(2))}</p>`);
-    else if (s === '$$') out.push(MATH);
-    else if (s.startsWith('![')) out.push(`<div class="pic" contenteditable="false">${PHIN}</div><p class="alt">${esc(s.slice(2, s.indexOf(']')))}</p>`);
-    else if (s.startsWith('```')) { const c = []; while (L[++i] !== '```') c.push(L[i]); out.push(`<div class="code" contenteditable="false"><header><span>${s.slice(3)}</span><button data-a="copy">Copy</button></header><pre tabindex="0">${colour(c.join('\n'))}</pre></div>`); }
-    else if (s[0] === '|') { const r = []; for (; L[i]?.[0] === '|'; i++) r.push(L[i].slice(1, -1).split('|').map((x) => x.trim())); i--; const text = (j) => r.slice(1).some((x) => /^[^\d]/.test(x[j])) ? ' class="l"' : '';
-      out.push(`<div class="tbl" contenteditable="false"><table><thead><tr>${r[0].map((c, j) => `<th${text(j)} contenteditable="true">${inline(c)}</th>`).join('')}</tr></thead><tbody>${r.slice(1).map((x) => `<tr>${x.map((c, j) => `<td${text(j)} contenteditable="true">${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`); }
+    else if (s === '$$') { const c = [s]; do c.push(L[++i] ?? '$$'); while (c.at(-1) !== '$$'); const t = c.join('\n'); out.push(blk(t, t === TEX ? MATH : `<div class="math"><code>${esc(c.slice(1, -1).join(' '))}</code></div>`)); } // ponytail: draws the one sample formula, another stays text
+    else if (s.startsWith('![')) out.push(`<div class="pic" contenteditable="false">${PHIN}</div><p class="alt">${m('![')}${esc(s.slice(2, s.indexOf(']')))}${m(esc(s.slice(s.indexOf(']'))))}</p>`);
+    else if (s.startsWith('```')) { const c = []; while (i + 1 < L.length && L[++i] !== '```') c.push(L[i]); out.push(`<div class="blk code" contenteditable="false"><header><span>${m('```')}${esc(s.slice(3))}</span><button data-a="copy">Copy</button></header><pre contenteditable="plaintext-only" spellcheck="false" aria-label="Code">${colour(c.join('\n'))}</pre><div class="fence">${m('```')}</div></div>`); }
+    else if (s[0] === '|') { let r = []; for (; L[i]?.[0] === '|'; i++) r.push(L[i].slice(1, -1).split('|').map((x) => x.trim())); i--; r = r.filter((x) => !x.every((c) => /^:?-{3,}:?$/.test(c))); const text = (j) => r.slice(1).some((x) => /^[^\d]/.test(x[j])) ? ' class="l"' : '';
+      const w = r[0].map((_, j) => Math.max(3, ...r.map((x) => (x[j] || '').length))), line = (x) => '| ' + w.map((n, j) => (x[j] || '').padEnd(n)).join(' | ') + ' |';
+      out.push(blk([line(r[0]), '|' + w.map((n) => '-'.repeat(n + 2)).join('|') + '|', ...r.slice(1).map(line)].join('\n'), `<div class="tbl"><table><thead><tr>${r[0].map((c, j) => `<th${text(j)}>${inline(c)}</th>`).join('')}</tr></thead><tbody>${r.slice(1).map((x) => `<tr>${x.map((c, j) => `<td${text(j)}>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`)); }
     else out.push(`<p>${inline(s)}</p>`);
   }
   return out.join('');
 };
+// Back from the page to Markdown: one line, or one block.
+const text = (e) => e.textContent.replaceAll('\u00a0', ' ').replaceAll('\u200b', '');
+const lineMd = (e) => e.nodeType === 3 ? text(e) : e.matches('.pic') ? null : e.matches('.t') ? `- [${e.classList.contains('done') ? 'x' : ' '}] ${text(e)}` : e.matches('.li') ? '- ' + text(e) : e.matches('.code') ? '```' + text($('header span', e)).replace(/^```/, '') + '\n' + text($('pre', e)) + '\n```' : e.matches('.blk') ? text($('.src', e)) : text(e);
+const clean = (h) => h.replaceAll(' class="here"', '').replaceAll(' here"', '"').replaceAll(' style=""', '');
+// Marks show on the lines the selection touches, once the mouse is up, so no text moves under a pressed button.
+const fit = (b) => { const src = $('.src', b), m = src && getComputedStyle(b.lastElementChild); if (src && !b.matches('.here')) src.style.cssText = `margin:${m.marginTop} 0 ${m.marginBottom};line-height:${Math.max(20, b.lastElementChild.offsetHeight / src.textContent.split('\n').length)}px`; };
+let down = false;
+const lines = (body) => {
+  const s = getSelection(), a = document.activeElement; if (!s.rangeCount || !body.contains(a) || a.matches('.box,.blk,.code header button')) return [];
+  const g = s.getRangeAt(0); if (!body.contains(g.startContainer)) return [];
+  return [...body.children].filter((c) => { if (!g.intersectsNode(c)) return false; if (g.collapsed || c.contains(g.startContainer)) return true; const p = g.cloneRange(); if (c.contains(g.endContainer) || c === g.endContainer) { p.setStartBefore(c); return p.toString() !== ''; } return true; });
+};
+const caret = () => { if (down) return; $$('.win .body').forEach((body) => {
+  const now = lines(body);
+  $$(':scope > .here', body).forEach((e) => { if (now.includes(e)) return; e.classList.remove('here'); if (!e.className) e.removeAttribute('class'); redraw(e); });
+  now.forEach((e) => { if (e.matches('.blk')) fit(e); e.classList.add('here'); });
+}); };
+// A line that was left is drawn anew from what it says now.
+const redraw = (e) => {
+  if (e.matches('.pic,.alt,.code')) return; const t = lineMd(e); if (!t?.trim() || (e.dataset.src === t)) return;
+  const h = document.createElement('div'); h.innerHTML = md(t); if (h.innerHTML === clean(e.outerHTML).replaceAll('&nbsp;', ' ')) return; e.replaceWith(...h.childNodes);
+};
+// Copying gives the Markdown: of whole lines with their marks, inside one line only what was picked.
+const copied = (body) => { const g = getSelection().getRangeAt(0), n = lines(body).length, f = g.cloneContents(), w = document.createElement('div'); w.append(f); return n < 2 ? text(w) : [...w.childNodes].map(lineMd).filter((x) => x !== null).join('\n'); };
+addEventListener('pointerdown', () => { down = true; }, true);
+for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => { down = false; requestAnimationFrame(caret); }, true);
+document.addEventListener('selectionchange', caret); addEventListener('focusin', caret); addEventListener('focusout', () => requestAnimationFrame(caret));
 
 /* ---------- sample notes ---------- */
 const NOTES = [
-  { id: 'phin', t: 'Cà phê phin, tìm tỉ lệ đúng', sn: 'Mục tiêu là một ly đậm mà không gắt. Mỗi lần thử chỉ đổi một thứ, ghi lại rồi mới uống.', when: '09:12', book: 'Bếp', s: 'active', due: ['Sat 2 Jan', ''], tags: ['cà-phê'], md: `
+  { id: 'phin', t: 'Cà phê phin, tìm tỉ lệ đúng', when: '09:12', book: 'Bếp', s: 'active', due: ['Sat 2 Jan', ''], tags: ['cà-phê'], md: `
 Mục tiêu là một ly đậm mà không gắt. Mỗi lần thử **chỉ đổi một thứ**, ghi lại rồi mới uống.
 ## Ba lần gần nhất
 |Lần|Bột|Nước|Ra ly|TDS|Chiết xuất|
@@ -318,14 +358,16 @@ Lần 12 ngon nhất. Hạt lấy từ mẻ trong [[Nhật ký rang hạt]].
 ## Công thức
 Chiết xuất là phần cà phê tan vào ly. Tốt nhất là từ \`18\` đến \`22\` phần trăm.
 $$
+E = \\frac{\\text{TDS} \\cdot m_{\\text{ly}}}{m_{\\text{bột}}}
+$$
 \`\`\`rust
 // Extraction yield, in percent.
 fn extraction(tds: f64, cup: f64, dose: f64) -> f64 {
     tds * cup / dose
 }
 \`\`\`
-![Lần 12, phin nhôm nhỏ, giọt đầu sau 50 giây]` },
-  { id: 'sync', t: 'Sync protocol v1', sn: 'Each device appends encrypted change files to a folder you already sync. There is no server.', when: '08:40', book: 'Waymark', s: 'active', agent: 1, tags: ['sync', 'rust'], md: `
+![Lần 12, phin nhôm nhỏ, giọt đầu sau 50 giây](phin.jpg)` },
+  { id: 'sync', t: 'Sync protocol v1', when: '08:40', book: 'Waymark', s: 'active', agent: 1, tags: ['sync', 'rust'], md: `
 Each device appends **encrypted change files** to a folder you already sync. There is no server and nothing to merge by hand.
 ## Layout
 - \`devices/<id>/<seq>.bin\` one file per sync round
@@ -336,58 +378,74 @@ Each device appends **encrypted change files** to a folder you already sync. The
 - [ ] Prune rule for retired devices
 - [ ] Test with 10,000 notes on 5 devices
 Key handling is in [[Encryption design]].` },
-  { id: 'launch', t: 'Launch checklist', sn: 'Ship to a few friends before the public post. CI green on all three systems.', when: 'Yesterday', book: 'Waymark', s: 'active', due: ['Today', 'today'], tags: ['release'], md: `
+  { id: 'launch', t: 'Launch checklist', when: 'Yesterday', book: 'Waymark', s: 'active', due: ['Today', 'today'], bell: 'Today, 20:00', tags: ['release'], md: `
 Ship to a few friends before the public post. CI green on all three systems.
 - [x] Release notes, in plain words
 - [ ] Try the installer on a clean Windows
 - [ ] Record a one-minute film of the editor @2026-12-31
 > If one of these waits, the post waits too.` },
-  { id: 'enc', t: 'Encryption design', sn: 'A random master key encrypts every sync file. It is wrapped twice: by the passphrase and a recovery key.', when: 'Yesterday', book: 'Waymark', s: 'done', tags: ['sync'], md: `
+  { id: 'enc', t: 'Encryption design', when: 'Yesterday', book: 'Waymark', s: 'done', tags: ['sync'], md: `
 A random master key encrypts every sync file. It is wrapped twice: by the passphrase and by a recovery key.
 ## Keys
 |Part|Choice|Why|
 |Cipher|XChaCha20-Poly1305|random nonces are safe|
 |KDF|Argon2id|slow to guess|
+Argon2 is described in [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106).
+### What stays readable
 File names say only which device wrote them, and in what order. See [[Sync protocol v1]].` },
-  { id: 'rang', t: 'Nhật ký rang hạt', sn: 'Mẻ 7: Cầu Đất, 250 g. Nổ lần một ở phút 8:40, tắt lửa sau đó 1 phút 50.', when: 'Tuesday', book: 'Bếp', s: 'active', tags: ['cà-phê'], md: `
+  { id: 'rang', t: 'Nhật ký rang hạt', when: 'Tuesday', book: 'Bếp', s: 'active', tags: ['cà-phê'], md: `
 Mẻ 7: Cầu Đất, 250 g. Nổ lần một ở phút 8:40, tắt lửa sau đó 1 phút 50.
 ## Ghi nhớ
 - Hạt nguội hẳn mới cho vào hũ, để hở nắp một đêm.
 - Ngon nhất từ ngày thứ 7 đến ngày thứ 14.
 - [ ] Mẻ 8: hạ lửa sớm hơn 30 giây
 Đã dùng trong [[Cà phê phin, tìm tỉ lệ đúng]].` },
-  { id: 'health', t: 'Khám sức khỏe', sn: 'Locked', when: 'Monday', book: 'Gia đình', tags: [], locked: 1, md: `
+  { id: 'health', t: 'Khám sức khỏe', when: 'Monday', book: 'Gia đình', tags: [], locked: 1, md: `
 Lịch khám tiếp theo: 14 tháng 1, 9:30.
 - [ ] Nhịn ăn từ 22:00 tối hôm trước
 - [ ] Mang theo kết quả lần trước` },
-  { id: 'tet', t: 'Việc trước Tết', sn: 'Dọn ban công, đặt bánh chưng, về quê ngày 26 tháng Chạp.', when: 'Monday', book: 'Gia đình', s: 'active', due: ['Tue 29 Dec', 'over'], tags: ['nhà'], md: `
+  { id: 'tet', t: 'Việc trước Tết', when: 'Monday', book: 'Gia đình', s: 'active', due: ['Tue 29 Dec', 'over'], bell: 'Every day, 08:00', tags: ['nhà'], md: `
 Dọn ban công, đặt bánh chưng, về quê ngày 26 tháng Chạp.
 - [x] Mua vé xe
 - [ ] Đặt bánh chưng, 6 cái
 - [ ] Rửa rèm phòng khách` },
-  { id: 'verbs', t: 'Phrasal verbs review', sn: 'carry out, look into, set up. Six lines a day, then say them aloud.', when: '26 Dec', book: 'English practice', s: 'hold', tags: ['english'], md: `
+  { id: 'verbs', t: 'Phrasal verbs review', when: '26 Dec', book: 'English practice', s: 'hold', bell: 'Mon 4 Jan, 09:00', tags: ['english'], md: `
 Six lines a day, then say them aloud.
 |Verb|Nghĩa|Example|
 |carry out|thực hiện|They carried out the plan.|
 |look into|tìm hiểu kỹ|We will look into it.|
 |set up|dựng lên|She set up a small studio.|` },
-  { id: 'novel', t: 'Reading: The Dispossessed', sn: 'Two worlds, one wall. The first line already says what the book is about.', when: '21 Dec', book: '', tags: [], md: `
+  { id: 'novel', t: 'Reading: The Dispossessed', when: '21 Dec', book: '', tags: [], md: `
 Two worlds, one wall. The first line already says what the book is about.
 - [ ] Copy the page about the wall
 - [ ] Return it by the end of January` },
-  { id: 'daily', t: 'Daily note', sn: 'Plan, notes, one thing to remember.', when: '20 Dec', book: 'tpl', tags: [], md: `
+  { id: 'm0', t: 'Thực đơn tuần này', when: '19 Dec', book: 'Gia đình', tags: [], md: 'Thứ Hai canh chua, thứ Ba cá kho.\n- [ ] Mua thêm **dứa**' },
+  { id: 'm1', t: 'Editor and undo', when: '18 Dec', book: 'Waymark', s: 'active', tags: [], md: 'A text from outside comes in as one step of undo.' },
+  { id: 'm2', t: 'Sửa vòi nước bếp', when: '17 Dec', book: 'Gia đình', s: 'done', tags: [], md: 'Gioăng 21 mm, mua hai cái để dành.' },
+  { id: 'm3', t: 'Collocations: business e-mail', when: '15 Dec', book: 'English practice', tags: [], md: 'make arrangements, meet a deadline' },
+  { id: 'm4', t: 'Quán cà phê yên tĩnh', when: '12 Dec', book: 'Bếp', tags: [], md: 'Ghé buổi sáng, trước 9 giờ.' },
+  { id: 'm5', t: 'Backup, once a month', when: '8 Dec', book: '', s: 'active', tags: [], md: 'Copy the export folder to the old disk.\n- [x] December' },
+  { id: 'm6', t: 'Sách muốn đọc', when: '3 Dec', book: '', tags: [], md: 'Piranesi, Đất rừng phương Nam.' },
+  { id: 'm7', t: 'Conference notes', when: '1 Dec', book: '', s: 'drop', tags: [], md: 'Three talks worth seeing again.' },
+  { id: 'daily', t: 'Daily note', when: '20 Dec', book: 'tpl', tags: [], md: `
 ## Plan
 - [ ] 
 ## Notes
 One thing to remember:` },
-  { id: 'old', t: 'Bản nháp cũ', sn: 'Đã chép sang ghi chú mới.', when: '18 Dec', book: '', tags: [], trash: 1, md: 'Đã chép sang ghi chú mới.' }];
+  { id: 'old', t: 'Bản nháp cũ', when: '18 Dec', book: '', tags: [], trash: 1, md: 'Đã chép sang ghi chú mới.' }];
 const STATUS = { active: 'Active', hold: 'On hold', done: 'Completed', drop: 'Dropped' };
-const due = (d) => d ? `<span class="due ${d[1]}">${I('cal')}${d[1] === 'over' ? 'Overdue, ' : ''}${d[0]}</span>` : '';
-const rowHTML = (n, on) => `<h4><span>${esc(n.t || 'Untitled')}</span>${n.pin ? I('pin') : ''}${n.locked ? I('lock') : ''}${n.agent ? I('spark', 'ag') : ''}</h4><p>${esc(n.locked && !n.open ? 'Locked' : n.sn || 'No text yet')}</p><footer><span>${n.when}</span>${n.due ? due(n.due) : ''}${n.tags.map((t) => `<span>#${t}</span>`).join('')}</footer>`;
-const chips = (n) => `<div class="chips"><button class="chip" data-a="status" aria-haspopup="menu">${n.s ? I(n.s, 'st-' + n.s) + STATUS[n.s] : I('active') + 'Set status'}</button><button class="chip ${n.due?.[1] || ''}" data-a="due" aria-haspopup="menu">${I('cal')}${n.due ? (n.due[1] === 'over' ? 'Overdue, ' : 'Due ') + n.due[0] : 'Due date'}</button>${n.tags.map((t) => `<span class="chip tag">#${t}</span>`).join('')}</div>`;
+const due = (d) => d ? `<span class="due ${d[1]}">${I(d[1] === 'over' ? 'late' : 'cal')}${d[1] === 'over' ? 'Overdue, ' : ''}${d[0]}</span>` : '';
+const plain = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd'), hit = (t, q) => { const a = plain(t).indexOf(q); return !q || a < 0 || plain(t).length !== t.normalize('NFC').length ? esc(t) : esc(t.slice(0, a)) + '<b>' + esc(t.slice(a, a + q.length)) + '</b>' + esc(t.slice(a + q.length)); };
+const words = (n) => { if (n.locked && !n.open) return ''; const h = document.createElement('div'); h.innerHTML = n.html ?? md(n.md || ''); $$('.m,.src,.math,svg,header,.fence', h).forEach((e) => e.remove()); $$('td,th', h).forEach((e) => e.append(' ')); return [...h.children].map(text).join(' ').replace(/\s+/g, ' ').trim(); };
+// The second line, only while searching: the words around the place found.
+const found = (n, q) => { const t = words(n), a = plain(t).indexOf(q); if (!q || a < 0) return ''; let b = Math.max(0, a - 14); while (b && t[b - 1] !== ' ') b--; return `<p>${b ? '… ' : ''}${hit(t.slice(b, b + 90), q)}</p>`; };
+const sign = (i, label, c = '') => `<span role="img" aria-label="${label}" title="${label}">${I(i, c)}</span>`;
+// One line: title, signs, then the due date in place of the date edited while the note has one.
+const rowHTML = (n, q = '') => `<h4><span>${hit(n.t || 'Untitled', q)}</span>${n.pin ? sign('pin', 'Pinned') : ''}${n.locked ? sign('lock', n.open ? 'Unlocked for now' : 'Locked') : ''}${n.agent ? sign('spark', 'Edited by an agent', 'ag') : ''}${n.bell ? sign('bell', 'Reminder: ' + n.bell) : ''}<small>${n.due && !/done|drop/.test(n.s) ? `<span class="due ${n.due[1]}" title="${n.due[1] === 'over' ? 'Overdue' : 'Due'}, edited ${n.when}">${I(n.due[1] === 'over' ? 'late' : 'cal')}${n.due[1] === 'over' ? '<span class="sr">Overdue, </span>' : '<span class="sr">Due </span>'}${n.due[0]}</span>` : n.when}</small></h4>${q ? found(n, q) : ''}`;
+const chips = (n) => `<div class="chips"><button class="chip" data-a="status" aria-haspopup="menu">${n.s ? I(n.s, 'st-' + n.s) + STATUS[n.s] : I('active') + 'Set status'}</button><button class="chip ${n.due?.[1] || ''}" data-a="due" aria-haspopup="menu">${I('cal')}${n.due ? (n.due[1] === 'over' ? 'Overdue, ' : 'Due ') + n.due[0] : 'Due date'}</button>${n.bell ? `<span class="chip">${I('bell')}${n.bell}</span>` : ''}${n.tags.map((t) => `<span class="chip tag">#${t}</span>`).join('')}</div>`;
 const agentBar = `<div class="bar agent">${I('spark')}<span><b>Claude Code</b> changed 2 lines, 4 min ago</span><button class="link" data-a="undo">Undo</button><button class="link" data-a="keep">Keep</button></div>`;
 const lockedHTML = (n, pc) => `<div class="mid">${I('lock', 'big')}<h3>${esc(n.t)}</h3><p>This note is locked</p><div class="r">${pc ? '' : '<button class="b go" data-a="unlock">Use Touch ID</button>'}<button class="b ${pc ? 'go' : ''}" data-a="unlock">Use Lock Password…</button></div></div>`;
-const emptyHTML = (name, key) => `<div class="mid">${I('doc', 'big')}<h3>No notes in ${esc(name)}</h3><p>Or drop .md files here. In a note, type ${m('[[')} to link another note.</p><div class="r"><button class="b go" data-a="new">New Note <kbd>${key}</kbd></button></div></div>`;
+const emptyHTML = (name, key) => `<div class="mid">${I('doc', 'big')}<h3>No notes in ${esc(name)}</h3><p>Or drop .md files here. In a note, type [[ to link another note.</p><div class="r"><button class="b go" data-a="new">New Note <kbd>${key}</kbd></button></div></div>`;
 const noteHTML = (n) => `<article class="note-page">${n.trash ? `<div class="bar plain">${I('trash')}<span>This note is in the Trash.</span><button class="link" data-a="restore">Restore</button></div>` : ''}<h1 class="title" contenteditable="plaintext-only" role="textbox" aria-label="Title" spellcheck="false">${esc(n.t)}</h1>${chips(n)}${n.agent ? agentBar : ''}<div class="body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note" spellcheck="false">${n.html ?? (n.html = n.md ? md(n.md) : '<p><br></p>')}</div></article>`;
 const palRows = (items, on) => `<div class="mark"></div>${items.map((x, i) => `<li role="option" aria-selected="${i === on}">${I(x.i)}<span>${x.h || esc(x.t)}</span><small>${x.s || ''}</small>${x.k ? `<kbd>${x.k}</kbd>` : ''}</li>`).join('')}`;
 
@@ -407,6 +465,9 @@ class Win {
     this.rows = $('.rows', this.el); this.pe = $('.panes', this.el);
     this.el.addEventListener('click', (e) => this.click(e)); this.el.addEventListener('keydown', (e) => this.key(e)); this.el.addEventListener('input', (e) => this.input(e));
     this.el.addEventListener('focusin', (e) => { const p = e.target.closest('.pane'); if (p) this.activate([...this.pe.children].indexOf(p)); });
+    // On the line with the caret a click sets the caret in the link; elsewhere, or with the command key, it opens it.
+    this.el.addEventListener('pointerdown', (e) => { this.on = e.target.closest('.body > .here') && !(this.pc ? e.ctrlKey : e.metaKey); }, true);
+    for (const k of ['copy', 'cut']) this.el.addEventListener(k, (e) => { const b = e.target.closest?.('.body') ?? e.target.parentElement?.closest('.body'); if (!b || getSelection().isCollapsed) return; e.preventDefault(); e.clipboardData.setData('text/plain', copied(b)); if (k === 'cut') document.execCommand('delete'); });
     this.el.addEventListener('pointerdown', (e) => { if (this.pop && !this.pop.contains(e.target)) { this.close(); this.ate = e.target; } else this.ate = null; });
     this.wide = null;
     new ResizeObserver(() => { const n = this.el.clientWidth < 900; if (n === this.wide) return this.marks(); this.wide = n; this.el.classList.toggle('narrow', n); if (n) { this.kept = this.side; this.setSide(false, true); } else this.setSide(this.kept ?? this.side, true); }).observe(this.el);
@@ -422,11 +483,11 @@ class Win {
     if (v === 'trash') return !!n.trash; if (n.trash) return false;
     if (v === 'templates') return n.book === 'tpl'; if (n.book === 'tpl') return false;
     const [k, x] = [v.slice(0, 2), v.slice(2)];
-    return v === 'all' || (v === 'inbox' && !n.book) || (v === 'agents' && n.agent) || (v === 'reminders' && n.due) || (k === 's:' && n.s === x) || (k === 't:' && n.tags.includes(x)) || (k === 'b:' && (n.book === x || (x === 'Waymark' && n.book === 'api-design')));
+    return v === 'all' || (v === 'inbox' && !n.book) || (v === 'agents' && n.agent) || (v === 'reminders' && n.bell) || (k === 's:' && n.s === x) || (k === 't:' && n.tags.includes(x)) || (k === 'b:' && (n.book === x || (x === 'Waymark' && n.book === 'api-design')));
   }
   name(v = this.view) { return { all: 'All Notes', inbox: 'Inbox', agents: 'Edited by agents', templates: 'Templates', reminders: 'Reminders', trash: 'Trash', journal: 'Journal' }[v] || (v[0] === 's' ? STATUS[v.slice(2)] : v[0] === 't' ? '#' + v.slice(2) : v.slice(2)); }
   drawSide(move) {
-    const late = this.notes.some((n) => !n.trash && n.due?.[1] === 'over');
+    const late = this.notes.some((n) => !n.trash && n.bell && n.due?.[1] === 'over');
     const R = (v, i, o = {}) => { const c = v === 'journal' ? '' : this.notes.filter((n) => this.has(n, v)).length; return `<li>${`<div style="position:relative"><button class="nav ${o.in ? 'in' : ''}" data-v="${v}" ${v === this.view ? 'aria-current="page"' : ''}>${I(i, o.c || '')}<span>${this.name(v)}</span><em class="${v === 'reminders' && late ? 'late' : ''}">${c || ''}</em></button></div>`}</li>`; };
     const open = !this.shut.has('Waymark'), ul = $('.side ul', this.el), top = ul.scrollTop, old = $('.mark', ul), H = (t) => `<li><h3>${t}</h3></li>`;
     ul.innerHTML = H('Library') + R('journal', 'sun') + R('all', 'all') + R('inbox', 'inbox') + R('agents', 'spark') + R('templates', 'doc') + R('reminders', 'bell')
@@ -452,11 +513,11 @@ class Win {
   marks() { this.markSide(); this.markList(); this.panes.forEach((_, i) => this.markTab(i)); }
 
   /* the list */
-  get shown() { const q = this.q.toLowerCase(); return this.notes.filter((n) => this.has(n, this.view) && (!q || (n.t + n.sn + n.tags.join(' ')).toLowerCase().includes(q))).sort((a, b) => (b.pin || 0) - (a.pin || 0)); }
+  get shown() { const q = plain(this.q.trim()); return this.notes.filter((n) => this.has(n, this.view) && (!q || plain(n.t + ' ' + words(n)).includes(q))).sort((a, b) => (b.pin || 0) - (a.pin || 0)); }
   drawList(how) {
     const was = new Map($$('.note', this.rows).map((r) => [r.dataset.id, r.offsetTop])), list = this.shown, mk = $(':scope > .mark', this.rows);
     $('.lh b', this.el).textContent = this.name(); $('.lh small', this.el).textContent = `${list.length} ${list.length === 1 ? 'note' : 'notes'}`;
-    this.rows.innerHTML = list.map((n) => `<div class="note" role="option" id="${this.uid(n.id)}" data-id="${n.id}" aria-selected="${n.id === this.cur}">${rowHTML(n)}</div>`).join('') || `<div class="mid">${this.q ? `<p>No notes in ${esc(this.name())} match “${esc(this.q)}”</p>` : this.view[0] === 'b' ? emptyHTML(this.name(), this.k('⌘N', 'Ctrl+N')).replace(/^<div class="mid">|<\/div>$/g, '') : `<p>No notes in ${esc(this.name())}</p>`}</div>`;
+    this.rows.innerHTML = list.map((n) => `<div class="note" role="option" id="${this.uid(n.id)}" data-id="${n.id}" aria-selected="${n.id === this.cur}">${rowHTML(n, plain(this.q.trim()))}</div>`).join('') || `<div class="mid">${this.q ? `<p>No notes in ${esc(this.name())} match “${esc(this.q)}”</p>` : this.view[0] === 'b' ? emptyHTML(this.name(), this.k('⌘N', 'Ctrl+N')).replace(/^<div class="mid">|<\/div>$/g, '') : `<p>No notes in ${esc(this.name())}</p>`}</div>`;
     this.rows.prepend(mk); this.rows.setAttribute('aria-activedescendant', this.uid(this.cur));
     if (how === 'swap') { this.rows.scrollTop = 0; $$('.note,.mid', this.rows).forEach((r) => run(r, { opacity: 0 })); }
     if (how === 'flow') $$('.note', this.rows).forEach((r) => { const y = was.get(r.dataset.id); if (y == null) run(r, { opacity: 0, transform: 'scaleY(.6)', transformOrigin: 'top' }); else if (y !== r.offsetTop) run(r, { transform: `translateY(${y - r.offsetTop}px)` }); });
@@ -474,29 +535,30 @@ class Win {
   newPane() { const p = document.createElement('section'); p.className = 'pane'; p.setAttribute('aria-label', 'Note'); p.innerHTML = '<div class="ph"></div><div class="sheet"></div><div class="trail"></div><div class="pf"></div>'; $('.sheet', p).addEventListener('scroll', () => this.trail(p)); return p; }
   drawTabs(i, how) {
     this.el.classList.toggle('two', this.two);
-    const p = this.panes[i], el = this.pe.children[i], bz = $('.blaze', el), old = new Map($$('.tab', el).map((t) => [t.dataset.id, t.offsetLeft]));
-    $('.ph', el).innerHTML = `<div class="tabs">${p.tabs.map((id) => `<div class="tab ${id === p.on ? 'on' : ''}" data-id="${id}"><button data-a="tab" ${id === p.on ? 'aria-current="true"' : ''}>${esc(this.note(id).t || 'Untitled')}</button><button class="x" data-a="x" aria-label="Close tab" title="Close tab ${this.k('⌘W', 'Ctrl+W')}">${I('x')}</button></div>`).join('')}${IB('plus', 'New Tab', 'plus', this.k('⌘T', 'Ctrl+T'))}</div>${this.panes.length < 2 ? IB('split', 'Split', 'split') : IB('unsplit', 'Close pane', 'unsplit')}${p.on ? IB('more', 'More', 'more') : ''}`;
-    $('.tabs', el).append(bz || Object.assign(document.createElement('i'), { className: 'blaze' }));
-    if (how) $$('.tab', el).forEach((t) => { const x = old.get(t.dataset.id); if (x == null) run(t, { maxWidth: '44px', opacity: 0 }); else if (x !== t.offsetLeft) run(t, { transform: `translateX(${x - t.offsetLeft}px)` }); });
+    const p = this.panes[i], el = this.pe.children[i], bz = $('.tabs .mark', el), old = new Map($$('.tab', el).map((t) => [t.dataset.id, t.offsetLeft])), many = p.tabs.length > 1;
+    $('.ph', el).innerHTML = `<div class="tabs">${many ? p.tabs.map((id) => `<div class="tab ${id === p.on ? 'on' : ''}" data-id="${id}"><button data-a="tab" ${id === p.on ? 'aria-current="true"' : ''}>${esc(this.note(id).t || 'Untitled')}</button><button class="x" data-a="x" aria-label="Close tab" title="Close tab ${this.k('⌘W', 'Ctrl+W')}">${I('x')}</button></div>`).join('') : `<span class="crumb">${p.on ? esc(this.note(p.on).t || 'Untitled') : ''}</span>`}</div>${IB('plus', 'New Tab', 'plus', this.k('⌘T', 'Ctrl+T'))}${this.panes.length < 2 ? IB('split', 'Split', 'split') : IB('unsplit', 'Close pane', 'unsplit')}${p.on ? IB('more', 'More', 'more') : ''}`;
+    if (many) $('.tabs', el).prepend(bz || Object.assign(document.createElement('i'), { className: 'mark' }));
+    if (how) $$('.tab', el).forEach((t) => { const x = old.get(t.dataset.id); if (x == null) run(t, old.size ? { maxWidth: '44px', opacity: 0 } : { opacity: 0 }); else if (x !== t.offsetLeft) run(t, { transform: `translateX(${x - t.offsetLeft}px)` }); });
     this.markTab(i, how);
   }
   get two() { return this.panes.length > 1; }
-  markTab(i, move) { const el = this.pe.children[i], bz = el && $('.blaze', el), t = el && $('.tab.on', el); if (!bz) return; bz.hidden = !t; if (!t) return; if (!move) bz.style.width = ''; slide(bz, t.offsetLeft + 10, 0, Math.max(14, t.offsetWidth - 34), 3); }
+  markTab(i, move) { const el = this.pe.children[i], mk = el && $('.tabs .mark', el), t = el && $('.tab.on', el); if (!mk || !t) return; if (!move) mk.style.width = ''; slide(mk, t.offsetLeft, t.offsetTop, t.offsetWidth, t.offsetHeight); }
   drawPane(i, how) {
     const p = this.panes[i], el = this.pe.children[i], n = p.on && this.note(p.on), sh = $('.sheet', el);
     el.classList.toggle('act', i === this.act); this.drawTabs(i, how);
     sh.innerHTML = !n ? `<div class="mid">${I('doc', 'big')}<p>No note open</p><p><kbd>${this.k('⌘O', 'Ctrl+O')}</kbd> finds one</p></div>` : n.locked && !n.open ? lockedHTML(n, this.pc) : noteHTML(n);
-    sh.scrollTop = 0; if (how) run(sh.firstElementChild, { opacity: 0, transform: 'translateY(6px)' });
+    sh.scrollTop = p.at?.[p.on] || 0; if (how) run(sh.firstElementChild, { opacity: 0, transform: 'translateY(6px)' });
     this.foot(i); this.trail(el, true);
   }
-  foot(i) { const n = this.note(this.panes[i].on), el = this.pe.children[i], open = n && !(n.locked && !n.open); const w = open ? $('.body', el).textContent.trim().split(/\s+/).filter(Boolean).length : 0; $('.pf', el).innerHTML = n ? `<span>${n.trash ? 'Trash' : n.book === 'tpl' ? 'Templates' : ['Bếp', 'Gia đình'].includes(n.book) ? 'Personal › ' + n.book : n.book || 'Inbox'}</span>${open ? `<span>${w} words</span>` : ''}` : ''; }
+  foot(i) { const n = this.note(this.panes[i].on), el = this.pe.children[i], open = n && !(n.locked && !n.open); const w = open ? words(n).split(/\s+/).filter(Boolean).length : 0; $('.pf', el).innerHTML = n ? `<span>${n.trash ? 'Trash' : n.book === 'tpl' ? 'Templates' : ['Bếp', 'Gia đình'].includes(n.book) ? 'Personal › ' + n.book : n.book || 'Inbox'}</span>${open ? `<span>${w} words</span>` : ''}` : ''; }
   trail(el, build) {
-    const hs = $$('.body h2', el), t = $('.trail', el), sh = $('.sheet', el);
-    if (build || t.childElementCount !== hs.length) t.innerHTML = hs.length > 1 ? hs.map((h, j) => `<button data-a="head" data-j="${j}" aria-label="${esc(h.textContent.slice(3))}"><i></i><span>${esc(h.textContent.slice(3))}</span></button>`).join('') : '';
+    const y = $('.sheet', el).scrollTop; el.classList.toggle('sc', y > 4); el.classList.toggle('past', y > 66);
+    const hs = $$('.body :is(h2,h3)', el), name = (h) => esc(text(h).replace(/^#+ /, '')), t = $('.trail', el), sh = $('.sheet', el);
+    if (build || t.childElementCount !== hs.length) t.innerHTML = hs.length > 1 ? hs.map((h, j) => `<button data-a="head" data-j="${j}" class="${h.tagName === 'H3' ? 'sub' : ''}" aria-label="${name(h)}"><i></i><span>${name(h)}</span></button>`).join('') : '';
     const end = sh.scrollTop + sh.clientHeight >= sh.scrollHeight - 4 && sh.scrollTop > 0, at = end ? hs.length - 1 : Math.max(0, hs.findLastIndex((h) => h.offsetTop - el.offsetTop - 60 <= sh.scrollTop + 40));
     [...t.children].forEach((b, j) => b.classList.toggle('on', j === at));
   }
-  keep() { this.panes.forEach((p, i) => { const b = $('.body', this.pe.children[i]), n = this.note(p.on); if (b && n) n.html = b.innerHTML; }); }
+  keep() { this.panes.forEach((p, i) => { const b = $('.body', this.pe.children[i]), n = this.note(p.on); if (b && n) n.html = clean(b.innerHTML); if (n) (p.at ??= {})[p.on] = $('.sheet', this.pe.children[i]).scrollTop; }); }
   activate(i) { if (i === this.act || !this.panes[i]) return; this.act = i; [...this.pe.children].forEach((p, j) => p.classList.toggle('act', i === j)); this.mark2(); }
   open(id, { tab = false, focus = '' } = {}) {
     if (this.view === 'journal') this.setView(this.back || 'all', true);
@@ -545,10 +607,10 @@ class Win {
     this.close(false); this.from = document.activeElement; const sc = this.scrim = Object.assign(document.createElement('div'), { className: 'scrim' }), e = document.createElement('div'); e.className = 'pal'; e.setAttribute('role', 'dialog'); e.setAttribute('aria-label', 'Go to');
     e.innerHTML = `<label>${I('find')}<input aria-label="Notes and commands" placeholder="Notes and commands"></label><ul role="listbox" aria-label="Results"></ul>`; sc.onclick = () => this.close(); this.el.append(sc, e); this.pop = e; run(sc, { opacity: 0 }); run(e, { opacity: 0, transform: 'translateY(-10px)' });
     const cmds = [['New Note', 'pen', this.k('⌘N', 'Ctrl+N'), () => this.make()], ['Journal', 'sun', this.k('⌘0', 'Ctrl+0'), () => this.setView('journal')], [this.side ? 'Hide Sidebar' : 'Show Sidebar', 'side', this.k('⌃⌘S', 'Ctrl+Shift+S'), () => this.setSide(!this.side)], ...(this.panes.length < 2 && !this.wide ? [['Split', 'split', '', () => this.split()]] : [])].map(([t, i, k, f]) => ({ t, i, k, f, s: '' }));
-    const inp = $('input', e), ul = $('ul', e), plain = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd'); let on = 0, items;
+    const inp = $('input', e), ul = $('ul', e);let on = 0, items;
     const mark = (move) => { const li = $$('li', ul)[on], mk = $('.mark', ul); $$('li', ul).forEach((x, i) => x.setAttribute('aria-selected', i === on)); if (!li) return; if (!move) mk.style.width = ''; slide(mk, 6, li.offsetTop, li.offsetWidth, li.offsetHeight); li.scrollIntoView({ block: 'nearest' }); };
     const fill = () => { const q = plain(inp.value); items = [...this.notes.filter((n) => !n.trash && n.book !== 'tpl').map((n) => ({ t: n.t || 'Untitled', i: n.locked ? 'lock' : 'doc', s: n.book || 'Inbox', f: () => this.open(n.id, { tab, focus: '.body' }) })), ...cmds].filter((x) => plain(x.t).includes(q)).slice(0, q ? 9 : 13); if (!q) items = [...items.slice(0, 5), ...cmds]; on = 0;
-      items.forEach((x) => { const a = plain(x.t).indexOf(q); x.h = q && plain(x.t).length === x.t.length ? esc(x.t.slice(0, a)) + '<b>' + esc(x.t.slice(a, a + q.length)) + '</b>' + esc(x.t.slice(a + q.length)) : ''; });
+      items.forEach((x) => { x.h = hit(x.t, q); });
       ul.innerHTML = items.length ? palRows(items, 0) : `<div class="none">Nothing matches “${esc(inp.value)}”</div>`; mark(); $$('li', ul).forEach((li, i) => { li.onpointermove = () => { if (on !== i) { on = i; mark(); } }; li.onclick = () => go(i); }); };
     const go = (i) => { const f = items[i]?.f; if (!f) return; this.close(false); f(); };
     e.addEventListener('keydown', (v) => { const d = { ArrowDown: 1, ArrowUp: -1 }[v.key]; if (d) { v.preventDefault(); on = Math.max(0, Math.min(items.length - 1, on + d)); mark(true); } else if (v.key === 'Enter' && !v.isComposing) { v.preventDefault(); go(on); } else if (v.key === 'Tab') v.preventDefault(); });
@@ -566,7 +628,7 @@ class Win {
   }
 
   /* what the person does */
-  make() { if (this.view === 'journal') this.setView('all'); if (!/^(all|inbox|b:|s:|t:)/.test(this.view)) this.setView('all'); const v = this.view, n = { id: 'new' + Date.now(), t: '', sn: '', when: 'Now', book: v[0] === 'b' ? v.slice(2) : '', s: v[0] === 's' ? v.slice(2) : undefined, tags: v[0] === 't' ? [v.slice(2)] : [] }; this.notes.unshift(n); this.keep(); const p = this.panes[this.act]; p.tabs.push(n.id); p.on = n.id; this.drawPane(this.act, 1); this.drawList('flow'); this.rows.scrollTop = 0; this.drawSide(); this.focus('.title'); }
+  make() { if (this.view === 'journal') this.setView('all'); if (!/^(all|inbox|b:|s:|t:)/.test(this.view)) this.setView('all'); const v = this.view, n = { id: 'new' + Date.now(), t: '', when: 'Now', book: v[0] === 'b' ? v.slice(2) : '', s: v[0] === 's' ? v.slice(2) : undefined, tags: v[0] === 't' ? [v.slice(2)] : [] }; this.notes.unshift(n); this.keep(); const p = this.panes[this.act]; p.tabs.push(n.id); p.on = n.id; this.drawPane(this.act, 1); this.drawList('flow'); this.rows.scrollTop = 0; this.drawSide(); this.focus('.title'); }
   change(id, f) { this.keep(); f(this.note(id)); this.drawSide(); this.drawList('flow'); }
   chipsNow() { this.panes.forEach((p, i) => { const c = $('.chips', this.pe.children[i]), n = this.note(p.on); if (c) { c.outerHTML = chips(n); } }); }
   bin(id) { const at = this.shown.findIndex((n) => n.id === id); this.change(id, (n) => { n.trash = 1; }); const next = this.shown[Math.min(at, this.shown.length - 1)]?.id; this.panes.forEach((p, i) => { const k = p.tabs.indexOf(id); if (k < 0) return; p.tabs.splice(k, 1); if (p.on === id) { p.on = p.tabs[Math.max(0, k - 1)] || next; if (p.on && !p.tabs.includes(p.on)) p.tabs.push(p.on); } this.drawPane(i, 1); }); this.mark2(); }
@@ -579,7 +641,8 @@ class Win {
   click(e) {
     const t = e.target, b = t.closest('[data-m]'); if (b) return b.closest('.menu').pick(+b.dataset.m);
     if (t.closest('.box')) return this.tick(t.closest('.box'));
-    const l = t.closest('[data-link]'); if (l) { const n = this.notes.find((x) => x.t === l.dataset.link && !x.trash); return n && this.open(n.id); }
+    const l = t.closest('[data-link],[data-url]'); if (l) { if (this.on || l.dataset.url) return; const n = this.notes.find((x) => x.t === l.dataset.link && !x.trash); return n && this.open(n.id); }
+    const q = t.closest('.blk:not(.code,.here)'); if (q) return this.into(q, t.closest('tr'));
     const v = t.closest('[data-v]'); if (v) return this.setView(v.dataset.v);
     const r = t.closest('.note'); if (r) { this.rows.focus({ preventScroll: true }); return this.open(r.dataset.id, { tab: e.metaKey || e.ctrlKey }); }
     const d = t.closest('[data-day]'); if (d) return this.go(+d.dataset.day);
@@ -599,9 +662,16 @@ class Win {
       'day-': () => this.go(this.day - 1), 'day+': () => this.go(this.day + 1), day0: () => this.go(0),
     })[a.dataset.a]?.();
   }
+  // The caret goes into a table or formula: its source stands in the same height.
+  into(b, tr) {
+    const src = $('.src', b), at = tr ? (tr.parentNode.tagName === 'THEAD' ? 0 : tr.rowIndex + 1) : 1;
+    fit(b); b.classList.add('here'); src.focus({ preventScroll: true });
+    const g = document.createRange(), w = document.createTreeWalker(src, 4); let left = src.textContent.split('\n').slice(0, at).join('\n').length + (at ? 1 : 0) + 2, k; while ((k = w.nextNode()) && left > k.length) left -= k.length;
+    if (k) { g.setStart(k, left); getSelection().removeAllRanges(); getSelection().addRange(g); } this.keep();
+  }
   reviewed(n) { this.change(n.id, (x) => { x.agent = 0; }); const b = $('.bar.agent', this.pe.children[this.act]), next = b.nextElementSibling, y = next.offsetTop; b.remove(); run(next, { transform: `translateY(${y - next.offsetTop}px)` }, 'out'); }
   go(d) { if (this.view !== 'journal' || d === this.day || d < -1 || d > 1) return; const dir = Math.sign(d - this.day); this.day = d; this.drawJournal(dir); }
-  toHead(pi, j) { const el = this.pe.children[pi], sh = $('.sheet', el), h = $$('.body h2', el)[j], was = sh.scrollTop; sh.scrollTop = h.getBoundingClientRect().top - sh.getBoundingClientRect().top + was - 24; run(sh.firstElementChild, { transform: `translateY(${sh.scrollTop - was}px)` }); this.trail(el); }
+  toHead(pi, j) { const el = this.pe.children[pi], sh = $('.sheet', el), h = $$('.body :is(h2,h3)', el)[j], was = sh.scrollTop; sh.scrollTop = h.getBoundingClientRect().top - sh.getBoundingClientRect().top + was - 24; run(sh.firstElementChild, { transform: `translateY(${sh.scrollTop - was}px)` }); this.trail(el); }
   step(d) { const l = this.shown, i = l.findIndex((n) => n.id === this.cur), n = l[Math.max(0, Math.min(l.length - 1, i + d))]; if (!n) return; this.open(n.id); const r = $('[aria-selected=true]', this.rows), box = this.rows; if (r) { if (r.offsetTop < box.scrollTop) box.scrollTop = r.offsetTop; else if (r.offsetTop + r.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = r.offsetTop + r.offsetHeight - box.clientHeight + 8; } }
   key(e) {
     if (e.isComposing) return; const mod = this.pc ? e.ctrlKey : e.metaKey, p = this.pop, k = e.key, stop = (f) => { e.preventDefault(); e.stopPropagation(); f(); }, t = e.target;
@@ -613,23 +683,24 @@ class Win {
     if (mod && (k === '[' || k === ']') && this.view === 'journal') return stop(() => this.go(this.day + (k === ']' ? 1 : -1)));
     if (k === 'F6' && this.panes.length > 1) return stop(() => { this.activate(1 - this.act); this.focus('.body'); });
     if (t === this.rows) { const d = { ArrowDown: 1, ArrowUp: -1 }[k]; if (d) return stop(() => this.step(d)); if (k === 'Enter') return stop(() => this.focus('.body')); if (k === 'Backspace' && mod && this.cur) return stop(() => this.bin(this.cur)); }
-    if (t.classList.contains('title') && k === 'Enter') return stop(() => this.focus('.body')); if (t.matches('[data-link]') && k === 'Enter') return stop(() => t.click());
+    if (t.classList.contains('title') && k === 'Enter') return stop(() => this.focus('.body')); if (t.matches('.blk') && k === 'Enter') return stop(() => this.into(t)); if (k === 'Escape' && t.matches('.src')) return stop(() => { const b = t.parentNode, i = [...b.parentNode.children].indexOf(b), o = b.parentNode; b.focus(); requestAnimationFrame(() => o.children[i]?.focus()); });
+    if (t.matches('[data-link]') && k === 'Enter') return stop(() => t.click());
   }
   input(e) {
     const t = e.target; if (t.matches('.find input')) { this.q = t.value; return this.drawList(); }
     const n = this.note(this.cur); if (!n || !t.closest('.pane')) return;
-    if (t.classList.contains('title')) { n.t = t.textContent; const s = $('.note[aria-selected=true] h4 span', this.rows); if (s) s.textContent = n.t || 'Untitled'; const b = $('.tab.on > button', this.pe.children[this.act]); b.textContent = n.t || 'Untitled'; this.markTab(this.act); }
-    if (t.classList.contains('body')) { this.keep(); n.sn = [...t.children].map((x) => x.textContent).find((x) => x.trim())?.slice(0, 120) || ''; const s = $('.note[aria-selected=true] p', this.rows); if (s) s.textContent = n.sn || 'No text yet'; this.mirror(); this.foot(this.act); this.links(); }
+    if (t.classList.contains('title')) { n.t = t.textContent; const s = $('.note[aria-selected=true] h4>span', this.rows); if (s) s.textContent = n.t || 'Untitled'; const b = $('.tab.on > button,.crumb', this.pe.children[this.act]); b.textContent = n.t || 'Untitled'; this.markTab(this.act); }
+    if (t.closest('.body')) { this.keep(); this.mirror(); this.foot(this.act); this.links(); }
   }
 }
 Win.n = 0;
-const w1 = new Win($('#w1'), {}), w2 = new Win($('#w2'), { view: 'b:Waymark', panes: [['sync', 'enc']], h: 700 }), w3 = new Win($('#w3'), { pc: true, panes: [['launch', 'phin']], h: 700 });
-const w4 = new Win($('#w4'), { side: false, panes: [['phin', 'tet'], ['rang', 'verbs']], h: 700 }), w5 = new Win($('#w5'), { w: 720, h: 600, view: 's:active', panes: [['tet']] });
+const w1 = new Win($('#w1'), { panes: [['phin']] }), w2 = new Win($('#w2'), { view: 'b:Waymark', panes: [['sync', 'enc']], h: 700 }), w3 = new Win($('#w3'), { pc: true, panes: [['launch']], h: 700 });
+const w4 = new Win($('#w4'), { side: false, panes: [['phin', 'tet'], ['rang']], h: 700 }), w5 = new Win($('#w5'), { w: 720, h: 600, view: 's:active', panes: [['tet']] });
 
 /* ---------- smaller boards ---------- */
 const fig = (t, c, h) => `<figure><figcaption><b>${t}</b>${c}</figcaption>${h}</figure>`;
 const SET = {
-  General: ['gear', [['Accent colour', '<div class="dots" role="radiogroup" aria-label="Accent colour">' + ['amber', 'teal', 'blue', 'coral'].map((c, i) => `<button role="radio" aria-checked="${!i}" aria-label="${c}" style="background:var(--${c})"></button>`).join('') + '</div>', 'The mark at the note you are in.'], ['Show Waymark in the menu bar', 1], ['Quick note shortcut', '<kbd class="v">⌃⌥Space</kbd>'], ['Use Touch ID', 1, 'For locked notes, on this Mac.'], ['Lock password', '<button class="b">Change Password…</button>'], ['Lock now', '<button class="b">Lock Now</button>', 'Locked notes lock again after 5 minutes, or when the Mac sleeps.']]],
+  General: ['gear', [['Accent colour', '<div class="dots" role="radiogroup" aria-label="Accent colour">' + ['amber', 'teal', 'blue', 'coral'].map((c, i) => `<button role="radio" aria-checked="${!i}" aria-label="${c}" style="background:var(--${c})"></button>`).join('') + '</div>', 'The tint of the note you are in.'], ['Show Waymark in the menu bar', 1], ['Quick note shortcut', '<kbd class="v">⌃⌥Space</kbd>'], ['Use Touch ID', 1, 'For locked notes, on this Mac.'], ['Lock password', '<button class="b">Change Password…</button>'], ['Lock now', '<button class="b">Lock Now</button>', 'Locked notes lock again after 5 minutes, or when the Mac sleeps.']]],
   Editor: ['text', [['Font size', '<span class="v">15 pt</span>'], ['Line width', '<span class="v">Wide (640 pt)</span>'], ['Check spelling while typing', 1], ['Line numbers', 0], ['Vim mode', 0, 'What works is listed in Help, Markdown & Shortcuts.'], ['When renaming a note', '<span class="v">Ask</span>', 'Changes [[links]] to it in your other notes.']]],
   Recording: ['mic', [['Transcription language', '<span class="v">Tiếng Việt</span>', 'Recordings are transcribed on this Mac.']]],
   Sync: ['sync', [['Sync with', '<span class="v">A folder</span>'], ['Status', '<button class="b">Sync Now</button>', 'Synced 2 min ago, 3 devices'], ['Recovery key', '<button class="b">Show…</button>']]],
@@ -638,8 +709,19 @@ const SET = {
   Export: ['share', [['Keep a copy as Markdown files', 0, 'A folder that follows your notes, one way.'], ['Export all notes', '<button class="b">Export…</button>']]] };
 const setBody = (n) => `<h4>${n}</h4>${SET[n][1].map(([t, c, s]) => `<div class="fr"><span>${esc(t)}${s ? `<small>${esc(s)}</small>` : ''}</span>${typeof c === 'number' ? `<button class="sw" role="switch" aria-checked="${!!c}" aria-label="${esc(t)}"><i></i></button>` : c}</div>`).join('')}`;
 const back = (n) => `<div inert>${noteHTML(structuredClone(NOTES.find((x) => x.id === n)))}</div>`;
-$('#sm').innerHTML = fig('Tìm nhanh, ⌘O', 'Ghi chú và lệnh chung một ô. Gõ không dấu vẫn ra. Lệnh có ghi phím tắt để bạn nhớ dần.', `<div class="piece" id="pp">${back('sync')}<div class="scrim"></div><div class="pal" style="top:44px"><label>${I('find')}<input value="ca phe" aria-label="Notes and commands"></label><ul role="listbox" aria-label="Results">${palRows([{ i: 'doc', h: '<b>Cà phê</b> phin, tìm tỉ lệ đúng', s: 'Bếp' }, { i: 'tag', h: '#<b>cà-phê</b>', s: '2 notes' }, { i: 'find', t: 'Search all notes for “ca phe”', s: '3 notes', k: '↩' }, { i: 'pen', t: 'New note “ca phe”', k: '⌘N' }], 0)}</ul></div></div>`)
-  + fig('Nối ghi chú, [[', 'Danh sách mọc ra từ hai dấu ngoặc vừa gõ. Chữ vẫn chạy trong lúc nó mở.', `<div class="piece"><article class="note-page" style="padding-top:30px"><h1 class="title" style="font-size:22px">Launch checklist</h1><div class="body"><p>Ship to a few friends before the public post.</p><p id="lk">How two devices meet is in ${m('[[')}enc<span style="border-left:2px solid var(--amber);margin-left:1px"></span></p></div></article><div class="menu ln" style="width:280px"><button class="on">${I('doc')}<span>Encryption design</span><small>Waymark</small></button><button>${I('doc')}<span>Agency contract</span><small>Client work</small></button><button>${I('plus')}<span>New note “enc”</span></button></div></div>`)
+const art = (h, st = '') => `<article class="note-page" style="padding-top:22px;${st}"><div class="body">${h}</div></article>`, at = (h, ...n) => { const d = document.createElement('div'); d.innerHTML = h; n.forEach((i) => d.children[i].classList.add('here')); return d.innerHTML; };
+const bar1 = (inner, more = '') => `<div class="ph" style="border:0"><div class="tabs" inert>${inner}</div>${['plus', 'split', 'more'].map((i) => `<span class="ib">${I(i, wide(i))}</span>`).join('')}</div>${more}`;
+const L4 = 'Each device appends **encrypted change files** to a folder.\n### Keys\nThe key is in `vault.json`, see [[Encryption design]].\n- [ ] Read [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) again';
+const tbl = md('|Lần|Bột|Ra ly|TDS|\n|11|20 g|80 g|4,7 %|\n|12|22 g|78 g|5,6 %|'), pickRow = { ...NOTES[0], pin: 0 };
+const listOf = (ns, q = '', on = -1) => ns.map((n, i) => `<div class="note" ${i === on ? 'aria-selected="true" style="background:var(--here)"' : ''}>${rowHTML(n, q)}</div>`).join(''), N = (...i) => i.map((x) => NOTES.find((n) => n.id === x));
+$('#sm').innerHTML = fig('Dấu Markdown: lúc đọc, và dòng có con trỏ', 'Trên: không có con trỏ. Dưới: con trỏ ở dòng thứ ba, dấu của riêng dòng ấy hiện ngay. Liên kết tới ghi chú: chữ xanh, gạch chân. Ra ngoài web: thêm mũi tên nhỏ. Ở dòng có con trỏ, bấm vào liên kết là đặt con trỏ; ⌘-bấm để mở.', `<div class="piece" style="height:440px">${art(md(L4))}<div style="border-top:1px solid var(--line)">${art(at(md(L4), 2).replace('Encryption design</a>', 'Encryption<span style="border-left:2px solid var(--amber);margin:0 -1px"></span> design</a>'))}</div></div>`)
+  + fig('Chọn nhiều dòng', 'Mọi dòng bị chạm tới đều hiện dấu, sau khi bạn thả chuột. Copy lấy đúng Markdown, kể cả khi bạn dán sang app khác.', `<div class="piece" style="height:440px">${art(at(md(L4), 0, 1, 2).replace(/<p class="here">.*?<\/p>|<h3 class="here">.*?<\/h3>/g, (x) => x.replace(/^(<[^>]+>)(.*)(<\/\w+>)$/, '$1<span class="picked">$2</span>$3')))}<div class="keys"><small style="color:var(--muted)">Copy gives</small><pre>${esc(L4.split('\n').slice(0, 3).join('\n'))}</pre></div></div>`)
+  + fig('Con trỏ trong bảng, công thức, khối code', 'Cả khối hiện nguồn. Khối giữ nguyên chiều cao, nên các dòng bên dưới không xê dịch.', `<div class="piece" style="height:440px">${art(tbl.replace('class="blk"', 'class="blk here"').replace('class="src"', 'class="src" style="margin:10px 0 14px;line-height:26px"') + md(TEX).replace('class="blk"', 'class="blk here"').replace('class="src"', 'class="src" style="margin:10px 0 14px;line-height:22px"') + md('```rust\nlet dose = 22.0;\n```').replace('blk code', 'blk code here') + '<p>Lần 12 ngon nhất.</p>')}</div>`)
+  + fig('Cấp tiêu đề khi không có dấu #', 'Nhìn cỡ chữ và khoảng trống phía trên: 24, 20, 16,5 điểm, rồi cấp bốn trở đi màu xám. Vạch ở mép phải dài cho cấp một và hai, ngắn cho cấp ba.', `<div class="piece" style="height:440px">${art(md('# Pha phin\nMột ly đậm mà không gắt.\n## Lần tới\nChỉ đổi một thứ.\n### Nước\n93 độ, ủ 45 giây.\n#### Ghi thêm\nNước lọc, không dùng nước khoáng.'))}<div class="trail" style="top:60px"><button class="on" tabindex="-1" aria-hidden="true"><i></i></button><button tabindex="-1" aria-hidden="true"><i></i></button><button class="sub" tabindex="-1" aria-hidden="true"><i></i></button></div></div>`)
+  + fig('Danh sách, và lúc đang tìm', 'Bên trái: khóa, agent sửa, có nhắc. Ghi chú có hạn thì hạn đứng ở chỗ của ngày; quá hạn có thêm dấu than. Bên phải: lúc tìm, mỗi dòng có thêm một dòng nữa ghi chỗ tìm thấy. <b style="display:inline;font-size:inherit">Dòng thêm này là đề xuất của chúng tôi, bạn chưa chọn.</b>', `<div class="piece"><div class="lists" inert><div>${listOf(N('phin', 'sync', 'launch', 'tet', 'rang', 'health', 'verbs', 'enc', 'novel'), '', 0)}</div><div><div class="find">${I('find')}<span style="color:var(--strong)">ca phe</span></div>${listOf(NOTES.filter((n) => !n.trash && plain(n.t + ' ' + words(n)).includes('ca phe')), 'ca phe', 0)}</div></div></div>`)
+  + fig('Từ một ghi chú sang hai tab', 'Thanh trên luôn có và luôn cao 48 điểm. Một ghi chú: thanh để trống, và ghi tên khi tên đã cuộn khuất. Hai ghi chú: tab đứng vào chỗ ấy. Chữ không xê dịch, ba nút bên phải không đổi chỗ, và mỗi tab nhớ chỗ đang đọc.', `<div class="piece act"><div class="duo"><div class="act">${bar1('')}<div class="in body"><h2>Launch checklist</h2>Ship to a few friends before the public post.</div></div><div class="act">${bar1('<div class="tab on" style="background:var(--here)"><button tabindex="-1">Launch checklist</button><span class="x">' + I('x') + '</span></div><div class="tab"><button tabindex="-1">Phrasal verbs review</button><span class="x">' + I('x') + '</span></div>')}<div class="in body"><h2>Launch checklist</h2>Ship to a few friends before the public post.</div></div></div></div>`)
+  + fig('Tìm nhanh, ⌘O', 'Ghi chú và lệnh chung một ô. Gõ không dấu vẫn ra. Lệnh có ghi phím tắt để bạn nhớ dần.', `<div class="piece" id="pp">${back('sync')}<div class="scrim"></div><div class="pal" style="top:44px"><label>${I('find')}<input value="ca phe" aria-label="Notes and commands"></label><ul role="listbox" aria-label="Results">${palRows([{ i: 'doc', h: '<b>Cà phê</b> phin, tìm tỉ lệ đúng', s: 'Bếp' }, { i: 'tag', h: '#<b>cà-phê</b>', s: '2 notes' }, { i: 'find', t: 'Search all notes for “ca phe”', s: '3 notes', k: '↩' }, { i: 'pen', t: 'New note “ca phe”', k: '⌘N' }], 0)}</ul></div></div>`)
+  + fig('Nối ghi chú, [[', 'Danh sách mọc ra từ hai dấu ngoặc vừa gõ. Chữ vẫn chạy trong lúc nó mở.', `<div class="piece"><article class="note-page" style="padding-top:30px"><h1 class="title" style="font-size:22px">Launch checklist</h1><div class="body"><p>Ship to a few friends before the public post.</p><p id="lk">How two devices meet is in <i class="m on">[[</i>enc<span style="border-left:2px solid var(--amber);margin-left:1px"></span></p></div></article><div class="menu ln" style="width:280px"><button class="on">${I('doc')}<span>Encryption design</span><small>Waymark</small></button><button>${I('doc')}<span>Agency contract</span><small>Client work</small></button><button>${I('plus')}<span>New note “enc”</span></button></div></div>`)
   + fig('Quick Capture, ⌃⌥Space', 'Nổi trên mọi app. Esc ẩn đi và giữ bản nháp. Trên Windows là một cửa sổ nhỏ không viền.', `<div class="piece desk"><div class="qc" role="group" aria-label="Quick note"><h4 contenteditable="plaintext-only" role="textbox" aria-label="Title">Quán nhỏ gần ga</h4><div class="body" contenteditable="true" role="textbox" aria-label="Quick note" spellcheck="false"><p>Mở từ 6 giờ, có chỗ cắm điện. Phin pha tại bàn.</p><div class="t">${box(0, 'Quay lại sáng thứ Bảy')}<span>Quay lại sáng thứ Bảy</span></div></div><footer>${I('inbox')}<span>Inbox</span><span>Esc hides, draft kept</span><button class="b">Discard</button><button class="b go">Save <kbd>⌘↩</kbd></button></footer></div></div>`)
   + fig('Settings', 'Một cửa sổ riêng, giống nhau trên mọi máy. Các mục xếp dọc thay cho hàng trên cùng, để còn chỗ khi có thêm mục.', `<div class="piece set"><div class="sn"><span class="lights">${lights}</span><div class="mark"></div>${Object.keys(SET).map((n) => `<button class="nav" data-s="${n}" ${n === 'General' ? 'aria-current="page"' : ''}>${I(SET[n][0])}<span>${n}</span></button>`).join('')}</div><div class="sc">${setBody('General')}</div></div>`)
   + fig('Ghi chú khóa', 'Chỉ có tên. Chữ bên trong không nằm ở đâu trong cửa sổ cho tới khi mở khóa.', `<div class="piece">${lockedHTML(NOTES.find((n) => n.locked))}</div>`)
@@ -647,7 +729,7 @@ $('#sm').innerHTML = fig('Tìm nhanh, ⌘O', 'Ghi chú và lệnh chung một ô
   + fig('Chưa lưu được', 'Hiện ngay, không chạy, và nói lý do. Trang bên dưới giữ nguyên dòng bạn đang đọc. Thanh này chỉ mất khi đã lưu xong.', `<div class="piece"><article class="note-page" style="padding-top:18px"><div class="bar bad" role="group" aria-label="Not saved">${I('warn')}<span>The disk is full. Waymark keeps your edits in memory and retries; don’t quit until this goes away.</span><button class="b" id="ct">Copy Text</button></div><h1 class="title">Nhật ký rang hạt</h1>${chips(NOTES[4])}<div class="body">${md(NOTES[4].md)}</div></article></div>`);
 const fixSmall = () => {
   const li = $('#pp li'); slide(Object.assign($('#pp .mark'), {}), 6, li.offsetTop, li.offsetWidth, li.offsetHeight); $('#pp li').setAttribute('aria-selected', true);
-  const l = $('#lk'), pc = l.closest('.piece'), a = $('.m', l).getBoundingClientRect(), b = pc.getBoundingClientRect(), mn = $('.menu', pc); mn.style.left = Math.min(a.left - b.left, b.width - 292) + 'px'; mn.style.top = a.bottom - b.top + 6 + 'px';
+  const l = $('#lk'), pc = l.closest('.piece'), a = $('.m.on', l).getBoundingClientRect(), b = pc.getBoundingClientRect(), mn = $('.menu', pc); mn.style.left = Math.min(a.left - b.left, b.width - 292) + 'px'; mn.style.top = a.bottom - b.top + 6 + 'px';
   const s = $('.set [aria-current]'); $('.set .sn .mark').style.width = ''; slide($('.set .sn .mark'), s.offsetLeft, s.offsetTop, s.offsetWidth, s.offsetHeight);
 };
 $('#sm').addEventListener('click', (e) => {
@@ -662,16 +744,17 @@ $('#pp input').onkeydown = $('#pp input').oninput = null;
 /* ---------- the motion table ---------- */
 const row = (t, y, s = '') => `<div class="row" style="top:${y}px;${s}">${t}</div>`, S = (c, s = '', t = '') => `<div class="abs ${c}" style="${s}">${t}</div>`;
 const MO = [
-  ['Vạch hổ phách', 'Chọn ghi chú, tab, mục', 'SNAP, 250 ms. Giữ mũi tên: không chạy', 'Nhảy thẳng tới', S('mark', '') + row('Launch checklist', 6) + row('Encryption design', 33) + row('Nhật ký rang hạt', 60), (s, i) => slide($('.mark', s), 8, [6, 60, 33][i % 3], s.clientWidth - 16, 26)],
+  ['Màu “bạn đang ở đây”', 'Chọn ghi chú, tab, sổ', 'SNAP, 250 ms. Giữ mũi tên: không chạy', 'Nhảy thẳng tới', S('mark', '') + row('Launch checklist', 6) + row('Encryption design', 33) + row('Nhật ký rang hạt', 60), (s, i) => slide($('.mark', s), 8, [6, 60, 33][i % 3], s.clientWidth - 16, 26)],
   ['Trang ghi chú', 'Mở một ghi chú', 'SNAP, 250 ms. Trang cũ đi ngay, trang mới gõ được ngay', 'Mờ vào, 90 ms', S('pg', 'left:16px;top:14px'), (s, i) => { const p = $('.pg', s); p.innerHTML = [`<b style="font-size:17px">Encryption design</b><br>A random master key encrypts every file.`, `<b style="font-size:17px">Nhật ký rang hạt</b><br>Mẻ 7: Cầu Đất, 250 g.`][i % 2]; run(p, { opacity: 0, transform: 'translateY(6px)' }); }],
-  ['Ghi chú mới', 'New Note, ⌘N', 'SNAP, 250 ms. Dòng mới mở ra, các dòng dưới nhường chỗ', 'Mờ vào, 90 ms', '<div class="g"></div>', (s, i) => { const on = i % 2, g = $('.g', s); g.innerHTML = (on ? row('Untitled', 6, 'background:var(--sel);font-weight:600') : '') + row('Launch checklist', on ? 33 : 6) + row('Encryption design', on ? 60 : 33); const r = $$('.row', g); if (on) run(r[0], { opacity: 0, transform: 'scaleY(.6)', transformOrigin: 'top' }); r.slice(on).forEach((x) => run(x, { transform: `translateY(${on ? -27 : 27}px)` }, on ? 'snap' : 'out')); }],
-  ['Bỏ vào thùng rác', 'Move to Trash', 'OUT, 200 ms. Dòng bị bỏ đi ngay, các dòng dưới khép lại', 'Mất và khép ngay', '<div class="g"></div>', (s, i) => { const off = i % 2, g = $('.g', s); g.innerHTML = [row('Launch checklist', 6), off ? '' : row('Bản nháp cũ', 33, 'background:var(--sel)'), row('Encryption design', off ? 33 : 60)].join(''); if (off) run($$('.row', g)[1], { transform: 'translateY(27px)' }, 'out'); }],
+  ['Ghi chú mới', 'New Note, ⌘N', 'SNAP, 250 ms. Dòng mới mở ra, các dòng dưới nhường chỗ', 'Mờ vào, 90 ms', '<div class="g"></div>', (s, i) => { const on = i % 2, g = $('.g', s); g.innerHTML = (on ? row('Untitled', 6, 'background:var(--here);font-weight:600') : '') + row('Launch checklist', on ? 33 : 6) + row('Encryption design', on ? 60 : 33); const r = $$('.row', g); if (on) run(r[0], { opacity: 0, transform: 'scaleY(.6)', transformOrigin: 'top' }); r.slice(on).forEach((x) => run(x, { transform: `translateY(${on ? -27 : 27}px)` }, on ? 'snap' : 'out')); }],
+  ['Bỏ vào thùng rác', 'Move to Trash', 'OUT, 200 ms. Dòng bị bỏ đi ngay, các dòng dưới khép lại', 'Mất và khép ngay', '<div class="g"></div>', (s, i) => { const off = i % 2, g = $('.g', s); g.innerHTML = [row('Launch checklist', 6), off ? '' : row('Bản nháp cũ', 33, 'background:var(--here)'), row('Encryption design', off ? 33 : 60)].join(''); if (off) run($$('.row', g)[1], { transform: 'translateY(27px)' }, 'out'); }],
   ['Ô việc', 'Bấm vào ô, hay ⇧⌘L', 'POP, 250 ms, nảy nhẹ. Chữ nhạt đi trong lúc đó', 'Dấu mờ vào, 90 ms', `<div class="t" style="font-size:15px">${box(0, 'Đặt bánh chưng')}<span>Đặt bánh chưng, 6 cái</span></div>`, (s) => w1.tick.call({ view: '', keep() {}, mirror() {} }, $('.box', s))],
   ['Thanh bên', 'Nút, hay ⌃⌘S', 'SNAP, 250 ms. Danh sách và trang đi cùng', 'Đổi ngay', '<div style="display:flex;height:100%"><div class="sb" style="width:84px;flex:none;background:var(--side);padding:12px;white-space:nowrap">Library</div><div style="width:100px;flex:none;background:var(--list);padding:12px;border:solid var(--line);border-width:0 1px;white-space:nowrap">All Notes</div><div style="padding:12px;white-space:nowrap">Page</div></div>', (s, i) => { const b = $('.sb', s), off = i % 2; b.style.marginLeft = off ? '-84px' : 0; run(b, { marginLeft: off ? '0px' : '-84px' }); }],
-  ['Tab', 'Mở, đóng, đổi tab', 'SNAP, 250 ms. Tab mở rộng ra, tab bên cạnh dời chỗ', 'Mờ vào, 90 ms', '<div class="g" style="position:absolute;inset:22px 12px auto"></div><i class="blaze" style="top:58px;bottom:auto;height:3px"></i>', (s, i) => { const three = i % 2, g = $('.g', s); g.innerHTML = `<div class="tabs" style="height:32px">${['Cà phê', 'Sync', ...(three ? ['Tết'] : [])].map((t, j, a) => `<div class="tab ${j === a.length - 1 ? 'on' : ''}"><button tabindex="-1">${t}</button><span class="x">${I('x')}</span></div>`).join('')}</div>`; const t = $('.tab.on', s); if (three) run(t, { maxWidth: '44px', opacity: 0 }); slide($('.blaze', s), 22 + t.offsetLeft, 0, t.offsetWidth - 34, 3); }],
+  ['Dấu Markdown', 'Đưa con trỏ vào dòng', 'Không chạy. Hiện và ẩn ngay, vì chữ dời chỗ', 'Như thường', '<div class="body" style="padding:14px 16px;font-size:14px;line-height:1.6"></div>', (s, i) => { $('.body', s).innerHTML = at(md('The key is in `vault.json`.\nSee [[Encryption design]].'), ...(i % 2 ? [1] : [])); }],
+  ['Tab thứ hai', '⌘-bấm, New Tab, đóng tab', 'SNAP, 250 ms. Tab hiện trong thanh có sẵn, trang không xê dịch', 'Mờ vào, 90 ms', '<div class="act g"></div>', (s, i) => { const many = i % 2, g = $('.g', s), t = (n, on) => `<div class="tab ${on ? 'on' : ''}"><button tabindex="-1">${n}</button><span class="x">${I('x')}</span></div>`; g.innerHTML = bar1(many ? '<i class="mark"></i>' + t('Cà phê') + t('Sync', 1) : '', `<b style="display:block;padding:2px 16px;font-size:15px">${many ? 'Sync protocol v1' : 'Cà phê phin'}</b>`); if (!many) return; const on = $('.tab.on', g), a = $('.tab', g), mk = $('.mark', g); slide(mk, a.offsetLeft, a.offsetTop, a.offsetWidth, a.offsetHeight); slide(mk, on.offsetLeft, on.offsetTop, on.offsetWidth, on.offsetHeight); $$('.tab', g).forEach((x) => run(x, { opacity: 0 })); }],
   ['Hai khung', 'Split, hay đóng khung', 'Mở SNAP 250 ms, đóng OUT 200 ms', 'Đổi ngay', '<div style="display:flex;height:100%"><div style="flex:1;padding:12px;white-space:nowrap;overflow:hidden">Cà phê phin</div><div class="p2" style="flex:1;min-width:0;border-left:1px solid var(--line);white-space:nowrap;overflow:hidden"><div style="padding:12px">Nhật ký rang hạt</div></div></div>', (s, i) => { const p = $('.p2', s), on = !(i % 2); p.style.flexGrow = on ? 1 : .001; run(p, { flexGrow: on ? .001 : 1 }, on ? 'snap' : 'out'); }],
   ['Sổ con', 'Bấm mũi tên cạnh sổ', 'Mở SNAP 250 ms, gập OUT 200 ms. Mũi tên xoay theo', 'Đổi ngay', `<div class="row" style="top:6px;gap:8px">${I('down', 'cv')}Waymark</div><div class="kd" style="position:absolute;left:8px;right:8px;top:33px;height:26px;overflow:hidden"><div style="padding:3px 36px">api-design</div></div><div class="row af" style="top:60px;padding-left:36px">English practice</div>`, (s, i) => { const off = i % 2, k = $('.kd', s), c = $('.cv', s), a = $('.af', s), sp = off ? 'out' : 'snap'; k.style.height = off ? 0 : '26px'; c.style.transform = off ? 'rotate(-90deg)' : ''; a.style.top = off ? '33px' : '60px'; run(k, { height: off ? '26px' : '0px' }, sp); run(c, { transform: off ? 'none' : 'rotate(-90deg)' }, sp); run(a, { transform: `translateY(${off ? 27 : -27}px)` }, sp); }],
-  ['Menu và danh sách [[', 'Bấm nút, hay gõ [[', 'Mở SNAP 250 ms, từ đúng chỗ bấm. Đóng OUT 200 ms', 'Mờ vào, mờ ra, 90 ms', `<div class="row" style="top:4px"><span>Key handling is in ${m('[[')}</span></div><div class="hold"></div>`, (s, i) => { const h = $('.hold', s); if (i % 2) return leave(h.firstElementChild, { transform: 'scale(.97)' }); h.innerHTML = `<div class="menu" style="left:118px;top:30px;transform-origin:top left"><button tabindex="-1" class="on">${I('doc')}<span>Encryption design</span></button></div>`; run(h.firstElementChild, { opacity: 0, transform: 'scale(.94)' }); }],
+  ['Menu và danh sách [[', 'Bấm nút, hay gõ [[', 'Mở SNAP 250 ms, từ đúng chỗ bấm. Đóng OUT 200 ms', 'Mờ vào, mờ ra, 90 ms', `<div class="row" style="top:4px"><span>Key handling is in <i class="m on">[[</i></span></div><div class="hold"></div>`, (s, i) => { const h = $('.hold', s); if (i % 2) return leave(h.firstElementChild, { transform: 'scale(.97)' }); h.innerHTML = `<div class="menu" style="left:118px;top:30px;transform-origin:top left"><button tabindex="-1" class="on">${I('doc')}<span>Encryption design</span></button></div>`; run(h.firstElementChild, { opacity: 0, transform: 'scale(.94)' }); }],
   ['Tìm nhanh', '⌘O, Esc', 'Mở SNAP 250 ms, đóng OUT 200 ms. Ô nhập nhận chữ ngay', 'Mờ vào, mờ ra, 90 ms', '<div class="row" style="top:8px">Sync protocol v1</div><div class="hold"></div>', (s, i) => { const h = $('.hold', s); if (i % 2) { leave(h.children[0]); return leave(h.children[1], { transform: 'translateY(-8px)' }); } h.innerHTML = `<div class="scrim"></div><div class="pal" style="top:16px;width:200px;margin-left:-100px"><label style="padding:8px 12px;font-size:13px">${I('find')}Notes and commands</label></div>`; run(h.children[0], { opacity: 0 }); run(h.children[1], { opacity: 0, transform: 'translateY(-10px)' }); }],
   ['Ổ khóa', 'Mở khóa bằng Touch ID', 'POP, 250 ms, rồi trang hiện ra', 'Hiện trang, 90 ms', `<div style="height:100%;display:grid;place-items:center">${I('lock', 'big')}</div>`, (s, i) => { const k = $('.shk', s), up = !(i % 2); $('.i', s).style.cssText = 'width:34px;height:34px;stroke-width:1.4;overflow:visible'; k.style.transform = up ? 'translateY(-3px)' : ''; run(k, { transform: up ? 'none' : 'translateY(-3px)' }, 'pop'); }],
   ['Ngày trong Journal', '⌘[ và ⌘]', 'SNAP, 250 ms. Vào từ phía của ngày đó', 'Mờ vào, 90 ms', S('pg', 'left:16px;top:16px'), (s, i) => { const p = $('.pg', s), fwd = i % 2; p.innerHTML = fwd ? '<b style="font-size:17px">Friday, 1 January</b><br>Nothing here yet.' : '<b style="font-size:17px">Thursday, 31 December</b><br>Sáng thử phin lần 12.'; run(p, { opacity: 0, transform: `translateX(${fwd ? 14 : -14}px)` }); }],
@@ -679,22 +762,6 @@ const MO = [
 $('#mt tbody').innerHTML = MO.map((r, i) => `<tr><td>${r[0]}</td><td data-l="Vì">${r[1]}</td><td data-l="Bao lâu">${r[2]}</td><td data-l="Reduce Motion">${r[3]}</td><td><div class="play"><div class="st" aria-hidden="true">${r[4].replaceAll('<button', '<button tabindex="-1"')}</div><button class="b" data-p="${i}" aria-label="Chạy: ${r[0]}">Chạy</button></div></td></tr>`).join('');
 const plays = MO.map(() => 0), play = (i) => MO[i][5]($$('#mt .st')[i], plays[i]++);
 $('#mt').onclick = (e) => { const b = e.target.closest('[data-p]'); if (b) play(+b.dataset.p); };
-
-/* ---------- choices ---------- */
-const part = (h) => `<div class="in body">${h}</div>`, three = ['sync', 'enc', 'rang'].map((i) => NOTES.find((n) => n.id === i));
-const rows = (tint, slim) => `<div class="rows" ${tint ? 'data-tint' : ''}>${three.concat(slim ? [NOTES[6], NOTES[7]] : []).map((n, i) => `<div class="note" ${i ? '' : `aria-selected="true" style="background:${tint ? 'var(--amber-bg)' : 'var(--sel)'}"`}>${!i && !tint ? '<i class="blaze"></i>' : ''}${slim ? `<h4><span>${n.t}</span><small style="font-weight:400;color:var(--muted)">${n.when}</small></h4>` : rowHTML({ ...n, agent: 0 })}</div>`).join('')}</div>`;
-const strip = (tabs) => `<div class="ph" style="padding-left:12px"><div class="tabs">${tabs.map((t, i) => `<div class="tab ${i ? '' : 'on'}"><button tabindex="-1">${t}</button><span class="x">${I('x')}</span></div>`).join('')}<i class="blaze" style="left:10px;width:102px"></i></div></div>`;
-const CH = [
-  ['Dấu Markdown', 'A: luôn hiện, màu nhạt. B: ẩn, chỉ hiện ở dòng có con trỏ.', 'A. Chữ không xê dịch khi con trỏ đi qua, và bạn luôn thấy đúng cái đang được lưu.', part(`<h2>${m('## ')}Layout</h2>Each device appends ${m('**')}<b>encrypted change files</b>${m('**')} to a folder. See ${m('[[')}<a>Encryption design</a>${m(']]')}.`), part('<h2>Layout</h2>Each device appends <b>encrypted change files</b> to a folder. See <a>Encryption design</a>.')],
-  ['Ghi chú đang chọn', 'A: nền xám và một vạch hổ phách. B: cả dòng nhuộm hổ phách, như app Mac hiện nay.', 'A. Vạch nhỏ dễ theo khi nó trượt, chữ đọc rõ hơn, và tab dùng được cùng dấu hiệu ấy.', rows(0), rows(1)],
-  ['Dòng trong danh sách', 'A: tên, hai dòng chữ, ngày và thẻ. B: chỉ tên và ngày.', 'A. Nhiều ghi chú có tên gần giống nhau. B có thể thêm sau vào menu Sort By.', rows(0), rows(0, 1)],
-  ['Hàng tab', 'A: luôn có, kể cả khi mở một ghi chú. B: chỉ hiện khi có từ hai tab.', 'A. Trang giấy không bị đẩy xuống lúc mở tab thứ hai, và nút Split luôn ở một chỗ.', strip(['Launch checklist']) + part('<h2>Launch checklist</h2>Ship to a few friends before the public post.'), part('<h2>Launch checklist</h2>Ship to a few friends before the public post. CI green on all three systems.')],
-  ['Độ nảy', 'A: tới nơi rồi dừng; chỉ ô việc và ổ khóa nảy nhẹ. B: mọi thứ đều nảy một chút.', 'A. Cả ngày bạn đổi ghi chú hàng trăm lần, nảy mãi sẽ mệt mắt.', null, null]];
-const bounceSt = '<div class="mark"></div>' + ['Launch checklist', 'Encryption design', 'Nhật ký rang hạt', 'Việc trước Tết'].map((t, i) => `<div class="row" style="position:absolute;left:8px;right:8px;top:${10 + i * 32}px;height:30px;padding:5px 14px">${t}</div>`).join('');
-$('#chs').innerHTML = CH.map((c, i) => `<div class="ch"><div><h3>${i + 1}. ${c[0]}</h3><p>${c[1]}</p><p style="margin-top:8px"><b>Tôi khuyên ${c[2][0]}.</b>${c[2].slice(2)}</p></div>${[3, 4].map((k) => `<div class="ab"><span>${'AB'[k - 3]}${c[k] === null ? ` <button class="b" data-b="${k - 3}" style="margin-left:8px;min-height:24px;padding:1px 12px;background:none;color:inherit;box-shadow:inset 0 0 0 1px var(--stage-ink)">Chạy</button>` : ''}</span><div ${c[k] === null ? `class="bn"` : 'inert'}>${c[k] ?? bounceSt}</div></div>`).join('')}</div>`).join('');
-SP.lively = (() => { const s = root.style; s.setProperty('--lively', '.25 .3'); const v = spring('lively'); s.removeProperty('--lively'); return v; })();
-const bn = [0, 0], bounce = (k) => { const e = $$('.bn')[k], y = 10 + [0, 64, 32, 96][bn[k]++ % 4]; const old = SP.snap; if (k) SP.snap = SP.lively; slide($('.mark', e), 8, y, e.clientWidth - 16, 30); SP.snap = old; };
-$('#chs').onclick = (e) => { const b = e.target.closest('[data-b]'); if (b) bounce(+b.dataset.b); };
 
 /* ---------- the page's own buttons ---------- */
 const looks = matchMedia('(prefers-color-scheme:dark)'), theme = (v) => {
@@ -708,7 +775,7 @@ $('#red').onclick = () => { reduce = !reduce; showReduce(); }; $('#slow').onclic
 matchMedia('(prefers-reduced-motion:reduce)').addEventListener('change', (e) => { reduce = e.matches; showReduce(); }); showReduce();
 theme(({ Dark: 'dark', Light: 'light' })[new URLSearchParams(location.search).get('appearance')] || '');
 // Each picture's first state, without motion.
-held = true; MO.forEach((_, i) => play(i)); bounce(0); bounce(1); fixSmall(); held = false;
+held = true; MO.forEach((_, i) => play(i)); fixSmall(); held = false;
 let pageW = innerWidth; addEventListener('resize', () => { if (pageW === innerWidth) return; pageW = innerWidth; held = true; fixSmall(); held = false; });
 // Inside waymark/index.html: tell it how tall this page is.
 if (parent !== window) { $('#top').style.position = 'static'; new ResizeObserver(() => parent.postMessage({ height: document.body.offsetHeight }, '*')).observe(document.body); }
