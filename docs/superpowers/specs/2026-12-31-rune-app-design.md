@@ -18,7 +18,7 @@ Rules that win over everything below:
 3. The new app writes nothing the old apps can't read.
 4. Every rule that isn't drawing can be reached by a plain test, without a window.
 
-**The stop rule.** Two things can only be checked by a person at a real Mac: Vietnamese typed with the system's Telex and with UniKey, EVKey or OpenKey, and VoiceOver through the lists and the text. Neither is checked yet. The steps are in the trial's document, `2026-12-30-rune-trial.md`, which comes into `main` with the plan's first task. If one fails and can't be mended in a few days, the move ends there. The rules in `app-logic` then still serve the present apps. Until the check is done we only build what would be kept anyway, or what costs little to throw away: tasks 1 and 2 of the plan.
+**The stop rule.** Two things can only be checked by a person at a real Mac: Vietnamese typed with the system's Telex and with UniKey, EVKey or OpenKey, and VoiceOver through the lists and the text. Neither is checked yet. The steps are in the trial's document, `2026-12-30-rune-trial.md`, which comes into `main` with the plan's first task. If one fails and can't be mended in a few days, the move ends there. The rules in `app-logic` then still serve the present apps. The first plan was to build only tasks 1 and 2 until then. On 2026-12-31 we chose to go on without waiting, to save time: if the check fails, more work is lost. It is still owed, and comes before the first opening of real notes.
 
 ## 2. What the trial found
 
@@ -31,7 +31,7 @@ A window with notebooks, a list and an editor over a real vault, about 5,400 lin
 | Tables and pictures drawn in place of their source | yes | tried |
 | The line you look at stays when something above changes | at most 0.5 pt over some 14,000 frames | tried; a real trackpad: open |
 | A change from sync or an agent while typing | the caret stays in its words; it waits while a word is composed | tried |
-| Marks hidden but on the caret's line | being tried now, with input methods beside the marks | open: the last round of the trial |
+| Marks hidden but on the caret's line | holds, also with a word composed beside the marks | tried without a screen; a real keyboard: open |
 | A letter, on the window's thread | 0.7 ms in 10 KB, 1.2 in 100 KB, 7.5 in 1 MB, 23 in 1 MB with 100 blocks | measured, release build |
 | Opening a note | 12 ms for 10 KB, 44 for 100 KB, 425 to 510 for 1 MB, up to 850 with 100 blocks | measured |
 | Another width | 80 to 99 ms for 100 KB with 20 blocks, 690 to 776 for 1 MB with 100 | measured |
@@ -125,7 +125,7 @@ It waits a second in place, which nearly always is enough, also when the person 
 
 **What comes from outside is not trusted:** a link in a note opens only as `http`, `https`, `mailto` or `tel`, and only by a click with ⌘ or on its arrow. HTML in a note is shown as text.
 
-**Known limits, as today:** a crash within half a second loses what was typed in that time. An edit that came late for a locked note can be there twice, if saving it failed and its file couldn't be removed either.
+**Known limits, as today:** a crash within half a second loses what was typed in that time. An edit that came late for a locked note can be there twice, if saving it failed and its file couldn't be removed either. A half-composed word, left for five minutes in a locked note while a sync holds the vault for more than four seconds, stays in memory until the unlock: it is lost if the app ends before that.
 
 ## 6. Keys
 
@@ -180,6 +180,7 @@ Sizes that decide the layout: sidebar 228, list 296, text at most 640 wide, smal
 - **Plain Markdown in one text field,** drawn with styles. The file is what you typed.
 - **A table or picture is drawn in place of its source** until the caret goes in. Diagrams and formulas show their source until stage 2.
 - **Long notes.** The text's width follows the window at once in short notes. In a note over 50 KB or with more than ten drawn blocks it follows when the drag rests for 120 ms. For over 200 KB the first screenful shows first, and the rest a moment later. Both are a guess; the plan measures them and says when to drop them.
+- **Wrapped list items stand under their own words** in notes up to 20 KB. In longer ones the second row starts at the left edge, as the indent costs time with each letter.
 - **Several carets and spell check** come from Rune. Code, links and addresses are not spell-checked.
 - **Find in the note** (⌘F) is our own bar and comes first in stage 2. Until then the list's search finds the note.
 - **Line numbers** and the **tab size** come with the settings in stage 2. The present Mac app has no line numbers. Until then a tab in code is written as today.
