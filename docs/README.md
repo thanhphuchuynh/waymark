@@ -7,7 +7,8 @@ Everything about Waymark is planned here and in the [issues](https://github.com/
 - **[Screens](design/README.md)**: the mockup of every screen. They open in a browser.
 - **[The new desktop app](design/rune-app/index.html)**: how one app for the Mac, Windows and Linux will look and move. Approved, not built yet.
   - [Design](superpowers/specs/2026-12-31-rune-app-design.md): why, its parts, how no word is lost, the keys, what goes, and the order.
-  - [Plan 1, the ground](superpowers/plans/2026-12-31-rune-app-plan-1-ground.md): ten tasks to a window you can write in every day. The first two can start; the rest waits for a check of Vietnamese typing and VoiceOver on a real Mac.
+  - [Plan 1, the ground](superpowers/plans/2026-12-31-rune-app-plan-1-ground.md): ten tasks to a window you can write in every day. Nearly done; a check of Vietnamese typing and VoiceOver on a real Mac is still owed.
+  - [Plan 2, a working day](superpowers/plans/2027-01-01-rune-app-plan-2-working-day.md): 23 tasks, none larger than middle, in an order that puts first what keeps one in the old app; a trial without it begins after the fifteenth. Not started.
 - **[Shared rules](superpowers/specs/2026-12-22-shared-rules.md)**: what holds for every feature, such as who may see a locked note, shortcuts and the build order.
 
 ## How a feature is made

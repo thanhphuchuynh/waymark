@@ -53,7 +53,7 @@ What we keep from the trial, because the simple way didn't do:
 | `crates/core`, `crates/runtime` | as now: notes, vault, sync, locks, saving, agents | no window |
 | `crates/app-logic` | every rule the front ends share: open notes and saves, text commands, Markdown blocks, tables, Vim, lists, keys, words, dates, layout | core's types; no window, thread or clock |
 | `desktop/` | the app: threads, windows, drawing | all of the above, and Rune |
-| `desktop/mac-bridge/` (stage 3) | what only Swift can do: Touch ID, notifications planned ahead, transcripts, text in pictures | the system |
+| `desktop/mac-bridge/` (stage 3) | what only Swift can do: Touch ID, transcripts, text in pictures | the system |
 
 `desktop/` is a workspace of its own, because Rune wants Rust 1.99.1 and the rest doesn't.
 
@@ -71,7 +71,7 @@ desktop/src/
   views/             drawing: window, bar, sidebar, list, editor, dialogs
 ```
 
-Two borders are kept: only `editor/` calls Rune's text editing, and only `system/` (stage 3) calls Rune's tray, shortcuts and Spotlight. So a new version of Rune is mended in few places.
+Two borders are kept: only `editor/` calls Rune's text editing, and only `system/` calls Rune's tray, shortcuts and Spotlight (stage 3), and the Mac's notification centre (stage 2). So a new version of Rune is mended in few places.
 
 **Rune is pinned to one commit.** It has no release yet. We raise the commit on purpose, at most once a month, as a task of its own, with pictures of every screen before and after. We keep a mirror of the pinned commit.
 
@@ -178,30 +178,31 @@ Sizes that decide the layout: sidebar 228, list 296, text at most 640 wide, smal
 ## 8. The editor
 
 - **Plain Markdown in one text field,** drawn with styles. The file is what you typed.
-- **A table or picture is drawn in place of its source** until the caret goes in. Diagrams and formulas show their source until stage 2.
-- **Long notes.** The text's width follows the window at once in short notes. In a note over 50 KB or with more than ten drawn blocks it follows when the drag rests for 120 ms. For over 200 KB the first screenful shows first, and the rest a moment later. Both are a guess; the plan measures them and says when to drop them.
+- **A table or picture is drawn in place of its source** until the caret goes in. Diagrams and formulas show their source until a later stage of their own.
+- **Long notes.** The text's width follows the window at once in short notes. In a note over 50 KB or with more than ten drawn blocks it follows when the drag rests for 120 ms. For over 200 KB the first screenful shows first, and the rest a moment later. Both were measured and stay.
 - **Wrapped list items stand under their own words** in notes up to 20 KB. In longer ones the second row starts at the left edge, as the indent costs time with each letter.
 - **Several carets and spell check** come from Rune. Code, links and addresses are not spell-checked.
+- **Two things differ from the approved board,** by plan 2: the settings are a sheet over the window and not a window of their own (Ruling 6), and today's note in the Journal begins with Return and not with the first letter, which goes to an input method (Ruling 8).
 - **Find in the note** (⌘F) is our own bar and comes first in stage 2. Until then the list's search finds the note.
-- **Line numbers** and the **tab size** come with the settings in stage 2. The present Mac app has no line numbers. Until then a tab in code is written as today.
+- The **tab size** comes with the settings in stage 2. Line numbers don't: the present Mac app has none, and nobody asked. Until then a tab in code is written as today.
 - **The count of words** stands in the footer.
 
 ## 9. System features
 
-All of this is stage 3, but for the menus. None of it is tried.
+All of this is stage 3, but for the menus and the notifications on the Mac. None of the rest is tried.
 
 | Feature | How | |
 |---|---|---|
 | Menus | Rune's native menu bar on the Mac, one menu button elsewhere | stage 1 |
 | Tray, global shortcut, Quick Capture, Spotlight | Rune | read |
 | Touch ID, transcripts, text in pictures | `mac-bridge`, about 700 lines, most of it from the present app | guess |
-| Notifications on the Mac | `mac-bridge`: planned ahead with the system, so they come when the app is closed | read: Rune shows them only now |
+| Notifications on the Mac | planned ahead with the system, so they come when the app is closed; our own few calls in `system/`, through Rune's Objective-C crate, as Rune shows them only now | stage 2, [plan 2](../plans/2027-01-01-rune-app-plan-2-working-day.md), Ruling 1; tried first, in our package as it is signed. A locked note's has its title and notebook, never its text or message |
 | Notifications elsewhere | Rune, only while the app runs, as today | read |
 | Recording | Rune | read |
 | Keychain | our runtime, as now | in use today |
 | PDF | pdfium | as the PDF design |
-| Diagrams | Rune's own; they will look a little different | read |
-| Formulas | open: decided in stage 2 | – |
+| Diagrams | Rune's own, `rune-mermaid`, in a later stage; they will look a little different. What it keeps of a source has to go when a note locks | read |
+| Formulas | open, in the same later stage; what was learned is in plan 2, Ruling 10 | read |
 | Printing, updates | later, not before the switch | – |
 
 ## 10. Beside the old apps
@@ -235,8 +236,8 @@ What we win: one app in place of two; about 29,000 lines of front end become per
 | 0, done | the trial; `app-logic` | – |
 | 1, planned | the ground: one safe window for writing | the owner writes in it every day, with a copy at hand |
 | 1½ | Windows and Linux: typing with their input methods, before anything else is built on it | go on, or mend first |
-| 2 | a full working day: settings, tabs and panes, reminders, Journal, links, pictures, tables, history, templates | the owner doesn't open the old app any more |
-| 3 | the system, Vim, PDF, packages for all three | every present feature is there, or named in §11 |
+| 2, [planned](../plans/2027-01-01-rune-app-plan-2-working-day.md) | a full working day: find, settings, reminders that ring on the Mac, pictures, templates, Journal, links, history, sync, tabs and panes. The owner's trial without the old app begins before the last tasks | two weeks without the old app |
+| 3 | the rest of the system, Quick Capture first, Vim, PDF, packages for all three | every present feature is there, or named in §11 |
 | 4 | the switch, and one release later the old code goes | one app |
 
 Each later stage gets its own plan. Two people or agents can build at once, on tasks that share no file.
